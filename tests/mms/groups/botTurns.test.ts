@@ -24,10 +24,12 @@ function fakeEngine() {
   })
   const store = {
     activationByKey: (k: string) => [...activations.values()].find((a) => a.idempotencyKey === k),
-    activation: (id: string) => activations.get(id)
+    activation: (id: string) => activations.get(id),
+    groupQuestion: () => undefined,
+    turnReplies: () => []
   }
   const say = (activationId: string, text: string, author: 'bot' | 'owner' = 'bot', extra: object = {}) =>
-    events.emit('message', { botId: 'bot-1', message: { id: text, author, kind: 'text', text, activationId, chips: [], seq: 1, at: '', ...extra } })
+    events.emit('groupMessage', { botId: 'bot-1', message: { id: text, author, kind: 'text', text, activationId, chips: [], seq: 1, at: '', ...extra } })
   const end = (id: string) => {
     activations.get(id)!.endedAt = 'now'
     events.emit('changed', { botId: 'bot-1', activationId: id })
@@ -57,8 +59,20 @@ describe('engineGroupTurns', () => {
     fake.say('act-1', 'Here you go')
     fake.end('act-1')
     await expect(reply).resolves.toEqual({ reply: 'Here you go' })
-    expect(fake.events.listenerCount('message')).toBe(0)
+    expect(fake.events.listenerCount('groupMessage')).toBe(0)
     expect(fake.events.listenerCount('changed')).toBe(0)
+  })
+
+  it.each([[false], [true]])('fails when what it said cannot be read, so it is read again later, never taken for silence (answered question: %s)', async (answered) => {
+    const fake = fakeEngine()
+    const store = { ...fake.store, turnReplies: () => { throw new Error('disk') } }
+    const answering = answered ? { answering: { question: 'Which?', asker: memberId, asked: 'help' } } : {}
+    const reply = engineGroupTurns({ engine: fake.engine as never, store: store as never, replyWaitMs: 5 }).mention({ ...input, ...answering })
+    const settled = expect(reply).rejects.toThrow('disk')
+    await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
+    fake.end('act-1')
+    await settled
+    expect(fake.events.listenerCount('message')).toBe(0)
   })
 
   it('never takes the answer of another turn, even one with the same start in another channel', async () => {
@@ -79,15 +93,37 @@ describe('engineGroupTurns', () => {
     expect(isGroupTurnKey(botMessageKey(qualifyId('node-1', 'bot'), 'm1'))).toBe(false)
   })
 
-  it('gives up after its time limit without an answer', async () => {
+  it.each(['when it starts', 'at an event', 'at the time limit'])('fails, and leaves nothing behind, when the turn cannot be looked up %s', async (when) => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakeEngine()
+      let down = when === 'when it starts'
+      const read = <A extends unknown[], T>(f: (...a: A) => T) => (...a: A) => { if (down) throw new Error('disk'); return f(...a) }
+      const store = { ...fake.store, activation: read(fake.store.activation), activationByKey: read(fake.store.activationByKey) }
+      const reply = expect(engineGroupTurns({ engine: fake.engine as never, store: store as never, timeoutMs: 1000 }).mention(input)).rejects.toMatchObject({ code: 'storage_unavailable' })
+      await vi.advanceTimersByTimeAsync(10)
+      down = true
+      if (when === 'at an event') fake.say('act-1', 'Hello')
+      await vi.advanceTimersByTimeAsync(1001)
+      await reply
+      expect(fake.events.listenerCount('groupMessage') + fake.events.listenerCount('changed')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('takes nothing from a turn that goes on past the time limit, whatever it said', async () => {
     vi.useFakeTimers()
     try {
       const fake = fakeEngine()
       const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never, timeoutMs: 1000 })
-      const reply = turns.mention(input)
-      await vi.advanceTimersByTimeAsync(1001)
-      await expect(reply).resolves.toEqual({})
-      expect(fake.events.listenerCount('message')).toBe(0)
+      const reply = expect(turns.mention(input)).rejects.toThrow('has not ended')
+      await vi.advanceTimersByTimeAsync(500)
+      fake.say('act-1', 'Half of it')
+      await vi.advanceTimersByTimeAsync(501)
+      await reply
+      expect(() => turns.said!(input)).toThrow('has not ended')
+      expect(fake.events.listenerCount('groupMessage')).toBe(0)
     } finally {
       vi.useRealTimers()
     }
@@ -123,7 +159,7 @@ describe('GroupBotRunner', () => {
     const timers = { set: vi.fn((fn: () => void) => ((tick = fn), 1 as never)), clear: vi.fn() }
     const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers })
     await runner.start()
-    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: ['c'.repeat(32)] }, 'group-bot-bridge', expect.any(Function))
+    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: ['c'.repeat(32)] }, expect.stringContaining('group-bot-bridge'), expect.any(Function))
     poll.mockClear()
     deliver!({ reason: 'revision' })
     expect(poll).not.toHaveBeenCalled()
@@ -132,7 +168,88 @@ describe('GroupBotRunner', () => {
     tick!()
     expect(poll).toHaveBeenCalledTimes(2)
     runner.stop()
-    expect(groups.unwatch).toHaveBeenCalledWith(groupId, 'group-bot-bridge')
+    expect(groups.unwatch).toHaveBeenCalledWith(groupId, expect.stringContaining('group-bot-bridge'))
+  })
+
+  /** A runner whose retries the test fires by hand. */
+  function retried(poll: () => Promise<'ok'>) {
+    const waits: { fn: () => void; ms: number }[] = []
+    let deliver!: (event: { reason: string; error?: string }) => void
+    const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver) => void (deliver = fn))
+    const groups = {
+      capabilities: async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'],
+      call: async () => ({ channels: [{ channelId: 'c'.repeat(32) }] }),
+      watch,
+      unwatch: vi.fn()
+    }
+    const timers = { set: () => 1, clear: () => {}, once: (fn: () => void, ms: number) => waits.push({ fn, ms }) }
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers })
+    const next = async () => {
+      waits.shift()!.fn()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    return { runner, waits, next, watch, deliver: (event: { reason: string; error?: string }) => deliver(event) }
+  }
+
+  it('tries a failed read again in seconds, then less often, until it works', async () => {
+    let fail = true
+    const poll = vi.fn(async () => {
+      if (fail) throw new Error('pass')
+      return 'ok' as const
+    })
+    const r = retried(poll)
+    await r.runner.start()
+    await vi.waitFor(() => expect(r.waits).toHaveLength(1))
+    expect(r.waits[0].ms).toBeLessThanOrEqual(5_000)
+    const first = r.waits[0].ms
+    await r.next()
+    expect(r.waits[0].ms).toBeGreaterThan(first)
+    fail = false
+    await r.next()
+    expect(r.waits).toHaveLength(0)
+    r.runner.stop()
+  })
+
+  it.each([
+    ['unavailable', 2],
+    ['access_denied', 1]
+  ])('after its watch ended with %s, it has started %i watches', async (error, watches) => {
+    const poll = vi.fn(async () => 'ok' as const)
+    const r = retried(poll)
+    await r.runner.start()
+    poll.mockClear()
+    r.deliver({ reason: 'ended', error })
+    if (r.waits.length) await r.next()
+    expect(r.watch).toHaveBeenCalledTimes(watches)
+    // What was said while nothing watched is read.
+    expect(poll).toHaveBeenCalledTimes(watches - 1)
+    r.runner.stop()
+  })
+
+  it("a runner replaced while its watch starts leaves its replacement's watch alone", async () => {
+    const windows = new Map<string, unknown>()
+    const opened: (() => void)[] = []
+    const groups = {
+      capabilities: async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'],
+      call: async () => ({ channels: [{ channelId: 'c'.repeat(32) }] }),
+      watch: async (_input: unknown, connection: string, fn: unknown) => {
+        if (!opened.length) await new Promise<void>((resolve) => opened.push(resolve))
+        windows.set(connection, fn)
+      },
+      unwatch: (_groupId: string, connection: string) => void windows.delete(connection)
+    }
+    const make = () => new GroupBotRunner({ bridge: { poll: async () => 'ok' as const }, bindings: () => [binding], groups: groups as never, timers: { set: () => 1, clear: () => {} } })
+    const old = make()
+    const starting = old.start()
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    old.stop()
+    const next = make()
+    await next.start()
+    opened[0]()
+    await starting
+    expect(windows.size).toBe(1)
+    next.stop()
+    expect(windows.size).toBe(0)
   })
 
   it('starts no watch and no polls when the client lacks the bot ops', async () => {

@@ -1,5 +1,5 @@
 import { NetError } from '../../shared/net/errors'
-import type { NodeDelegation, NodeId, Roster, StoredRecord, StreamId } from '../../shared/net'
+import type { NodeDelegation, NodeId, Roster } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
@@ -53,6 +53,8 @@ export interface EngineDirectoryPort {
   /** The engine's switch is off, or it has started: what it lists is known. */
   settled(): boolean
   rows(): PeerRow[]
+  /** Every pairing that serves, as stored: with the engine off too. Undefined when that can't be read. Absent: `rows`. */
+  paired?(): NodeId[] | undefined
   alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
@@ -76,29 +78,14 @@ export interface EngineDirectoryPort {
   /** Opens one live view of a thread's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
   openThreadView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
-  bind(stream: StreamId, node: NodeId): void
-  verifyStream(stream: StreamId): void
-  publish(stream: StreamId, record: StoredRecord): void
-  publishDelta(stream: StreamId, data: unknown, key?: string): void
-  failStream(stream: StreamId, code: import('../../shared/net').NetErrorCode): void
-  isSubscribed(stream: StreamId, node?: NodeId): boolean
-  /** Whether a subscription (of `node`, when given) to the stream has not ended, caught up or not. */
-  isRead?(stream: StreamId, node?: NodeId): boolean
-  endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void
 }
-
-/** Streams, and replies per stream, whose latest delta is kept at most; the oldest gives way. */
-const REPLIES_MAX = 256,
-  REPLIES_PER_STREAM_MAX = 8
 
 /**
  * The other computers Bridge can reach, from v1 (while its networking is on) and from engine pairings, behind one
- * port: who they are, a client for each, and the fan-out of what this computer serves them.
+ * port: who they are, and a client for each.
  */
 export class PeerDirectory {
   private readonly listeners = new Set<() => void>()
-  /** Latest delta per reply in progress, by stream (`latestDeltas`). */
-  private readonly replies = new Map<StreamId, Map<string, unknown>>()
   constructor(
     private readonly options: {
       net: Pick<
@@ -107,11 +94,6 @@ export class PeerDirectory {
         | 'nodesView'
         | 'runtime'
         | 'session'
-        | 'publish'
-        | 'publishDelta'
-        | 'discardDeltas'
-        | 'failStream'
-        | 'streamSubscribed'
       >
       engine(): EngineDirectoryPort | undefined
       /** The names given devices on this computer only; shown in place of their real names everywhere here. */
@@ -168,22 +150,29 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving.
-   * Undefined when v1 is the only source and its roster cannot be read.
+   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
+   * would be with the engine on. Undefined unless both are known: a device missing from it is gone, never only unread.
    */
   accountDevices(): NodeId[] | undefined {
-    // While the engine is still starting its pairings are not known yet: no device is taken as gone.
-    if (this.options.engine()?.settled() === false)
-      return undefined
-    const engine = this.engine()
+    const { devices, complete } = this.membership()
+    return complete ? devices : undefined
+  }
+
+  /**
+   * The owner's other devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
+   * pairings or v1's roster unreadable) one that is missing may be one of the owner's all the same.
+   */
+  membership(): { devices: NodeId[]; complete: boolean } {
+    const engine = this.options.engine()
     let v1: NodeId[] | undefined
     try {
       v1 = accountDevices(this.options.net.runtime().identity)
     } catch {
       v1 = undefined
     }
-    if (!engine) return v1
-    return [...(v1 ?? []), ...engine.rows().map((row) => row.node)]
+    // Read after v1's, which opens the storage both are kept in.
+    const paired = !engine ? [] : engine.paired ? engine.paired() : engine.rows().map((row) => row.node)
+    return { devices: [...(v1 ?? []), ...(paired ?? [])], complete: engine?.settled() !== false && v1 !== undefined && paired !== undefined }
   }
 
   /** Whether `node` is connected here: v1's connection table, or an open, ready engine client. */
@@ -335,6 +324,11 @@ export class PeerDirectory {
     return engine?.isEngine(node) && engine.on() ? engine.computerStatus?.(node) : undefined
   }
 
+  /** Hears each engine pairing whose status changed. */
+  onStatus(listener: (node: NodeId) => void): () => void {
+    return this.options.engine()?.onComputerStatus?.(listener) ?? (() => undefined)
+  }
+
   /**
    * Settles at the next change of whether `node` can be reached: its status (an engine pairing), v1's connection
    * table, or the list of computers. Settles at once when `signal` aborts. A wait for a computer listens here instead
@@ -369,76 +363,6 @@ export class PeerDirectory {
     return !!this.engine()?.serving(node)
   }
 
-  bind(stream: StreamId, node: NodeId): void {
-    const engine = this.engine()
-    if (!engine) throw new NetError('peer_offline')
-    engine.bind(stream, node)
-  }
-
-  /** §3.4 on reopen: a stream read from a pairing reads only while bound to one that is serving. */
-  verifyStream(stream: StreamId): void {
-    const engine = this.options.engine()
-    if (!engine?.on()) throw new NetError('forbidden')
-    engine.verifyStream(stream)
-  }
-
-  async publish(stream: StreamId, record: StoredRecord): Promise<void> {
-    const engine = this.engine()
-    engine?.publish(stream, record)
-    try {
-      await this.options.net.publish(stream, record)
-    } catch (error) {
-      // With v1 off the engine is the only path.
-      if (!(engine && error instanceof NetError && error.code === 'disabled')) throw error
-    }
-  }
-  publishDelta(stream: StreamId, data: unknown, key?: string): void {
-    // A streaming message's delta carries the whole message so far: the latest one is kept for a reader that catches
-    // up while the reply is still in progress (`latestDeltas`), until its settled record supersedes it.
-    if (key?.startsWith('message:')) {
-      let kept = this.replies.get(stream)
-      if (!kept) {
-        if (this.replies.size >= REPLIES_MAX) this.replies.delete(this.replies.keys().next().value!)
-        this.replies.set(stream, (kept = new Map()))
-      }
-      kept.delete(key)
-      kept.set(key, data)
-      if (kept.size > REPLIES_PER_STREAM_MAX) kept.delete(kept.keys().next().value!)
-    }
-    this.engine()?.publishDelta(stream, data, key)
-    this.options.net.publishDelta(stream, data, key)
-  }
-  discardDeltas(stream: StreamId, matches: (key: string) => boolean): void {
-    const kept = this.replies.get(stream)
-    if (kept) {
-      for (const key of [...kept.keys()]) if (matches(key)) kept.delete(key)
-      if (!kept.size) this.replies.delete(stream)
-    }
-    // Engine deltas are written as they come: there is no queue of unsent ones to drop.
-    this.options.net.discardDeltas(stream, matches)
-  }
-  /** The latest delta of each reply still in progress on `stream`, sent to a reader once it has caught up. */
-  latestDeltas(stream: StreamId): Array<{ data: unknown; key: string }> {
-    return [...(this.replies.get(stream) ?? [])].map(([key, data]) => ({ data, key }))
-  }
-  async failStream(stream: StreamId, code: import('../../shared/net').NetErrorCode): Promise<void> {
-    this.engine()?.failStream(stream, code)
-    await this.options.net.failStream(stream, code)
-  }
-  isSubscribed(stream: StreamId, node?: NodeId): boolean {
-    return (
-      this.options.net.streamSubscribed(stream, node) ||
-      !!this.engine()?.isSubscribed(stream, node)
-    )
-  }
-  /** Whether a reader (`node`, when given) has a subscription to the stream that has not ended, caught up or not. */
-  isRead(stream: StreamId, node?: NodeId): boolean {
-    const engine = this.engine()
-    return (
-      this.options.net.streamSubscribed(stream, node) ||
-      !!(engine?.isRead ?? engine?.isSubscribed)?.call(engine, stream, node)
-    )
-  }
 }
 
 /** The v1 half of `computers()`, from the signed roster; with `away`, the devices not connected now too. */

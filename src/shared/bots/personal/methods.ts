@@ -88,18 +88,16 @@ export interface BotRunsOnChoices {
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
   /**
-   * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
-   * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
+   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
+   * `bots.model.get`.
+   */
+  lastEveryDevice?: true
+  /**
+   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
+   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
    * and from an older service.
    */
   devices?: BotDeviceChoice[]
-}
-
-/** The pictures a bot made today against its caps (#1088), for the Images row's tooltip. */
-export interface BotImageUsage {
-  today: number
-  perDay: number
-  perTurn: number
 }
 
 /** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
@@ -139,8 +137,7 @@ export const BOTS_PERSONAL_EVENTS = ['bots.changed', 'bots.escalation'] as const
  * The Bot UI methods (Bot Phase 1 §5.11). No payload carries a model or an instance id, apart from
  * `BotError.action.instanceId` (a Sign in button) and the Runs on methods (`bots.model.*`, #673). `bots.activate` stays internal, and
  * `bots.memory.reindex` is an engine function (`BotMemoryAdmin.reindex`) until Phase 2. The list,
- * pause and resume methods are `bots.personal.*`: `bots.list` and `bots.resume` already name the
- * Space-bot methods (`BOTS_LOCAL_METHODS`), and a method has one handler.
+ * pause and resume methods are `bots.personal.*`.
  */
 export const BOTS_PERSONAL_V2_METHODS = [
   'bots.personal.list',
@@ -169,7 +166,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * Methods added after the required Bot UI set (docs/plans/bot-always-free.md, #673): the app calls them when they are
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
-export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
+export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
   'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
@@ -339,6 +336,8 @@ export interface BotsPersonalV2Api {
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
+  /** Puts back what a bot changed in Mousse's settings (`BotSettingsCard`). The line as it is now. */
+  'bots.settings.undo': { params: { botId: string; messageId: string }; result: { message: BotChatMessage } }
   'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number; width?: number }; result: BotWebPicturePiece }
   'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
@@ -377,9 +376,9 @@ export interface BotsPersonalV2Api {
    * `model`: the Talk row's model by name, or null, for an app from before rows. Model names appear here and on the
    * pickers that use them only. `computers` are this one and the person's other computers; a bot runs on the computer
    * that holds it, so the others carry `unavailable` (why they cannot be picked) and `offline`.
-   * `image` is the Images row (#1088), a pick or null, and `images` today's pictures against the caps.
+   * `image` is the Images row (#1088), a pick, or null while Mousse chooses.
    */
-  'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom?: BotCustomSlot[] } & BotRunsOnChoices }
+  'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
    * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window

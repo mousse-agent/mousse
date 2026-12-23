@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { isAbsolute, join, relative } from 'node:path'
 import { MAX_BOT_IMAGE_BYTES } from '../../../shared/bots/personal/definition'
 import { cardsProblem, type BotCard, type BotGalleryCard } from '../../../shared/bots/personal/cards'
+import { webImageAddress } from '../../../shared/replyImages'
 import { imageTypeOf } from '../images/pictures'
 
 /**
@@ -94,7 +95,7 @@ export function galleryPicture(filesFolder: string, given: string): { path: stri
   } catch {
     return { problem: `${given} is not in your files folder.` }
   }
-  if (!inside(root, real)) return { problem: `${given} is outside your files folder. A gallery shows pictures from your files folder only: copy it there first.` }
+  if (!inside(root, real)) return { problem: `${given} is outside your files folder: copy it there first.` }
   let fd: number | undefined
   try {
     const stat = statSync(real)
@@ -112,12 +113,15 @@ export function galleryPicture(filesFolder: string, given: string): { path: stri
   return { path: real }
 }
 
-/** A gallery with each picture checked (`galleryPicture`) and named by its full path; any other card as it is. */
+/**
+ * A gallery with each picture of the files folder checked (`galleryPicture`) and named by its full path; one on the web
+ * keeps its address and is fetched when the chat shows it. Any other card as it is.
+ */
 export function checkedCard(filesFolder: string, card: BotCard): BotCard | { problem: string } {
   if (card.type !== 'gallery') return card
   const files: BotGalleryCard['files'] = []
   for (const file of card.files) {
-    const found = galleryPicture(filesFolder, file.path)
+    const found = webImageAddress(file.path) ? { path: file.path } : galleryPicture(filesFolder, file.path)
     if ('problem' in found) return found
     if (!files.some((kept) => kept.path === found.path)) files.push({ ...file, path: found.path })
   }

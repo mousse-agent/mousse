@@ -14,7 +14,7 @@ import { gitFoundationFixture } from './fixtures/gitFoundation'
 
 /**
  * The central Git check on a thread that works in its project's own folder (the primary checkout), with refusal on and
- * every decision recorded: making its record, a turn as the orchestrator runs it (outside changes, begin, checkpoint),
+ * every decision recorded: making its record, a turn as the orchestrator runs it (its start, begin, checkpoint),
  * Undo under the user's request as its handler runs it, and purging the thread. None may need anything it is not
  * allowed, and HEAD, the index and the branches of the person's checkout stay as they were.
  */
@@ -64,7 +64,7 @@ describe('under MOUSSE_GIT_POLICY=refuse, a thread in its project folder', () =>
     // A turn as the orchestrator runs it.
     const actions = new ThreadActionService(task)
     const options = { threadId: 'task', turnId: 'turn-1', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, presentationMessageEnd: 2, conversationStartBoundary: boundary, conversationBoundary: { headEntryId: 'msg-2' } }
-    const { startSha } = await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: f.repo, presentationMessageStart: 0, conversationBoundary: boundary })
+    const { startSha } = await actions.snapshotStart({ threadId: 'task', workspacePath: f.repo })
     actions.beginTurn(options, startSha)
     writeFileSync(join(f.repo, 'value.txt'), 'the agent\'s edit\n'); writeFileSync(join(f.repo, 'agent.txt'), 'new\n')
     const turn = await actions.checkpointExistingTurn(options, startSha, 'completed')

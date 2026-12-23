@@ -661,33 +661,32 @@ describe('Set up Mousse', () => {
 })
 
 describe('Your phone with Mousse ID', () => {
-  it('offers Sign in with Mousse ID and Pair phone', async () => {
+  it('offers Sign in for Mousse ID and Pair phone', async () => {
     engine = plusEngine({ state: 'unlinked' })
     await mount()
     await toPage('Use Mousse on your phone')
     expect(document.body.textContent).toContain('Sign in to Mousse ID')
-    expect(button('Sign in with Mousse ID')).toBeTruthy()
     expect(requests).not.toContain('net.plus.status')
     expect(button('Pair phone')?.disabled).toBe(false)
-    await click('Sign in with Mousse ID')
+    await click('Sign in')
     expect(requests).toContain('netEngine.plus.signIn')
   })
 
-  it('says which account this computer is linked to', async () => {
+  it('shows the signed-in Mousse ID without putting its email on screen', async () => {
     engine = plusEngine({ state: 'connected', plan: 'none', linkedAccount: 'ada@example.com' })
     await mount()
     await toPage('Use Mousse on your phone')
-    expect(document.body.textContent).toContain('Linked to')
-    expect(document.body.textContent).not.toContain('ada@example.com')
-    expect(button('Manage in dashboard')).toBeTruthy()
+    expect(button('Sign in')).toBeNull()
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
   })
 
-  it('points Pair phone to the pairing button in Settings → Devices', async () => {
+  it('Pair phone opens Settings → Devices on Add a device', async () => {
     await mount()
     await toPage('Use Mousse on your phone')
     const navigation = await import('../../src/renderer/lib/settingsNavigation')
     await click('Pair phone')
-    expect(navigation.takePendingSettingsRequest()).toEqual({ section: 'connections', anchor: 'let-device-in' })
+    expect(navigation.takePendingSettingsRequest()?.section).toBe('connections')
+    expect(navigation.takePendingAddDevice()).toEqual({})
   })
 
   it('has no phone page while the helper status read failed', async () => {

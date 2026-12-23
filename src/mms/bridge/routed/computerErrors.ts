@@ -86,9 +86,10 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   work_off: (name) => `${name} lets this computer view threads only.`,
   full_control_needed: (name) => `Only a computer with Full control on ${name} can update it.`,
   bots_off: (name) => `${name} doesn't let this device reach its bots.`,
-  bots_full_needed: (name) => `${name} lets this device use its bots, not set them up.`,
+  bots_full_needed: (name) => `${name} lets this device use its bots, not set them up. That needs Full control there.`,
   full_access_needed: (name) => `Allow this on ${name}.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,
+  not_greeted: (name) => `${name} dropped a connection that was not set up in time. Restart Mousse here to connect again.`,
   unknown: (name) => `${name} refused this request.`
 }
 
@@ -275,6 +276,13 @@ export function translateNetError(
     }
   }
 }
+
+/**
+ * Whether the code a live view was refused with is its computer's own no: what it shows is gone, or not for this
+ * computer. Any other refusal (one of the two needs an update, it is not used from here) leaves what is kept as it is.
+ */
+export const isOwnersNo = (code: string | undefined): boolean =>
+  code !== undefined && ['stream_unknown', 'forbidden', 'policy_denied', 'revoked', 'computer_forbidden'].includes(code)
 
 /** The parts of a busy refusal's `BusyDetails` a person's error carries: the limit, its value, which computer refused. */
 function busyFields(error: unknown): { limit?: string; value?: number; side?: BusySide } {

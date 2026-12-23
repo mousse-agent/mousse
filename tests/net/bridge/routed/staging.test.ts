@@ -39,21 +39,17 @@ describe('using staged values', () => {
     expect(id).toMatch(/^stg_[0-9a-f]{32}$/)
     expect(staging!.count()).toBe(1)
 
-    const saved = await ok('files.write', {
-      threadId: t.id,
-      path: 'big.txt',
-      stagedValues: { content: id }
-    })
-    expect(saved).toMatchObject({ path: 'big.txt', receiptId: expect.any(String) })
-    // The thread's own folder holds it (a thread with a worktree has its own copy of the project).
-    expect((await ok('files.read', { threadId: t.id, path: 'big.txt' })).content).toBe(content)
+    const { content: _before, ...opened } = await ok('files.read', { threadId: t.id, path: 'a.txt' })
+    const saved = await ok('files.save', { threadId: t.id, ...opened, stagedValues: { content: id } })
+    expect(saved).toMatchObject({ path: 'a.txt' })
+    expect((await ok('files.read', { threadId: t.id, path: 'a.txt' })).content).toBe(content)
     // A successful call uses the value up, and releases its storage.
     expect(staging!.count()).toBe(0)
     const again = await f
       .caller()
       .rpc(
-        'routed.files.write',
-        { threadId: t.id, path: 'again.txt', stagedValues: { content: id } },
+        'routed.files.save',
+        { threadId: t.id, ...opened, stagedValues: { content: id } },
         { id: newId('rpc'), idem: 'again', deadlineMs: 20_000 }
       )
     expect(again).toMatchObject({ ok: false, error: { code: 'stage_not_found' } })
@@ -84,20 +80,16 @@ describe('using staged values', () => {
     // A call that is refused before it uses the value gives it back, and the next call can use it.
     const again = stageId(await stage('second value'))
     expect(
-      await call('files.write', {
+      await call('files.save', {
         threadId: 'nothing',
-        path: 'x.txt',
+        path: 'x.txt', folder: '/x', revision: 'v',
         stagedValues: { content: again }
       })
     ).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
     expect(staging!.count()).toBe(1)
     expect(
-      await ok('files.write', {
-        threadId: t.id,
-        path: 'three.txt',
-        stagedValues: { content: again }
-      })
-    ).toMatchObject({ path: 'three.txt' })
+      await ok('queue.enqueue', { threadId: t.id, stagedValues: { content: again } })
+    ).toBeTruthy()
     expect(staging!.count()).toBe(0)
   }, 120_000)
 
@@ -110,9 +102,9 @@ describe('using staged values', () => {
       .prepare('INSERT INTO routed_stage VALUES(?,?,?,?,?,?,?)')
       .run(theirs, other, 'strm', 'evnt', 'blb_x', 10, Date.now())
     expect(
-      await call('files.write', {
+      await call('files.save', {
         threadId: thread().id,
-        path: 'x',
+        path: 'x', folder: '/x', revision: 'v',
         stagedValues: { content: theirs }
       })
     ).toMatchObject({
@@ -237,13 +229,13 @@ describe('routed.stage.part', () => {
 })
 
 describe('the staged key of a call', () => {
-  const row = ROUTED_METHODS['files.write']
-  const base = { threadId: 't', path: 'a.txt' }
+  const row = ROUTED_METHODS['files.save']
+  const base = { threadId: 't', path: 'a.txt', folder: '/f', revision: 'v' }
   const id = 'stg_' + 'c'.repeat(32)
 
   it('stands for a required value, and for no value the row does not name', () => {
     expect(() =>
-      validateRoutedParams('files.write', row, { ...base, stagedValues: { content: id } })
+      validateRoutedParams('files.save', row, { ...base, stagedValues: { content: id } })
     ).not.toThrow()
     // Staged and inline at once, or a value the row cannot stage, or something that is not an id.
     for (const bad of [
@@ -256,7 +248,7 @@ describe('the staged key of a call', () => {
       { ...base, stagedValues: [id] },
       { ...base, stagedValues: id }
     ])
-      expect(() => validateRoutedParams('files.write', row, bad), JSON.stringify(bad)).toThrow(
+      expect(() => validateRoutedParams('files.save', row, bad), JSON.stringify(bad)).toThrow(
         expect.objectContaining({ code: 'bad_request' })
       )
     // A row that stages nothing does not take the key at all.
@@ -268,7 +260,7 @@ describe('the staged key of a call', () => {
       })
     ).toThrow(expect.objectContaining({ code: 'bad_request' }))
     // The value is still required: neither inline nor staged is refused.
-    expect(() => validateRoutedParams('files.write', row, base)).toThrow(
+    expect(() => validateRoutedParams('files.save', row, base)).toThrow(
       expect.objectContaining({ code: 'bad_request' })
     )
   })

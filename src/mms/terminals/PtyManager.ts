@@ -13,6 +13,7 @@ import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
   isOwnedPidAlive,
+  runsPrograms,
   type ProcessShutdownOptions,
   type TerminalProcessLifecycleOptions
 } from './processLifecycle'
@@ -100,6 +101,8 @@ interface ExitedTerminal {
   scrollback: string
   droppedLines: number
   columns: number
+  /** The number of its last piece of output. */
+  sequence: number
 }
 
 export type PtyLookupResult =
@@ -125,6 +128,13 @@ const CUT_SEQUENCE = /(?:\u001b[ -/]*|(?:\u001b\[|\u009b)[ -?]*|(?:\u001b[\]PX^_
 const CUT_CHARACTER = /[\ud800-\udbff]$/u
 /** The longest sequence kept whole; an endless one is cut. */
 const MAX_WHOLE_SEQUENCE = 64_000
+
+/**
+ * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
+ * that arrives while it draws its prompt, and then waits for a key. A second one would cut short a shell that is still
+ * doing what it was told to do on exit.
+ */
+const SECOND_HANGUP_MS = 500
 
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, PtySession>()
@@ -207,14 +217,21 @@ export class PtyManager extends EventEmitter {
         // before taskkill /T captures descendants. The owned tree signal is the
         // authoritative Windows termination operation.
         if (process.platform === 'win32' && isRecordablePid(instance.pid)) return
-        if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
-        try {
-          if (process.platform === 'win32') instance.kill()
-          // A terminal that closes hangs up its shell, which passes that on to what it runs.
-          else instance.kill(force ? 'SIGKILL' : 'SIGHUP')
-        } catch {
-          /* already exited */
+        const send = (signal?: string): void => {
+          if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
+          try {
+            instance.kill(signal)
+          } catch {
+            /* already exited */
+          }
         }
+        if (process.platform === 'win32') return send()
+        // A terminal that closes hangs up its shell, which passes that on to what it runs.
+        send(force ? 'SIGKILL' : 'SIGHUP')
+        if (force) return
+        setTimeout(() => {
+          if (this.sessions.get(ptyId) === session && !runsPrograms(instance.pid)) send('SIGHUP')
+        }, SECOND_HANGUP_MS).unref()
       }
     })
 
@@ -382,7 +399,8 @@ export class PtyManager extends EventEmitter {
       },
       scrollback: kept,
       droppedLines,
-      columns: session.columns
+      columns: session.columns,
+      sequence: session.sequence
     })
     this.pruneExited()
   }
@@ -434,11 +452,16 @@ export class PtyManager extends EventEmitter {
   }
 
   /** A terminal's kept output (running, or ended and still kept) and how many lines came before it; undefined when gone. */
-  terminalOutput(ptyId: string): { scrollback: string; droppedLines: number; columns: number } | undefined {
+  terminalOutput(ptyId: string): Omit<ExitedTerminal, 'info'> | undefined {
     const session = this.sessions.get(ptyId)
-    if (session) return { scrollback: this.scrollbacks.get(ptyId) ?? '', droppedLines: this.droppedLines.get(ptyId) ?? 0, columns: session.columns }
-    const ended = this.exited.find((entry) => entry.info.ptyId === ptyId)
-    return ended ? { scrollback: ended.scrollback, droppedLines: ended.droppedLines, columns: ended.columns } : undefined
+    if (session)
+      return {
+        scrollback: this.scrollbacks.get(ptyId) ?? '',
+        droppedLines: this.droppedLines.get(ptyId) ?? 0,
+        columns: session.columns,
+        sequence: session.sequence
+      }
+    return this.exited.find((entry) => entry.info.ptyId === ptyId)
   }
 
   /**
@@ -481,6 +504,11 @@ export class PtyManager extends EventEmitter {
   getScrollback(ptyId: string): string {
     const modes = [...(this.sessions.get(ptyId)?.modes ?? [])].map(([mode, state]) => `\u001b[?${mode}${state}`)
     return modes.join('') + (this.scrollbacks.get(ptyId) ?? '')
+  }
+
+  /** The length of each of the newest chunks, oldest first, that the kept output ends with. */
+  keptChunkLengths(ptyId: string): number[] {
+    return (this.outputRings.get(ptyId) ?? []).map((chunk) => chunk.data.length)
   }
 
   /**

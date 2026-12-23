@@ -20,7 +20,7 @@ describe('the Electron main process and folders', () => {
 
   it('sends the daemon a thread or a project, never a folder, for every files and Git read', () => {
     const source = readFileSync(new URL('../src/main/ipc/registerGuiIpc.ts', import.meta.url), 'utf8')
-    for (const channel of ['fs:listDir', 'fs:readFile', 'fs:readAsset', 'fs:writeFile', 'app:getFilesRoot', 'git:status', 'git:log', 'git:branches', 'git:diffStats', 'git:lastCommitMessage']) {
+    for (const channel of ['fs:listDir', 'fs:readFile', 'fs:readAsset', 'fs:saveFile', 'app:getFilesRoot', 'git:status', 'git:log', 'git:branches', 'git:diffStats', 'git:lastCommitMessage']) {
       expect(source, channel).toContain(`'${channel}'`)
     }
     expect(source).not.toMatch(/resolveFilesRoot|resolveGitCwd|homedir/)

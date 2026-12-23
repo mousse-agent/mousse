@@ -17,7 +17,8 @@ import { waitsOnOwner, withAppletNames, type BotChatApplet, type BotChatMessage,
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
-import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
+import { plainCards, withoutSettingsUndo, type BotCard, type BotSettingsUndo } from '../../../shared/bots/personal/cards'
+import { cardWebPictures } from '../../../shared/bots/personal/cardHtml'
 import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 
 /** Most extensions New bot connects at once. */
@@ -26,13 +27,13 @@ import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
-import { isImageFile } from '../../../shared/replyImages'
+import { isImageFile, webImageAddress } from '../../../shared/replyImages'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -57,6 +58,7 @@ import { grantedPermissions, permissionId, starterManifest, withoutPermission } 
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
+import type { AppletStore } from '../../applets/AppletStore'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
@@ -102,14 +104,13 @@ const OFFER_RECEIPTS = 'mousse:offered'
 const setupRefused = (code: string, reason: BotSetupRefusal, asked: Record<string, unknown>): BotEngineError =>
   new BotEngineError(code, BOT_SETUP_REFUSALS[reason](asked), { reason })
 
-/** Runs on's Images row (#1088): the image models on offer now, and a bot's pictures today. */
+/** Runs on's Images row (#1088): the image models on offer now. */
 export interface BotChatImages {
   options(): Promise<BotImageOption[]>
-  usage(botId: string): BotImageUsage
 }
 
 /** The Images row's tooltip while no entry of the owner's can make pictures. */
-export const IMAGES_MISSING_TEXT = 'Add an OpenRouter entry with an API key in Settings → Providers to pick an image model.'
+export const IMAGES_MISSING_TEXT = 'Add an account that can make pictures in Settings → Providers, such as OpenRouter with an API key.'
 
 /**
  * The Images row's choices as the app's model picker takes them: each entry with its image models, named and marked as
@@ -383,6 +384,8 @@ export class BotChatService {
     devices?(): Promise<BotDeviceChoice[] | undefined>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
+    /** Which pictures from the web an applet of its chats shows. */
+    applets?(): Pick<AppletStore, 'webPictures'>
     /** Describes the pictures its chats show (`BotChatMessage.pictures`). Default the process's one cache. */
     pictureInfos?: PictureInfos
     /** Draws them as wide as their boxes. Default the process's one. */
@@ -406,17 +409,17 @@ export class BotChatService {
 
   /**
    * The summary with which devices reach the bot, for the menu's Make private (this computer alone, or other devices
-   * too), the key its face picture was drawn from, so the app draws it again only when that changes
+   * too: a list, or every device), the key its face picture was drawn from, so the app draws it again only when that changes
    * (`bots.facePicture.save`), and its open browser tab (`browser`).
    */
   private withReach(summary: BotSummary): BotSummary {
     const access = this.options.deviceAccess?.get(summary.id).access
-    const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
+    const reach = access?.mode === 'chosen' && access.nodes.length === 0 ? 'this_computer' : access?.mode
     const key = this.engine.facePictureKey(summary.id)
     const browser = this.engine.browserTabSummary(summary.id)
     return {
       ...summary,
-      ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}),
+      ...(reach ? { reach } : {}),
       facePicture: key ? { key } : {},
       ...(browser ? { browser } : {})
     }
@@ -1065,9 +1068,10 @@ export class BotChatService {
    * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there, held to
    * that computer's limit (`from`). Answered once the turn is queued; a retry under the same id is `replayed`.
    */
-  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] } }): Promise<{ replayed?: true }> {
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] }; webhookRooted?: true }): Promise<{ replayed?: true }> {
     const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
-      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from
+      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from,
+      ...(input.webhookRooted ? { webhookRooted: input.webhookRooted } : {})
     })
     return sent.replayed ? { replayed: true } : {}
   }
@@ -1548,6 +1552,27 @@ export class BotChatService {
     return { message: this.engine.chat.republish(messageId)! }
   }
 
+  /** Puts settings back as a bot found them (`putSettingsBack`), set once the profile has opened its settings. */
+  private putSettingsBack?: (undo: BotSettingsUndo) => string[]
+
+  setSettingsUndo(putBack: (undo: BotSettingsUndo) => string[]): void {
+    this.putSettingsBack = putBack
+  }
+
+  /** `bots.settings.undo`: the owner's Undo on Mousse's line about settings the bot changed. Once: a second one changes nothing. */
+  undoSettings(botId: string, messageId: string): { message: BotChatMessage } {
+    this.engine.definitionOf(botId)
+    const row = this.store.message(messageId)
+    const card = row?.botId === botId ? row.cards?.find((each) => each.type === 'settings') : undefined
+    if (!card) throw new BotEngineError('message_not_found', 'This bot has no such message.')
+    if (card.kept) {
+      if (!this.putSettingsBack) throw new BotEngineError('settings_unavailable', 'Settings are not available here.')
+      const left = this.putSettingsBack(card.kept)
+      this.store.setMessageCards(messageId, [{ ...withoutSettingsUndo(card), undone: true, ...(left.length ? { left } : {}) }])
+    }
+    return { message: this.engine.chat.republish(messageId)! }
+  }
+
   /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)
@@ -1596,7 +1621,7 @@ export class BotChatService {
     if (this.engine.askClaimed(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password') return escalation.permission.ask
+    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password' && escalation.permission.ask !== 'change_settings') return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }
@@ -1734,10 +1759,11 @@ export class BotChatService {
   }
 
   /**
-   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`),
-   * fetched and kept by this computer's service, for this computer's window and the owner's other devices alike. Only an
-   * address the named message of this bot shows as a picture is ever fetched: one of its own replies or reports, never
-   * the owner's words, nor another bot's message posted here (its text comes from that bot's computer). A window or
+   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`, a
+   * card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
+   * other devices alike. Only an address the named message of this bot shows as a picture is ever fetched: in the words
+   * of one of its own replies or reports, or in a card or an applet it made, never the owner's words, nor another bot's
+   * message posted here (its text comes from that bot's computer). A window or
    * another device names a picture of the chat, never an address of its own. The message is looked up again once the
    * piece is read, so a chat cleared meanwhile hands nothing over.
    */
@@ -1745,8 +1771,9 @@ export class BotChatService {
     const shownBy = () => {
       this.engine.definitionOf(botId)
       const row = this.store.message(messageId)
-      const own = row && row.botId === botId && row.author === 'bot' && (row.kind === 'text' || row.kind === 'run_report')
-      const address = own ? replyWebImage(row.text, src) : null
+      const address = row && row.botId === botId && row.author === 'bot'
+        ? (row.kind === 'text' || row.kind === 'run_report' ? replyWebImage(row.text, src) : null) ?? this.madeWebImage(row, src)
+        : null
       if (!address) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
       return address
     }
@@ -1775,6 +1802,23 @@ export class BotChatService {
     const piece = await pictures.readPiece(kept, offset, length)
     shownBy()
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
+  }
+
+  /** The web address `src` names when a card or an applet on `row` shows it as a picture; null otherwise. */
+  private madeWebImage(row: BotMessageRow, src: string): string | null {
+    const address = webImageAddress(src)
+    if (!address) return null
+    if (row.cards?.some((card) => (card.type === 'gallery' ? card.files.some((file) => webImageAddress(file.path) === address) : card.type === 'html' && cardWebPictures(card.html).includes(address)))) return address
+    const shows = (row.attachments ?? []).some(({ applet }) => {
+      if (!applet?.threadId) return false
+      try {
+        return this.options.applets?.().webPictures(applet.threadId, applet.reference.appletId, applet.reference.revisionId).includes(address) ?? false
+      } catch {
+        // Its source is gone or damaged: it shows nothing.
+        return false
+      }
+    })
+    return shows ? address : null
   }
 
   /**
@@ -1925,7 +1969,7 @@ export class BotChatService {
    * are this one and the person's other computers: one the bot can move to can be picked (it asks to move the bot), the
    * others say why not (`unavailable`), an offline one that it is offline.
    */
-  async modelGet(botId: string): Promise<{ slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom: BotCustomSlot[] } & BotRunsOnChoices> {
+  async modelGet(botId: string): Promise<{ slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom: BotCustomSlot[] } & BotRunsOnChoices> {
     this.engine.definitionOf(botId)
     const choices = await this.modelChoices()
     // Read after the choices: a change the bot made meanwhile shows.
@@ -1934,8 +1978,8 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
-    const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
+    const { last: _last, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
     return { slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered, computers: this.computerChoices('move') }
@@ -1956,6 +2000,7 @@ export class BotChatService {
     }
     const remembered = this.engine.lastPicks()
     const last = remembered ? shownRows(remembered) : undefined
+    const lastMade = this.engine.lastMade()
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
@@ -1980,6 +2025,7 @@ export class BotChatService {
       ...imageChoices,
       ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
+      ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
       sandboxOnCreate: true,
       ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
@@ -2005,7 +2051,7 @@ export class BotChatService {
         if (!other.online) return { id: other.node, name: other.name, offline: true, unavailable: `${other.name} is offline.` }
         if (purpose === 'new') return { id: other.node, name: other.name, unavailable: 'A bot runs on the computer that holds it.' }
         if (other.fullBotAccess) return { id: other.node, name: other.name }
-        return { id: other.node, name: other.name, unavailable: `Needs Full bot access on ${other.name}.` }
+        return { id: other.node, name: other.name, unavailable: `Needs Full control on ${other.name}.` }
       })
     ]
   }
@@ -2048,7 +2094,7 @@ export class BotChatService {
 
   /**
    * `bots.model.setImage` (#1088), from About → Runs on: the Images row's pick, offered now and saved with its entry's
-   * sign-in now, or null, which takes `make_image` away from the bot's next turn.
+   * sign-in now, or null, and Mousse chooses.
    */
   async modelImageSet(botId: string, pick: BotModelPick | null): Promise<{ bot: BotSummary }> {
     this.engine.definitionOf(botId)

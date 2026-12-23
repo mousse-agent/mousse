@@ -60,7 +60,7 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { AppError } from '../../shared/errors'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
-import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
+import { compareVersions, ImageRequestError, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, windowsCliFolders, type InstanceEnv } from './env'
 import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
@@ -91,7 +91,7 @@ import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
 import { applyGraphicalSession, type GraphicalSession } from './graphicalSession'
 import { packageFolder, releaseInstallFolder } from './installHolders'
-import { runOwnerUpdate } from './ownerUpdate'
+import { keepsRunningCopies, runOwnerUpdate } from './ownerUpdate'
 import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
 import { WorkedVersions } from './workedVersions'
 import { interruptWithDeadline } from './supervise'
@@ -701,6 +701,13 @@ const SEARCH_PATH_REFRESH_MS = 30_000
 const LATEST_CHECK_INTERVAL_MS = 60 * 60_000
 /** How often an owner's update looks again whether the chats it waits for have finished. */
 const OWNER_UPDATE_WAIT_POLL_MS = 1_000
+/**
+ * The longest an owner's update waits for the chats on its executable to finish. New chats still start
+ * meanwhile; past it the update fails, says how many chats still run, and can be tried again.
+ */
+export const OWNER_UPDATE_CHAT_WAIT_MS = 5 * 60_000
+/** How often that wait checks the version again: a CLI updated another way (in a terminal) ends it. */
+const OWNER_UPDATE_RECHECK_MS = 30_000
 
 /** An executable's path as a key: Windows paths compare without case. */
 function pathKey(path: string): string {
@@ -781,6 +788,8 @@ export interface HarnessGatewayOptions {
   latest?: LatestVersionCache
   /** Test seam: the turn-admission account check deadline (`TURN_ACCOUNT_CHECK_MS`). */
   accountCheckMs?: number
+  /** Test seam: how long an owner's update waits for running chats (`OWNER_UPDATE_CHAT_WAIT_MS`). */
+  ownerUpdateWaitMs?: number
   /**
    * The profile's own default selections (Settings), rewritten when an entry moves; returns what
    * changed, for the Move dialog. Project defaults are the gateway's own.
@@ -802,11 +811,13 @@ interface InstanceRecord {
   key: string
   env: InstanceEnv
   runtime: DriverRuntime
-  /** Turns running on this runtime; a replaced runtime stops once they end. */
+  /** Turns running and pictures being made on this runtime; a replaced runtime stops once they end. */
   active: number
   retired?: boolean
   /** The turns running or being admitted on this runtime, one per attempt, so a removal or disable can stop them. */
   turns: Map<string, TurnEntry>
+  /** The pictures being made on it: any bot's turn may ask for one, so they end with the instance and not with its turns. */
+  pictures: Set<AbortController>
   /** Set when the instance was removed or turned off on the device: no turn is admitted or dispatched until lifted. */
   stopped?: { reason: StopReason }
 }
@@ -889,6 +900,11 @@ interface Operation {
    */
   shared?: { executable: string; members: Operation[] }
   cancel(): boolean
+  /**
+   * A user's Cancel is refused now: an owner's update past its wait for chats, whose command may be
+   * replacing files. Shutting down and removing the entry still cancel it.
+   */
+  refusesCancel?: () => boolean
 }
 
 /** A bot turn's relay revision: the names of the MCP tools it was offered, so a changed set opens a new listing. */
@@ -1013,6 +1029,13 @@ export class Harness implements HarnessGateway {
   private readonly operations = new Map<string, Operation>()
   /** The executables an owner's update is replacing now (`pathKey`). */
   private readonly replacing = new Set<string>()
+  /**
+   * Of those, the ones replaced in place (`keepsRunningCopies` is false), each with the end of its update: a turn
+   * on one waits for it before its runtime starts the CLI, which could be half replaced until then.
+   */
+  private readonly replacedInPlace = new Map<string, Promise<void>>()
+  /** Owner updates waiting for chats: told when a turn ends or a check changes what an entry shows. */
+  private readonly ownerUpdateWaits = new Set<() => void>()
   /** What this start's reconcile found about a vendor file an older Mousse changed, per instance. */
   private readonly listeners = new Set<(event: HarnessGatewayEvent) => void>()
   private readonly scopes: HarnessScopeStore
@@ -1111,7 +1134,7 @@ export class Harness implements HarnessGateway {
       removeInstall: (instanceId, options) => this.removeInstall(instanceId, options),
       cancelInstall: async (operationId, options) => {
         const operation = this.operations.get(operationId)
-        if (!operation || !this.answersFrom(operation, options)) return false
+        if (!operation || !this.answersFrom(operation, options) || operation.refusesCancel?.()) return false
         return operation.cancel()
       },
       update: (instanceId, version) => (version === undefined ? this.update(instanceId) : this.rollback(instanceId, version)),
@@ -1582,6 +1605,8 @@ export class Harness implements HarnessGateway {
         // The display the agent's process starts with is the desktop's now, not the one Mousse started with.
         if (this.options.graphicalSession) applyGraphicalSession(record.env.env, await this.options.graphicalSession())
         await this.admitTurn(record, spec, entry)
+        // An owner's update replacing the CLI in place: the turn starts the new one once it ends.
+        await this.untilReplaced(record, AbortSignal.any([spec.input.signal, entry.cancel.signal]))
         // Admission awaits; the fence is checked again right before the runtime is reached.
         this.refuseStopped(record, entry)
         signal = AbortSignal.any([spec.input.signal, entry.cancel.signal])
@@ -1669,6 +1694,7 @@ export class Harness implements HarnessGateway {
         ended = true
         record.turns.delete(key)
         record.active -= 1
+        this.wakeOwnerUpdates()
         entry.completed = outcome === 'ok'
         // A turn that ended normally: its executable's version worked (a map compare; written only when it changed).
         if (outcome === 'ok') this.recordWorked(record.instanceId)
@@ -1963,7 +1989,20 @@ export class Harness implements HarnessGateway {
       harnessFail('model_unavailable', `${this.displayName(record)} does not offer ${request.model} for pictures.`, record.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
-    return runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ?? new AbortController().signal)
+    const picture = new AbortController()
+    record.pictures.add(picture)
+    record.active += 1
+    try {
+      return await runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ? AbortSignal.any([request.signal, picture.signal]) : picture.signal)
+    } catch (error) {
+      // It may have been made by then, so no other account is asked.
+      if (picture.signal.aborted && !request.signal?.aborted) throw new ImageRequestError('no_answer', `${this.displayName(record)} was turned off or removed while it made a picture.`)
+      throw error
+    } finally {
+      record.pictures.delete(picture)
+      record.active -= 1
+      this.releaseRetired()
+    }
   }
 
   /**
@@ -2201,6 +2240,7 @@ export class Harness implements HarnessGateway {
     const stops: Array<{ record: InstanceRecord; entry: TurnEntry }> = []
     for (const record of records) {
       record.stopped = { reason }
+      for (const picture of record.pictures) picture.abort()
       for (const entry of record.turns.values()) {
         // An attempt a disable already stopped is being drained by that disable.
         if (entry.cancel.signal.aborted) continue
@@ -2375,6 +2415,9 @@ export class Harness implements HarnessGateway {
   }
 
   warm(instanceId: string, threadId?: string): void {
+    // A head start only: none while an update replaces the CLI in place (the turn waits for it).
+    const path = this.probes.get(instanceId)?.lastGood?.binary?.path
+    if (path !== undefined && this.replacedInPlace.has(pathKey(path))) return
     try {
       this.recordOrUndefined(instanceId)?.runtime.warm?.(threadId)
     } catch {
@@ -2605,6 +2648,7 @@ export class Harness implements HarnessGateway {
       env,
       active: 0,
       turns: new Map(),
+      pictures: new Set(),
       runtime: undefined as unknown as DriverRuntime
     }
     record.runtime = driver.create({
@@ -2772,7 +2816,9 @@ export class Harness implements HarnessGateway {
       // Each model says whether and how it names threads.
       const view = this.entryView(instanceId)
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
-      const listed = { ...visible, models, instanceId }
+      const { toolControl, autoPermissionMode } = this.recordCaps(record)
+      const limits = this.permissionLimitsOf(record)
+      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }
@@ -3015,7 +3061,7 @@ export class Harness implements HarnessGateway {
       enabled: instanceEnabled(record.entry.enabled),
       install: {
         state: installing ? 'installing' : shown?.install ?? 'unknown',
-        ...(operation ? { operationId: operation.started.operationId } : {}),
+        ...(operation ? { operationId: operation.started.operationId, operationKind: operation.started.kind } : {}),
         ...(installing && installProgress ? { progress: installProgress } : {}),
         canInstall: driver.canInstall && Boolean(runtime.install),
         ...(managed?.bytes !== undefined && runtime.removeInstall ? { downloaded: { bytes: managed.bytes } } : {}),
@@ -4096,8 +4142,10 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     const abort = new AbortController()
+    /** An owner's update past its wait for chats: its command may be replacing files, and a user's Cancel is refused. */
+    let replacing = false
     const work: DriverRuntime['install'] = ownerCommand
-      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, (message) => onProgress({ message }), target)
+      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, onProgress, target, () => { replacing = true })
       : kind === 'rollback'
         ? runtime.restoreInstall?.bind(runtime)
         : runtime.install?.bind(runtime)
@@ -4110,7 +4158,7 @@ export class Harness implements HarnessGateway {
     const executable = ownerCommand ? this.probes.get(instanceId)?.lastGood?.binary?.path : undefined
     const underway = executable ? [...this.operations.values()].find((entry) => entry.shared?.executable === pathKey(executable)) : undefined
     if (underway?.shared) {
-      const joined: Operation = { started, prompts: 0, urlPrompts: [], cancel: underway.cancel, shared: underway.shared, ...(underway.progress ? { progress: underway.progress } : {}) }
+      const joined: Operation = { started, prompts: 0, urlPrompts: [], cancel: underway.cancel, ...(underway.refusesCancel ? { refusesCancel: underway.refusesCancel } : {}), shared: underway.shared, ...(underway.progress ? { progress: underway.progress } : {}) }
       underway.shared.members.push(joined)
       this.operations.set(started.operationId, joined)
       if (joined.progress) this.emit({ type: 'operation', data: { ...started, phase: 'progress', ...joined.progress } })
@@ -4123,7 +4171,7 @@ export class Harness implements HarnessGateway {
           return true
         }
       : () => runtime.cancelInstall?.() ?? false
-    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel, ...(executable ? { shared: { executable: pathKey(executable), members: [] } } : {}) }
+    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel, ...(ownerCommand ? { refusesCancel: () => replacing } : {}), ...(executable ? { shared: { executable: pathKey(executable), members: [] } } : {}) }
     operation.shared?.members.push(operation)
     const members = (): Operation[] => operation.shared?.members ?? [operation]
     this.operations.set(started.operationId, operation)
@@ -4164,31 +4212,38 @@ export class Harness implements HarnessGateway {
   }
 
   /**
-   * Updates a CLI Mousse did not install with its owner's command. Every entry running the same
-   * executable finishes its running chats first and starts no new process until the command ends.
-   * On Windows (a running program cannot be replaced there) each closes the processes holding the
-   * executable, and anything else still running from the package's folder is closed when Mousse
-   * started or orphaned it; otherwise the update stops before it starts and names what to close.
-   * Afterwards the CLI is checked again: an update that left the version as it was failed, whatever
-   * the command said (it updated another copy). Rolling back to `target` succeeds only when the CLI then
-   * reads that very version.
+   * Updates a CLI Mousse did not install with its owner's command. An update that replaces the
+   * executable in place (`keepsRunningCopies` is false: a package manager's folder, or any CLI on
+   * Windows, where a running program cannot be replaced) waits for the chats on it to finish, for at
+   * most `OWNER_UPDATE_CHAT_WAIT_MS`, and ends early when the CLI reaches a newer version another way;
+   * while its command runs, a turn on that executable waits before it starts the CLI. One that keeps
+   * each version in its own file runs at once: running chats keep their version. Either way, no
+   * runtime on it starts a process of its own until the command ends (`holdExecutable`). On Windows
+   * each closes the processes holding the executable, and anything else still running from the
+   * package's folder is closed when Mousse started or orphaned it; otherwise the update stops before
+   * it starts and names what to close. Afterwards the CLI is checked again: an update that left the
+   * version as it was failed, whatever the command said (it updated another copy). Rolling back to
+   * `target` succeeds only when the CLI then reads that very version. `onReplacing` is called once the
+   * wait is over: from then on a user's Cancel is refused, so it never stops the command halfway.
    */
-  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void, target?: string): Promise<void> {
+  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (progress: InstallProgress) => void, target?: string, onReplacing?: () => void): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
     const sharing = binary?.path ? this.recordsRunning(binary.path) : [record]
-    if (sharing.some((other) => other.active > 0)) {
-      onProgress('Waiting for the running chat to finish…')
-      while (sharing.some((other) => other.active > 0)) {
-        if (signal.aborted) throw new Error('Update cancelled.')
-        await new Promise((resolve) => setTimeout(resolve, OWNER_UPDATE_WAIT_POLL_MS).unref?.())
-      }
-    }
+    const inPlace = !keepsRunningCopies(binary)
+    if (inPlace && (await this.waitForChats(record, sharing, binary, target, signal, onProgress))) return
+    // From here a user's Cancel is refused: the command may leave the files half replaced.
+    if (signal.aborted) throw new Error('Update cancelled.')
+    onReplacing?.()
     // Held from here, with no wait in between: a chat that starts now waits for the update to end
     // instead of starting the CLI again. The file can be missing for a moment while the command
     // swaps it: no entry on it looks it up or checks it meanwhile, so none falls back to another
     // copy or shows it gone.
     const replacing = binary?.path ? pathKey(binary.path) : undefined
-    if (replacing) this.replacing.add(replacing)
+    let ended: (() => void) | undefined
+    if (replacing) {
+      this.replacing.add(replacing)
+      if (inPlace) this.replacedInPlace.set(replacing, new Promise<void>((resolve) => { ended = resolve }))
+    }
     for (const other of sharing) other.runtime.holdExecutable?.(true)
     try {
       if (process.platform === 'win32') {
@@ -4200,9 +4255,13 @@ export class Harness implements HarnessGateway {
       const updateEnv = binary?.path && binary.owner ? record.driver.updateEnv?.(binary.owner, binary.path) : undefined
       // The latest PATH reading, as the check that found the binary used: the entry's copy can predate it.
       const env = { ...record.env, searchPath: [...this.searchPath, ...(record.env.driverSearchPath ?? [])] }
-      await runOwnerUpdate({ command, binary, env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress, label: record.driver.label })
+      await runOwnerUpdate({ command, binary, env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress: (message) => onProgress({ message }), label: record.driver.label })
     } finally {
-      if (replacing) this.replacing.delete(replacing)
+      if (replacing) {
+        this.replacing.delete(replacing)
+        this.replacedInPlace.delete(replacing)
+      }
+      ended?.()
       for (const other of sharing) other.runtime.holdExecutable?.(false)
     }
     // The other entries on this executable show its new version too.
@@ -4236,6 +4295,67 @@ export class Harness implements HarnessGateway {
   private beingReplaced(instanceId: string): boolean {
     const path = this.probes.get(instanceId)?.lastGood?.binary?.path
     return path !== undefined && this.replacing.has(pathKey(path))
+  }
+
+  /** Resolves once no owner's update replaces the entry's executable in place, or when `signal` aborts. */
+  private async untilReplaced(record: InstanceRecord, signal: AbortSignal): Promise<void> {
+    const path = this.probes.get(record.instanceId)?.lastGood?.binary?.path
+    const update = path !== undefined ? this.replacedInPlace.get(pathKey(path)) : undefined
+    if (!update || signal.aborted) return
+    let stop!: () => void
+    const aborted = new Promise<void>((resolve) => { stop = resolve })
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      await Promise.race([update, aborted])
+    } finally {
+      signal.removeEventListener('abort', stop)
+    }
+  }
+
+  /**
+   * Waits until no chat runs on the executable an update replaces in place (every entry in `sharing`),
+   * saying how many still run. New chats start meanwhile: past `OWNER_UPDATE_CHAT_WAIT_MS` the update
+   * fails and says why instead of holding them. True when the CLI reached the version the update was for
+   * another way meanwhile (updated in a terminal): there is nothing left to run. Cancelling ends it.
+   */
+  private async waitForChats(record: InstanceRecord, sharing: InstanceRecord[], from: InstanceBinary | undefined, target: string | undefined, signal: AbortSignal, onProgress: (progress: InstallProgress) => void): Promise<boolean> {
+    const limitMs = this.options.ownerUpdateWaitMs ?? OWNER_UPDATE_CHAT_WAIT_MS
+    const started = Date.now()
+    let checked = started
+    let shown: number | undefined
+    const chats = (count: number) => (count === 1 ? '1 chat' : `${count} chats`)
+    for (;;) {
+      if (signal.aborted) throw new Error('Update cancelled.')
+      const running = sharing.reduce((sum, other) => sum + other.active, 0)
+      if (running === 0) return false
+      // Only the very copy the update is for: the same executable, installed the same way.
+      const found = this.probes.get(record.instanceId)?.lastGood?.binary
+      const now = found?.path !== undefined && found.path === from?.path && found.owner === from.owner ? found.version : undefined
+      if (now && (target ? now === target : from?.version !== undefined && compareVersions(now, from.version) > 0)) return true
+      const elapsed = Date.now() - started
+      if (elapsed >= limitMs) throw new Error(`${record.driver.label} is still in use by ${chats(running)}. Try again when ${running === 1 ? 'it finishes' : 'they finish'}.`)
+      if (running !== shown) {
+        shown = running
+        onProgress({ message: `Waiting for ${chats(running)} to finish`, waiting: true })
+      }
+      if (Date.now() - checked >= OWNER_UPDATE_RECHECK_MS) {
+        checked = Date.now()
+        void this.probe(record.instanceId, true, { quiet: true })
+      }
+      // A turn that ends, a check that finds another version, the deadline or Cancel ends the pause early.
+      let wake!: () => void
+      const woken = new Promise<void>((resolve) => { wake = resolve })
+      const timer = setTimeout(wake, Math.min(OWNER_UPDATE_WAIT_POLL_MS, limitMs - elapsed))
+      this.ownerUpdateWaits.add(wake)
+      signal.addEventListener('abort', wake, { once: true })
+      try {
+        await woken
+      } finally {
+        clearTimeout(timer)
+        this.ownerUpdateWaits.delete(wake)
+        signal.removeEventListener('abort', wake)
+      }
+    }
   }
 
   private async removeInstall(instanceId: string, options: { force: boolean }): Promise<RemoveInstallResult> {
@@ -4464,7 +4584,12 @@ export class Harness implements HarnessGateway {
 
   private changed(instanceId: string): void {
     void instanceId
+    this.wakeOwnerUpdates()
     this.emitSnapshots({ kind: 'device' })
+  }
+
+  private wakeOwnerUpdates(): void {
+    for (const wake of [...this.ownerUpdateWaits]) wake()
   }
 
   private emitSnapshots(scope: ProviderScope): void {

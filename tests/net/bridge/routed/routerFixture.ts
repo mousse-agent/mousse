@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { expect, onTestFinished, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
-import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
@@ -20,6 +19,7 @@ import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { PI, piAdapter, type Script } from '../../../run/phase6Fixture'
+import { liveViewsOver } from '../live/liveLink'
 
 export const cleanups: Array<() => void | Promise<void>> = []
 export async function cleanupAll(): Promise<void> {
@@ -36,17 +36,23 @@ export function scriptTurns(mms: MousseMainService, script: Script): void {
   )
 }
 
-/** Holds a real turn at the scripted provider until the test releases it. */
+/**
+ * Holds every real turn at the scripted provider until the test releases them. `entered` is the first one held, whichever
+ * thread it is in; a test with more than one waits for the run it means with `holds`.
+ */
 export function holdTurn(mms: MousseMainService, reply: string) {
   const entered = Promise.withResolvers<string>()
+  const held = new Set<string>()
   const done = Promise.withResolvers<void>()
   onTestFinished(() => done.resolve())
   scriptTurns(mms, async ({ runId }) => {
+    held.add(runId)
     entered.resolve(runId)
     await done.promise
     return reply
   })
-  return { entered: entered.promise, release: () => done.resolve() }
+  const holds = (runId: string) => vi.waitFor(() => expect(held.has(runId), `the turn of ${runId} has started`).toBe(true), { timeout: 20_000 })
+  return { entered: entered.promise, holds, release: () => done.resolve() }
 }
 
 async function profile(startDaemon: boolean): Promise<MousseMainService> {
@@ -86,6 +92,7 @@ export async function linked({ startDaemons = false } = {}) {
     callerNode = caller.net.runtime().identity.self()!.node as NodeId
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
   await owner.net.request('bridge.workOnThreads', { enabled: true })
+  liveViewsOver({ caller, owner, node, callerNode })
   const networking = (on: boolean) => {
     ;(caller.net as unknown as { config: { enabled: boolean } }).config.enabled = on
   }
@@ -99,7 +106,7 @@ export async function linked({ startDaemons = false } = {}) {
     events.push(event)
   }) as (data: unknown) => void)
 
-  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes; threads: ThreadStreamAdapter }
+  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
   /**
@@ -137,6 +144,7 @@ export async function linked({ startDaemons = false } = {}) {
       becomes(next: ComputerStatusKind): void {
         current = next
         wake()
+        router.client.statusChanged(node)
       },
       /** How many calls wait for its status to change. */
       waiting: (): number => waiting.length,
@@ -144,6 +152,7 @@ export async function linked({ startDaemons = false } = {}) {
         status.mockRestore()
         changed.mockRestore()
         wake()
+        router.client.statusChanged(node)
       }
     }
   }
@@ -181,7 +190,6 @@ export async function linked({ startDaemons = false } = {}) {
     thread,
     qualified,
     insideOwner,
-    ownerThreads: () => insideOwner.threads,
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

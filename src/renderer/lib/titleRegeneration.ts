@@ -5,7 +5,6 @@ import { errorCodeOf } from './threadSetup'
 import { openStartedThread } from './threadActions'
 import { openThreadShown } from './mainAreaAvailable'
 import { showToast } from '../components/ui/Toast'
-import { useChatsStore } from '../stores/chatsStore'
 
 /**
  * The threads whose title is being regenerated. Kept outside the sidebar, so the sidebar's menu and the
@@ -49,12 +48,11 @@ export async function regenerateThreadTitle(threadId: string): Promise<void> {
 
 /**
  * The open thread whose title the command may regenerate: a started thread on screen (a bot's chat pane hides the
- * thread opened before it) that is not a bot's own chat, with none running.
+ * thread opened before it) with none running.
  */
 export function regeneratableOpenThreadId(): string | null {
   const thread = openStartedThread()
   if (!thread || !openThreadShown() || isRegeneratingTitle(thread.id)) return null
-  if (useChatsStore.getState().snapshot.chats.some((chat) => chat.threadId === thread.id)) return null
   return thread.id
 }
 

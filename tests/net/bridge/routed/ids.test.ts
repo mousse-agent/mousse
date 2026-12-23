@@ -158,6 +158,7 @@ describe('the walker', () => {
 
     // Events the owner raises for the parent and its subagent.
     await t.dispatch('threads.focus', { threadId: t.qualified(parent.id) })
+    await vi.waitFor(() => expect(t.router.attached.state().find((row) => row.threadId === parent.id)?.attached).toBe(true))
     const from = t.events.length
     t.owner.orchestrator.emit('thread-message', {
       threadId: parent.id,
@@ -167,13 +168,13 @@ describe('the walker', () => {
     t.owner.orchestrator.emit('turn-started', { threadId: parent.id })
     t.owner.orchestrator.emit('turn-completed', { threadId: parent.id })
     t.owner.threads.updateThreadMeta(child.id, { name: 'Child renamed' })
-    await vi.waitFor(() => expect(t.events.length - from).toBeGreaterThanOrEqual(4), { timeout: 10_000 })
-    // A subagent's note and a question, as the owner's stream sends them.
-    const attached = (t.router.attached as unknown as { apply(a: unknown, type: string, data: unknown, note: boolean): void; threads: Map<string, unknown> })
-    const attachment = [...attached.threads.values()][0]
-    attached.apply(attachment, 'subagents.updated', { parentThreadId: parent.id }, true)
-    attached.apply(attachment, 'questions.updated', { threadId: parent.id, pending: [{ requestId: 'q', threadId: parent.id, questions: [] }] }, true)
-    attached.apply(attachment, 'actions.updated', { threadId: parent.id }, true)
+    const raised = ['thread.message', 'queue.updated', 'turn.started', 'turn.completed']
+    await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toEqual(expect.arrayContaining(raised)), { timeout: 10_000 })
+    // A subagent's note, a question and an action, as the owner tells them.
+    void t.owner.questions.requestAnswers([{ question: 'Go on?', options: ['yes', 'no'] }] as never, parent.id).catch(() => undefined)
+    t.owner.events.emit({ channel: 'thread:event', data: { threadId: parent.id, type: 'actions.updated', data: { threadId: parent.id, action: { id: 'a1' } } } } as never)
+    for (const type of ['subagents.updated', 'questions.pending', 'actions.updated'])
+      await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toContain(type), { timeout: 10_000 })
 
     const owned = [parent.id, child.id, project.id]
     const all = [...results.map(([, value]) => JSON.stringify(value)), ...t.events.slice(from).map((event) => JSON.stringify(event))]

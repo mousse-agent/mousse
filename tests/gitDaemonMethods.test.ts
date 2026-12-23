@@ -172,7 +172,6 @@ describe('Git mutations through the daemon', () => {
       expect(result.status.inProgress ?? null).toBeNull()
       expect(git(t.path, 'rev-parse', 'HEAD')).toBe(head)
       expect(porcelain(t.path)).toEqual([])
-      await client.request('files.write', { threadId: t.threadId, path: 'next.txt', content: 'next\n' })
     })
 
     it('refuses stage and unstage because the next checkpoint would sweep the index anyway', async () => {

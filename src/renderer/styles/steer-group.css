@@ -61,7 +61,7 @@
   align-items: flex-end;
 }
 
-.steer-group-item > :first-child {
+.steer-group-item:not(.joined-message) > :first-child {
   flex: 0 0 auto;
   min-width: 0;
   max-width: 80%;
@@ -71,17 +71,76 @@
   max-width: 100%;
 }
 
-.steer-group-item > .chat-message-toolbar {
+.steer-group-item:not(.joined-message) > .chat-message-toolbar {
   width: 100%;
 }
 
-.steer-group-item > .chat-user-sending {
+/* A message with another of the person's right under it (prompts sent in a row, the bubbles of one Steer block): the
+   next bubble follows 4px below, so its actions and time sit beside the bubble, at its foot, where they reserve no line.
+   The last of the group keeps them below. */
+.joined-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(80%);
+  column-gap: 4px;
+  align-items: end;
+}
+
+.joined-message > * {
+  grid-column: 1 / -1;
+}
+
+.joined-message > :has(> .chat-user-bubble) {
+  grid-area: 1 / 2;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.joined-message > :has(> .chat-user-bubble) > .chat-user-bubble {
+  max-width: 100%;
+}
+
+/* A one-line bubble as wide as it gets leaves room for less than the actions' height: what is over reaches up into the
+   empty side of the row above, rather than pushing the bubbles apart. */
+.joined-message > .chat-message-toolbar {
+  grid-area: 1 / 1;
+  flex-wrap: wrap;
+  row-gap: 0;
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  margin-top: -28px;
+  padding-top: 0;
+  container-type: inline-size;
+}
+
+.joined-message > .chat-message-toolbar > span:first-child {
+  white-space: nowrap;
+}
+
+/* Too narrow for one line: the time takes the first, so the actions stay together. */
+@container (max-width: 180px) {
+  .joined-message > .chat-message-toolbar > span:first-child {
+    display: flex;
+    flex: 1 0 100%;
+    justify-content: flex-end;
+  }
+}
+
+.joined-message > .chat-user-sending {
+  position: static;
+  grid-area: 1 / 1;
+  justify-self: end;
+  margin: 0 4px 8px 0;
+}
+
+.steer-group-item:not(.joined-message) > .chat-user-sending {
   position: static;
   margin: 4px 4px 14px 0;
 }
 
 /* A steer the turn has not read yet: its bubble is quieter until the turn takes it. */
-.steer-group-item[data-steer-pending] > :first-child {
+.steer-group-item[data-steer-pending] > :first-child,
+.agent-message-item[data-steer-pending] > :first-child {
   opacity: 0.72;
 }
 

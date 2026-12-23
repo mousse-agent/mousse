@@ -35,6 +35,9 @@ import { BotScheduleBook } from '../../src/mms/scheduled/botJobs'
 import { AutomationRuns } from '../../src/mms/automations/AutomationRuns'
 import { MAX_BOT_EXCHANGE_MESSAGES } from '../../src/shared/bots/personal/botMessages'
 
+import type { SecretCodec } from '../../src/mms/providers/secretCodec'
+import { osVault } from '../fixtures/osVault'
+
 export const T0 = Date.parse('2026-11-07T09:00:00.000Z')
 export const PI: ProviderSelection = { instanceId: 'pi:openrouter', model: 'some/model' }
 
@@ -116,7 +119,7 @@ function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
   return migrated
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -125,7 +128,10 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     writeFileSync(join(profile, file), bytes, { mode: 0o600 })
   }
   const clock = { now: T0 }
-  let store = new BotStore({ profileHome: profile, clock: () => clock.now })
+  // An OS vault, as nearly every computer has; it outlives a restart.
+  const vault = osVault()
+  const codec = options.codec ?? (() => vault)
+  let store = new BotStore({ profileHome: profile, clock: () => clock.now, codec })
   let runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
   const now = () => new Date(clock.now).toISOString()
   const openRuns = (pid: number) => {
@@ -297,7 +303,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     runDb = new ProfileDatabase({ profileHome: profile, clock: () => clock.now })
     ;({ outbox, runs } = openRuns(pid))
     runs.reconcileOnBoot()
-    store = new BotStore({ profileHome: profile, clock: () => clock.now })
+    store = new BotStore({ profileHome: profile, clock: () => clock.now, codec })
     Object.assign(fixture, { store, runs, outbox })
     host.store = store
     fixture.bots = new BotEngine(host)

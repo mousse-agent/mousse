@@ -15,7 +15,7 @@ import {
   writeSync
 } from 'node:fs'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
-import type { BotCard } from '../../../shared/bots/personal/cards'
+import { withoutSettingsUndo, type BotCard } from '../../../shared/bots/personal/cards'
 import { offerCardFor } from '../../../shared/bots/personal/offers'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import {
@@ -55,7 +55,7 @@ import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import type { BotPauseReason, BotStore } from '../store/BotStore'
+import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
 
@@ -63,6 +63,9 @@ import { ownerAskOperationOf } from '../ownerAsks'
 function isTransientMemoryStateKey(key: string): boolean {
   return (
     key.startsWith('cursor:') ||
+    // Asked in a chat Group, which this computer answers.
+    key.startsWith('group-question:') ||
+    key.startsWith(GROUP_WORDS_PREFIX) ||
     key.startsWith('pack:') ||
     key.startsWith('draft:') ||
     key.startsWith('reply_copy:') ||
@@ -647,9 +650,9 @@ export class BotTransferService {
         revokedAt: typeof row.revoked_at === 'string' ? row.revoked_at : null
       }))
 
-    // Chat messages, rewriting attachment and gallery paths inside `filesFolder` to relative POSIX paths.
+    // Chat messages (a chat Group's stay out: nothing there would tell them apart), rewriting attachment and gallery paths inside `filesFolder` to relative POSIX paths.
     const messages = store
-      .all('SELECT * FROM bot_messages WHERE bot_id = ? ORDER BY seq ASC', botId)
+      .all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${NOT_OF_GROUP} ORDER BY seq ASC`, botId)
       .map((row) => {
         const rawAttachments = typeof row.attachments_json === 'string' ? (JSON.parse(row.attachments_json) as Array<Record<string, unknown>>) : null
         const attachments: BotTransferAttachment[] | null = rawAttachments
@@ -671,6 +674,7 @@ export class BotTransferService {
               // An offered message (`bot_offer`) leaves without the device it was for: it names a device as this
               // computer knows it, and moved, it waits for no Send anywhere.
               if (card.type === 'offer') return offerCardFor(card, undefined)
+              if (card.type === 'settings') return withoutSettingsUndo(card)
               if (card.type !== 'gallery') return card
               return {
                 ...card,
@@ -1276,6 +1280,8 @@ export class BotTransferService {
             : null
           const cards = row.cards
             ? row.cards.map((card) => {
+                // Undo would write the settings of the computer the bot comes from.
+                if (card.type === 'settings') return withoutSettingsUndo(card)
                 if (card.type !== 'gallery') return card
                 return {
                   ...card,

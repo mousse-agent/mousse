@@ -98,6 +98,8 @@ export interface PersonalBotsClient {
   typing(botId: string): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
+  /** Undo on Mousse's line about settings the bot changed. The line as it is now. */
+  undoSettings(botId: string, messageId: string): Promise<BotChatMessage>
   answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<BotsPersonalV2Result<'bots.reminders.snooze'>>
   /**
@@ -122,7 +124,7 @@ export interface PersonalBotsClient {
    * model. Only a service that sent `slots` has it.
    */
   setSlots(botId: string, slots: Partial<BotModelSlots>): Promise<BotSummary>
-  /** The Images row (#1088): a model to make pictures with, or null for none. Only a service that sent `imageProviders` has it. */
+  /** The Images row (#1088): a model to make pictures with, or null, and Mousse chooses. Only a service that sent `imageProviders` has it. */
   setImage(botId: string, pick: BotModelPick | null): Promise<BotSummary>
   /** Adds or changes a custom slot (`pick`), or removes it (null). An older service lacks it and rejects. */
   setCustomSlot(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<BotSummary>
@@ -154,8 +156,9 @@ export interface PersonalBotsClient {
   /**
    * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
    * bot of another computer, which takes no offered messages there either (when that computer takes the word).
+   * `listed`: the devices the choice was made from; nothing of any other device changes.
    */
-  setDevices(botId: string, access: BotDeviceAccess, closeOffers?: boolean): Promise<BotDevicesView>
+  setDevices(botId: string, access: BotDeviceAccess, options?: { closeOffers?: boolean; listed?: readonly string[] }): Promise<BotDevicesView>
   /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
   setOffers(botId: string, open: boolean): Promise<BotDevicesView>
   /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
@@ -252,6 +255,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     typing: async (botId) => { await call('bots.chat.typing', { botId }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
+    undoSettings: async (botId, messageId) => (await call('bots.settings.undo', { botId, messageId })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,
     snoozeReminder: (botId, messageId, choice) => call('bots.reminders.snooze', { botId, messageId, choice }),
     answerAction: (botId, actionId, digest, answer) => call('bots.actions.answer', { botId, actionId, digest, answer }),
@@ -279,7 +283,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
+    setDevices: (botId, access, { closeOffers, listed } = {}) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}), ...(listed ? { listed } : {}) }),
     setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
     offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),

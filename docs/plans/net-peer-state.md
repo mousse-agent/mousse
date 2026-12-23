@@ -11,6 +11,59 @@ Terms follow [docs/GLOSSARY.md](../GLOSSARY.md). Related plans: [computer-ids.md
 - Give per-peer networking state one durable owner (`mousse-net-io`), shared by `mousse-helper` and the phone's `mousse-phone-net`, with desktop and phone keeping no duplicate copies.
 - **No Plus-only or `owner`-only connection ways:** Mousse ID / Plus only adds automatic discovery and pairing, managed relays, and uptime. No connection way (`lan`, `tailnet`, `public`, `quic`, `tunnel`, `ssh`, `relay`) or feature may be limited to Plus / Mousse ID devices or require an `account` source or `owner` role. In particular, direct QUIC works for devices you pair yourself and over your own self-hosted relay, governed only by `ways` and Reach settings — Slice 3 removes the `role == "owner"` gate in `app/quic.rs:419-421, 515-517` (`punches_for`).
 
+### Decisions of 2026-12-22
+
+These replace anything below, and in the older account design, that says otherwise.
+
+- **D1. Mousse ID is only a convenience.** It adds three things: devices that are signed in find each other and link by themselves, Mousse's own relay, and one yes for a phone counting on every computer. Nothing else may need it. Direct QUIC works over any relay, and the owner of a self-hosted relay can turn it off.
+- **D2. An outage never cuts a linked device off.** This replaces the 24-hour limit and the "online first after every start" rule.
+  - The last verified signed device list is kept on disk. After a restart, and past its 24 hours, every device on it that this computer already let in keeps its access over the same network, Tailscale, a tunnel, the internet and an own relay. Only what Mousse's servers carry (the Mousse relay, finding new devices) stops, and it comes back by itself.
+  - A list past its time lets nothing new in and raises nobody's access. Only a newer signed list, a sign-out here or Remove here ends a link.
+  - A removal travels without the servers too: two computers of the account exchange the signed list when they connect, and the newer one wins on both. An older list never replaces a newer one.
+  - Nobody is asked anything. After 30 days without a fresh list, the page says so in one quiet line.
+  - What this accepts: a device removed on the website can still reach a computer over the local network until that computer hears of it, from the servers or from another computer of the account.
+- **D3. One device is one entry, on every computer and on the account.**
+  - A device that signs in again after losing its keys replaces its old entry by itself (device mark). No question, unless the old entry is in use at the same moment: then they are two devices, and both stay.
+  - Signing in to Mousse ID on a device that is already paired by hand (a phone with a tunnel, say) adds Mousse ID's ways to the entry that is there. Its own ways, access and name stay. Signing out takes only what Mousse ID added.
+  - If two entries can't be joined, the page says which one is old and offers to remove it, in plain words.
+- **D4. An end reaches the other side.** Signing out, unlinking and Remove end the link on both sides. The other side drops the entry by itself: at once when it can be reached, otherwise as soon as the two or the servers next meet. It never stays there as an offline device. Turning off one direction leaves the other working; a phone has one direction, so ending it is a Remove.
+- **D5. Nothing old blocks pairing.** Pairing a device again always works, whatever either side still holds about it, and leaves one entry.
+- **D6. People read sentences, never codes.** No error shows an internal name such as `pairing_failed`. A refusal for version says which of the two to update.
+  A pairing asked for here that comes to nothing (a no, a link that is over) leaves no device, and why stays at the top
+  of the page until it is read.
+- **D7. Nobody is asked about a relay.**
+  - Two devices linked by Mousse ID use the Mousse relay. Another relay one of them has is never offered; it can be picked under Add a way.
+  - A device paired by hand may be reached over the relay it names, without a question, because pairing it was the decision. That relay is used for that device only, and dialled only when no direct way answers. This computer registers only at its own relays, so knowing several devices with a relay each costs nothing while idle.
+  - Turning the relay way off for a device stops this, and a new offer doesn't turn it on again.
+- **D8. A way is on or off for both directions.** Neither side uses a way that is off, on connections either of them made (mousse-net #172). There is no state for "off in one direction".
+  - Every way a computer has on is open to every device paired with it, except the ones turned off for that device. The way a device was paired over is not a limit on it, so adding Tailscale later just works.
+  - Paired computers tell each other their Tailscale, public and tunnel addresses, and use them by themselves: turning a way on at both ends is all it takes. An address a device no longer names goes; one the owner typed stays. A way off on either computer is off the page of both.
+- **D9. Devices pair once more after this update, and only after this one.** The old records are not carried over. The app says so in one sentence and shows what to do; devices on Mousse ID come back by signing in. From then on the stored format has a version, and every later update carries it over.
+- **D10. A state nobody can reach is not built.** Every state on the page has a way in and a way out that a person can take.
+- **D11. Pairing never asks about bots.**
+  - Letting a device in asks one thing: its access. It starts with the bots whose owner chose "All my devices", and no others.
+  - A bot says who may use it: only this computer (the start), all my devices (devices paired later too), or chosen devices. New bot asks it once, in one row.
+  - A device's card shows its bots as one row ("None", "2 of 5", "All"). It opens one list with a switch per bot, so sharing a bot never takes a visit to each bot's settings. Both places change the same list. What a device may do with its bots follows its access: chat with them, or with Full control also set them up. There is no second setting that could say something else.
+  - A private bot is in neither list.
+  - Lowering a device's access, or removing it, while its threads run here asks first: let them finish, stop them, or cancel. Turning it off always stops them, so that asks only: stop them, or cancel. Threads an agent of that device started here count too. Nothing changes until that is answered.
+- **D12. There is one Remove.** It means "I don't want this device any more", and it happens in the app.
+  - A device paired by hand: Remove ends it here and on the device. When other computers of this owner have it too, one tick, on from the start, names them: "Also from Studio PC and Laptop".
+  - A device on the Mousse ID: Remove takes it off the Mousse ID, so it is gone from every computer. Any computer signed in to that Mousse ID may do it; the website isn't needed.
+  - The result says which computers couldn't be reached, and they drop it by themselves later (D4).
+  - Stopping something without removing the device is what the two switches are for. There is no Forget, no Unlink, no "remove here" next to "remove there", and no separate block.
+- **D13. Merged only when the tests use the real thing.** Before the engine or the desktop change merges, a run with the real helper and the real app, on two computers and a phone, passes every journey below. A test with the fake helper alone doesn't count for them. Each journey ends by reading what **both** sides list.
+  1. Pair by code, by QR and over SSH. One entry on each side.
+  2. Remove on one side: gone on both. Pair again at once: works, one entry.
+  3. Remove while the other is off: gone there once it's back. Pair again: works.
+  4. Turn one direction off: the other still works, also after a restart of both.
+  5. Turn a way off, and add it again: neither side uses it in between, also after a restart.
+  6. Sign in to Mousse ID on a pair made by hand: same entry, more ways. Sign out: the entry and its own ways are still there.
+  7. Sign out on one of two computers linked by Mousse ID alone: the other drops it.
+  8. Lose the keys on one device and sign in again: one entry, the new one.
+  9. The Mousse servers unreachable for longer than a day, with a restart in between: linked devices still work on the same network.
+  10. Every refusal the engine can give shows a sentence, never a code.
+  11. The update itself: an old profile starts, says the devices need pairing once more, and pairs.
+
 ---
 
 ## 1. The problem and bugs
@@ -317,7 +370,7 @@ No architectural conflict:
 
 ## 6. Impact on existing pairings
 
-**Clean break — no legacy converter.** Per the no-backward-compatibility decision and Neon A11 / Sol R10, old `approvals.json`, `route-preference-<fp>.json`, and phone `caller-relay/<hex>/routes.json` are not converted; existing machines pair once again after updating. Endpoint keys in the OS keyring and `computer-identity/key.json` are untouched, so `computer_id` stays the same and existing thread/bot references recover after re-pairing.
+**Clean break — no legacy converter.** (Confirmed 2026-12-22, for this update only: see D9.) Per the no-backward-compatibility decision and Neon A11 / Sol R10, old `approvals.json`, `route-preference-<fp>.json`, and phone `caller-relay/<hex>/routes.json` are not converted; existing machines pair once again after updating. Endpoint keys in the OS keyring and `computer-identity/key.json` are untouched, so `computer_id` stays the same and existing thread/bot references recover after re-pairing.
 
 ---
 
@@ -382,7 +435,7 @@ No architectural conflict:
   - Update UniFFI `PhoneNetEvents` and `src/net/engine/contract.ts` (`PEER_SNAPSHOT`, `EngineComputerReason` with `pin_mismatch` / `no_routes` / `outside_window` / `version_mismatch`, route `status` / `source` / `last_error`, `preferred`).
 
 ### `mousse-plus`
-- Ship `#222` (`device-replace`) as planned; no extra change required.
+- `#222` (`device-replace`) is merged. One change for D3: a match replaces the old entry without asking, unless that entry is connected at that moment.
 
 ---
 

@@ -23,21 +23,16 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { CHAT_METHODS } from '../../shared/chats'
 import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten } from '../../shared/groups'
-import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
-import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
-import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
-import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
-import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD, BOTS_FOR_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
@@ -46,7 +41,6 @@ import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
 import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
-import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
  * Does not take a MousseMainService / owner lease.
@@ -89,6 +83,7 @@ import {
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
+import { afterEarlierSaves } from './saveTurns'
 import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
@@ -174,6 +169,7 @@ import type {
   FileMediaSource,
   FileText,
   FileGrepResponse,
+  FollowedFolder,
   FileSearchResponse,
   GitBranchInfo,
   GitBranchOptions,
@@ -319,7 +315,6 @@ const EARLIER_PAGE_MESSAGES = 300
  * owned by the platform domain layer through this list.
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
-  ...CHAT_METHODS,
   ...GROUP_CHAT_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
@@ -337,16 +332,12 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.unwatch',
   'groups.cached',
   ...HOSTED_GROUP_METHODS,
-  ...CHAT_RESOURCE_METHODS,
-  ...CHAT_NETWORK_METHODS,
   ...NET_LOCAL_METHODS,
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
   ...BRIDGE_LISTS_METHODS,
-  ...SPACES_LOCAL_METHODS,
-  ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
   ...REMOTE_THREAD_BROWSER_METHODS,
@@ -354,6 +345,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   BOT_OFFERS_SWITCH_METHOD,
+  ...BOTS_FOR_DEVICE_METHODS,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
   ...AUTOMATIONS_METHODS,
@@ -367,7 +359,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,
-  ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
   ...WORKFLOW_RUN_METHODS,
@@ -1832,6 +1823,8 @@ export function registerGuiIpc(
           for (const question of snap.pendingQuestions ?? []) {
             win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
           }
+          // One closed meanwhile was never told: Quick chat reads the open ones again, itself.
+          win.webContents.send('orchestrator:openQuestionsChanged', {})
         }
       } else {
         // Clear the connection's gap flag. There is no open transcript to read.
@@ -1877,8 +1870,8 @@ export function registerGuiIpc(
   /** Reasons after which updates other than the shown thread's may be missing: a reopened connection, a lost replay. */
   const LIST_REREAD_REASONS = new Set(['reconnected', 'gap', 'undelivered'])
   /**
-   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bot chats
-   * and chat list (`bots:changed` with `reread`, `chats:changed`), which read themselves. A service that restarted
+   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bots
+   * (`bots:changed` with `reread`), which read themselves. A service that restarted
    * replays only what it sent since it started, so these would otherwise wait for their next change.
    */
   const rereadLists = async (win: BrowserWindow, profileId: string, target: (channel: string, data: unknown) => void): Promise<string | undefined> => {
@@ -1906,7 +1899,6 @@ export function registerGuiIpc(
     }
     if (stillBound()) {
       target('bots:changed', { reread: true })
-      target('chats:changed', null)
     }
     return failed
   }
@@ -2843,8 +2835,8 @@ export function registerGuiIpc(
   registerHandler('actions:pin', async (_e, params: Record<string, unknown>) => guiMms.request('actions.pin', params))
   registerHandler('actions:configureRetention', async (_e, params: Record<string, unknown>) => guiMms.request('actions.configureRetention', params))
   registerHandler('actions:sweepRetention', async (_e, threadId: string) => guiMms.request('actions.sweepRetention', { threadId }))
-  registerHandler('actions:undoLatest', async (_e, threadId: string, expectedJournalGeneration: number, expectedTurnId?: string) =>
-    withPendingChangesFailure(() => guiMms.request('actions.undoLatest', { threadId, expectedJournalGeneration, expectedTurnId }))
+  registerHandler('actions:undoLatest', async (_e, threadId: string, expectedJournalGeneration: number, expectedTurnId?: string, reviewedDiffSha?: string) =>
+    withPendingChangesFailure(() => guiMms.request('actions.undoLatest', { threadId, expectedJournalGeneration, expectedTurnId, reviewedDiffSha }))
   )
   registerHandler('actions:revertCode', async (_e, params: Record<string, unknown>) =>
     guiMms.request('actions.revertCode', params)
@@ -4071,7 +4063,7 @@ export function registerGuiIpc(
     warmStartViewListening = true
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
-  // A Let a device in dialog shows (or stopped showing) an invitation: its requests are answered there.
+  // Add a device shows (or stopped showing) an invitation: its requests are answered there.
   ipcMain.removeAllListeners(INVITE_ASK_IPC.shown)
   ipcMain.on(INVITE_ASK_IPC.shown, (event, payload: unknown) => {
     const { profileId, invitation, shown } = (payload ?? {}) as { profileId?: unknown; invitation?: unknown; shown?: unknown }
@@ -4144,16 +4136,11 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
+  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
   registerHandler(
     'fs:readFile',
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
-      const params = { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath }
-      // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
-      if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
-      const details = view === true
-      const reply = await guiMms.request<FileText>('files.read', { ...params, ...canonicalFileParams(details, threadId) })
-      return details ? reply : reply.content
-    }
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4416,27 +4403,15 @@ export function registerGuiIpc(
       try { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } catch { /* ignored */ }
     } : undefined))
   registerHandler(
-    'fs:writeFile',
-    async (
-      _e,
-      filePath: string,
-      content: string,
-      projectId?: string,
-      threadId?: string | null,
-      root?: string,
-      expectedRoot?: string
-    ) => {
+    'fs:saveFile',
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
-      const params = {
-        ...filesScope(projectId, threadId),
-        ...browsedRoot(root),
-        path: filePath,
-        content,
-        expectedProfileId: guiMms.getWindowBinding()?.profileId
-      }
-      if (threadId && !root) await guiMms.writeThreadEditorFile(params, expectedRoot)
-      else await guiMms.request('files.writeDirect', params)
+      const save = () => guiMms.request<{ revision: string }>('files.save', {
+        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+      })
+      const node = threadId ? parseQualifiedId(threadId)?.node : undefined
+      return node ? afterEarlierSaves(node, save) : save()
     }
   )
 
@@ -4461,6 +4436,9 @@ export function registerGuiIpc(
     }
     return guiMms.request<T>(method, { ...params, projectId })
   }
+  registerHandler('fs:follow', async (_e, folders: FollowedFolder[], again?: boolean) => {
+    await guiMms.request('files.follow', { folders, again })
+  })
   registerHandler(
     'fs:search',
     (

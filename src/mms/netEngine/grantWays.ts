@@ -7,6 +7,8 @@ import { engineLimits } from './limits'
 export interface EngineGrantWaysPort {
   helper(): EngineHelper | undefined
   changed(): void
+  /** The helper listed the grants. */
+  listed?(): void
 }
 
 /** The helper's events after which a grant's ways may read differently. */
@@ -84,9 +86,11 @@ export class EngineGrantWays {
     const same =
       next.size === this.ways.size &&
       [...next].every(([grant, ways]) => this.ways.get(grant)?.join() === ways.join())
-    if (same) return
-    this.ways = next
-    this.port.changed()
+    if (!same) {
+      this.ways = next
+      this.port.changed()
+    }
+    this.port.listed?.()
   }
 
   /**

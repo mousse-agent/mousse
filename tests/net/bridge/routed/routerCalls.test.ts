@@ -704,6 +704,22 @@ describe('a call that takes too long', () => {
     expect(sent).toBe(1)
   }, 60_000)
 
+  it('gives a change to a queued message 15 seconds, so its row is not held for a computer that never answers', async () => {
+    const thread = t.thread()
+    const limits: Array<number | undefined> = []
+    const held = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: { deadlineMs?: number }) => {
+        if (method !== 'routed.queue.remove') return real.rpc(method, params, options)
+        limits.push(options.deadlineMs)
+        throw new NetError('deadline_exceeded')
+      }
+    }))
+    await withClient(held, () =>
+      t.refused(t.dispatch('queue.remove', { threadId: t.qualified(thread.id), itemId: 'q-1' }))
+    )
+    expect(limits).toEqual([15_000])
+  }, 60_000)
+
   it('keeps a file access refusal on a legacy pairing, including after a timeout', async () => {
     const bots = t.owner.personalBots!
     const start = vi.spyOn(bots, 'enqueueChat').mockResolvedValueOnce(undefined as never)
@@ -712,7 +728,7 @@ describe('a call that takes too long', () => {
     })
     start.mockRestore()
     t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
     const method = 'bots.fileAccess.set'
     const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
     const session = t.caller.net.session(t.node)
@@ -732,7 +748,7 @@ describe('a call that takes too long', () => {
       expect(send).toHaveBeenCalledTimes(1)
       expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 
@@ -740,7 +756,7 @@ describe('a call that takes too long', () => {
   // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
   it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
     const bots = t.owner.personalBots!
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
     const gone = { instanceId: 'gone', model: 'gone' }
     const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, work: gone } })
     const session = t.caller.net.session(t.node)
@@ -774,7 +790,7 @@ describe('a call that takes too long', () => {
         failing.mockRestore()
       }
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 

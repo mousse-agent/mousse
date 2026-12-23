@@ -18,8 +18,7 @@ function earlierOf(value: unknown): { before: string; count: number } | undefine
 
 /**
  * The thread's agents or tasks an `agents.updated` / `tasks.updated` event carries: the list, or undefined when the event
- * has none. A thread of another computer whose list is too large for its stream sends only that it changed
- * (`{ omitted: true, threadId }`, see `ThreadStreamAdapter`); that note is never the list (#3092).
+ * has none (a note that only says the list changed is never the list, #3092).
  */
 export function registryListOf(data: unknown, kind: 'agents' | 'tasks'): unknown[] | undefined {
   if (Array.isArray(data)) return data
@@ -320,14 +319,9 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('actions:updated', { threadId })
       return true
     }
-    // Another view changed what the next commit takes: the Changes tab reads it again.
-    case 'git.selectionChanged': {
-      broadcast('git:selectionChanged', event.data)
-      return true
-    }
-    // Mousse changed these threads' branches: their cards read them again.
-    case 'git.headsChanged': {
-      broadcast('git:headsChanged', event.data)
+    // Something changed in a folder: whatever shows it reads it again (`lib/filesChanged`).
+    case 'files.changed': {
+      broadcast('fs:changed', event.data)
       return true
     }
     case 'scheduled.status': {
@@ -382,11 +376,6 @@ export function bridgeProtocolEvent(
     }
     case 'bots.changed': {
       broadcast('bots:changed', event.data ?? {})
-      return true
-    }
-    // A chat was created, sent to, answered or settled: the window reads the chats again.
-    case 'chats.changed': {
-      broadcast('chats:changed', null)
       return true
     }
     case 'bots.message': {

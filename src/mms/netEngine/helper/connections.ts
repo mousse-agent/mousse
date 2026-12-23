@@ -214,11 +214,11 @@ class HelperStream implements EngineStream {
 }
 
 /**
- * Streams that stay open as long as they are read: a subscription (a thread, a terminal, the lists) or a tunnel. On
- * their own they could take every place of a connection and leave none for a call, so they never take the last
- * `appCallReserve` places (`SlotPool.hasRoom`).
+ * Streams that stay open as long as they are read: a live view (a thread, a terminal, the lists, a bot's chat), a
+ * browser's picture or a tunnel. On their own they could take every place of a connection and leave none for a call, so
+ * they never take the last `appCallReserve` places (`SlotPool.hasRoom`).
  */
-const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel'])
+const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel', 'mousse.botsub', 'mousse.botview'])
 
 /**
  * A person's answer to an approval or a question, or its dismissal, sent to the computer that asked: places of their
@@ -273,8 +273,8 @@ class SlotPool {
  * Shared stream-slot accounting for one physical helper connection (`STREAMS_PER_CONNECTION` counts both directions
  * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
  * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
- * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
- * connection, and never holds one of the places calls need.
+ * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): its access
+ * exchange stays open as long as the connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
   private readonly app = new SlotPool(
@@ -282,7 +282,10 @@ class ConnectionSlots {
     () => engineLimits().appCallReserve,
     () => engineLimits().appUserActionReserve
   )
-  private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
+  private readonly bot = new SlotPool(
+    () => engineLimits().botStreamsPerConnection,
+    () => engineLimits().appCallReserve
+  )
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
     return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
@@ -663,7 +666,7 @@ export class EngineHelper {
   callBack(identity: string, node?: NodeId): number | undefined {
     if (this.options.peers.byIdentity(identity, undefined, node)?.uses === false) return undefined
     for (const [conn, event] of this.ups) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
       const inbound = this.connections.get(conn)
       if (!inbound?.isOpen() || (node && inbound.peer !== node)) continue
       if (!this.reverse.get(conn)?.isOpen()) this.attachReverse(conn, event, 'outbound')
@@ -678,7 +681,7 @@ export class EngineHelper {
    */
   async served(identity: string, node?: NodeId): Promise<boolean> {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
       const incoming = this.connections.get(conn)
       if (!incoming?.isOpen() || (node && incoming.peer !== node)) continue
       if (await this.tryCallBack(conn, event)) return true
@@ -912,7 +915,7 @@ export class EngineHelper {
       if (reversed) {
         if (
           event.dir === 'in' &&
-          event.both === true &&
+          callsBack(event) &&
           this.connections.get(conn)?.isOpen() &&
           !this.reverse.get(conn)?.isOpen()
         )
@@ -1031,6 +1034,8 @@ export class EngineHelper {
       this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
       this.pendingStreams.delete(event.conn)
+      // Who dialled it, for those told of its end after this: the helper names that only when it comes up.
+      event.dir ??= this.ups.get(event.conn)?.dir
       this.ups.delete(event.conn)
       this.awaitingDial.delete(event.conn)
       this.requested.delete(event.conn)
@@ -1136,7 +1141,8 @@ export class EngineHelper {
       connection.incoming(handle, label as EngineLabel, cls, role)
       // The dialler opened a stream: this computer may call it back on the same connection, when it uses that one.
       if (
-        up?.both === true &&
+        up &&
+        callsBack(up) &&
         !this.reverse.get(event.conn as number)?.isOpen() &&
         this.options.peers.byIdentity(String(up.identity), undefined, connection.peer)?.uses !== false
       )
@@ -1144,6 +1150,13 @@ export class EngineHelper {
     }
   }
 }
+
+/**
+ * Whether this computer may call back on the other one's connection. Never on a relay's bulk companion: the helper that
+ * dialled it refuses every stream opened there, a hello too.
+ */
+const callsBack = (event: Record<string, unknown>): boolean =>
+  event.both === true && readRoute(event.route)?.class !== 'relay_bulk'
 
 function readGrant(value: unknown): string | undefined {
   return typeof value === 'number' || typeof value === 'string' ? String(value) : undefined

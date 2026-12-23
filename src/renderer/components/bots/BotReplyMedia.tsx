@@ -9,9 +9,12 @@ import type { LightboxImage } from '../../chat/components/agent-elements/image-l
 import { botFileImageUrl, useFileImage } from './BotImages'
 import { fileActions, useBotFiles } from './BotFiles'
 import type { ReplyImage } from './botReplyImages'
-import { pictureFailureLine } from '../../lib/pictureLoad'
+import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
+import { useWebPicture, webPictureLink, webPictureUrl } from '../../lib/webPictures'
+import { readBotWebPicture } from '../../stores/botsStore'
+import { WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
-import { remoteBotOriginalUrl, remoteBotPictureUrl, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
+import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureUrl, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { useHeldShape, type PictureShape } from './heldShape'
 import { PictureRetry } from './PictureRetry'
 
@@ -25,22 +28,25 @@ import { PictureRetry } from './PictureRetry'
 /** The picture's address once it can show: a file's once read, a `data:` image's own. */
 const urlOf = (image: ReplyImage, read?: string) => image.url ?? read
 /**
- * The picture's address once read: a file's here, or one of a bot of another computer (`botId`) from there, as the bytes
- * its message names (`hash`) show.
+ * The picture's address once read: a file's here, one of a bot of another computer (`botId`) from there, as the bytes
+ * its message names (`hash`) show, or one on the web from the computer that keeps it.
  */
 const readUrl = (image: ReplyImage, botId?: string, hash?: string): string | undefined =>
-  image.url ?? (image.path ? botFileImageUrl(image.path) : image.remote && botId ? remoteBotPictureUrl(botId, image.remote, hash) : undefined)
+  image.url ?? (image.path ? botFileImageUrl(image.path)
+    : image.remote && botId ? remoteBotPictureUrl(botId, image.remote, hash)
+      : image.web && botId ? webPictureUrl({ kind: 'bot', id: botId }, image.web.messageId, image.web.src) : undefined)
 /**
- * A picture of a bot of another computer as the preview opens it: the drawing the chat shows at once, the picture as
- * its file is once read from there (`original`), in a box of the picture's own size.
+ * A picture of a bot of another computer, or on the web, as the preview opens it: the drawing the chat shows at once,
+ * the picture as its file is once read from there (`original`), in a box of the picture's own size when it is known.
  */
-const remoteOriginal = (image: ReplyImage, botId: string | undefined, info?: PictureInfo): Partial<LightboxImage> =>
-  image.remote && botId ? { original: () => remoteBotOriginalUrl(botId, image.remote!, info?.hash), ...(info ? { size: { width: info.width, height: info.height } } : {}) } : {}
+const originalOf = (image: ReplyImage, botId: string | undefined, info?: PictureInfo): Partial<LightboxImage> =>
+  image.web && botId ? { original: () => botWebOriginalUrl(botId, image.web!.messageId, image.web!.src) }
+  : image.remote && botId ? { original: () => remoteBotOriginalUrl(botId, image.remote!, info?.hash), ...(info ? { size: { width: info.width, height: info.height } } : {}) } : {}
 /** The reply's pictures that can show now, for the preview's Previous and Next. */
 const lightboxSet = (images: readonly ReplyImage[], botId?: string, infoOf?: (image: ReplyImage) => PictureInfo | undefined): LightboxImage[] => images.flatMap((image) => {
   const info = infoOf?.(image)
   const url = readUrl(image, botId, info?.hash)
-  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }] : []
+  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...originalOf(image, botId, info) }] : []
 })
 
 /** Save and Show in folder beside the preview's Close, for a picture that is a file of this computer. */
@@ -128,6 +134,26 @@ function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { imag
   return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
 }
 
+/**
+ * A picture on the web that a gallery card shows: fetched and kept by the bot's computer, never by this window. Its box
+ * waits empty until it is near the chat's view and read; one that can't be shown says why beside its link, in the same
+ * box.
+ */
+function WebPicture({ image, web, images, single, onMenu }: { image: ReplyImage; web: { messageId: string; src: string }; images: readonly ReplyImage[]; single: boolean; onMenu(at: MenuAt): void }) {
+  const host = useBotFiles()
+  const botId = host?.botId ?? ''
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  // The card's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
+  const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
+  const drawn = pictureRequestWidth(boxWidth(undefined, single))
+  const state = useWebPicture({ kind: 'bot', id: botId }, web.messageId, web.src, () => readBotWebPicture(botId, web.messageId, web.src, drawn), near)
+  const link = webPictureLink(web.src)
+  if (state.step === 'failed') return <span ref={setBox} className={`bot-picture is-failed is-linked is-unsized${single ? ' is-single' : ''}`}>
+    {link ? <WebPictureNotShown label={image.name} href={link} why={webPictureFailureLine(state.reason, host?.computer ?? UNKNOWN_COMPUTER_NAME)} /> : image.name}
+  </span>
+  return <PictureButton image={image} images={images} single={single} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} />
+}
+
 function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, url, hidden = false, why, onRetry }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; infoOf?: (image: ReplyImage) => PictureInfo | undefined; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string; onRetry?: () => void }) {
   const gallery = useImageGallery()
   const botId = useBotFiles()?.botId
@@ -136,7 +162,7 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
   const open = () => {
     if (!url || !gallery) return
     const set = lightboxSet(images, botId, infoOf)
-    gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }, set.length ? set : undefined)
+    gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...originalOf(image, botId, info) }, set.length ? set : undefined)
   }
   // The menu's Open opens the picture as it is when chosen, though it changed since the menu opened.
   const openNow = useRef(open)
@@ -249,6 +275,7 @@ export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readon
   const infoOf = (image: ReplyImage) => asPictureInfo(pictures?.[image.remote ?? image.place ?? image.path ?? ''])
   const shown = images.map((image) => image.remote
     ? <RemotePicture key={image.key} image={image} remote={image.remote} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />
+    : image.web ? <WebPicture key={image.key} image={image} web={image.web} images={images} single={images.length === 1} onMenu={setMenu} />
     : <Picture key={image.key} image={image} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />)
   return <div className="bot-reply-media">
     {images.length === 1 ? shown : <Carousel images={images} menuOpen={menuOpen}>{shown}</Carousel>}

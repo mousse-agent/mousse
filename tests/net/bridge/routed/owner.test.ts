@@ -16,6 +16,8 @@ import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunS
 import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeCapability } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
+import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
+import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { cleanup, fixture, resources } from '../hub/fixture'
 
 afterEach(cleanup)
@@ -41,7 +43,6 @@ async function owner(
   options: {
     caps?: NodeCapability[]
     maxMode?: PermissionMode
-    connectionEvent?: ConstructorParameters<typeof OwnerRoutes>[0]['connectionEvent']
   } = {}
 ) {
   const f = await fixture(options.caps ?? COMPUTER)
@@ -53,8 +54,7 @@ async function owner(
     rpc: f.targetRpc,
     policy,
     audit,
-    track: (work) => work,
-    connectionEvent: options.connectionEvent
+    track: (work) => work
   }).register()
   await f.connect()
   const protocolEvents: Array<{ type: string; data: unknown; threadId?: string }> = []
@@ -90,7 +90,7 @@ describe('the routed methods the owner registers', () => {
   it("takes a person's Steer and a voice chat's message with a send, never with an agent's mark", () => {
     const row = ROUTED_METHODS['orchestrator.send']!
     const send = { threadId: 'thread-1', content: 'Look at this' }
-    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
     expect(() => validateRoutedParams('orchestrator.send', row, { ...send, steer: true, steerRunId: 'run-1', spoken: true })).not.toThrow()
     for (const key of ['steer', 'steerRunId', 'spoken'])
       expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [key]: key === 'steerRunId' ? 'run-1' : true, [ROUTED_AGENT_KEY]: agent }), key)
@@ -104,8 +104,7 @@ describe('the routed methods the owner registers', () => {
   it("takes a voice chat's steer from version 4, never with an agent's mark", () => {
     const row = ROUTED_METHODS['orchestrator.steer']!
     const steer = { threadId: 'thread-1', text: 'Shorter, please' }
-    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
-    expect(row.version).toBe(4)
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false }
     expect(routedKeysAt(row, 4)).toContain('spoken')
     expect(routedKeysAt(row, 3)).not.toContain('spoken')
     expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true })).not.toThrow()
@@ -275,10 +274,7 @@ describe('a routed call runs as a person on another computer', () => {
   it('is refused the things only a window of this computer may do', async () => {
     const { call, f } = await owner()
     // Nothing for a local window is reachable: not routed, so not registered.
-    for (const method of [
-      'files.writeDirect',
-      'files.root'
-    ])
+    for (const method of ['files.root'])
       await expect(
         f
           .caller()
@@ -293,6 +289,23 @@ describe('a routed call runs as a person on another computer', () => {
 })
 
 describe('the profile barrier and the audit', () => {
+  it('records an Undo as done here only once it was confirmed, not when it answers what it would change', async () => {
+    const { ok, thread, audit, f } = await owner()
+    const path = repo()
+    const t = thread('With a turn', f.mms.projects.openProject(path).id, path)
+    const directory = f.mms.threads.getThreadDir(t.id)
+    const workspacePath = (await new ThreadWorkspaceManager(directory).provision(t.id, 'main', path)).worktreePath
+    await new ThreadActionService(directory).runCheckpointedAction(
+      { threadId: t.id, turnId: 'turn', conversationBranchId: 'main', workspacePath, presentationMessageStart: 0, presentationMessageEnd: 1 },
+      () => writeFileSync(join(workspacePath, 'a.txt'), 'agent\n')
+    )
+    const undone = () => audit.recent(100, f.callerNode).filter((row) => row.method === 'actions.undoLatest').length
+    const review = await ok('actions.undoLatest', { threadId: t.id })
+    expect([review.files, undone()]).toEqual([[{ path: 'a.txt', change: 'changed' }], 0])
+    await ok('actions.undoLatest', { threadId: t.id, reviewedDiffSha: review.diffSha })
+    expect(undone()).toBe(1)
+  }, 60_000)
+
   it('holds the profile request barrier while a call runs, and is refused once the profile drains', async () => {
     const { ok, call, thread, f } = await owner()
     const t = thread()

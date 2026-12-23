@@ -118,6 +118,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       describe: (args) => `Started a monitor: ${text(args.description).slice(0, 120) || 'monitor'}`,
       handler: (args, ctx) => run((service) => shown(service.startMonitor({
         threadId: threadOf(ctx),
+        setByRun: ctx.turn.runId,
         description: text(args.description),
         ...(text(args.command).trim() ? { command: text(args.command) } : {}),
         ...(text(args.url).trim() ? { url: text(args.url) } : {}),
@@ -153,6 +154,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       describe: (args) => `Ran in the background: ${text(args.description).slice(0, 120) || 'a command'}`,
       handler: (args, ctx) => run((service) => shown(service.startBackground({
         threadId: threadOf(ctx),
+        setByRun: ctx.turn.runId,
         description: text(args.description),
         command: text(args.command),
         cwd: cwdOf(ctx),
@@ -230,7 +232,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       describe: (args) => (args.release === true ? 'Stopped keeping the thread Working' : `Kept the thread Working: ${text(args.reason).slice(0, 120)}`),
       handler: (args, ctx) => run((service) => {
         if (args.release === true) return { released: service.release(threadOf(ctx)) }
-        return shown(service.keepWorking({ threadId: threadOf(ctx), reason: text(args.reason), minutes: args.minutes, requestKey: requestKey('keep_working', args, ctx) }))
+        return shown(service.keepWorking({ threadId: threadOf(ctx), setByRun: ctx.turn.runId, reason: text(args.reason), minutes: args.minutes, requestKey: requestKey('keep_working', args, ctx) }))
       })
     }
   ]

@@ -493,21 +493,16 @@ export async function acquireWorkspaceMutationLease(
     // The thread lease covers the writer lifetime. Repository leases are taken
     // only by checkpoint/integration operations, never across model or process work.
     const conversationBranchId = new ThreadWorkspaceManager(workspace.threadDirectory).load()?.conversationBranchId ?? 'main'
-    // Files changed outside Mousse since the last action are recorded first; the workflow starts from the snapshot.
-    const startSha = (await new ThreadActionService(workspace.threadDirectory).recordOutsideChanges({
-      threadId: context.threadId, conversationBranchId, workspacePath: workspace.workspacePath, heldThreadLease: threadLease,
-      presentationMessageStart: 0, conversationBoundary: { headEntryId: null }
-    })).startSha
-    const turnId = `${context.turnId ?? context.runId ?? 'workflow'}:${crypto.randomUUID()}`
     const actions = new ThreadActionService(workspace.threadDirectory)
-    // Checked without blocking, right after the snapshot it checks; `beginTurn` then runs no Git.
-    const startCheck = await actions.checkTurnStart(workspace.workspacePath, startSha)
+    const start = await actions.snapshotStart({ threadId: context.threadId, workspacePath: workspace.workspacePath, heldThreadLease: threadLease })
+    const startSha = start.startSha
+    const turnId = `${context.turnId ?? context.runId ?? 'workflow'}:${crypto.randomUUID()}`
     actions.beginTurn({
       threadId: context.threadId, turnId, conversationBranchId, workspacePath: workspace.workspacePath,
       presentationMessageStart: 0, presentationMessageEnd: 0,
       conversationBoundary: { headEntryId: null },
       actor: { kind: 'workflow', id: context.runId }, runId: context.runId, heldThreadLease: threadLease
-    }, startSha, startCheck)
+    }, startSha, start)
     let revision: ExecutionWorkspaceRevision | undefined
     let healthy = true
     let released = false

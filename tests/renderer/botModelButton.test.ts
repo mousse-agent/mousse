@@ -18,10 +18,6 @@ import { useComputersStore } from '../../src/renderer/lib/computers'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -110,10 +106,10 @@ it('with Use bot access there, its button rings what its computer tells and says
   await open(pooled(72), remotePip('use'))
   expect(button()?.getAttribute('aria-disabled')).toBe('true')
   // Until its computer tells anything, the greyed button alone.
-  expect(button()?.title).toBe('Needs Full bot access on Laptop')
+  expect(button()?.title).toBe('Needs Full control on Laptop')
   expect(ring()).toBeNull()
   await act(async () => fake.emit.usage(told(44)))
-  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full bot access on Laptop')
+  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full control on Laptop')
   expect(ring()?.getAttribute('data-usage-level')).toBe('getting-low')
   await act(async () => button()!.click())
   expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()

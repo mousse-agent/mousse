@@ -3,6 +3,7 @@ import { qualifyRoutedResult, type QualifyContext } from '../../shared/bridge/ro
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { qualifyId } from '../../shared/threadRef'
 import type { ThreadRunsOn } from '../../shared/types'
+import type { ModelOverride } from '../../shared/providerInstances'
 import { notice } from '../../shared/mousseContext'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputer, RemoteComputersPort } from '../protocol/remoteComputersPort'
@@ -50,10 +51,14 @@ export interface RemoteSubagentsDeps {
   engine: RunEngine
   /** The Bridge side; undefined while Bridge is off. */
   port: () => RemoteComputersPort | undefined
+  /** Whether a webhook request started run `runId`'s work (`RoutedAgentMark.webhookRooted`). */
+  webhookRooted: (runId: string) => boolean
   /** The subagent's title, the far thread's name. */
   titleOf: (threadId: string) => string | undefined
   /** Records the stand-in's link to the far thread. */
   setRunsOn: (threadId: string, runsOn: ThreadRunsOn) => void
+  /** Records what the far run runs on, as the stand-in's own model (it has none until that computer said). */
+  setModel: (threadId: string, model: ModelOverride) => void
   /** Shows what was answered in the stand-in's transcript; never sent to a model. */
   recordMessage: (threadId: string, role: 'user' | 'assistant', text: string) => void
   /** Something a subagent row shows changed (the computer went offline, a question waits there). */
@@ -190,6 +195,12 @@ export class RemoteSubagents {
     return this.computers().find((computer) => computer.node === node)?.name ?? 'the other computer'
   }
 
+  /** The computer a stand-in names (`Thread.runsOn`), by this computer's name for it and by its public id. */
+  runsOn(node: string): Pick<ThreadRunsOn, 'node' | 'computerName' | 'computer'> {
+    const computer = this.computers().find((entry) => entry.node === node)
+    return { node, computerName: computer?.name ?? 'the other computer', ...(computer?.computer ? { computer: computer.computer } : {}) }
+  }
+
   /** What the stand-in `childThreadId` shows: the computer, and what its latest open task does there. */
   overlay(childThreadId: string): RemoteSubagentOverlay | undefined {
     const tasks = this.records.listForChildThread(childThreadId)
@@ -202,8 +213,7 @@ export class RemoteSubagents {
     const stopping = tasks.find((task) => task.state === 'stopping')
     const lastError = (open ?? stopping ?? latest).lastError
     return {
-      node: latest.node,
-      computerName: computer?.name ?? 'the other computer',
+      ...this.runsOn(latest.node),
       online: computer?.status === 'online',
       ...(remoteThreadId ? { ref: qualifyId(latest.node, remoteThreadId) } : {}),
       ...(activity ? { activity } : {}),
@@ -480,7 +490,7 @@ export class RemoteSubagents {
     const thread = delegation?.parentThreadId ?? record.childThreadId
     const run = delegation?.parentRunId ?? record.childRunId
     const hops = (this.deps.engine.getRun(run)?.outcome?.agentHops ?? 0) + 1
-    return { [ROUTED_AGENT_KEY]: { thread, run, title: this.deps.titleOf(thread) ?? '', hops, mode: record.permissionMode } }
+    return { [ROUTED_AGENT_KEY]: { thread, run, title: this.deps.titleOf(thread) ?? '', hops, mode: record.permissionMode, webhookRooted: this.deps.webhookRooted(run) } }
   }
 
   /** A call to the task's computer, bounded; it notes whether the computer answered. */
@@ -551,7 +561,7 @@ export class RemoteSubagents {
           remoteThreadId = id
           this.records.update(record.delegationId, { remoteThreadId: id })
           this.expiry.setRemoteThread(record.childThreadId, id)
-          this.deps.setRunsOn(record.childThreadId, { node: record.node, computerName: name, ref: qualifyId(record.node, id) })
+          this.deps.setRunsOn(record.childThreadId, { ...this.runsOn(record.node), ref: qualifyId(record.node, id) })
         }
       })
       const runId = sentRunId(started.sent)
@@ -590,6 +600,7 @@ export class RemoteSubagents {
       const got = await this.call(record, 'runs.get', { threadId: record.remoteThreadId, runId: record.remoteRunId })
       if (!isRecord(got) || !isRecord(got.run)) throw new DomainRpcError('bad_reply', `${name} sent an unreadable run.`)
       run = got.run
+      this.noteModel(record.childThreadId, got.model)
     } catch (error) {
       const code = codeOf(error)
       if (code === 'run_not_found' || code === 'thread_not_found') {
@@ -632,6 +643,18 @@ export class RemoteSubagents {
     await this.deps.engine.settleRemoteRun(record.childRunId, terminalStatus(final), Object.keys(ended).length ? ended : undefined, text)
     if (text) this.deps.recordMessage(record.childThreadId, 'assistant', text)
     this.setState(record, 'done')
+  }
+
+  /** Keeps what that computer says the task's run runs on, once it says it (the run has a model from its first turn on). */
+  private noteModel(childThreadId: string, model: unknown): void {
+    if (!isRecord(model) || typeof model.instanceId !== 'string' || typeof model.model !== 'string' || !model.model) return
+    this.deps.setModel(childThreadId, {
+      instanceId: model.instanceId,
+      llmProvider: typeof model.llmProvider === 'string' ? model.llmProvider : '',
+      model: model.model,
+      ...(typeof model.effort === 'string' ? { effort: model.effort } : {}),
+      ...(typeof model.name === 'string' ? { name: model.name } : {})
+    })
   }
 
   /** Wake the parent once for this pause and keep following the remote run. */

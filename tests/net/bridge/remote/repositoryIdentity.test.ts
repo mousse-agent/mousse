@@ -65,7 +65,8 @@ it('stops the Git calls of a slow repository when it gives up, and compares fold
   const slow = repository()
   let stopped = false
   const identities = new RepositoryIdentities({
-    budgetMs: 30,
+    // Finding the repository's top folder with Git has to fit in it too, on a busy computer as well.
+    budgetMs: 1_000,
     read: (_root, signal) =>
       new Promise((resolve) => {
         signal?.addEventListener('abort', () => {

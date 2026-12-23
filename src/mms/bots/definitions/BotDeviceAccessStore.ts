@@ -1,24 +1,31 @@
-import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isId } from '../../../shared/net/ids'
 import {
   DEFAULT_BOT_DEVICE_ACCESS,
   MAX_BOT_DEVICES,
   UNREADABLE_BOT_DEVICE_ACCESS,
+  accessWithDevice,
   botDeviceAccessProblem,
+  botDeviceAllowed,
+  copyOfAccess,
+  devicesNamed,
+  unknownAccessMode,
+  withDevicesNamed,
   type BotDeviceAccess,
   type StoredBotDeviceAccess
 } from '../../../shared/bots/personal/deviceAccess'
-import { atomicWriteJsonSync } from '../../data/AtomicFs'
+import { atomicWriteJsonSync, fsyncDirectorySync } from '../../data/AtomicFs'
 
 /**
  * Which devices reach each personal bot (`BotDeviceAccess`), kept on the bot's home computer in
  * `<profile>/bots/device-access.json`, beside the bot definitions and apart from `bots.db`, so no database version moves:
  *
- *     { "version": 2, "bots": { "<botId>": { "mode": "chosen", "nodes": ["nod_…"] } } }
+ *     { "version": 2, "bots": { "<botId>": { "mode": "chosen", "nodes": ["cmp_…"] } } }
  *
- * - Version 2: each list is explicit. A bot without an entry reaches this computer alone, so a new bot starts there and a
- *   device linked later reaches no bot until the owner ticks it.
+ * - Version 2: each choice is explicit. A bot without an entry reaches this computer alone, so a new bot starts there. A
+ *   device linked later reaches only the bots on every device (`every_device`), but the ones whose `except` names it.
+ * - Devices are kept by their stable id (`cmp_…`) where they have one: it covers every pairing with that device.
  * - No file, or version 1 (an earlier build's, where "All my devices" and a bot without an entry meant every device):
  *   such a bot reaches this computer alone until the one-time snapshot (`snapshot`), which writes version 2 with every
  *   such bot's list set to the devices linked at that moment, so nobody loses a bot they reached. It runs once: when the
@@ -26,10 +33,12 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  *   read; a file at version 2 is never snapshotted again.
  * - A file or an entry that can't be read (not JSON, a version this build does not know, a value it does not know): this
  *   computer alone for the bots it covers. A file that can't be read at all covers every bot, and the first change after
- *   it (the snapshot too) puts it aside (`device-access.json.corrupt-<time>`) and writes version 2, so the other bots
- *   stay there until the owner picks for them.
+ *   it (the snapshot too) keeps it beside (`device-access.json.corrupt-<time>`) and writes version 2 over it, so
+ *   the other bots stay there until the owner picks for them. It stays in place until then: a write that fails, or a stop
+ *   before it, leaves a file that can't be read, never no file. No file beside such a copy counts as one too.
  *
- * Only this computer's own window (About) and its command line change it, through `bots.devices.set`; a new bot's choice
+ * Only this computer's own window and its command line change it, through `bots.devices.set` (one bot) and
+ * `bots.forDevice.set` (one device), or a device at Full bot access through its own row; a new bot's choice
  * (New bot, or the device that made it) is saved before the bot is published, so no device outside it ever lists the
  * bot. Mousse's own data is closed to a bot's file tools.
  */
@@ -62,14 +71,21 @@ const EVERY_DEVICE: StoredBotDeviceAccess = Object.freeze({ mode: 'all' }) as St
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
-/** A copy of a choice, with its devices in a stable order. */
-function copyOf<T extends StoredBotDeviceAccess>(access: T): T {
-  return (access.mode === 'chosen' ? { mode: 'chosen', nodes: [...access.nodes] } : { mode: access.mode }) as T
-}
+/** A copy of a stored choice. */
+const copyOf = (access: StoredBotDeviceAccess): StoredBotDeviceAccess => (access.mode === 'all' ? { mode: 'all' } : copyOfAccess(access))
+
+/** The devices a stored choice names. */
+const namedIn = (access: StoredBotDeviceAccess): readonly string[] => (access.mode === 'all' ? [] : devicesNamed(access))
 
 /** A choice as it is read: an earlier build's every device, not snapshotted yet, is this computer alone. */
-function closed(access: StoredBotDeviceAccess): BotDeviceAccess {
-  return access.mode === 'all' ? { mode: 'this_computer' } : copyOf(access)
+const closed = (access: StoredBotDeviceAccess): BotDeviceAccess => (access.mode === 'all' ? { mode: 'this_computer' } : copyOfAccess(access))
+
+/** The owner's devices as the store keeps them, from the pairings here. */
+export interface BotAccessDevices {
+  /** The stable id of the device `node` is a pairing of; `node` itself without one. */
+  key(node: string): string
+  /** Every pairing with that device now, a blocked one too. */
+  pairings(key: string): ReadonlyArray<{ node: string; blocked: boolean }>
 }
 
 /** A version 1 entry: what version 2 knows, or every device. */
@@ -87,22 +103,38 @@ export class BotDeviceAccessStore {
     /** `<profile>/bots`. */
     private readonly folder: string,
     private readonly now: () => number = () => Date.now(),
-    private readonly devices?: { key(node: string): string; active(key: string): string | undefined }
+    private readonly devices?: BotAccessDevices
   ) {
     this.path = join(folder, BOT_DEVICE_ACCESS_FILE)
   }
 
+  /**
+   * A stored choice with its devices as the pairings that are them now. A device left out of every device is left out on
+   * every pairing with it, a blocked one too, so none of them lets it in; one picked is let in on those not blocked.
+   */
   private toNodes(access: BotDeviceAccess): BotDeviceAccess {
-    if (access.mode === 'this_computer') return access
-    return {
-      mode: 'chosen',
-      nodes: access.nodes.flatMap((key) => stableKey(key) ? this.devices?.active(key) ?? [] : key)
+    switch (access.mode) {
+      case 'this_computer': return access
+      case 'every_device': return withDevicesNamed(access, (except) => this.nodesOf(except, true))
+      case 'chosen': return withDevicesNamed(access, (nodes) => this.nodesOf(nodes, false))
+      default: return unknownAccessMode(access)
     }
   }
 
-  private toKeys<T extends StoredBotDeviceAccess>(access: T): T {
-    if (!this.devices || access.mode !== 'chosen') return copyOf(access)
-    return { ...access, nodes: [...new Set(access.nodes.map((node) => this.devices!.key(node)))] }
+  /** The pairings that are these stored devices now; a device kept by a pairing's own id is that one. */
+  private nodesOf(keys: readonly string[], blockedToo: boolean): string[] {
+    return keys.flatMap((key) => stableKey(key)
+      ? (this.devices?.pairings(key) ?? []).filter((pairing) => blockedToo || !pairing.blocked).map((pairing) => pairing.node)
+      : key)
+  }
+
+  private toKeys(access: BotDeviceAccess): BotDeviceAccess {
+    return withDevicesNamed(access, (nodes) => [...new Set(nodes.map((node) => this.devices?.key(node) ?? node))])
+  }
+
+  /** `toKeys` for a stored choice: an earlier build's every device names none. */
+  private storedKeys(access: StoredBotDeviceAccess): StoredBotDeviceAccess {
+    return access.mode === 'all' ? { mode: 'all' } : this.toKeys(access)
   }
 
   /** Writes older pairing IDs as stable device IDs once the registry is open. */
@@ -112,17 +144,20 @@ export class BotDeviceAccessStore {
     const bots: Record<string, StoredBotDeviceAccess> = {}
     let changed = false
     for (const [id, entry] of state.bots) {
-      const previous = entry.access
-      const keyAccess = this.toKeys(previous)
-      if (keyAccess.mode === 'chosen' && previous.mode === 'chosen' &&
-          (keyAccess.nodes.length !== previous.nodes.length || keyAccess.nodes.some((key, i) => key !== previous.nodes[i])))
-        changed = true
-      bots[id] = keyAccess
+      const previous = namedIn(entry.access)
+      const access = this.storedKeys(entry.access)
+      const keys = namedIn(access)
+      if (keys.length !== previous.length || keys.some((key, i) => key !== previous[i])) changed = true
+      bots[id] = access
     }
     if (changed) this.write(this.fileLike(state, bots))
   }
 
-  /** Forgets an explicitly removed or blocked device, including its older pairing IDs. */
+  /**
+   * Forgets a device the owner removed, including its older pairing IDs: no bot is picked for it, and none leaves it
+   * out, so paired again it starts as any new device does. Nothing else forgets a device: not blocking it, nor a pairing
+   * of it that ends or is replaced.
+   */
   forgetDevice(node: string): void {
     const key = this.devices?.key(node) ?? node
     this.dropDeviceKeys((stored) => stored !== key && (this.devices?.key(stored) ?? stored) !== key)
@@ -159,11 +194,17 @@ export class BotDeviceAccessStore {
     return state.broken || state.version === 1
   }
 
+  /** Whether one device's list can be set: the snapshot has run, or the file can't be read and is started over. */
+  settled(): boolean {
+    const state = this.read()
+    return state.broken || state.version === 2
+  }
+
   /**
    * The one-time move to explicit lists, on the first start after an update. Each bot of `bots` (every bot this profile
    * has made) whose choice is every device ("All my devices", or none stored) gets the list of `devices`, the owner's
    * other devices linked now; one with no devices gets this computer alone. Every other choice is kept as it is, and one
-   * that can't be read stays at this computer alone. A file that can't be read is put aside and every bot stays at this
+   * that can't be read stays at this computer alone. A file that can't be read is replaced and every bot stays at this
    * computer alone. Written at version 2, so it never runs again: true when it ran now.
    */
   snapshot(bots: Iterable<string>, devices: readonly string[]): boolean {
@@ -172,61 +213,80 @@ export class BotDeviceAccessStore {
     const linked = [...new Set(devices)].filter((node) => isId('node', node)).slice(0, MAX_BOT_DEVICES)
     const every: BotDeviceAccess = linked.length ? { mode: 'chosen', nodes: linked } : { mode: 'this_computer' }
     const out: Record<string, BotDeviceAccess> = {}
-    if (state.broken) this.putAside()
-    else {
+    if (!state.broken) {
       const resolve = (access: StoredBotDeviceAccess, unreadable: boolean): BotDeviceAccess =>
-        unreadable ? { mode: 'this_computer' } : access.mode === 'all' ? copyOf(every) : copyOf(access)
+        unreadable ? { mode: 'this_computer' } : access.mode === 'all' ? copyOfAccess(every) : copyOfAccess(access)
       for (const [id, entry] of state.bots) out[id] = resolve(entry.access, entry.unreadable)
       for (const id of bots) if (!(id in out)) out[id] = resolve(state.missing, false)
     }
-    this.write({ version: 2, bots: Object.fromEntries(Object.entries(out).map(([id, access]) => [id, this.toKeys(access)])) })
+    const file: StoredFile = { version: 2, bots: Object.fromEntries(Object.entries(out).map(([id, access]) => [id, this.toKeys(access)])) }
+    if (state.broken) this.replaceBroken(file)
+    else this.write(file)
     return true
   }
 
-  /** Saves the bot's choice (validated), over what is stored; every other bot keeps its own. */
-  set(botId: string, access: BotDeviceAccess): void {
+  /**
+   * Saves the bot's choice (validated), over what is stored; every other bot keeps its own. `listed`: the devices whoever
+   * picked it was shown; without it, all of them. A device the stored choice names that was not among them keeps its word
+   * in a choice of the same kind (left out of every device, or picked): one that does not name it says nothing of it.
+   */
+  set(botId: string, access: BotDeviceAccess, listed?: ReadonlySet<string>): void {
     const problem = botDeviceAccessProblem(access)
     if (problem) throw new Error(problem)
     const state = this.read()
     if (state.broken) {
       // Nothing of what was stored can be trusted: every other bot stays at this computer alone.
-      this.putAside()
-      this.write({ version: 2, bots: { [botId]: this.toKeys(access) } })
+      this.replaceBroken({ version: 2, bots: { [botId]: this.toKeys(access) } })
       return
     }
     const bots: Record<string, StoredBotDeviceAccess> = {}
     for (const [id, entry] of state.bots) bots[id] = copyOf(entry.access)
-    bots[botId] = this.toKeys(access)
+    const before = state.bots.get(botId)?.access
+    const unseen = listed && before?.mode === access.mode
+      ? namedIn(before).filter((key) => !this.nodesOf([key], true).some((node) => listed.has(node)))
+      : []
+    const next = withDevicesNamed(this.toKeys(access), (keys) => [...new Set([...keys, ...unseen])])
+    const tooMany = storedProblem(next)
+    if (tooMany) throw new Error(tooMany)
+    bots[botId] = next
     this.write(this.fileLike(state, bots))
   }
 
-  /** Sets a newly paired phone on the current bots in one write. Later edits use each bot's own choice. */
-  setPhoneAccess(botIds: readonly string[], node: string, enabled: boolean): void {
+  /**
+   * One device's whole list: of `botIds` (every bot here), exactly those in `on` are let in for it, in one write. Every
+   * other device keeps what it has. Refused, with nothing written, when a list would hold too many devices.
+   */
+  setForDevice(node: string, botIds: readonly string[], on: ReadonlySet<string>): void {
     const state = this.read()
-    const bots: Record<string, StoredBotDeviceAccess> = Object.fromEntries(
-      [...state.bots].map(([id, entry]) => [id, copyOf(entry.access)])
-    )
+    // Nothing of a file that can't be read can be trusted: every bot not turned on here stays at this computer alone.
+    if (state.broken && !on.size) return
+    const key = this.devices?.key(node) ?? node
+    const bots: Record<string, StoredBotDeviceAccess> = {}
+    for (const [id, entry] of state.bots) bots[id] = copyOf(entry.access)
     let changed = false
     for (const id of botIds) {
-      const access = state.bots.get(id)?.access
-      const key = this.devices?.key(node) ?? node
-      const nodes = access?.mode === 'chosen' ? access.nodes : []
-      if (nodes.includes(key) === enabled) continue
-      const picked = enabled ? [...nodes, key] : nodes.filter((other) => other !== key)
-      const next: BotDeviceAccess = picked.length ? { mode: 'chosen', nodes: picked } : { mode: 'this_computer' }
+      const entry = state.bots.get(id)
+      const before = closed(entry?.access ?? state.missing)
+      if (botDeviceAllowed(before, key) === on.has(id)) continue
+      const next = accessWithDevice(before, key, on.has(id))
       const problem = storedProblem(next)
       if (problem) throw new Error(problem)
       bots[id] = next
       changed = true
     }
     if (!changed) return
-    if (state.broken) this.putAside()
-    this.write(this.fileLike(state, bots))
+    if (state.broken) this.replaceBroken({ version: 2, bots })
+    else this.write(this.fileLike(state, bots))
+  }
+
+  /** Takes a device out of every bot's choice (`setForDevice` with none on). */
+  leaveOut(node: string): void {
+    this.setForDevice(node, [...this.read().bots.keys()], new Set())
   }
 
   /**
-   * Takes devices that are no longer on the account off every bot's list (`present` says which are). A device removed
-   * from the account and added again starts with no bot picked for it. Nothing is written when nothing changes, nor
+   * Takes devices that are no longer on the account out of every bot's choice (`present` says which are). A device removed
+   * from the account and added again starts as a new one. Nothing is written when nothing changes, nor
    * while the file can't be read.
    */
   dropDevices(present: (node: string) => boolean): boolean {
@@ -242,11 +302,10 @@ export class BotDeviceAccessStore {
     const bots: Record<string, StoredBotDeviceAccess> = {}
     for (const [id, entry] of state.bots) {
       const access = entry.access
-      if (access.mode === 'chosen' && !entry.unreadable) {
-        const nodes = access.nodes.filter(present)
-        if (nodes.length !== access.nodes.length) changed = true
-        bots[id] = { mode: 'chosen', nodes }
-      } else bots[id] = copyOf(access)
+      if (access.mode === 'all') { bots[id] = copyOf(access); continue }
+      const kept = withDevicesNamed(access, (keys) => keys.filter(present))
+      if (devicesNamed(kept).length !== devicesNamed(access).length) changed = true
+      bots[id] = kept
     }
     if (!changed) return false
     this.write(this.fileLike(state, bots))
@@ -289,9 +348,9 @@ export class BotDeviceAccessStore {
     return { version: 1, bots, ...(state.missing.mode !== 'all' ? { missing: 'this_computer' as const } : {}) }
   }
 
-  private write(file: StoredFile): void {
+  private write(file: StoredFile, put: () => void = () => atomicWriteJsonSync(this.path, file)): void {
     mkdirSync(this.folder, { recursive: true })
-    atomicWriteJsonSync(this.path, file)
+    put()
     this.state = undefined
     this.read()
     for (const listener of [...this.listeners]) {
@@ -303,11 +362,56 @@ export class BotDeviceAccessStore {
     }
   }
 
-  private putAside(): void {
+  /**
+   * Writes `file` over one that can't be read, which stays beside it under a second name. The new one is on the disk
+   * before the old one leaves its place, and takes it in one step, so a failure or a stop at any point leaves one of
+   * them there: never no file, which would read as a profile from before the lists and share every bot.
+   */
+  private replaceBroken(file: StoredFile): void {
+    const aside = `${this.path}.corrupt-${this.now()}`
     try {
-      renameSync(this.path, `${this.path}.corrupt-${this.now()}`)
-    } catch {
-      // Nothing to keep (it went away meanwhile): the new file replaces nothing.
+      linkSync(this.path, aside)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT') return this.write(file)
+      if (code === 'EEXIST') throw error
+      // A disk without second names, or a file of another account: it can only be moved.
+      return this.write(file, () => this.swapBroken(file, aside))
+    }
+    try {
+      this.write(file)
+    } catch (error) {
+      // Still in its place: kept beside when it is tried again.
+      rmSync(aside, { force: true })
+      throw error
+    }
+  }
+
+  /** `replaceBroken` by two moves, with the new file written first; a stop between them reads as unreadable too (`read`). */
+  private swapBroken(file: StoredFile, aside: string): void {
+    const next = `${this.path}.next`
+    atomicWriteJsonSync(next, file)
+    try {
+      renameSync(this.path, aside)
+      try {
+        renameSync(next, this.path)
+      } catch (error) {
+        renameSync(aside, this.path)
+        throw error
+      }
+    } catch (error) {
+      rmSync(next, { force: true })
+      throw error
+    }
+    fsyncDirectorySync(this.folder)
+  }
+
+  /** Whether a file that could not be read was put aside here; also when that can't be told. */
+  private hasAside(): boolean {
+    try {
+      return readdirSync(this.folder).some((name) => name.startsWith(`${BOT_DEVICE_ACCESS_FILE}.corrupt-`))
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT'
     }
   }
 
@@ -318,8 +422,12 @@ export class BotDeviceAccessStore {
       key = `${stat.mtimeMs}:${stat.size}:${stat.ino}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-        // Never written: an earlier build's every device, until the snapshot.
-        if (this.state?.key !== 'none') this.state = { key: 'none', broken: false, version: 1, bots: new Map(), missing: EVERY_DEVICE }
+        // Never written: an earlier build's every device, until the snapshot. Unless one was put aside: its replacement
+        // was never written, and what it said is not known.
+        if (this.state?.key !== 'none')
+          this.state = this.hasAside()
+            ? { key: 'none', broken: true, version: 2, bots: new Map(), missing: UNREADABLE_BOT_DEVICE_ACCESS }
+            : { key: 'none', broken: false, version: 1, bots: new Map(), missing: EVERY_DEVICE }
         return this.state!
       }
       return { key: 'error', broken: true, version: 2, bots: new Map(), missing: UNREADABLE_BOT_DEVICE_ACCESS }

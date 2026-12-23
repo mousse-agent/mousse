@@ -45,7 +45,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'pullRequests.updated': ROUTED_EVENT_REFS['pullRequests.updated'],
   'actions.updated': ROUTED_EVENT_REFS['actions.updated'],
   'workspace.updated': ROUTED_EVENT_REFS['workspace.updated'],
-  'git.selectionChanged': ROUTED_EVENT_REFS['git.selectionChanged'],
+  'files.changed': ROUTED_EVENT_REFS['files.changed'],
   'thread.title-generation-failed': ROUTED_EVENT_REFS['thread.title-generation-failed'],
   'thread.backgroundWork': ROUTED_EVENT_REFS['thread.backgroundWork'],
   'secrets.requests.changed': ROUTED_EVENT_REFS['secrets.requests.changed'],
@@ -55,7 +55,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'projects.updated': ROUTED_EVENT_REFS['projects.updated'],
   'threads.touched': { keys: 'routed', threads: ['touches[].id'] },
   'thread.freshness': KEYS,
-  'git.headsChanged': { keys: 'routed', threads: ['threadIds[]'] },
   // The status of every thread that is not idle, by thread id.
   'activity.snapshot': { keys: 'routed', threads: ['activity{}'] },
   // One thread's state, and (`activity`) every busy thread's, by thread id.
@@ -102,7 +101,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'ui.notify': KEYS,
   'diagnostics.memory.collect': KEYS,
   // Nothing at all, or only a count, a reason or ids of their own.
-  'chats.changed': 'none',
   'secrets.changed': 'none',
   'mcp.changed': 'none',
   'server.shutdown': 'none',
@@ -112,7 +110,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'diagnostics.memory.notice': 'none',
   'diagnostics.memory.state': 'none',
   // ---------------------------------------------------------------- one connection's events
-  'bridge.hub.thread': KEYS,
   'mcp.auth-url': 'none',
   'git.operation': KEYS,
   'speech.remote.progress': KEYS,

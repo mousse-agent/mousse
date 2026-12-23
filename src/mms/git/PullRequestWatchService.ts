@@ -33,6 +33,7 @@ import {
   evaluatePullRequestWatch,
   formatPullRequestNotice,
   formatPullRequestWakeEndNotice,
+  formatPullRequestWakeGaveUpNotice,
   formatPullRequestWakeLabel,
   formatPullRequestWakeNotice,
   hostTimestamp,
@@ -121,6 +122,8 @@ interface Sidecar {
   pr: PullRequestIdentity
   /** Project folder resolved for `pr` when watching a repository outside the thread's own project. */
   folder?: string
+  /** The run that last asked for a `wake` watch: the turns it starts carry that run's work on. */
+  setByRun?: string
   watchRevision: number
   /** The thread's stop generation when the watch was turned on; a higher one means a Stop reached the thread. */
   stopGeneration: number
@@ -136,6 +139,11 @@ interface Sidecar {
 
 function isActiveWatchMode(mode: unknown): mode is Exclude<PullRequestWatchMode, 'off'> {
   return mode === 'notify' || mode === 'event' || mode === 'wake'
+}
+
+/** The watch is over, and stays on record as on only until its last wake is written. */
+function isEnding(entry: Sidecar): boolean {
+  return entry.state.pending.some((delivery) => delivery.endAfter)
 }
 
 export interface PullRequestWatchDeps {
@@ -274,7 +282,7 @@ export class PullRequestWatchService extends EventEmitter {
    * Sets the watch of a linked thread. Turning it on (from off or from an ended watch) starts a new one: a new cutoff and
    * an empty memory, so nothing that already happened is reported. Turning on a watch that runs keeps its memory.
    */
-  setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string }): PullRequestWatchStatus {
+  setMode(threadId: string, mode: PullRequestWatchMode, options?: { folder?: string; setByRun?: string }): PullRequestWatchStatus {
     this.bumpStartEpoch(threadId)
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
@@ -291,7 +299,8 @@ export class PullRequestWatchService extends EventEmitter {
       return this.status(threadId)
     }
     if (!isActiveWatchMode(mode)) throw new PullRequestWatchError('invalid_params', 'Unknown watch mode')
-    const running = previous && previous.mode !== 'off' && !previous.ended && sameLinkedPullRequest(previous.pr, link)
+    // One that is only waiting to tell its agent it gave up has ended: asking again starts a new one.
+    const running = previous && previous.mode !== 'off' && !previous.ended && !isEnding(previous) && sameLinkedPullRequest(previous.pr, link)
     if (!running && this.activeCount() >= MAX_WATCHED_THREADS) {
       throw new PullRequestWatchError('too_many_watches', `At most ${MAX_WATCHED_THREADS} threads can watch a pull request at once. Turn another watch off first.`)
     }
@@ -299,12 +308,13 @@ export class PullRequestWatchService extends EventEmitter {
     const revision = (previous?.watchRevision ?? Math.floor(now / 1000)) + 1
     const folder = options?.folder ?? (running ? previous.folder : undefined)
     const next: Sidecar = running
-      ? { ...previous, mode, ...(folder ? { folder } : {}), watchRevision: revision }
+      ? { ...previous, mode, ...(folder ? { folder } : {}), setByRun: options?.setByRun, watchRevision: revision }
       : {
           version: 1,
           mode,
           pr,
           ...(folder ? { folder } : {}),
+          ...(options?.setByRun ? { setByRun: options.setByRun } : {}),
           watchRevision: revision,
           stopGeneration: this.stopGeneration(threadId),
           state: initialWatchState(now),
@@ -324,7 +334,7 @@ export class PullRequestWatchService extends EventEmitter {
    * Starts a continuous agent PR watch (`wake` mode) for `threadId`, resolving and linking the pull request if needed.
    * Returns `watching: false` when the pull request is already merged or closed.
    */
-  async startAgentWatch(threadId: string, pr?: { repo: string; number: number }): Promise<AgentPullRequestWatchResult> {
+  async startAgentWatch(threadId: string, pr?: { repo: string; number: number }, setByRun?: string): Promise<AgentPullRequestWatchResult> {
     const thread = this.deps.threads.getThread(threadId)
     if (!thread) throw new PullRequestWatchError('thread_not_found', 'Thread not found')
     const stopGen = this.stopGeneration(threadId)
@@ -381,7 +391,7 @@ export class PullRequestWatchService extends EventEmitter {
       this.deps.threads.updateThreadMeta(threadId, { pullRequest: link }, { touch: false })
     }
     const threadFolder = this.deps.folderFor(threadId)
-    this.setMode(threadId, 'wake', resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : undefined)
+    this.setMode(threadId, 'wake', { ...(resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : {}), ...(setByRun ? { setByRun } : {}) })
     return {
       watching: true,
       wasWatching,
@@ -564,7 +574,7 @@ export class PullRequestWatchService extends EventEmitter {
       const folder = current.folder ?? this.deps.folderFor(thread.id)
       if (!folder) {
         // The project was removed: nothing can be read, and nothing will bring it back.
-        this.end(thread.id, 'project_missing')
+        await this.giveUp(thread.id, 'project_missing')
         continue
       }
       due.push({ threadId: thread.id, folder, pr: current.pr, revision: current.watchRevision })
@@ -611,7 +621,7 @@ export class PullRequestWatchService extends EventEmitter {
   private async processMember(member: Due, revision: number, detail: PullRequestDetail | null, failure: unknown): Promise<void> {
     if (!this.current(member.threadId, revision)) return
     if (failure !== null || !detail) {
-      this.readFailed(member.threadId, failure)
+      await this.readFailed(member.threadId, failure)
       return
     }
     const host = member.pr.host.toLowerCase()
@@ -632,7 +642,7 @@ export class PullRequestWatchService extends EventEmitter {
         reconcile = await this.readPages(`created|${identity}|${createdSince}|${state.reconcile.page}`, () => this.deps.codeHost.listLineCommentsCreatedSince(member.folder, member.pr, createdSince, state.reconcile.page))
       }
     } catch (error) {
-      if (this.current(member.threadId, revision)) this.readFailed(member.threadId, error)
+      if (this.current(member.threadId, revision)) await this.readFailed(member.threadId, error)
       return
     }
     // After the awaits: a Stop, an Off, an unlink or a settle that came meanwhile delivers nothing.
@@ -651,13 +661,14 @@ export class PullRequestWatchService extends EventEmitter {
     const intervalMs = changed || state.baseline ? this.minInterval : Math.min(entry.intervalMs * 2, this.maxInterval)
     // One notice for everything that changed (and in `wake` mode, a one-time wake on merge/close before ending).
     const idPrefix = `pr-update:${member.threadId}:${entry.watchRevision}`
-    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; endAfter?: PullRequestWatchEnd }> = []
+    const notices: Array<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; setByRun?: string; endAfter?: PullRequestWatchEnd }> = []
     if (entry.mode === 'wake') {
       const wakeId = `${idPrefix}:${next.seq}`
       if (changed) {
         notices.push({
           idPrefix,
           delivery: 'wake',
+          setByRun: entry.setByRun,
           label: formatPullRequestWakeLabel(evaluated.changes, detail.identity),
           text: formatPullRequestWakeNotice(evaluated.changes, detail, { wakeId }),
           ids: changeIds(evaluated.changes)
@@ -666,6 +677,7 @@ export class PullRequestWatchService extends EventEmitter {
         notices.push({
           idPrefix,
           delivery: 'wake',
+          setByRun: entry.setByRun,
           label: formatPullRequestWakeLabel([], detail.identity, evaluated.ended),
           text: formatPullRequestWakeEndNotice(evaluated.ended, detail, wakeId),
           ids: [],
@@ -680,7 +692,7 @@ export class PullRequestWatchService extends EventEmitter {
     try {
       this.saveStrict(member.threadId, { ...entry, state: prepared.next, intervalMs, nextAt: new Date(now + intervalMs).toISOString(), pausedUntil: null, lastReadAt: new Date(startedAt).toISOString() })
     } catch (error) {
-      if (this.current(member.threadId, revision)) this.readFailed(member.threadId, error)
+      if (this.current(member.threadId, revision)) await this.readFailed(member.threadId, error)
       return
     }
     const replayed = await this.replay(member.threadId, revision)
@@ -703,7 +715,7 @@ export class PullRequestWatchService extends EventEmitter {
       if (ended) this.emit('updated', { threadId: member.threadId, number: detail.number, changes: [`ended:${ended}`] })
       return
     }
-    if (evaluated.ended && this.current(member.threadId, revision)) this.end(member.threadId, evaluated.ended)
+    if (evaluated.ended && this.current(member.threadId, revision)) await this.giveUp(member.threadId, evaluated.ended)
   }
 
   // Delivery -----------------------------------------------------------------------------------------------------
@@ -737,7 +749,8 @@ export class PullRequestWatchService extends EventEmitter {
               label: delivery.label ?? 'Following up · pull request update',
               brief: `Pull request #${entry.pr.number} update`,
               text: delivery.text,
-              attention: 'needed'
+              attention: 'needed',
+              ...(delivery.setByRun ? { setByRun: delivery.setByRun } : {})
             },
             `pr-watch:${delivery.deliveryId}`
           )
@@ -745,7 +758,7 @@ export class PullRequestWatchService extends EventEmitter {
           await this.deps.notify(threadId, delivery.text, `msg:${delivery.deliveryId}`)
         }
       } catch (error) {
-        if (this.current(threadId, revision)) this.readFailed(threadId, error)
+        if (this.current(threadId, revision)) await this.readFailed(threadId, error)
         return 'failed'
       }
       const after = this.entries.get(threadId)
@@ -754,34 +767,32 @@ export class PullRequestWatchService extends EventEmitter {
       // The delivery must have left the queue, or this loop would never end.
       if (completed === after.state) return 'failed'
       const endReason = delivery.endAfter
-      // Step 3 is not acknowledged unless it is on disk. For terminal deliveries (`endAfter`), persist `ended` in the
-      // same atomic write so a restart immediately after delivery never leaves the watch active.
-      try {
-        if (endReason) {
-          const endedAt = new Date(this.clock()).toISOString()
-          this.saveStrict(threadId, {
-            ...after,
-            ended: { reason: endReason, at: endedAt },
-            state: dropPendingDeliveries(completed),
-            watchRevision: after.watchRevision + 1
-          })
-        } else {
-          this.saveStrict(threadId, { ...after, state: completed })
-        }
-      } catch (error) {
-        if (this.current(threadId, revision)) this.readFailed(threadId, error)
-        return 'failed'
-      }
+      // The agent was told the watch is over, so it is over even if that can't be written now (the next tick writes it).
+      // One write completes the delivery and ends the watch, so no restart finds one without the other.
       if (endReason) {
+        const endedAt = new Date(this.clock()).toISOString()
+        this.save(threadId, {
+          ...after,
+          ended: { reason: endReason, at: endedAt },
+          state: dropPendingDeliveries(completed),
+          watchRevision: after.watchRevision + 1
+        })
         if (after.mode === 'wake') this.deps.onChanged?.(threadId)
         return 'ended'
+      }
+      // Step 3 is not acknowledged unless it is on disk.
+      try {
+        this.saveStrict(threadId, { ...after, state: completed })
+      } catch (error) {
+        if (this.current(threadId, revision)) await this.readFailed(threadId, error)
+        return 'failed'
       }
     }
   }
 
   // Failures and ends --------------------------------------------------------------------------------------------
 
-  private readFailed(threadId: string, error: unknown): void {
+  private async readFailed(threadId: string, error: unknown): Promise<void> {
     const entry = this.entries.get(threadId)
     if (!entry) return
     const now = this.clock()
@@ -800,21 +811,46 @@ export class PullRequestWatchService extends EventEmitter {
     const state: WatchState = { ...entry.state }
     if (kind === 'not-found') state.notFound += 1
     else state.readFailures += 1
-    if (kind === 'not-found' && state.notFound >= NOT_FOUND_LIMIT) {
-      this.save(threadId, { ...entry, state })
-      this.end(threadId, 'not_found')
-      return
-    }
-    if (kind !== 'not-found' && state.readFailures >= READ_FAILURE_LIMIT) {
-      this.save(threadId, { ...entry, state })
-      this.end(threadId, kind === 'unauthenticated' || kind === 'not-github' || kind === 'gh-missing' ? 'signed_out' : 'read_failures')
-      return
-    }
     const signedOut = kind === 'unauthenticated' || kind === 'not-github' || kind === 'gh-missing'
+    // A watch that already gave up only tries again to tell its agent.
+    const limit = isEnding(entry) ? null
+      : kind === 'not-found' ? (state.notFound >= NOT_FOUND_LIMIT ? 'not_found' : null)
+        : state.readFailures >= READ_FAILURE_LIMIT ? (signedOut ? 'signed_out' : 'read_failures') : null
+    if (limit) {
+      this.save(threadId, { ...entry, state })
+      await this.giveUp(threadId, limit)
+      return
+    }
     // A sign-out waits longer each time, up to half an hour; any other failure doubles the interval up to the cap.
     const intervalMs = signedOut ? Math.min(Math.max(entry.intervalMs * 2, RATE_LIMIT_PAUSE_MS), SIGNED_OUT_PAUSE_MAX_MS) : Math.min(entry.intervalMs * 2, this.maxInterval)
     const until = new Date(now + intervalMs).toISOString()
     this.save(threadId, { ...entry, state, intervalMs, nextAt: until, pausedUntil: signedOut ? until : null })
+  }
+
+  /**
+   * The service can't go on watching. An agent ended its turn counting on this watch, so its watch ends with a wake that
+   * goes out like any other: on record first, tried again until it is written, and the watch is on until then.
+   */
+  private async giveUp(threadId: string, reason: PullRequestWatchEnd): Promise<void> {
+    const entry = this.entries.get(threadId)
+    if (!entry) return
+    if (entry.mode !== 'wake' || !this.deps.wake) {
+      this.end(threadId, reason)
+      return
+    }
+    const idPrefix = `pr-watch-ended:${threadId}:${entry.watchRevision}`
+    const wake = {
+      idPrefix,
+      delivery: 'wake' as const,
+      setByRun: entry.setByRun,
+      label: formatPullRequestWakeLabel([], entry.pr, reason),
+      text: formatPullRequestWakeGaveUpNotice(reason, entry.pr, `${idPrefix}:${entry.state.seq}`),
+      ids: [],
+      endAfter: reason
+    }
+    const now = this.clock()
+    this.save(threadId, { ...entry, state: prepareDeliveries(entry.state, [wake], now).next, nextAt: new Date(now).toISOString(), pausedUntil: null })
+    if (await this.replay(threadId, entry.watchRevision) === 'ended') this.emit('updated', { threadId, number: entry.pr.number, changes: [`ended:${reason}`] })
   }
 
   /** Ends the watch and gives the thread a line that names why. */

@@ -74,9 +74,7 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { NativeBrowserHost } from '../src/main/browser/NativeBrowserHost'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
-import { readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
-import { FILE_WORKSPACE_BINDING_CAPABILITY } from '../src/mms/protocol/types'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { localOnlyRefusal, type LocalOnlyRefusal } from '../src/shared/bridge/computerErrors'
 import { qualifyId } from '../src/shared/threadRef'
@@ -255,9 +253,8 @@ const router = new ThreadRouter({
   net: { runtime: () => ({ identity: { self: () => ({ node: 'nod_9876543210abcdefghjkmnpqrs' }) } }) } as never,
   peers: { client: () => ({}) as never, computers: () => [], online: () => true, name: () => 'Studio PC', nextChange: async () => undefined },
   enabled: () => true,
-  // The thread's computer, through its client or a stream the hub attaches: every way the router reaches it marks the
-  // call as forwarded.
-  hub: inert({ attach: async () => { forwarded(); throw new Error('This test attaches no streams.') } }) as never,
+  // The thread's computer, through its client: every way the router reaches it marks the call as forwarded.
+  hub: inert({}) as never,
   signal: new AbortController().signal,
   client: {
     call: async (node: string, method: string, params: unknown) => {
@@ -265,7 +262,7 @@ const router = new ThreadRouter({
       peerCalls.push({ node, method, params })
       return {}
     },
-    openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
+    follow: () => { forwarded(); return { state: 'loading', retry: () => undefined, close: () => undefined } },
     // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
     versionsOrRefusal: async () => advertised
   } as never
@@ -303,7 +300,6 @@ const request = async (method: string, params?: unknown): Promise<unknown> => {
     throw error
   }
 }
-const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as never
 const bus = new EventEmitter()
 /** The profile the window is bound to now; a test switches it. */
 let windowBinding: { profileId: string; epoch: number } | null = { profileId: 'profile', epoch: 1 }
@@ -316,8 +312,6 @@ const guiMms = inert({
   getWindowBindingForSender: () => windowBinding,
   getWindowBinding: () => ({ profileId: 'profile', epoch: 1 }),
   getBaseBinding: () => ({ profileId: 'profile', epoch: 1 }),
-  readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
-  writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
   snapshotThread: (threadId: string) => request('thread.snapshot', { threadId })
 })
 

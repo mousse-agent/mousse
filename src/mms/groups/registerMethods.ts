@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupBotBindingRecord, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
@@ -287,6 +288,9 @@ export function registerGroupWatch(
 }
 
 const hex32 = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
+const toolIds = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length <= 256 && new Set(v).size === v.length &&
+  v.every((id) => id === GROUP_TOOL_WEB || id === GROUP_TOOL_FOLDERS || (typeof id === 'string' && /^memory:((local|[0-9a-f]{32})(:[0-9a-f]{32})?)?$/.test(id)) || (typeof id === 'string' && id.startsWith(GROUP_TOOL_APP) && id.length <= 512))
 function bindingInput(params: unknown): GroupBotBindingRecord {
   const p = params as Record<string, unknown>
   if (
@@ -317,6 +321,12 @@ export function registerGroupBotBindings(
     bindings: import('./bots/bindings').BotBindings
     groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
+    /** What that bot could be let use in a Group (`BotEngine.groupToolOptions`). */
+    tools?: (mousseBotId: string) => Promise<GroupBotTool[]>
+    /** Its notes of a Group, for the account signed in now (`GroupNotes`); undefined while that is not known. */
+    memory?: () => { account: string; keeps: boolean; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
+    /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
+    note?: (binding: GroupBotBindingRecord) => Promise<void>
   }>
 ) {
   const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
@@ -339,22 +349,121 @@ export function registerGroupBotBindings(
       return {}
     },
     async handle(context, _params, binding) {
-      const { bindings } = await local(context, binding?.profileId)
-      return { bindings: bindings.list() }
+      const { bindings, memory } = await local(context, binding?.profileId)
+      const account = memory?.()?.account
+      return { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }) }
     }
   })
   domains.register<GroupBotBindingRecord>({
     ...common,
     method: 'groups.bots.bindings.set',
     validate: bindingInput,
-    async handle(context, params, binding) {
-      const { bindings, groups, localBot } = await local(context, binding?.profileId)
+    async handle(context, params, bound) {
+      const { bindings, groups, localBot, note } = await local(context, bound?.profileId)
       if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
       const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
       if (!runs.bots.some((b) => b.botId === params.botId))
         throw new DomainRpcError('access_denied', 'Only a Group bot this profile runs')
-      bindings.set(params)
-      return { binding: params }
+      // Only a new one: a change of who may mention the bot, above all taking someone off, never waits for the Group.
+      const before = bindings.list().find((b) => b.groupId === params.groupId && b.botId === params.botId)
+      if (!before)
+        await note?.(params).catch(() => {
+          throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        })
+      // What the bot may use there stays as it is (`bindings.tools.set`); another bot starts with nothing.
+      const kept = before?.mousseBotId === params.mousseBotId ? before.tools : undefined
+      const binding = { ...params, ...(kept?.length ? { tools: kept } : {}) }
+      bindings.set(binding)
+      return { binding }
+    }
+  })
+  domains.register<{ mousseBotId: string }>({
+    ...common,
+    method: 'groups.bots.bindings.tools',
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (!p || typeof p !== 'object' || Object.keys(p).join() !== 'mousseBotId' || typeof p.mousseBotId !== 'string')
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { mousseBotId: p.mousseBotId }
+    },
+    async handle(context, params, binding) {
+      const { localBot, tools } = await local(context, binding?.profileId)
+      if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+      return { tools: (await tools?.(params.mousseBotId)) ?? [] }
+    }
+  })
+  domains.register<GroupBotToolsChange>({
+    ...common,
+    method: 'groups.bots.bindings.tools.set',
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (
+        !p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId,mousseBotId,off,on' ||
+        !hex32(p.groupId) || !hex32(p.botId) || typeof p.mousseBotId !== 'string' || !toolIds(p.on) || !toolIds(p.off)
+      )
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(p) as GroupBotToolsChange
+    },
+    async handle(context, { groupId, botId, mousseBotId, on, off }, bound) {
+      const { bindings, localBot, memory } = await local(context, bound?.profileId)
+      if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+      const account = memory?.()?.account
+      if (on.some((id) => isGroupMemoryChoice(id) && id !== GROUP_TOOL_MEMORY + account)) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
+      // Read and written in one step, so a change of people made meanwhile is never undone.
+      const now = bindings.list().find((b) => b.groupId === groupId && b.botId === botId)
+      if (now?.mousseBotId !== mousseBotId) throw new DomainRpcError('stale_revision', 'This bot changed')
+      const { tools: before = [], ...rest } = now
+      // Memory switched on gets a mark of its own (`isMemoryChoiceOf`); on already, it stays as it is.
+      const added = on.flatMap((id) => !isGroupMemoryChoice(id) ? [id] : before.some((saved) => isMemoryChoiceOf(saved, id)) ? [] : [`${id}:${randomBytes(16).toString('hex')}`])
+      const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id) && !(off.includes(GROUP_TOOL_MEMORY) && isGroupMemoryChoice(id) && !on.some((choice) => isMemoryChoiceOf(id, choice))))
+      const binding = { ...rest, ...(tools.length ? { tools } : {}) }
+      bindings.set(binding)
+      return { binding }
+    }
+  })
+  const memoryTarget = (params: unknown): GroupBotMemoryTarget => {
+    const p = params as Record<string, unknown>
+    if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId,mousseBotId' || !hex32(p.groupId) || !hex32(p.botId) || typeof p.mousseBotId !== 'string')
+      throw new DomainRpcError('invalid_params', 'Invalid Group request')
+    return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId }
+  }
+  const memoryOf = async (context: Parameters<typeof local>[0], profileId: string | undefined, { groupId, botId, mousseBotId }: GroupBotMemoryTarget) => {
+    const { bindings, localBot, memory } = await local(context, profileId)
+    if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+    if (!bindings.list().some((b) => b.groupId === groupId && b.botId === botId && b.mousseBotId === mousseBotId)) throw new DomainRpcError('stale_revision', 'This bot changed')
+    return memory?.()
+  }
+  domains.register<GroupBotMemoryTarget>({
+    ...common,
+    method: 'groups.bots.bindings.memory',
+    validate: memoryTarget,
+    async handle(context, target, bound) {
+      const memory = await memoryOf(context, bound?.profileId, target)
+      if (!memory) return { notes: 0 }
+      let notes: number | null = null
+      try {
+        notes = memory.count(target.mousseBotId, target.groupId)
+      } catch {
+        // Notes that can't be read never keep their owner from switching memory off, or from deleting them.
+      }
+      return { id: GROUP_TOOL_MEMORY + memory.account, notes, ...(memory.keeps ? {} : { unprotected: true as const }) }
+    }
+  })
+  domains.register<GroupBotMemoryTarget & { id: string }>({
+    ...common,
+    method: 'groups.bots.bindings.memory.clear',
+    validate(params) {
+      const { id, ...target } = (params ?? {}) as Record<string, unknown>
+      if (typeof id !== 'string') throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { ...memoryTarget(target), id }
+    },
+    async handle(context, target, bound) {
+      const memory = await memoryOf(context, bound?.profileId, target)
+      if (!memory) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+      // The notes its owner saw, never those of who signed in since.
+      if (target.id !== GROUP_TOOL_MEMORY + memory.account) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
+      memory.clear(target.mousseBotId, target.groupId)
+      return {}
     }
   })
   domains.register<GroupCalls['groups.bots.remove'][0]>({

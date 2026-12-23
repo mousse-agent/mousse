@@ -13,27 +13,12 @@ import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
 import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
 import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../../src/mms/net/sync/session'
-import { NodeStreamAuthority } from '../../../../src/mms/net/sync/nodeAuthority'
 import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
-import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
-import type { StreamStore } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
-import {
-  BRIDGE_REMOTE_METHODS,
-  RemoteApi,
-  MmsRemoteBackend,
-  MmsThreadSource,
-  ThreadStreamAdapter,
-  ThreadDisplayProjection
-} from '../../../../src/mms/bridge/remote'
-import {
-  newId,
-  type NodeDelegation,
-  type RpcId,
-  type StoredRecord,
-  type Roster
-} from '../../../../src/shared/net'
+import { BRIDGE_REMOTE_METHODS, RemoteApi, MmsRemoteBackend } from '../../../../src/mms/bridge/remote'
+import { newId, type NodeDelegation, type Roster } from '../../../../src/shared/net'
+import { REFUSES_STREAMS } from '../../streamAuthority'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { cliChild } from '../../../support/build'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
@@ -123,7 +108,7 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
     backend,
     api
   }
-  async function connect(store: StreamStore = aStore) {
+  async function connect() {
     const transport = memoryPair(),
       [aChannel, bChannel] = await Promise.all([
         openSecureChannel(transport.b, {
@@ -140,12 +125,11 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
           deadlineMs: 2000
         })
       ])
-    const authority = new NodeStreamAuthority(aIdentity, store, aBlobs, systemClock),
-      a = new NetSyncSession({
+    const a = new NetSyncSession({
         channel: aChannel,
         identity: aIdentity,
-        store,
-        authority,
+        store: aStore,
+        authority: REFUSES_STREAMS,
         blobs: aBlobs,
         rpc: dispatcher
       }),
@@ -165,23 +149,6 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
   }
   return { ...p, connect }
 }
-function allRecords(
-  adapter: ThreadStreamAdapter,
-  stream: ReturnType<ThreadStreamAdapter['activate']>['id']
-): StoredRecord[] {
-  const reader = adapter.store.openSnapshot(stream),
-    records: StoredRecord[] = []
-  try {
-    for (;;) {
-      const page = reader.next(512 * 1024)
-      records.push(...page.records)
-      if (page.done) return records
-    }
-  } finally {
-    reader.close()
-  }
-}
-
 describe('P3 real MMS remote Bridge', () => {
   it('never exposes a thread\'s permission mode: a remote client cannot loosen it', () => {
     const exposed = Object.keys(BRIDGE_REMOTE_METHODS)
@@ -239,7 +206,7 @@ describe('P3 real MMS remote Bridge', () => {
       'provider.login',
       'settings.set',
       'pty.create',
-      'files.write',
+      'files.save',
       'service.stop',
       'orchestrator.retry'
     ])
@@ -419,29 +386,9 @@ describe('P3 real MMS remote Bridge', () => {
         await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
       return 'partial fixture output'
     })
-    // The turn streams its partial output before it waits for the Stop.
-    const startTurn = pi.startTurn.bind(pi)
-    pi.startTurn = (input, sink, ...rest) => {
-      sink.text({ phase: 'start', content: '', contentIndex: 0 })
-      sink.text({ phase: 'delta', content: 'partial fixture output', contentIndex: 0 })
-      return startTurn(input, sink, ...rest)
-    }
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
     // The turn runs on the profile's default model, a pi instance over a scripted adapter.
     p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
-    const deltas: unknown[] = [],
-      adapter = new ThreadStreamAdapter({
-        db: p.aDb,
-        store: p.aStore,
-        generations: p.aStore,
-        identity: p.aIdentity,
-        keys: p.aKeys,
-        clock: systemClock,
-        source: new MmsThreadSource(p.mms),
-        onDelta: (_stream, data) => deltas.push(data)
-      })
-    resources.push(() => adapter.close())
-    adapter.activate(thread.id)
     const { b } = await p.connect()
     const run = newId('rpc'),
       expired = b
@@ -455,8 +402,6 @@ describe('P3 real MMS remote Bridge', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
     // The sender is verified as the owner in the signed roster, so the run is the person's own (it holds `person`).
     expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'remote', outcome: { sentByOwner: true } })
-    // Live deltas are batched and published about every 100 ms.
-    await vi.waitFor(() => expect(deltas.length).toBeGreaterThan(0))
     expect(await expired).toMatchObject({ code: 'deadline_exceeded' })
     // The sender stopped waiting, but the turn it started is a turn like any other here: it runs on.
     await new Promise((resolve) => setTimeout(resolve, 500))
@@ -596,274 +541,4 @@ describe('P3 real MMS remote Bridge', () => {
     ).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(reopened.threads.listAllThreads()).toHaveLength(1)
   }, 15000)
-
-  it('publishes actual thread events, bounds its ring, and advances generations across restart', async () => {
-    const p = await setup(),
-      thread = p.mms.threads.createThread('Display'),
-      source = new MmsThreadSource(p.mms)
-    const adapter = new ThreadStreamAdapter({
-      db: p.aDb,
-      store: p.aStore,
-      generations: p.aStore,
-      identity: p.aIdentity,
-      keys: p.aKeys,
-      clock: systemClock,
-      source,
-      maxRows: 8,
-      maxBytes: 65536
-    })
-    resources.push(() => adapter.close())
-    const descriptor = adapter.activate(thread.id),
-      firstHead = adapter.store.head(descriptor.id)
-    expect(adapter.activate(thread.id)).toEqual(descriptor)
-    expect(adapter.store.head(descriptor.id)).toEqual(firstHead)
-    const projection = new ThreadDisplayProjection(thread.id),
-      initial = allRecords(adapter, descriptor.id)
-    let snapshot: unknown
-    for (const record of initial) {
-      expect(record.envelope.length).toBeLessThanOrEqual(65536)
-      const envelope = decodeEnvelope(record.envelope).envelope
-      p.aIdentity.verifyAuthor(envelope.author, record.envelope, record.sig, Date.now(), 'history')
-      const update = projection.accept(envelope)
-      if (update?.kind === 'snapshot') snapshot = update.value
-    }
-    expect(snapshot).toMatchObject({ thread: { id: thread.id } })
-    for (let i = 0; i < 24; i++)
-      p.mms.orchestrator.enqueueForThread(thread.id, { content: 'Queued ' + i })
-    expect(adapter.ringStats(descriptor.id).rows).toBeLessThanOrEqual(8)
-    expect(adapter.ringStats(descriptor.id).bytes).toBeLessThanOrEqual(65536)
-    expect(() =>
-      adapter.store.read(descriptor.id, firstHead, adapter.store.head(descriptor.id).seq, 1024)
-    ).toThrow(expect.objectContaining({ code: 'snapshot_required' }))
-    const oldHead = adapter.store.head(descriptor.id)
-    adapter.close()
-    p.aStore.close()
-    p.aDb.close()
-    const restartedDb = new NetDatabase({ profileDir: p.aPath }),
-      restartedKeys = new FileKeyStore(p.aPath)
-    const restartedIdentity = new NetIdentityService({
-      database: restartedDb.database,
-      keys: restartedKeys,
-      clock: systemClock,
-      coordinator: restartedDb
-    })
-    const restartedStore = new SqliteStreamStore(restartedDb)
-    resources.push(
-      () => restartedDb.close(),
-      () => restartedStore.close()
-    )
-    const reopened = new ThreadStreamAdapter({
-      db: restartedDb,
-      store: restartedStore,
-      generations: restartedStore,
-      identity: restartedIdentity,
-      keys: restartedKeys,
-      clock: systemClock,
-      source
-    })
-    resources.push(() => reopened.close())
-    const stable = reopened.activate(thread.id)
-    expect(stable.id).toBe(descriptor.id)
-    expect(reopened.store.head(stable.id).epoch).toBe(oldHead.epoch + 1)
-    expect(reopened.store.snapshotReason(stable.id, oldHead)).toBe('epochChanged')
-    expect(p.mms.threads.listAllThreads()).toHaveLength(1)
-  })
-
-  it('keeps a stream while a session is subscribed, releases it after, and resumes an old cursor with a fresh snapshot', async () => {
-    const p = await setup()
-    let live: Awaited<ReturnType<typeof p.connect>> | undefined
-    const adapter = new ThreadStreamAdapter({
-      db: p.aDb,
-      store: p.aStore,
-      generations: p.aStore,
-      identity: p.aIdentity,
-      keys: p.aKeys,
-      clock: systemClock,
-      source: {
-        snapshot: (threadId) => ({ kind: 'idle-test', threadId, at: Date.now() }),
-        onThread: () => () => undefined
-      },
-      // The real check: is the connected peer being served this stream?
-      isSubscribed: (stream) => live?.a.serves(stream) ?? false,
-      idleMs: 0,
-      staleMs: 0,
-      sweepMs: 3_600_000
-    })
-    resources.push(() => adapter.close())
-    const descriptor = adapter.activate('idle-thread')
-    p.bStore.createStream(descriptor, 1)
-    live = await p.connect(adapter.store)
-    const caughtUp = () =>
-      vi.waitFor(() =>
-        expect(p.bStore.cursor(descriptor.id).seq).toBe(adapter.store.head(descriptor.id).seq)
-      )
-    const subscribe = () =>
-      live!.b.subscribe(descriptor.id, {
-        onRecord() {},
-        onCaughtUp() {},
-        onSnapshotInstalled() {},
-        onError(code) {
-          throw new Error(code)
-        }
-      })
-    let subscription = subscribe()
-    await caughtUp()
-    await vi.waitFor(() => expect(live!.a.serves(descriptor.id)).toBe(true))
-    // A subscribed peer keeps the stream, however long it has been quiet.
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    expect(adapter.releaseIdle()).toBe(0)
-    expect(() => adapter.ringStats(descriptor.id)).not.toThrow()
-
-    // Once it leaves, the stream is released.
-    const oldCursor = p.bStore.cursor(descriptor.id)
-    subscription.close()
-    await vi.waitFor(() => expect(live!.a.serves(descriptor.id)).toBe(false))
-    expect(adapter.releaseIdle()).toBe(1)
-    expect(() => adapter.ringStats(descriptor.id)).toThrow(
-      expect.objectContaining({ code: 'stream_unknown' })
-    )
-
-    // A subscriber whose cursor is at the old head reopens it and is sent the new snapshot,
-    // not told to start over.
-    adapter.store.getStream(descriptor.id)
-    expect(adapter.store.head(descriptor.id).seq).toBeGreaterThan(oldCursor.seq)
-    expect(adapter.store.snapshotReason(descriptor.id, oldCursor)).toBeUndefined()
-    subscription = subscribe()
-    await caughtUp()
-    expect(p.bStore.cursor(descriptor.id).seq).toBeGreaterThan(oldCursor.seq)
-
-    // The same after the stored records were dropped as stale.
-    const dropCursor = p.bStore.cursor(descriptor.id)
-    subscription.close()
-    await vi.waitFor(() => expect(live!.a.serves(descriptor.id)).toBe(false))
-    expect(adapter.releaseIdle()).toBe(1)
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    expect(adapter.dropStale()).toBe(1)
-    adapter.store.getStream(descriptor.id)
-    expect(adapter.store.snapshotReason(descriptor.id, dropCursor)).toBeUndefined()
-    subscribe()
-    await caughtUp()
-    expect(p.bStore.cursor(descriptor.id).seq).toBeGreaterThan(dropCursor.seq)
-  })
-
-  it('installs a chunked large actual source snapshot over TLS', async () => {
-    const p = await setup(),
-      thread = p.mms.threads.createThread('Large display')
-    const source = new MmsThreadSource(p.mms)
-    const adapter = new ThreadStreamAdapter({
-      db: p.aDb,
-      store: p.aStore,
-      generations: p.aStore,
-      identity: p.aIdentity,
-      keys: p.aKeys,
-      clock: systemClock,
-      source,
-      maxRows: 8,
-      maxBytes: 65536
-    })
-    resources.push(() => adapter.close())
-    const descriptor = adapter.activate(thread.id)
-    const projection = new ThreadDisplayProjection(thread.id)
-    const message = {
-      id: 'large-source-message',
-      role: 'assistant' as const,
-      content: 'z'.repeat(160000),
-      timestamp: new Date().toISOString()
-    }
-    p.mms.threads.mutateThreadData(thread.id, () => ({ messages: [message] }))
-    p.mms.orchestrator.getOrCreateSession(thread.id).messages = [message]
-    // The change reaches the stream as the app sends it: an event too large for one record makes a fresh snapshot.
-    p.mms.orchestrator.emit('thread-messages', { threadId: thread.id, messages: [message] })
-    const large = allRecords(adapter, descriptor.id)
-    expect(
-      large.filter(
-        (record) => decodeEnvelope(record.envelope).envelope.type === 'thread.snapshot.chunk'
-      ).length
-    ).toBeGreaterThan(4)
-    let snapshot: unknown
-    for (const record of large) {
-      expect(record.envelope.length).toBeLessThanOrEqual(65536)
-      const update = projection.accept(decodeEnvelope(record.envelope).envelope)
-      if (update?.kind === 'snapshot') snapshot = update.value
-    }
-    expect(snapshot).toMatchObject({ messages: [{ content: message.content }] })
-    p.bStore.createStream(descriptor, 1)
-    const live = await p.connect(adapter.store)
-    // Observe the transfer's actual terminal callbacks instead of waiting on elapsed time.
-    await new Promise<void>((resolve, reject) => {
-      const stop = live.b.onClosed((error) => reject(error ?? new Error('Snapshot carrier closed')))
-      live.b.subscribe(descriptor.id, {
-        onRecord() {},
-        onCaughtUp() {},
-        onSnapshotInstalled() {
-          stop()
-          resolve()
-        },
-        onError(code) {
-          stop()
-          reject(new Error(code))
-        }
-      })
-    })
-    expect(p.bStore.cursor(descriptor.id).seq).toBe(adapter.store.head(descriptor.id).seq)
-    const receivedReader = p.bStore.openSnapshot(descriptor.id)
-    expect(receivedReader.target.epoch).toBe(1)
-    receivedReader.close()
-    const bad = decodeEnvelope(large[1].envelope).envelope
-    expect(() => new ThreadDisplayProjection(thread.id).accept(bad)).toThrow(
-      expect.objectContaining({ code: 'bad_request' })
-    )
-  })
-
-  it('installs a display snapshot larger than the live queue cap used to allow', async () => {
-    const p = await setup(),
-      thread = p.mms.threads.createThread('Huge display')
-    // Like the product wiring, every appended display record is published to the live session.
-    let publish: NetSyncSession['publishRecord'] | undefined
-    const adapter = new ThreadStreamAdapter({
-      db: p.aDb,
-      store: p.aStore,
-      generations: p.aStore,
-      identity: p.aIdentity,
-      keys: p.aKeys,
-      clock: systemClock,
-      source: new MmsThreadSource(p.mms),
-      onRecord: (stream, record) => void publish?.(stream, record).catch(() => undefined),
-      maxRows: 8,
-      maxBytes: 65536
-    })
-    resources.push(() => adapter.close())
-    const descriptor = adapter.activate(thread.id)
-    // 8 MiB of content is about 11 MiB across 260 chunk records, all appended before the first send.
-    const message = {
-      id: 'huge-source-message',
-      role: 'assistant' as const,
-      content: 'z'.repeat(8 * 1024 * 1024),
-      timestamp: new Date().toISOString()
-    }
-    p.mms.threads.mutateThreadData(thread.id, () => ({ messages: [message] }))
-    p.mms.orchestrator.getOrCreateSession(thread.id).messages = [message]
-    // The change reaches the stream as the app sends it: the event is too large for one record, so the display gets
-    // a fresh snapshot, which truncates the stale history.
-    p.mms.orchestrator.emit('thread-messages', { threadId: thread.id, messages: [message] })
-    p.bStore.createStream(descriptor, 1)
-    const live = await p.connect(adapter.store)
-    publish = (stream, record) => live.a.publishRecord(stream, record)
-    await new Promise<void>((resolve, reject) => {
-      const stop = live.b.onClosed((error) => reject(error ?? new Error('Snapshot carrier closed')))
-      live.b.subscribe(descriptor.id, {
-        onRecord() {},
-        onCaughtUp() {},
-        onSnapshotInstalled() {
-          stop()
-          resolve()
-        },
-        onError(code) {
-          stop()
-          reject(new Error(code))
-        }
-      })
-    })
-    expect(p.bStore.cursor(descriptor.id).seq).toBe(adapter.store.head(descriptor.id).seq)
-  }, 60_000)
 })

@@ -12,7 +12,6 @@ import { botSandboxCard, type BotSandboxView } from '../../src/shared/bots/perso
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
 // xterm draws on a canvas jsdom lacks.
 vi.mock('@xterm/xterm', () => import('./xtermStub'))
 vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
@@ -20,9 +19,6 @@ vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
 vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
 vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 

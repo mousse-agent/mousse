@@ -582,19 +582,6 @@ export class MmsProtocolServer {
       threadListPending = undefined
       threadListTimer = undefined
     })
-    // A chat was created, sent to, answered or settled. Windows read the chats again when told, instead of
-    // listing them every second; several changes in one turn of the event loop are one event.
-    const chats = services.platform?.chats
-    if (chats) {
-      let chatsTimer: ReturnType<typeof setImmediate> | undefined
-      disposers.push(chats.onChange(() => {
-        chatsTimer ??= setImmediate(() => {
-          chatsTimer = undefined
-          emitToSubscribers(this.ring.push('chats.changed', {}, undefined))
-        })
-      }))
-      disposers.push(() => { if (chatsTimer) clearImmediate(chatsTimer) })
-    }
     onEmitter(services.events, 'net:updated', (status: import('../../shared/net').NetStatus) => {
       emitToSubscribers(this.ring.push('net.updated', status))
     })
@@ -748,6 +735,13 @@ export class MmsProtocolServer {
       }
       emitToSubscribers(this.ring.push('turn.aborted', payload, payload.threadId))
     })
+
+    // A window shows the turn finished when its answer is complete, before the turn's files are recorded, and is told then
+    // that the history is busy. The turn has settled now: its prompts read their Undo and Edit state again.
+    for (const event of ['turn-completed', 'turn-interrupted', 'turn-failed', 'turn-paused'])
+      onOrch(event, (payload: { threadId?: string }) => {
+        if (payload.threadId) emitToSubscribers(this.ring.push('actions.updated', { threadId: payload.threadId }, payload.threadId))
+      })
 
     onOrch('turn-state', (state: TurnState) => {
       emitToSubscribers(this.ring.push('turn.state', state, state.threadId))
@@ -1645,6 +1639,8 @@ export class MmsProtocolServer {
         if (boundId !== audienceProfileId) continue
       }
       if (!this.clientAcceptsEvent(client, event)) continue
+      // A connection that asked for no events (the browser's) gets none made for it.
+      if (client.subscribeState === 'none') continue
       // The ring holds the complete thread list; each client gets its own projection of it,
       // whether the event is sent now or held for the end of a subscribe handshake.
       const projected = projectEventFor(client.clientType, this.eventForSession(client, event), this.remoteListsFor(client))
@@ -1652,7 +1648,6 @@ export class MmsProtocolServer {
         client.eventBuffer.push(projected)
         continue
       }
-      if (client.subscribeState !== 'active') continue
       this.deliverEventToClient(client, projected)
     }
   }
@@ -1663,10 +1658,12 @@ export class MmsProtocolServer {
   /**
    * A turn's changed rows (`partial`) as this session can take them. One that did not ask for them (an older app) reads
    * every list as the whole transcript, and would keep only those rows (its warm start file did): it is sent the
-   * thread's newest page as it is now instead, as a plain list, with the same sequence.
+   * thread's newest page as it is now instead, as a plain list, with the same sequence. A thread of another computer has
+   * no page here to read: its changed rows go as they came, and the command line, the only such reader, takes rows by id.
    */
   private messagesFormFor(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     if ((event.data as { partial?: unknown } | null)?.partial !== true || session.capabilities.has(PARTIAL_MESSAGES_CAPABILITY)) return event
+    if (isQualifiedId(event.threadId)) return event
     let whole = this.wholePageForms.get(event)
     if (!whole) {
       const services = this.servicesByProfile.get(event.profileId ?? this.opts.mms.profileId)

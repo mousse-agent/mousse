@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { HostedGroupsState, GroupCachedPage, GroupForgotten, GroupSend, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
 import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
-import { atlas, creationChoices } from '../fixtures/groups/atlas'
+import { atlas, savedAgents } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -50,9 +50,8 @@ function ProfileLink({ id }: { id: string }) {
   useProfileGroups(id, true)
   return null
 }
-async function mount(enabled: boolean | 'profile' = true) {
+async function mount(enabled: boolean | 'profile' = true, id = 'profile-' + ++profile) {
   await act(async () => {
-    const id = 'profile-' + ++profile
     useAppStore.setState({ profileId: id, profileReady: true })
     useChatsStore.getState().activate(id)
     if (enabled === true) await useGroupsStore.getState().connect(id, api)
@@ -68,14 +67,15 @@ async function mount(enabled: boolean | 'profile' = true) {
     )
   })
 }
-// The older Mousse Net Spaces are off, as on a new profile: the Groups list offers no "Open a Space".
-const OLDER_SPACES_OFF = { enabled: false }
+/** The saved agents Create a new Group offers. */
+let agents: typeof savedAgents
 beforeEach(() => {
+  agents = []
   const bots = fakeBots()
   installPreload(bots, {
     platformRequest: {
       request: async (method: string) => {
-        if (method === 'net.status') return OLDER_SPACES_OFF
+        if (method === 'agentDefinitions.list') return agents
         throw new Error('offline')
       }
     }
@@ -167,7 +167,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
-    if (live === 'net.status') return OLDER_SPACES_OFF
+    if (live === 'agentDefinitions.list') return agents
     switch (method) {
       case 'groups.list': {
         const { groups: all } = await api['groups.list']({})
@@ -303,14 +303,14 @@ it('watches the open Group and reads again what changed', async () => {
   expect(watchCalls(request, 'groups.info').length).toBe(infos + 1)
   expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
   expect(host.textContent).toContain('Notes for design')
-  // Ended on purpose (`groups.unwatch`): no Reconnecting…, and manual Refresh messages returns.
+  // Ended on purpose (`groups.unwatch`): no Reconnecting…, and nothing to press.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unwatched' })
   expect(host.textContent).not.toContain('Reconnecting…')
-  expect(host.textContent).toContain('Refresh messages')
-  // The watch stopped: the view says Reconnecting… with a Retry button and stays open.
+  expect(host.querySelector('.group-history-actions')).toBeNull()
+  // The watch stopped: the view says Reconnecting…, recovers by itself and stays open.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
   expect(host.textContent).toContain('Reconnecting…')
-  expect(host.querySelector('.group-history-actions button')?.textContent).toBe('Retry')
+  expect(host.querySelector('.group-history-actions button')).toBeNull()
   expect(host.textContent).toContain('Notes for design')
 })
 
@@ -507,36 +507,49 @@ it('says when the client watches too many Groups for this one to update live', a
   await click('Open #design')
   expect(host.textContent).toContain('Notes for design')
   expect(host.textContent).toContain('Too many Groups open for live updates.')
-  expect(host.querySelector('.group-history-actions button')?.textContent).toBe('Refresh messages')
+  expect(host.querySelector('.group-history-actions button')).toBeNull()
 })
 
-it('retries the live watch immediately when clicking Retry while reconnecting', async () => {
+it('reads a channel without live updates again by itself', async () => {
   vi.useFakeTimers()
   try {
-    const { request, open, push } = profileClient(undefined, [], { watch: true })
+    const { open } = profileClient()
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
+    const reads = open.mock.calls.length
+    open.mockImplementationOnce(async (input) => ({
+      ...input,
+      head: '2',
+      messages: [{ messageId: 'polled', memberId: 'jo', sequence: '2', text: 'Found by itself' }]
+    }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
-    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
-    expect(host.querySelector('.group-history-actions')).toBeNull()
+    expect(open.mock.calls.length).toBe(reads + 1)
+    expect(host.textContent).toContain('Found by itself')
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
-    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
-    expect(host.textContent).toContain('Reconnecting…')
-    const opensBefore = open.mock.calls.length
-    const watchesBefore = watchCalls(request, 'groups.watch').length
-
-    // Click Retry before the 2s backoff timer fires.
-    await click('Retry')
+it('recovers from a failed read by itself, keeping the messages on screen', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    open.mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' })
+    await refreshMessages()
+    expect(host.textContent).toContain('Trying again…')
+    expect(host.textContent).toContain('Notes for design')
+    expect(host.querySelector('.group-history-actions button')).toBeNull()
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20)
+      await vi.advanceTimersByTimeAsync(3000)
     })
-    expect(open.mock.calls.length).toBeGreaterThan(opensBefore)
-    expect(watchCalls(request, 'groups.watch').length).toBe(watchesBefore + 1)
-    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
     expect(host.querySelector('.group-history-actions')).toBeNull()
+    expect(host.textContent).toContain('Notes for design')
   } finally {
     vi.useRealTimers()
   }
@@ -708,6 +721,9 @@ it('keeps the Send button enabled during incremental live refresh', async () => 
   expect(host.textContent).toContain('Background update')
 })
 
+/** What a live update, a send or the timer does: the open channel is read again. */
+const refreshMessages = () => act(async () => useGroupsStore.getState().chat!.invalidate())
+
 async function typeMessage(text: string) {
   const input = document.body.querySelector('textarea')!
   await act(async () => {
@@ -740,13 +756,11 @@ it('uses signed Group text rules without trimming valid messages', async () => {
   expect(send).toHaveBeenCalledTimes(3)
 })
 
-it('keeps local Chats when profile discovery is unavailable', async () => {
+it('keeps Chats when profile discovery is unavailable', async () => {
   const { request } = profileClient()
   request.mockRejectedValueOnce({ code: 'unsupported' })
   await mount('profile')
   expect(request).toHaveBeenCalledWith('groups.list', {})
-  // The older Mousse Net Spaces are off here: no entry into them.
-  expect(find('Open a Space')).toBeUndefined()
   expect(find('Refresh Groups')).toBeUndefined()
   expect(document.body.querySelector('[role="alert"]')).toBeNull()
 })
@@ -770,14 +784,14 @@ it('reads all directory pages and advances history only at a confirmed head', as
     head: '2',
     messages: [{ messageId: 'next', memberId: 'jo', sequence: '2', text: 'Next message' }]
   })
-  await click('Refresh messages')
+  await refreshMessages()
   expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '1' })
   expect(document.body.textContent).toContain('Next message')
   expect(document.body.textContent).toContain('Notes for design')
   open.mockRejectedValueOnce({ code: 'limit' })
-  await click('Refresh messages')
-  expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '2' })
-  await click('Show latest')
+  await refreshMessages()
+  // More is new than one page holds: it starts over at the latest messages, without asking.
+  expect(open.mock.calls.at(-2)).toEqual([{ groupId: 'atlas', channelId: 'design', after: '2' }])
   expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design' })
   expect(document.body.textContent).not.toContain('Next message')
 })
@@ -857,7 +871,7 @@ it.each(['detail', 'history'])(
       await click('Refresh Groups')
     } else {
       open.mockRejectedValueOnce({ code: 'access_denied' })
-      await click('Refresh messages')
+      await refreshMessages()
     }
     await click('Open #design')
     expect(document.body.querySelector('textarea')?.value).toBe('')
@@ -897,7 +911,7 @@ it('ignores a stale history denial after a newer authorized refresh', async () =
         deny = () => reject({ code: 'access_denied' })
       })
   )
-  await click('Refresh messages')
+  await refreshMessages()
   await click('Refresh Groups')
   await typeMessage('New text')
   await act(async () => deny())
@@ -905,14 +919,96 @@ it('ignores a stale history denial after a newer authorized refresh', async () =
   expect(document.body.querySelector('textarea')?.value).toBe('New text')
 })
 
-it('keeps an uncertain send across reconnect for explicit same-ID retry in its channel only', async () => {
+const bubbles = () => [...host.querySelectorAll('.group-transcript .bot-you-bubble')].map((b) => b.textContent)
+const channelMessage = (messageId: string, sequence: string, text: string, memberId = 'mina') => ({ messageId, memberId, sequence, text })
+
+const clocks = () => [...host.querySelectorAll('.bot-you')].map((row) => !!row.querySelector('[role="img"][aria-label="Sending"]'))
+
+it('shows a message at once, with only a clock on it until its delivery is confirmed', async () => {
+  const { send, open } = profileClient()
+  const answers: (() => void)[] = []
+  send.mockImplementation((input) => {
+    const n = answers.length + 2
+    return new Promise((resolve) =>
+      answers.push(() => resolve({ groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: 'sent-' + n, sequence: String(n) }))
+    )
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  const texts = ['One', 'Same', 'Same']
+  for (const [i, text] of texts.entries()) {
+    await composeMessage(text)
+    expect(bubbles()).toEqual(texts.slice(0, i + 1))
+    expect(document.body.querySelector('textarea')?.value).toBe('')
+    expect(document.body.querySelector('textarea')?.disabled).toBe(false)
+  }
+  // Apart from the clock the row is the same before and after its confirmation.
+  const looks = () =>
+    [...host.querySelectorAll('.bot-you')].map((row) => {
+      const copy = row.cloneNode(true) as HTMLElement
+      copy.querySelector('.bot-bubble-sending')?.remove()
+      return copy.innerHTML
+    })
+  expect(clocks()).toEqual([true, true, true])
+  const waiting = looks()
+  expect(host.querySelector('.group-history-actions, .composer-notice, .bot-not-sent, [aria-busy="true"]')).toBeNull()
+  // One at a time, in order.
+  expect(send).toHaveBeenCalledTimes(1)
+  const rows = [...host.querySelectorAll('.bot-you')]
+  for (const answer of [0, 1, 2]) {
+    await act(async () => answers[answer]!())
+    expect(clocks()).toEqual([0, 1, 2].map((row) => row > answer))
+  }
+  expect(send.mock.calls.map(([input]) => input.text)).toEqual(texts)
+  expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(3)
+  open.mockImplementation(async (input) => ({
+    ...input, head: '4', messages: input.after === '1' ? texts.map((text, i) => channelMessage('sent-' + (i + 2), String(i + 2), text)) : []
+  }))
+  await refreshMessages()
+  expect(bubbles()).toEqual(texts)
+  expect(looks()).toEqual(waiting)
+  // The server's copies took the place of the same rows: nothing was removed and drawn again.
+  expect([...host.querySelectorAll('.bot-you')]).toEqual(rows)
+  expect(rows.every((row) => row.isConnected)).toBe(true)
+  expect(rows.map((row) => row.getAttribute('data-message-id'))).toEqual(['sent-2', 'sent-3', 'sent-4'])
+  expect(useGroupsStore.getState().chat!.outbox.store.getState().channels.size).toBe(0)
+})
+
+it('keeps sending after switching channels, and shows the message only in its own channel', async () => {
+  const { send } = profileClient()
+  let answer!: () => void
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  const reply = send.getMockImplementation()!
+  send.mockImplementationOnce(async (input) => {
+    await held
+    return reply(input)
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await composeMessage('For design')
+  await composeMessage('Also for design')
+  await click('Open #general')
+  expect(bubbles()).toEqual([])
+  await composeMessage('For general')
+  expect(bubbles()).toEqual(['For general'])
+  await act(async () => answer())
+  expect(send.mock.calls.map(([input]) => [input.channelId, input.text])).toEqual([
+    ['design', 'For design'],
+    ['general', 'For general'],
+    ['design', 'Also for design']
+  ])
+})
+
+it('delivers by itself after a reconnect, with the same ID, once the Groups were listed again', async () => {
   const { send, connection, open } = profileClient()
   send.mockRejectedValueOnce({ code: 'service_timeout' })
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #design')
   await composeMessage('Report')
-  const first = send.mock.calls[0][0]
+  const first = send.mock.calls[0]![0]
   expect(first).toEqual({
     groupId: 'atlas',
     channelId: 'design',
@@ -920,25 +1016,97 @@ it('keeps an uncertain send across reconnect for explicit same-ID retry in its c
     mentions: [],
     clientMessageId: expect.stringMatching(/^[a-f0-9]{32}$/)
   })
-  expect(find('Retry send')).toBeTruthy()
+  expect(find('Retry')).toBeUndefined()
   await connection('disconnected')
   expect(document.body.textContent).not.toContain('Notes for design')
-  await connection('ready')
-  await click('Open #general')
-  expect(find('Retry send')).toBeUndefined()
-  await click('Open #design')
   expect(send).toHaveBeenCalledOnce()
-  expect(document.body.querySelector('textarea')?.value).toBe('Report')
-  open.mockResolvedValueOnce({
-    groupId: 'atlas',
-    channelId: 'design',
-    head: '2',
-    messages: [{ messageId: 'reply', memberId: 'mina', sequence: '2', text: 'Report' }]
-  })
-  await click('Retry send')
+  // The first attempt had arrived: the channel already shows it when it is sent again.
+  open.mockImplementation(async (input) => ({
+    ...input, head: '2', messages: input.after ? [] : [channelMessage('reply', '2', 'Report')]
+  }))
+  await connection('ready')
   expect(send.mock.calls).toEqual([[first], [first]])
-  expect(document.body.querySelector('[role="log"]')?.textContent).toContain('Report')
+  expect(bubbles()).toEqual(['Report'])
   expect(document.body.querySelector('textarea')?.value).toBe('')
+})
+
+it('says a refused message was not sent, and sends it again only when asked', async () => {
+  const { send } = profileClient()
+  send.mockRejectedValueOnce({ code: 'invalid_request' })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await composeMessage('Refused')
+  await composeMessage('Accepted')
+  // The refused one stays in its place above the one delivered after it.
+  expect(bubbles()).toEqual(['Refused', 'Accepted'])
+  const failed = host.querySelectorAll('.bot-not-sent')
+  expect(failed).toHaveLength(1)
+  expect(failed[0]!.closest('article')!.textContent).toContain('Refused')
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(clocks()).toEqual([false, false])
+  let answer!: () => void
+  const reply = send.getMockImplementation()!
+  send.mockImplementationOnce(async (input) => {
+    await new Promise<void>((resolve) => (answer = resolve))
+    return { ...(await reply(input)), messageId: 'retried', sequence: '3' }
+  })
+  await click('Retry')
+  expect(send.mock.calls[2]).toEqual(send.mock.calls[0])
+  expect(host.querySelector('.bot-not-sent')).toBeNull()
+  // On its way again, as the newest message, until it is confirmed.
+  expect(bubbles()).toEqual(['Accepted', 'Refused'])
+  expect(clocks()).toEqual([false, true])
+  await act(async () => answer())
+  expect(clocks()).toEqual([false, false])
+  send.mockRejectedValueOnce({ code: 'invalid_request' })
+  await composeMessage('Unwanted')
+  await click('Remove')
+  expect(bubbles()).not.toContain('Unwanted')
+})
+
+it('keeps an undelivered message for its own profile, and warns once before the window closes', async () => {
+  const { send } = profileClient()
+  const reply = send.getMockImplementation()!
+  send.mockImplementation(() => new Promise(() => {}))
+  const close = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  await mount('profile')
+  const mine = useGroupsStore.getState().profile!
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(close()).toBe(false)
+  await composeMessage('Do not lose me')
+  await mount('profile')
+  expect(host.textContent).not.toContain('Do not lose me')
+  expect([close(), close()]).toEqual([true, false])
+  send.mockImplementation(reply)
+  await mount('profile', mine)
+  if (find('Expand Atlas')) await click('Expand Atlas')
+  await click('Open #design')
+  expect(bubbles()).toEqual(['Do not lose me'])
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect(close()).toBe(false)
+})
+
+it('reports no delivery failure to another profile, and sends nothing after the switch', async () => {
+  const { send } = profileClient()
+  send.mockRejectedValueOnce({ code: 'unavailable' })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await composeMessage('First profile')
+  const { outbox } = useGroupsStore.getState().chat!
+  await mount('profile')
+  expect(outbox.store.getState().channels.size).toBe(0)
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(bubbles()).toEqual([])
+  expect(send).toHaveBeenCalledOnce()
 })
 
 it('drops a late history page after switching channels and clears the draft on profile change', async () => {
@@ -966,7 +1134,7 @@ it('drops a late history page after switching channels and clears the draft on p
   send.mockRejectedValueOnce({ code: 'unavailable' })
   await composeMessage('Private draft')
   await act(async () => useChatsStore.getState().activate('other-profile'))
-  expect(find('Retry send')).toBeUndefined()
+  expect(document.body.textContent).not.toContain('Private draft')
   expect(document.body.textContent).not.toContain('Notes for general')
 })
 
@@ -996,8 +1164,11 @@ it('invalidates only the affected profile and fences a late send receipt', async
   expect(document.body.textContent).not.toContain('Notes for general')
   await click('Refresh Groups')
   await act(async () => release())
-  expect(find('Retry send')).toBeTruthy()
-  expect(send).toHaveBeenCalledOnce()
+  // The late answer belongs to the client that ended. The new one was asked again, under the same ID.
+  expect(bubbles()).toEqual(['Held'])
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect([...useGroupsStore.getState().chat!.outbox.store.getState().written.keys()]).toEqual(['reply'])
 })
 
 it('does not offer a member a composer when only admins can post', async () => {
@@ -1018,9 +1189,8 @@ it('does not offer a member a composer when only admins can post', async () => {
   expect(send).not.toHaveBeenCalled()
 })
 
-it('keeps the legacy Groups section without a session', async () => {
+it('keeps the Groups section without a session', async () => {
   await mount(false)
-  expect(find('Open a Space')).toBeUndefined()
   expect(find('Add channel')).toBeUndefined()
   expect(document.body.textContent).toContain('No groups')
 })
@@ -1068,7 +1238,7 @@ it('opens a keyboard-selected channel, creates a subset and confirms scoped remo
   expect(panel()).toContain('Offline')
 })
 
-it('can grant an offline bot access without its owner, and leaves local chats reachable', async () => {
+it('can grant an offline bot access without its owner', async () => {
   await mount()
   await click('Expand Atlas')
   await click('Add channel')
@@ -1081,37 +1251,9 @@ it('can grant an offline bot access without its owner, and leaves local chats re
   const panel = document.body.querySelector('aside')!
   expect(panel.textContent).toContain('Build')
   expect(panel.textContent).not.toContain('Jo')
-  const local = {
-    id: 'local',
-    kind: 'direct' as const,
-    name: 'Local chat',
-    threadId: 't',
-    participants: [],
-    createdAt: '',
-    updatedAt: '',
-    messages: []
-  }
-  Object.assign(window.mousse, {
-    platformRequest: {
-      request: async (method: string) => {
-        if (method !== 'chats.get') throw new Error('Unexpected chat method')
-        return local
-      }
-    }
-  })
-  await act(async () => {
-    useChatsStore.setState({ snapshot: { agents: [], devices: [], chats: [local] } })
-  })
-  const row = [...document.body.querySelectorAll('button')].find((b) =>
-    b.textContent?.includes('Local chat')
-  )!
-  await act(async () => row.click())
-  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
-  expect(document.body.querySelector('aside')).toBeNull()
-  expect(button('Open #Ops').hasAttribute('aria-current')).toBe(false)
 })
 
-it('keeps a direct chat chosen during a disconnect when Groups reconnect', async () => {
+it('keeps a bot chat chosen during a disconnect when Groups reconnect', async () => {
   await mount()
   await click('Expand Atlas')
   await click('Open #design')
@@ -1120,22 +1262,11 @@ it('keeps a direct chat chosen during a disconnect when Groups reconnect', async
   await act(async () => api.changed())
   expect(document.body.textContent).not.toContain('#design')
 
-  Object.assign(window.mousse, {
-    platformRequest: {
-      request: async () => ({
-        id: 'direct',
-        name: 'Local chat',
-        kind: 'direct',
-        participants: [],
-        messages: []
-      })
-    }
-  })
-  await act(async () => useChatsStore.getState().openChat('direct'))
+  await act(async () => useChatsStore.getState().openBot('review-bot'))
   api.online = () => true
   await act(async () => api.changed())
   expect(button('Open #design').hasAttribute('aria-current')).toBe(false)
-  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
+  expect(useChatsStore.getState().activeBotId).toBe('review-bot')
 })
 
 it('separates Group policy, channel posting and private mute, and protects general', async () => {
@@ -1523,8 +1654,8 @@ it.each(['Back', 'Close', 'profile', 'session'])(
 )
 
 it('resumes the prepared draft after sign-in and asks separately before adding local agents', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   const local = { id: 'project', name: 'Workspace', path: '', createdAt: '', order: 0 }
   act(() => useAppStore.setState({ projects: [{ ...local, id: 'remote', node: 'remote' }, local] }))
   await act(async () => {
@@ -1718,11 +1849,9 @@ it.each(['no agents', 'Not now', 'Add agents'])(
   'invites once after verified creation and the agent decision (%s)',
   async (choice) => {
     const invite = enableInvites()
+    if (choice !== 'no agents') agents = savedAgents
     await startCreation()
-    if (choice !== 'no agents') {
-      act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
-      await click('Pip')
-    }
+    if (choice !== 'no agents') await click('Pip')
     await click('Create Group')
     if (choice !== 'no agents') {
       expect(invite).not.toHaveBeenCalled()
@@ -2246,8 +2375,8 @@ it('opens Join Group from the Create a new Group dialog and joins with a pasted 
 
 it('does not invite into another Group selected during agent consent', async () => {
   const invite = enableInvites()
+  agents = savedAgents
   await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   await click('Pip')
   await click('Create Group')
   await act(async () => useChatsStore.getState().openGroup('second', 'general'))
@@ -2970,11 +3099,7 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(document.body.querySelector('.group-join')).toBeNull()
   }
-  // Join is gone with the capability; the older Spaces are off here, so nothing takes its place.
-  if (mode === 'capability') {
-    expect(find('Join Group')).toBeUndefined()
-    expect(find('Open a Space')).toBeUndefined()
-  }
+  if (mode === 'capability') expect(find('Join Group')).toBeUndefined()
 })
 
 it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {
@@ -3398,8 +3523,8 @@ it('hides your own server when the client does not offer pairing', async () => {
 })
 
 it('offers no agents on your own server, so no consent step follows a private create', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   expect(find('Pip')).toBeTruthy()
   const create = vi.spyOn(port, 'groups.create')
   await click('selfhost your spaces')
@@ -3414,8 +3539,8 @@ it('offers no agents on your own server, so no consent step follows a private cr
 })
 
 it('an agent picked before choosing your own server does not block creating there', async () => {
+  agents = savedAgents
   const port = await startCreation()
-  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
   await click('Pip')
   await click('selfhost your spaces')
   await type('Setup link', crypto.randomUUID())
@@ -3438,7 +3563,7 @@ it('drops messages the server purged when a refresh returns a floor', async () =
   await click('Open #design')
   expect(document.body.textContent).toContain('Purged 3')
   open.mockImplementationOnce(async (input) => ({ ...input, head: '3', floor: '3', messages: [] }))
-  await click('Refresh messages')
+  await refreshMessages()
   expect(document.body.textContent).not.toContain('Purged')
 })
 
@@ -3660,7 +3785,7 @@ it('drops a live purge from the transcript and says older messages were removed'
   await click('Open #design')
   expect(document.body.textContent).not.toContain('Older messages were removed.')
   open.mockImplementationOnce(async (input) => ({ ...input, head: '4', floor: '3', messages: [row('4')] }))
-  await click('Refresh messages')
+  await refreshMessages()
   expect(document.body.textContent).not.toContain('Purged 3')
   expect(document.body.textContent).toContain('Purged 4')
   expect(document.body.textContent).toContain('Older messages were removed.')
@@ -3893,13 +4018,9 @@ it.each([[36, true], [90, false]])('while a channel is open, %i missed messages 
   head = last
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: String(last) })
   await settle()
-  // Too many to join: what is being read stays, until the reader asks for the latest.
-  expect(shown()).toEqual(range(1, joined ? last : 3))
-  expect(!!find('Show latest')).toBe(!joined)
-  if (joined) return
-  await click('Show latest')
-  await settle()
-  expect(shown()).toEqual(range(last - 11, last))
+  // Too many to join: it starts over at the latest messages, without asking.
+  expect(shown()).toEqual(joined ? range(1, last) : range(last - 11, last))
+  expect(find('Show latest')).toBeUndefined()
 })
 
 it.each<[string, Parameters<typeof serves>, number[]]>([
@@ -4001,7 +4122,8 @@ it('rebuilds nothing of the last account from a read that fails after the accoun
   open.mockClear()
   // The one failure a read goes on from by itself: it would join the new answer to what it still holds.
   await answer.refuse({ code: 'invalid_request' })
-  expect(open).not.toHaveBeenCalled()
+  // Only a new read, which knows nothing of what was shown before.
+  expect(open.mock.calls).toEqual([[{ groupId: 'atlas', channelId: 'design' }]])
   expect(shown()).toEqual([])
 })
 
@@ -4027,6 +4149,21 @@ it('goes on reading a channel while another one is forgotten', async () => {
   expect(shown()).toEqual([1, 2, 3])
   expect(host.querySelector('[role="alert"]')).toBeNull()
   expect(open).toHaveBeenCalledOnce()
+})
+
+it('shows a message once when it is read back first, also when it was sent over kept messages', async () => {
+  const live = held<never>()
+  const { open, send } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
+  open.mockImplementationOnce(() => live.promise)
+  send.mockImplementation(() => new Promise(() => {}))
+  await openDesign()
+  expect(shown()).toEqual([1, 2, 3])
+  await composeMessage('Hello')
+  await live.release(pageOf([...rows(3, 3), channelMessage('m4', '4', 'Hello')]) as never)
+  expect(bubbles()).toEqual(['Hello'])
+  expect(shown()).toEqual([1, 2, 3, 4])
+  // Its answer has not come: it still counts as on its way.
+  expect(clocks()).toEqual([true])
 })
 
 it.each<[string, GroupForgotten, number[]]>([

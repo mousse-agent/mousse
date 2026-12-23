@@ -204,6 +204,22 @@ export function threadComputerState(
   return 'online'
 }
 
+/** What a thread that runs on the computer the person is at says, where one on another computer names it. */
+export const THIS_COMPUTER_NAME = 'This computer'
+
+/**
+ * The other computer a thread's turns run on, and what it was called: a subagent's stand-in runs where its real thread
+ * is (`Thread.runsOn`), whichever computer lists it. No `node`: they run on this computer. `offline` and `notShared` are
+ * the thread's marks (`threadComputerState`), which on a stand-in are about the computer that lists it, so it has none.
+ */
+export function computerOfTurns(
+  thread: Pick<Thread, 'node' | 'runsOn' | 'offline' | 'notShared'>
+): { node?: string; name?: string } & Pick<Thread, 'offline' | 'notShared'> {
+  const { node, runsOn, offline, notShared } = thread
+  if (!runsOn) return node ? { node, offline, notShared } : {}
+  return runsOn.local ? {} : { node: runsOn.node, name: runsOn.computerName }
+}
+
 /** "Offline · last seen 5m ago"; without a last-seen time just "Offline". */
 export function offlineLabel(computer: Pick<Computer, 'lastSeenAt'> | undefined, now: number): string {
   const seen = lastSeenLabel(computer?.lastSeenAt, now)
@@ -446,10 +462,11 @@ export function unplacedNode(
 }
 
 /**
- * The thread a link names, as this window reads it (`threadIdOfHere`). An older link that names its computer by an id
- * this window doesn't know (`unplacedNode`) is read by its thread's id: the one thread this window lists with that id
- * there, on whichever computer (or this one), since thread ids are unique. With none, or more than one, it stays as
- * written, and its chip says that its computer can't be told.
+ * The thread a link names, as this window reads it (`threadIdOfHere`). Two kinds of link name their computer by an id
+ * this window can't place: a reference to another computer (`cmp_<computer>:<id>`, as Copy reference writes it), whose
+ * id only the service matches with the one threads are listed by, and an older link (`unplacedNode`). Both are read by
+ * their thread's id: the one thread this window lists with that id there, on whichever computer (or this one), since
+ * thread ids are unique. With none, or more than one, it stays as written.
  */
 export function linkedThreadIdHere(
   linked: string,
@@ -457,8 +474,8 @@ export function linkedThreadIdHere(
   threads: readonly Pick<Thread, 'id' | 'node'>[]
 ): string {
   const threadId = threadIdOfHere(linked, computers)
-  if (!unplacedNode(threadId, computers, threads)) return threadId
-  const id = parseQualifiedId(threadId)!.id
+  const id = parseRef(threadId)?.id ?? (unplacedNode(threadId, computers, threads) ? parseQualifiedId(threadId)!.id : undefined)
+  if (id === undefined) return threadId
   const found = threads.filter((thread) => (parseQualifiedId(thread.id)?.id ?? thread.id) === id)
   return found.length === 1 ? found[0]!.id : threadId
 }
