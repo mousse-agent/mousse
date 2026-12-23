@@ -20,7 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a message to another computer gets no answer, Mousse now says one clear thing: first that it is checking, then that the message did not arrive and is back in the message box.
 - Double-clicking the pencil on a waiting message now opens it for editing. Before, the second click closed it again.
 - The buttons of a waiting message now always show. After a Stop it says "Not sent: the reply was stopped", with a Send now button, and the message box says plainly what Enter and Ctrl+Enter do.
-- Messages in the corner no longer cover the Stop and Send buttons, where they could stay for good under your pointer. One that only says a computer is offline no longer offers a report.
+- Messages in the corner no longer cover the Stop and Send buttons, in threads, bot chats and Groups, where they could stay for good under your pointer. One that only says a computer is offline no longer offers a report.
 - A long chat no longer crashes its window when you scroll up after a panel opens beside it.
 - When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
