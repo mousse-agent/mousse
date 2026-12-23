@@ -31,6 +31,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread linked to a pull request of another repository shows that pull request, with its repository's name, instead of an error or this repository's pull request with the same number.
 - Updating Claude Code or another agent from the downloads list no longer sits on Updating forever. It says when it waits for chats to finish, can be cancelled while it waits, and stops with a clear reason after a few minutes.
 - A message to a thread whose folder is on a disk that stopped answering now fails within half a minute instead of hanging. It says which folder on which computer, and keeps your message for Retry. Fork says the same.
+- A message waiting in the queue of a thread with its own worktree now says so when the project's folder is missing, and offers Retry. Before, it stayed Queued and nothing told you why.
+- A scheduled run that waited for its thread and then could not start is now shown as failed. Before, it stayed queued and could run much later.
 - What you type while a window still says Connecting is now kept when the window reloads or closes.
 - Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
 - Sign in on an MCP server works again when the earlier sign-in has ended. Before, the browser page it opened could not finish.
