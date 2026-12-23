@@ -204,6 +204,8 @@ export interface BridgeNodePolicy {
  */
 export interface BridgeAccessMine {
   v: 1
+  /** "Let my other devices work here" is off there: no device may do anything, whatever its own settings are. */
+  off: boolean
   /** Every Bridge call from the caller is refused there. */
   blocked: boolean
   /** Reads threads there. */

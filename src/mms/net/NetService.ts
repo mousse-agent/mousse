@@ -2532,6 +2532,7 @@ export class NetService {
     const threads = passes('routed.threads.list')
     return {
       v: 1,
+      off: this.config.workOnThreads === false,
       blocked: rt.policy.isBlocked(caller.node),
       threads,
       work: threads && passes('routed.orchestrator.send'),

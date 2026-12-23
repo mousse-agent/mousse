@@ -123,13 +123,14 @@ const levelOf = (fields: AccessPresetFields): AccessLevelNow => accessPresetOf(f
 
 /** The level an answer gives: undefined when no computer may do anything there ("Let my other devices work here"). */
 function levelHeard({ answer }: AccessHeard): AccessLevelNow | undefined {
-  if (answer.state === 'refused' || answer.access.blocked) return 'none'
-  return answer.access.threads ? levelOf(answer.access) : undefined
+  if (answer.state === 'refused') return 'none'
+  if (answer.access.off) return undefined
+  return answer.access.threads ? levelOf(answer.access) : 'none'
 }
 
 /** Whether the level `ask` is for is there already, by what the other computer said. */
 export const heardCovers = ({ answer }: AccessHeard, level: AccessPresetId): boolean =>
-  answer.state === 'known' && !answer.access.blocked && answer.access.threads && covers(answer.access, accessPreset(level).fields)
+  answer.state === 'known' && answer.access.threads && covers(answer.access, accessPreset(level).fields)
 
 function thereOf(facts: AccessFacts): AccessThereNow {
   const { heard } = facts

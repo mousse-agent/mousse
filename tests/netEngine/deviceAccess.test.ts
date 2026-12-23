@@ -10,8 +10,9 @@ import { covers, deviceAccess, heardCovers, narrower, type AccessFacts, type Acc
 const fields = (id: 'view' | 'work' | 'full'): AccessPresetFields => ({ ...accessPreset(id).fields })
 /** Work on threads and terminals, but no editor: none of the three. */
 const custom: AccessPresetFields = { ...fields('work'), terminal: true }
-const known = (access: AccessPresetFields, more: { blocked?: boolean; threads?: boolean } = {}, fresh = true): AccessHeard =>
-  ({ answer: { state: 'known', access: { ...access, blocked: false, threads: true, ...more } }, fresh }) as AccessHeard
+/** As `accessMine` answers: no thread there passes while it is blocked, or while no device may work there. */
+const known = (access: AccessPresetFields, { blocked = false, off = false } = {}, fresh = true): AccessHeard =>
+  ({ answer: { state: 'known', access: { ...access, blocked, off, threads: !blocked && !off } }, fresh }) as AccessHeard
 const refused = (fresh: boolean): AccessHeard => ({ answer: { state: 'refused' }, fresh })
 
 /** Two computers paired both ways, each connected to the other with Work on threads. */
@@ -46,14 +47,16 @@ describe('what this computer may do on the other one', () => {
   })
 
   it('is off when that computer lets no other one work there, whatever this one’s level is', () => {
-    expect(there({ heard: known(fields('full'), { threads: false }) })).toEqual({ kind: 'off', ask: { state: 'none' } })
+    expect(there({ heard: known(fields('full'), { off: true }) })).toEqual({ kind: 'off', ask: { state: 'none' } })
+    // Also with no access of its own: a yes there would change nothing.
+    expect(there({ heard: known(fields('full'), { off: true, blocked: true }) })).toEqual({ kind: 'off', ask: { state: 'none' } })
     // That is not a level it had, so it is not shown as one later.
-    expect(there({ online: false, heard: known(fields('full'), { threads: false }) })).toEqual({ kind: 'offline', ask: { state: 'none' } })
+    expect(there({ online: false, heard: known(fields('full'), { off: true }) })).toEqual({ kind: 'offline', ask: { state: 'none' } })
   })
 
   it('keeps showing a request through every one of them', () => {
     const ask = { state: 'waiting', level: 'full' } as const
-    for (const facts of [{}, { online: false }, { heard: undefined }, { heard: known(fields('work'), { threads: false }) }, { link: 'pair_again' as const }])
+    for (const facts of [{}, { online: false }, { heard: undefined }, { heard: known(fields('work'), { off: true }) }, { link: 'pair_again' as const }])
       expect(there({ ...facts, ask })?.ask).toEqual(ask)
   })
 })
@@ -90,7 +93,7 @@ describe('every mix of facts', () => {
     undefined,
     ...bools.flatMap((fresh) => [
       refused(fresh),
-      ...settings.flatMap((access) => bools.flatMap((blocked) => bools.map((threads) => known(access, { blocked, threads }, fresh))))
+      ...settings.flatMap((access) => bools.flatMap((blocked) => bools.map((off) => known(access, { blocked, off }, fresh))))
     ])
   ]
   const asks: Array<AccessFacts['ask']> = [undefined, ...(['waiting', 'declined', 'expired'] as const).map((state) => ({ state, level: 'work' as const }))]
@@ -120,10 +123,11 @@ describe('every mix of facts', () => {
       case 'reading':
         return facts.uses && facts.online && !fresh ? undefined : 'reading with nothing to read'
       case 'off':
-        return answer?.state === 'known' && !answer.access.threads && !answer.access.blocked ? undefined : 'off without being told so'
+        return answer?.state === 'known' && answer.access.off ? undefined : 'off without being told so'
       case 'level': {
         const has = answer?.state === 'known' && !answer.access.blocked && facts.uses ? answer.access : undefined
         if (facts.uses && !(facts.online && fresh)) return 'a level now that nobody said now'
+        if (facts.uses && answer?.state === 'known' && answer.access.off) return 'a level where no device may work'
         if ((there.level === 'none') !== !has) return 'none is what no access means'
         if (there.lower.some((level) => level !== 'none' && !(has && narrower(has, accessPreset(level).fields)))) return 'giving up something it does not have'
         if (there.raise.some((level) => has && covers(has, accessPreset(level).fields))) return 'asking for what it has'
@@ -171,7 +175,7 @@ describe('comparing two levels', () => {
     const has = (heard: AccessHeard) => (['view', 'work', 'full'] as const).filter((level) => heardCovers(heard, level)) as AccessLevelNow[]
     expect(has(known(custom))).toEqual(['view', 'work'])
     expect(has(known(fields('full'), { blocked: true }))).toEqual([])
-    expect(has(known(fields('full'), { threads: false }))).toEqual([])
+    expect(has(known(fields('full'), { off: true }))).toEqual([])
     expect(has(refused(true))).toEqual([])
   })
 })
