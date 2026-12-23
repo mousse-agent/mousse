@@ -5262,6 +5262,7 @@ export class OrchestratorService extends EventEmitter {
    * their setup for the repository or worktree ends, and a setup that has not begun does not begin. Only a
    * Stop does this; an internal abort lets the setup finish and stops the turn as it begins. A worktree the draft was
    * preparing for that turn stops too; the result settles once its checkout has exited and let go of the disk slot and lease.
+   * What waits behind such a turn is held, as behind one that runs.
    */
   private endTurnSetups(threadIds: Iterable<string>): Promise<unknown> {
     const preparations: Promise<void>[] = []
@@ -5270,6 +5271,7 @@ export class OrchestratorService extends EventEmitter {
       if (!session || !this.beforeTurnStart(session)) continue
       session.setupStop ??= new AbortController()
       session.setupStop.abort(new DOMException('Thread stopped', 'AbortError'))
+      this.holdQueueAfterStop(session)
       const preparing = this.preparationWaits.get(id)
       if (preparing) preparations.push(stopPreparation(preparing))
     }
@@ -13981,6 +13983,8 @@ export class OrchestratorService extends EventEmitter {
       return this.boundToRun(items, itemId, runId)
     }
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, bind) : bind(session.queue)
+    // A turn that cannot be set up hands it back: it still goes ahead of the message that turn leaves for Retry.
+    session.sentNowItemId = itemId
     this.emitQueueUpdated(session.threadId, session.queue)
     return { ok: true }
   }
@@ -17669,7 +17673,7 @@ export class OrchestratorService extends EventEmitter {
       }
       // A folder that answered at once shows no step of its own.
       if (this.setupSteps.get(session.threadId)?.timer) this.endSetupStep(session.threadId)
-      if (waited === 'ready' && !session.sharedWorkspace && !session.primaryCheckout) waited = await this.waitForThreadDrive(session.threadId, opts?.externalSignal)
+      if (waited === 'ready' && !session.sharedWorkspace && !session.primaryCheckout) waited = await this.waitForThreadDrive(session.threadId, setupSignal)
       if (waited !== 'ready') {
         const run = opts?.runId ? this.runEngine.getRun(opts.runId) : undefined
         // Only the profile shutting down (the orchestrator's or the effect worker's stop) puts the turn back,

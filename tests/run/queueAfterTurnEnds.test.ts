@@ -592,7 +592,13 @@ describe('the queue once a turn has ended', () => {
     orch.promoteQueueItem(threadId, orch.listQueue(threadId).find((item) => item.content === 'added')!.id)
     fail(new Error('it broke'))
     await sent
-    await drained(['added', 'typed'])
+    await waitFor(() => ran.length > 0 && idle(), 'the message sent now to run', 3_000).catch(() => undefined)
+    await quiet()
+    // The rest waits for the message kept for Retry.
+    expect(ran).toEqual(['added'])
+    expect(waiting()).toEqual([['typed', false]])
+    await orch.retrySetup(threadId)
+    await drained(['added', 'new', 'typed'])
   })
 
   it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {
