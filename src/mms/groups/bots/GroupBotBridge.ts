@@ -143,6 +143,8 @@ export interface AnsweredGroupQuestion {
   gone?: Gone[]
   /** How often what it led to was lost, and it was taken up again. */
   redo?: number
+  /** What the answer lost last rested on: once its owner took that back, nothing is asked anew (also in `asking`). */
+  needs?: readonly string[]
   /** The answer, and what it answers. Missing and `sealed` as in `PendingGroupReply`. */
   text?: { question: string; asked: string; answer: string }
   sealed?: string
@@ -153,6 +155,7 @@ type AskingMention = Omit<Mentioned, 'cursor' | 'text'> & {
   mousseBotId: string
   slow?: true
   redo?: number
+  needs?: readonly string[]
   /** Something was forgotten since: its words are not kept for a later turn (as `asked`). */
   cut?: true
 }
@@ -983,7 +986,7 @@ export class GroupBotBridge {
         if (reply.sealed !== undefined && !cutOut()) return
         // Never posted, and its words are nowhere: what it was said to is taken up again, and the bot says it anew.
         const { from } = reply
-        const anew = <T extends { redo?: number }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1 })
+        const anew = <T extends { redo?: number; needs?: readonly string[] }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1, needs: reply.needs })
         // In one save, so that a stop loses neither.
         state = {
           ...state,
@@ -1104,8 +1107,11 @@ export class GroupBotBridge {
         state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId), asking: state.asking?.filter((a) => a.messageId !== messageId) }
         save()
       }
-      // Taken off, or another bot bound, while the channel was read: nothing is asked.
-      if (!entitled(mention.memberId)) return settle()
+      // Taken off, another bot bound, or what its lost answer rested on taken back, also while the channel was read:
+      // nothing is asked.
+      const bound = this.current ? this.current(binding) : binding
+      const rested = (answered ?? state.asking?.find((a) => a.messageId === mention.messageId))?.needs
+      if (!entitled(mention.memberId) || !bound || !stillHolds(rested, bound)) return settle()
       const { reply, question, needs: own } = await this.turns.mention({
         mousseBotId: binding.mousseBotId,
         groupBotId: binding.botId,

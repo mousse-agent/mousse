@@ -298,13 +298,13 @@ describe("a bot's memory in a Group", () => {
 })
 
 /** One mention through the bridge; `reply` is the Group client's answer to posting. */
-function bridged(reply: () => unknown, history: unknown[] = []) {
+function bridged(reply: () => unknown, history: () => unknown[] | Promise<unknown[]> = () => []) {
   const posted: string[] = []
   const calls = async (method: string, input: Record<string, string>) => {
     if (method === 'groups.bots.mentions') return { mentions: input.after ? [] : [{ cursor: '1', channelId: general, messageId: hex('7'), memberId: member, sequence: '2', text: 'hi' }] }
     if (method === 'groups.channels.info') return { isGeneral: true, adminsOnly: false, botIds: [] }
     if (method === 'groups.info') return { bots: [{ botId: groupBot }] }
-    if (method === 'groups.history') return { messages: history }
+    if (method === 'groups.history') return { messages: await history() }
     if (method !== 'groups.bots.reply') throw new Error(method)
     const result = reply()
     posted.push(input.text)
@@ -419,7 +419,8 @@ describe('what an answer rests on', () => {
   })
 
   it.each([
-    ['memory is switched off after that', 'after', []], ['memory was switched off before that', 'before', []], ['memory stays on', 'never', ['Fresh.']]
+    ['memory is switched off after that', 'after', []], ['memory was switched off before that', 'before', []],
+    ['memory is switched off while its message is read again', 'reading', []], ['memory stays on', 'never', ['Fresh.']]
   ] as const)('asks nothing anew for a waiting reply that was forgotten and then lost everywhere, when %s', async (_how, off, expected) => {
     f.close()
     f = botFixture({ codec: () => osVault({ protects: false }) })
@@ -445,7 +446,11 @@ describe('what an answer rests on', () => {
     if (off === 'after') await switchMemory(false)
     await restart(true)
     // The channel still has the message.
-    const after = bridged(() => ({}), [{ messageId: hex('7'), memberId: member, sequence: '2', text: 'hi' }])
+    let reads = 0
+    const after = bridged(() => ({}), async () => {
+      if (off === 'reading' && !reads++) await switchMemory(false)
+      return [{ messageId: hex('7'), memberId: member, sequence: '2', text: 'hi' }]
+    })
     let over = false
     const again = (async () => { for (let n = 0; n < 3; n++) await after.poll() })().then(() => { over = true })
     let asked = 0
