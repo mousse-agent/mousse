@@ -2072,6 +2072,11 @@ export interface TurnState {
    */
   steerWait?: SteerWaitState
   /**
+   * The steers (queued message ids) the agent has and has not answered yet: they no longer wait, and what it does from
+   * now on comes after them. Kept like `steerWait`. A Stop before the answer hands them back, so the queue still has them.
+   */
+  steersTaken?: string[]
+  /**
    * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
    * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
    * is decided; one chain at a time, the one held longest.

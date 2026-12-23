@@ -290,6 +290,46 @@ describe("steers the live turn has not read", () => {
     expect(liveAfter!.querySelector('.turn-live-toggle')).toBeNull()
   })
 
+  it('take their place once the agent has them: what it did stays above, what it does from then on shows below', async () => {
+    const useAppStore = await store()
+    const follows = (a: Element | null | undefined, b: Element | null | undefined): boolean => Boolean(a && b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const live = () => host.querySelector<HTMLElement>('[data-turn-live]')
+    const groups = () => [...host.querySelectorAll<HTMLElement>('.steer-group')]
+    const turnState = (state: unknown) => act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-4', ...(state as object) } } as never }) })
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'p-4', role: 'user', content: 'Run the tests', timestamp: earlier(10), turnId: 'run-4' } as never)
+      useAppStore.getState().addMessage({ id: 'w-4', role: 'assistant', content: 'Before the steer.', timestamp: earlier(8), turnId: 'run-4' } as never)
+    })
+    await turnState({})
+    await listQueue([steer])
+    await settle()
+    // It waits: the live "Thinking" is above it, and a wait with no reason of its own says so (once it lasts).
+    expect(follows(live(), groups()[0])).toBe(true)
+    expect(groups()[0]!.querySelector('.steer-hold-wait.is-late')?.textContent).toBe('· Waiting for next step')
+    expect(groups()[0]!.querySelector('[data-steer-pending]')).not.toBeNull()
+
+    // The agent has it, though the queue still keeps it (a Stop now hands it back).
+    await turnState({ steersTaken: ['q-1'] })
+    await settle()
+    expect(shown()).toContain('steer: use pnpm')
+    const before = [...host.querySelectorAll<HTMLElement>('p')].find((node) => node.textContent === 'Before the steer.')
+    expect(follows(before, groups()[0])).toBe(true)
+    expect(follows(groups()[0], live())).toBe(true)
+    expect(groups()[0]!.querySelector('.steer-hold-wait')).toBeNull()
+    expect(groups()[0]!.querySelector('[data-steer-pending]')).toBeNull()
+
+    // Another sent after it waits: below what the agent does now, with its reason.
+    await turnState({ steersTaken: ['q-1'], steerWait: { ...wait({ kind: 'compaction', interruptible: false }), messageIds: ['q-2'] } })
+    await listQueue([steer, queued('q-2', 'and lint', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })])
+    await settle()
+    expect(groups()).toHaveLength(2)
+    expect(groups()[0]!.textContent).toContain('use pnpm')
+    expect(groups()[1]!.textContent).toContain('and lint')
+    expect(follows(groups()[0], live())).toBe(true)
+    expect(follows(live(), groups()[1])).toBe(true)
+    expect(waitLine()?.textContent).toBe('Waiting for compaction')
+  })
+
   it('offer Send now only while the wait can be interrupted, and the click names the wait it was shown for', async () => {
     const useAppStore = await store()
     await running(wait({ kind: 'approval', interruptible: false }))

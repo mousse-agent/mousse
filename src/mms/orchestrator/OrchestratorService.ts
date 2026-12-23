@@ -3198,7 +3198,10 @@ export class OrchestratorService extends EventEmitter {
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
     // A held steer stays shown through the turn's phases (a tool ends, the model writes, a call waits for the person's
     // answer) until its hold changes.
-    if (base?.steerWait && holdsSteerPhase(phase) && state.turnId === base.turnId) state.steerWait = base.steerWait
+    if (holdsSteerPhase(phase) && state.turnId === base?.turnId) {
+      if (base?.steerWait) state.steerWait = base.steerWait
+      if (base?.steersTaken) state.steersTaken = base.steersTaken
+    }
     // Whether this run opens a new transcript turn stays attached to the run across its active phases.
     if (isTurnActivePhase(phase) && (patch?.opensTurn || (base?.opensTurn && state.turnId === base.turnId))) {
       state.opensTurn = true
@@ -3290,17 +3293,19 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What the live turn's queued steers wait for (`TurnState.steerWait`), or undefined once nothing waits. Only an
+   * What the live turn's queued steers wait for (`TurnState.steerWait`), or undefined once nothing waits, and those the
+   * agent has and has not answered yet (`steersTaken`). Only an
    * active turn has it; the state's other fields and its `updatedAt` are kept, so a retry's countdown is not restarted.
    */
-  private setSteerWait(threadId: string, wait: SteerWaitState | undefined): void {
+  private setSteerWait(threadId: string, wait: SteerWaitState | undefined, taken: string[]): void {
     const existing = this.turnStates.get(threadId)
     if (!existing || !holdsSteerPhase(existing.phase)) return
-    if (!wait && !existing.steerWait) return
-    if (wait && existing.steerWait && JSON.stringify(wait) === JSON.stringify(existing.steerWait)) return
+    if (JSON.stringify([wait, taken]) === JSON.stringify([existing.steerWait, existing.steersTaken ?? []])) return
     const state: TurnState = { ...existing }
     if (wait) state.steerWait = wait
     else delete state.steerWait
+    if (taken.length) state.steersTaken = taken
+    else delete state.steersTaken
     this.turnStates.set(threadId, state)
     this.emit('turn-state', state)
   }
@@ -3366,7 +3371,7 @@ export class OrchestratorService extends EventEmitter {
       },
       consume: (items, token) => this.sessionAls.run(session, () => this.consumeSteers(session, items, token, runId)),
       extras: this.steerExtras(session, runId, marks),
-      publish: (state) => this.setSteerWait(threadId, state)
+      publish: (state, taken) => this.setSteerWait(threadId, state, taken)
     })
   }
 
@@ -18204,14 +18209,18 @@ export class OrchestratorService extends EventEmitter {
     let preparedTransfers: Awaited<ReturnType<OrchestratorService['prepareTurnTransfers']>> = null
     let reservedAssistantMessageId: string | undefined
     const activeAttemptId = this.runEngine.getRun(engineRunId)?.activeAttemptId ?? turnId
-    const onCompaction = (phase: 'start' | 'complete' | 'unchanged'): void => {
+    const onCompaction = (phase: 'start' | 'complete' | 'unchanged' | 'failed' | 'stopped'): void => {
       if (phase === 'start') {
         compactionNote = { id: uuidv4(), role: 'assistant', kind: 'context_compaction',
           content: 'Compacting context…', streaming: true, timestamp: new Date().toISOString() }
         session.messages.push(compactionNote)
         this.emitMessageAdded(compactionNote)
       } else if (compactionNote) {
-        compactionNote.content = phase === 'complete' ? 'Context compacted' : 'Context checked — no older messages to compact'
+        compactionNote.content = phase === 'complete' ? 'Context compacted'
+          : phase === 'failed' ? 'Compaction failed · full history kept'
+          : phase === 'stopped' ? COMPACTION_STOPPED_TEXT
+          : 'Context checked — no older messages to compact'
+        if (phase === 'failed' || phase === 'stopped') compactionNote.compaction = { kept: phase }
         compactionNote.streaming = false
         this.emitMessageUpdated(compactionNote)
         compactionNote = undefined
@@ -18552,6 +18561,7 @@ export class OrchestratorService extends EventEmitter {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
         providerOwned: (token, opts) => delivery.providerOwned(token, opts),
+        taken: (token) => delivery.taken(token),
         consumed: (token) => delivery.consumed(token),
         rejected: (token, rejectOpts) => delivery.rejected(token, rejectOpts),
         uncertain: (token) => delivery.uncertain(token),
@@ -18798,7 +18808,7 @@ export class OrchestratorService extends EventEmitter {
       appTurn.drop()
       // A helper whose end the runtime never reported reads unknown, never done.
       mirroredRun?.end()
-      if (compactionNote) onCompaction('unchanged')
+      if (compactionNote) onCompaction(turn.abort.signal.aborted ? 'stopped' : 'unchanged')
       stallWatch?.stop()
       if (turn.abort.signal.aborted) aborted = true
       opts?.externalSignal?.removeEventListener('abort', mirrorExternalAbort)

@@ -21,8 +21,10 @@ interface SteerGroupProps {
   renderActions?: (message: UIMessage) => ReactNode;
 }
 
+/** What a message the agent does not have yet waits as. One it has (`taken`) looks like any steered message. */
 function pendingOf(message: UIMessage): "waiting" | "uncertain" | undefined {
-  return (message.metadata as { steerState?: "waiting" | "uncertain" } | undefined)?.steerState;
+  const state = (message.metadata as { steerState?: "waiting" | "taken" | "uncertain" } | undefined)?.steerState;
+  return state === "taken" ? undefined : state;
 }
 
 /** The block's messages in order, with those agents sent one after another together. */
@@ -48,7 +50,10 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
   // While the turn has not read one of these steers, the label row says what it waits for.
   const steerWait = useSteerWait();
   const wait = steerWait?.wait;
-  const waiting = wait && messages.some((message) => pendingOf(message) === "waiting" && wait.messageIds.includes(message.id)) ? wait : undefined;
+  const unread = messages.filter((message) => pendingOf(message) === "waiting");
+  const waiting = wait && unread.some((message) => wait.messageIds.includes(message.id)) ? wait : undefined;
+  // The provider holds it and names no reason: said only when that lasts (`.is-late`), as it usually goes in at once.
+  const holding = !waiting && Boolean(steerWait?.threadId) && unread.length > 0;
   const runs = runsOf(messages);
   const steered = runs.some((run) => !run.agent);
   const item = (message: UIMessage, joined: boolean, agent: boolean) => (
@@ -76,6 +81,7 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
             </span>
           )}
           {waiting ? <SteerWaitLine wait={waiting} threadId={steerWait?.threadId} /> : null}
+          {holding ? <span className="steer-hold-wait is-late" title="Goes in at the agent's next step.">· Waiting for next step</span> : null}
         </div>
       )}
       <div className="steer-group-messages">
