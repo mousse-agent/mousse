@@ -295,8 +295,12 @@ export class EngineAccess {
     return sameState(state, ENDED) ? undefined : state
   }
 
-  /** Says what holds here now on `link`, when that changed since it last said. */
+  /**
+   * Says what holds here now on `link`, when that changed since it last said. Not while the grant is being made: opening
+   * its ways may end what the helper serves the other computer just then, and that would be its first call here.
+   */
   private tell(node: NodeId, link: AccessLink): void {
+    if (this.granting.has(node)) return
     let state: AccessState | undefined
     try {
       state = this.stateOf(this.port.peers.serving(node))
@@ -579,7 +583,10 @@ export class EngineAccess {
   }
 
   private letIn(node: NodeId, access: AccessPresetFields): Promise<void> {
-    const run = this.grant(node, access).finally(() => this.granting.delete(node))
+    const run = this.grant(node, access).finally(() => {
+      this.granting.delete(node)
+      this.port.changed()
+    })
     this.granting.set(node, run)
     return run
   }
@@ -626,8 +633,6 @@ export class EngineAccess {
     this.port.checkpoint('let-in')
     const grant = String(answer.grant)
     peers.advance(node, ['connected'], { grant, ways: null })
-    // Before it is told: opening its ways may end what the helper serves it just then, and that is its first call here.
     await this.port.granted(node)
-    this.port.changed()
   }
 }

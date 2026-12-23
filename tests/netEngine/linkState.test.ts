@@ -5,6 +5,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
+import type { Channel } from '../../src/mms/netEngine/session/transport'
 import { type Fabric, eventually, type Computer } from './checks/harness'
 import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
 
@@ -27,6 +28,10 @@ async function oneWay(fabric: Fabric, owner: Computer, caller: Computer) {
   await fabric.connect(caller, ownerOnCaller)
   return { callerOnOwner, ownerOnCaller }
 }
+
+/** The `access.*` exchange `on` has with `node`: opened by it (`clients`), or by the other one (`hosts`). */
+const exchange = (on: Computer, side: 'clients' | 'hosts', node: NodeId) =>
+  (on.mms.netEngine.access() as unknown as Record<typeof side, Map<NodeId, { channel: Channel }>>)[side].get(node)?.channel
 
 /** `on` uses nothing of `node` and may ask its owner for any level. */
 const mayAsk = (on: Computer, node: NodeId) =>
@@ -158,8 +163,11 @@ describe('both sides know how a pairing ended', () => {
     const before = [...fabric.network.conns]
     // More than once: each cut is recovered from.
     for (let cut = 0; cut < 2; cut++) {
+      const now = () => [exchange(caller, 'clients', ownerOnCaller), exchange(owner, 'hosts', callerOnOwner)]
+      const were = now()
       fabric.network.cutCalls(owner.endpoint, caller.endpoint)
-      await sleep(400)
+      // Its caller opens the exchange again a moment later.
+      await eventually(() => now().forEach((one, i) => expect(one !== were[i] && one?.isOpen()).toBe(true)))
     }
     expect([...fabric.network.conns].filter((conn) => !before.includes(conn))).toHaveLength(0)
     expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
