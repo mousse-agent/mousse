@@ -17,21 +17,9 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  */
 export const PI_RETRY_SETTINGS = Object.freeze({ enabled: true, maxRetries: 5, baseDelayMs: 1600, provider: Object.freeze({ maxRetries: 0 }) })
 
-/** The longest Pi waits between attempts of one request under `retry`. */
-export function worstCaseBackoffMs(retry: { maxRetries: number; baseDelayMs: number } = PI_RETRY_SETTINGS): number {
-  let total = 0
-  for (let attempt = 1; attempt <= retry.maxRetries; attempt += 1) total += retry.baseDelayMs * 2 ** (attempt - 1)
-  return total
-}
-
-/** The recent history Pi's own compaction keeps word for word (its default is 20,000 tokens). */
-export const PI_KEEP_RECENT_TOKENS = 4_000
-
 export interface PiSettingsInput {
   /** The shell Pi's `bash` tool runs (Windows: Git Bash). */
   shellPath?: string
-  /** Mirrors Mousse's own compaction setting (overflow compaction stays on either way). */
-  compaction?: boolean
   /** Test seam: other retry values (shorter delays). */
   retry?: { enabled: boolean; maxRetries: number; baseDelayMs: number; provider: { maxRetries: number } }
 }
@@ -42,10 +30,6 @@ export function piSettings(input: PiSettingsInput = {}): Record<string, unknown>
     // Project-local settings, extensions and skills never load (`--no-approve` too).
     defaultProjectTrust: 'never',
     retry: input.retry ?? PI_RETRY_SETTINGS,
-    // Pi offers a compaction to extensions only when more than `keepRecentTokens` of history would be summarized.
-    // Mousse's compaction (`extension/compaction.ts`) summarizes everything, so Pi's offer comes past a small history;
-    // Pi's own compaction, which runs only when Mousse's summary fails, then keeps this much word for word.
-    compaction: { enabled: input.compaction ?? true, keepRecentTokens: PI_KEEP_RECENT_TOKENS },
     // Pi 1.x would otherwise send extra requests to keep a prompt cache warm during long tool runs:
     // spend no one asked for. Every request Pi makes is one Mousse's turn asked for.
     cacheWarming: 'off',

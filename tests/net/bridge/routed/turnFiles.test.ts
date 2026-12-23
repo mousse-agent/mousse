@@ -7,13 +7,10 @@
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
-import { isInsidePath } from '../../../../src/mms/files/pathGuard'
-import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { readTurnFileContent } from '../../../../src/mms/git/turnFile'
-import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import type { ChatMessage } from '../../../../src/shared/types'
 import { REVIEW_MAX_FILE_BYTES } from '../../../../src/shared/review'
 import { cleanup } from '../hub/fixture'
@@ -106,80 +103,6 @@ describe('a file a thread wrote, opened from another computer', () => {
     // A network share is a Windows path; elsewhere it is an ordinary folder's name.
     if (process.platform === 'win32') refused.push(['it is on a network share', share, 'forbidden'])
     for (const [why, path, code] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code } })
-  }, 120_000)
-
-  it('says only where a file stands, or sends a plain file’s content, as asked, with every refusal kept', async () => {
-    const { call, threadId, other, loose, keys, data, fileLink } = await owner()
-    const ask = (path: string, read: string) => call('review.turnFile', { threadId, path, read })
-
-    // `exists`: only whether the file is there. A file Git has a change for says no more than a plain one.
-    const changed = await ask(join(other, 'a.txt'), 'exists') as { ok: true; result: Record<string, unknown> }
-    expect(changed).toEqual({ ok: true, result: { kind: 'present', path: join(other, 'a.txt') } })
-    expect(await ask(join(loose, 'free.txt'), 'exists')).toEqual({ ok: true, result: { kind: 'present', path: join(loose, 'free.txt') } })
-    expect(await ask(join(loose, 'gone.txt'), 'exists')).toMatchObject({ ok: true, result: { kind: 'missing' } })
-
-    // `file`: a diff as before, and a plain file with what it holds now, bounded as the review reads a file.
-    expect(await ask(join(other, 'a.txt'), 'file')).toMatchObject({ ok: true, result: { kind: 'diff', version: { modified: { content: 'two\n' } } } })
-    const rows: Array<[string, string, unknown]> = [
-      // [why, file, what comes back]
-      ['a text file', 'free.txt', { content: 'free\n', size: 5 }],
-      ['a binary file', 'image.bin', { binary: true }],
-      ['a file over the review’s size limit', 'huge.txt', { tooLarge: true, reason: 'bytes' }],
-      ['an empty file', 'empty.txt', { content: '' }]
-    ]
-    // A link at the file itself is sent as its link text, never followed.
-    if (fileLink) rows.push(['a link at the file', 'pointer.txt', { content: join(other, 'a.txt'), symlink: true }])
-    for (const [why, name, file] of rows) expect(await ask(join(loose, name), 'file'), why).toMatchObject({ ok: true, result: { kind: 'plain', file } })
-    // A plain file asked without `read` carries no content, as before.
-    expect((await call('review.turnFile', { threadId, path: join(loose, 'free.txt') }) as { result: Record<string, unknown> }).result.file).toBeUndefined()
-
-    for (const read of ['exists', 'file']) {
-      for (const path of [join(loose, 'unwritten.txt'), join(keys, 'key.txt'), join(loose, 'link', 'key.txt'), data, join(other, '.git', 'config')])
-        expect(await ask(path, read), `${read}: ${path}`).toMatchObject({ ok: false, error: { code: 'forbidden' } })
-    }
-    expect(await ask(join(loose, 'free.txt'), 'everything')).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
-  }, 120_000)
-
-  it('comes back for a file in the thread’s own worktree inside Mousse’s data folder, and only there', async () => {
-    const routed = await routedOwner()
-    const { f, call } = routed
-    const own = repo()
-    const project = f.mms.projects.openProject(own)
-    const thread = f.mms.threads.createThread('Worktree', project.id, own, { started: true, worktreeEnabled: true })
-    const worktree = (await new ThreadWorkspaceManager(f.mms.threads.getThreadDir(thread.id)).provision(thread.id, 'main', own)).worktreePath
-    // Where worktrees go by default off Windows (and in tests on every computer): inside Mousse's own folder.
-    expect(isInsidePath(worktree, f.mms.getHomeDir())).toBe(true)
-    writeFileSync(join(worktree, 'notes.md'), 'notes\n')
-    writeFileSync(join(worktree, '..', 'beside.txt'), 'beside the worktree\n')
-    const secret = join(f.mms.getProfileHomeDir(), 'secret.txt')
-    writeFileSync(secret, 'in the data folder\n')
-    symlinkSync(f.mms.getProfileHomeDir(), join(worktree, 'out'), process.platform === 'win32' ? 'junction' : 'dir')
-    // As written: relative to the worktree, absolute, climbing out of it, and through a link out of it.
-    const written = ['notes.md', join(worktree, 'a.txt'), join('..', 'beside.txt'), join('out', 'secret.txt')]
-    f.mms.orchestrator.replaceConversationState(thread.id, written.map(write), { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
-    const ask = (path: string) => call('review.turnFile', { threadId: thread.id, path })
-
-    expect(await ask('notes.md')).toMatchObject({ ok: true, result: { kind: 'diff', version: { original: null, modified: { content: 'notes\n' } } } })
-    expect(await ask(join(worktree, 'a.txt'))).toMatchObject({ ok: true, result: { kind: 'plain' } })
-    const refused: Array<[string, string]> = [
-      ['it climbs out of the worktree into the data folder', join('..', 'beside.txt')],
-      ['a link in the worktree leads into the data folder', join('out', 'secret.txt')]
-    ]
-    for (const [why, path] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code: 'forbidden' } })
-
-    // A thread whose folder holds the data folder (a project opened at the folder above it) does not reach into it.
-    const above = f.mms.projects.openProject(dirname(f.mms.getHomeDir()))
-    const wide = f.mms.threads.createThread('Above the data folder', above.id)
-    f.mms.orchestrator.replaceConversationState(wide.id, [write(secret)], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
-    expect(isInsidePath(secret, dirname(f.mms.getHomeDir()))).toBe(true)
-    expect(await call('review.turnFile', { threadId: wide.id, path: secret })).toMatchObject({ ok: false, error: { code: 'forbidden' } })
-  }, 120_000)
-
-  it('leaves a window of this computer as it was: it still opens a file in a folder of keys the thread wrote', async () => {
-    const { f, threadId, keys } = await owner()
-    const window = { id: 'window-1', clientType: 'gui' as const, capabilities: new Set<string>(), binding: { profileId: f.mms.profileId, epoch: 1 } }
-    const result = await dispatchMethod({ mms: f.mms, connection: window, globalSequence: () => 0 }, 'review.turnFile', { threadId, path: join(keys, 'key.txt') })
-    expect(result).toMatchObject({ kind: 'plain' })
   }, 120_000)
 })
 

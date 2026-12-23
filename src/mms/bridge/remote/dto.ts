@@ -10,12 +10,7 @@ import {
   REMOTE_ATTACHMENT_MIME
 } from '../../../shared/bridge'
 
-export {
-  REMOTE_MAX_ATTACHMENTS,
-  REMOTE_ATTACHMENT_CHUNK_CHARS,
-  REMOTE_ATTACHMENT_MAX_CHARS,
-  REMOTE_ATTACHMENT_MIME
-}
+export { REMOTE_ATTACHMENT_MAX_CHARS }
 
 /** A Git commit id: SHA-1 or SHA-256 in hex. */
 const COMMIT_HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -194,18 +189,12 @@ export function validateRemoteParams(
       boolean('archived')
       boolean('force', true)
       break
-    // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
-    case 'threads.settle':
-      keys(['threadId', 'settled'])
-      text('threadId')
-      boolean('settled')
-      break
     case 'threads.regenerateTitle':
       keys(['threadId'])
       text('threadId')
       break
     case 'threads.delete':
-      // `discard`: the person confirmed it, so files that may be the only copy go with the thread.
+      // An older phone still sends `discard`; every delete now keeps the thread's worktrees as saved work, so it is ignored.
       keys(['threadId'], ['discard'])
       text('threadId')
       boolean('discard', true)
@@ -217,6 +206,30 @@ export function validateRemoteParams(
       if (p.expiresAt !== null) text('expiresAt', 64)
       boolean('stopsRun', true)
       break
+    case 'threads.setMute':
+      keys(['threadId', 'muted'])
+      text('threadId')
+      boolean('muted')
+      break
+    case 'threads.setHide': {
+      keys(['threadId', 'hide'])
+      text('threadId')
+      if (p.hide !== null) {
+        if (!p.hide || typeof p.hide !== 'object' || Array.isArray(p.hide)) throw new NetError('bad_request')
+        const h = p.hide as Record<string, unknown>
+        if (h.mode === 'until') {
+          const hk = Object.keys(h)
+          if (hk.length !== 2 || !hk.includes('until') || typeof h.until !== 'string' || h.until.length > 64) {
+            throw new NetError('bad_request')
+          }
+        } else if (h.mode === 'until_reply' || h.mode === 'forever') {
+          if (Object.keys(h).length !== 1) throw new NetError('bad_request')
+        } else {
+          throw new NetError('bad_request')
+        }
+      }
+      break
+    }
     case 'orchestrator.send':
     case 'queue.enqueue':
       keys(['threadId', 'content'], ['mode', 'attachments', 'spoken'])
@@ -266,12 +279,12 @@ export function validateRemoteParams(
       if (Object.keys(m).some((key) => !['instanceId', 'llmProvider', 'model', 'effort'].includes(key)))
         throw new NetError('bad_request')
       for (const [key, max, required] of [
-        ['instanceId', 256, false],
+        ['instanceId', 256, true],
         ['llmProvider', 256, false],
         ['model', 512, true],
         ['effort', 64, false]
       ] as const) {
-        if (!required && m[key] === undefined) continue
+        if (!required && (m[key] === undefined || (key === 'llmProvider' && m[key] === ''))) continue
         if (
           typeof m[key] !== 'string' ||
           !(m[key] as string).trim() ||
@@ -279,8 +292,6 @@ export function validateRemoteParams(
         )
           throw new NetError('bad_request')
       }
-      if (m.instanceId === undefined && m.llmProvider === undefined)
-        throw new NetError('bad_request')
       break
     }
     case 'attachments.stage':

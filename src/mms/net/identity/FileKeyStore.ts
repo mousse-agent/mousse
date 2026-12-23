@@ -33,6 +33,7 @@ import { NetError } from '../../../shared/net/errors'
 import type { KeyStore, TlsCredentials } from '../contracts'
 import { createSecretCodec, savedElsewhere, type SecretCodec } from '../../providers/secretCodec'
 import { generateSelfSignedCert } from '../link/selfSignedCert'
+import { assertNetSchemaBeforeMove } from '../store/database'
 import { syncDirectory } from '../store/directorySync'
 import {
   decodeBase64,
@@ -186,6 +187,7 @@ export function setAsideKeychainNetwork(profileDir: string, codec: SecretCodec =
     }
     if (plain !== null || !savedElsewhere(codec)) return false
   }
+  assertNetSchemaBeforeMove(profileDir)
   renameSync(directory, `${directory}.keychain-${Date.now()}`)
   return true
 }
@@ -196,6 +198,7 @@ export class FileKeyStore implements KeyStore {
   private readonly codec: SecretCodec
   private readonly configuredPassphrase?: string
   private keys?: KeyMaterial
+  private derived?: { of: KeyMaterial; node: NodePublicKeys; root?: string }
   private stored?: StoredKeys
   private passphrase?: string
   private vaultRefused = false
@@ -326,18 +329,30 @@ export class FileKeyStore implements KeyStore {
   }
 
   nodeKeys(): NodePublicKeys {
-    const keys = this.required()
-    return {
-      sign: rawPublicKey(createPrivateKey(keys.nodeSign)),
-      agree: rawPublicKey(createPrivateKey(keys.nodeAgree)),
-      transport: createPublicKey(keys.transport.key)
-        .export({ type: 'spki', format: 'der' })
-        .toString('base64url')
-    }
+    return { ...this.publicKeys().node }
   }
   rootKey(): string | undefined {
-    const root = this.required().root
-    return root ? rawPublicKey(createPrivateKey(root)) : undefined
+    return this.publicKeys().root
+  }
+  /**
+   * The public keys of the private ones held, worked out once for as long as these are held (`persist` and `unlock`
+   * hold a new object): access is checked with them before every call and every batch of a live view.
+   */
+  private publicKeys(): { of: KeyMaterial; node: NodePublicKeys; root?: string } {
+    const keys = this.required()
+    if (this.derived?.of !== keys)
+      this.derived = {
+        of: keys,
+        node: {
+          sign: rawPublicKey(createPrivateKey(keys.nodeSign)),
+          agree: rawPublicKey(createPrivateKey(keys.nodeAgree)),
+          transport: createPublicKey(keys.transport.key)
+            .export({ type: 'spki', format: 'der' })
+            .toString('base64url')
+        },
+        ...(keys.root ? { root: rawPublicKey(createPrivateKey(keys.root)) } : {})
+      }
+    return this.derived
   }
   signAsNode(bytes: Uint8Array): Uint8Array {
     return signBytes(bytes, this.required().nodeSign)
@@ -602,7 +617,7 @@ export class FileKeyStore implements KeyStore {
       const value = this.codec.encrypt(plain)
       if (!value) {
         this.vaultRefused = true
-        throw new NetError('keystore_locked', 'OS vault encryption is unavailable.')
+        throw new NetError('keystore_locked', 'The system keychain refused to protect this computer’s keys. Unlock it, then try again.')
       }
       stored = { v: 1, mode: 'vault', data: value.toString('base64url') }
     } else if (mode === 'passphrase' || (!mode && this.passphrase)) {
@@ -611,7 +626,7 @@ export class FileKeyStore implements KeyStore {
     } else {
       if (this.codec.encryptionRequired) {
         this.vaultRefused = true
-        throw new NetError('keystore_locked', 'OS vault encryption is required.')
+        throw new NetError('keystore_locked', 'This computer’s keys need the system keychain, and it isn’t available.')
       }
       stored = { v: 1, mode: 'plain', data: keys }
     }

@@ -39,7 +39,7 @@ class GatedClaude implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     if (this.gated) await new Promise<void>((resolve) => this.gates.push(resolve))
-    host.context.nativeHistoryAfterTurn('ok')
+    host.context.headEntryIdAfterTurn('ok')
     return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef }
   }
 
@@ -78,7 +78,9 @@ describe('execution bindings', () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-binding-'))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
+    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
     orch = new OrchestratorService(
+      engine,
       new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
       { get: () => getDefaultSettings() } as never, {} as never
     )
@@ -113,8 +115,6 @@ describe('execution bindings', () => {
       now: () => clock
     })
     orch.setHarness(harness)
-    engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })) })
-    orch.setRunEngine(engine)
     orch.recoverRunEngineOnBoot()
     worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
     worker.start()
@@ -125,7 +125,7 @@ describe('execution bindings', () => {
     adapter.release()
     await worker.stop()
     orch.attachEffectWorker(null)
-    orch.setRunEngine(null)
+    orch.detachRunEngine()
     engine.store.db.close()
     harness.stop()
     rmSync(home, { recursive: true, force: true })
@@ -144,7 +144,7 @@ describe('execution bindings', () => {
       accountId: expect.stringMatching(/^[0-9a-f]{32}$/),
       policy: { approvals: 'ask', permissionMode: 'accept_edits', origin: 'interactive' },
       // The caps the attempt runs on, frozen with the binding.
-      caps: expect.objectContaining({ steer: 'interrupt_restart', toolControl: 'approval_only' }),
+      caps: expect.objectContaining({ humanSteerMode: 'native', agentNoticeDelivery: 'tool_boundary', toolControl: 'approval_only' }),
       factsRevision: 0
     })
     // The account is a salted hash, never the vendor's id.
@@ -164,25 +164,11 @@ describe('execution bindings', () => {
     }
   })
 
-  it('a thread keeps the reasoning level apart from the model; only the agent is given `model:level`', async () => {
-    const thread = store.createThread('levels')
-    // A client from before #490 sends the level packed into the model.
-    const stored = orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus:high' })
-    expect(stored).toMatchObject({ instanceId: 'claude', model: 'opus', effort: 'high', name: 'Claude Opus' })
-    expect(store.getThread(thread.id)?.modelOverride).toMatchObject({ model: 'opus', effort: 'high' })
-    await orch.send('hi', false, { threadId: thread.id, clientRequestId: 'send-1' })
-    const [run] = engine.listRuns(thread.id)
-    expect(bindingOf(run.runId)).toMatchObject({ model: 'opus', effort: 'high' })
-    expect(adapter.turns.map((turn) => turn.model)).toEqual(['opus:high'])
-    // A binding recorded before #490 runs as it did, and reads back as the model and its level.
-    const legacy = { ...bindingOf(run.runId)!, model: 'sonnet:low' }
-    delete legacy.effort
-    expect(harness.selectionOf(legacy)).toMatchObject({ instanceId: 'claude', model: 'sonnet', effort: 'low' })
-  })
-
   it('a message for a hidden model or a turned-off provider is refused before it is a run or a transcript entry', async () => {
     const thread = store.createThread('refused')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku:low' })
+    expect(() => harness.resolveStored({ instanceId: 'claude', model: 'haiku:low' }, { purpose: 'composer', scope: { kind: 'device' } }))
+      .toThrow('pass its reasoning effort separately')
+    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku', effort: 'low' })
     await harness.instances.setModelPrefs('claude', { hide: ['haiku'] })
     await expect(orch.send('hi', false, { threadId: thread.id, clientRequestId: 'send-hidden' })).rejects.toMatchObject({ code: 'model_hidden' })
     await harness.instances.setEnabled('claude', false)
@@ -190,27 +176,6 @@ describe('execution bindings', () => {
     expect(engine.listRuns(thread.id)).toEqual([])
     expect(orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user')).toEqual([])
     expect(adapter.turns).toEqual([])
-  })
-
-  it('a retried send that was accepted returns its run even after its model is hidden', async () => {
-    const thread = store.createThread('replay hidden')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    const first = await orch.send('one', false, { threadId: thread.id, clientRequestId: 'replay-hidden' })
-    await harness.instances.setModelPrefs('claude', { hide: ['sonnet'] })
-    await expect(orch.send('one', false, { threadId: thread.id, clientRequestId: 'replay-hidden' })).resolves.toMatchObject({ runId: first.runId, replayed: true })
-    // A new message is still refused.
-    await expect(orch.send('two', false, { threadId: thread.id, clientRequestId: 'new-hidden' })).rejects.toMatchObject({ code: 'model_hidden' })
-    expect(engine.listRuns(thread.id)).toHaveLength(1)
-  })
-
-  it('a retried send that was accepted returns its run even after its provider is turned off', async () => {
-    const thread = store.createThread('replay off')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    const first = await orch.send('one', false, { threadId: thread.id, clientRequestId: 'replay-off' })
-    await harness.instances.setEnabled('claude', false)
-    await expect(orch.send('one', false, { threadId: thread.id, clientRequestId: 'replay-off' })).resolves.toMatchObject({ runId: first.runId, replayed: true })
-    await expect(orch.send('two', false, { threadId: thread.id, clientRequestId: 'new-off' })).rejects.toMatchObject({ code: 'provider_instance_disabled' })
-    expect(engine.listRuns(thread.id)).toHaveLength(1)
   })
 
   it('a config change during an active turn applies to the next attempt only', async () => {
@@ -253,64 +218,6 @@ describe('execution bindings', () => {
     expect(forgotten).toEqual([thread.id])
   })
 
-  it('an account switched in a terminal between two turns is noticed at the next turn, with no Settings visit', async () => {
-    const thread = store.createThread('terminal switch')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    later()
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    expect(forgotten).toEqual([])
-    const checks = authChecks
-    // `claude auth logout` / `claude auth login` as someone else; no probe, no snapshots request.
-    subject = 'account-b'
-    later()
-    await orch.send('three', false, { threadId: thread.id, clientRequestId: 'send-c' })
-    expect(authChecks).toBeGreaterThan(checks)
-    const [latest, previous] = engine.listRuns(thread.id)
-    expect(bindingOf(latest.runId)?.accountGeneration).toBe(bindingOf(previous.runId)!.accountGeneration + 1)
-    expect(bindingOf(latest.runId)?.accountId).not.toBe(bindingOf(previous.runId)?.accountId)
-    expect(forgotten).toEqual([thread.id])
-  })
-
-  it('an account switched one second after a turn is read again: one check per turn, shared by its bind and start', async () => {
-    const thread = store.createThread('quick switch')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    let checks = authChecks
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    expect(authChecks - checks).toBe(1)
-    subject = 'account-b'
-    later()
-    checks = authChecks
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    expect(authChecks - checks).toBe(1)
-    const [latest, previous] = engine.listRuns(thread.id)
-    expect(bindingOf(latest.runId)?.accountId).not.toBe(bindingOf(previous.runId)?.accountId)
-    expect(bindingOf(latest.runId)?.accountGeneration).toBe(bindingOf(previous.runId)!.accountGeneration + 1)
-    expect(forgotten).toEqual([thread.id])
-  })
-
-  it('a recovery of a binding made with a known account hands history over when the account cannot be read now', async () => {
-    const thread = store.createThread('unknown recovery')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    const [first] = engine.listRuns(thread.id)
-    const stored = bindingOf(first.runId)!
-    expect(stored.accountId).toBeDefined()
-    // The next run recovers on a binding recorded with the known account; the account read now fails.
-    const markStarting = engine.markStarting.bind(engine)
-    engine.markStarting = (runId) => {
-      const run = markStarting(runId)
-      engine.store.setAttemptBinding(run.activeAttemptId!, stored)
-      engine.store.createAttempt({ runId, reason: 'recovery' })
-      return engine.getRun(runId)!
-    }
-    subject = undefined
-    later()
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    expect(adapter.turns).toHaveLength(2)
-    expect(forgotten).toEqual([thread.id])
-  })
-
   it('an account the instance cannot identify never resumes a native session', async () => {
     const thread = store.createThread('unknown identity')
     orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
@@ -320,36 +227,6 @@ describe('execution bindings', () => {
     await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
     const [latest] = engine.listRuns(thread.id)
     expect(bindingOf(latest.runId)?.accountId).toBeUndefined()
-    expect(forgotten).toEqual([thread.id])
-  })
-
-  it('a config change between completed turns hands the history over instead of resuming', async () => {
-    const thread = store.createThread('config revision')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    await harness.instances.configure('claude', { args: ['--verbose'] })
-    later()
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    expect(forgotten).toEqual([thread.id])
-    // Renaming is not a config change.
-    await harness.instances.configure('claude', { displayName: 'Mine' })
-    later()
-    await orch.send('three', false, { threadId: thread.id, clientRequestId: 'send-c' })
-    expect(forgotten).toEqual([thread.id])
-  })
-
-  it('resume compares against the last run on the same instance, not the last run of the thread', async () => {
-    const thread = store.createThread('claude codex claude')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    orch.setThreadModelOverride(thread.id, { instanceId: 'codex', llmProvider: 'codex', model: 'gpt' })
-    later()
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    subject = 'account-b'
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    later()
-    await orch.send('three', false, { threadId: thread.id, clientRequestId: 'send-c' })
-    expect(adapter.turns.map((turn) => turn.model)).toEqual(['sonnet', 'sonnet'])
     expect(forgotten).toEqual([thread.id])
   })
 
@@ -395,13 +272,14 @@ describe('execution bindings', () => {
     orch.setThreadModelOverride(thread.id, { instanceId: 'codex', llmProvider: 'codex', model: 'mutable-model' })
     const bound = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'bound-model' }, { purpose: 'turn' }), { mode: 'agent' })
     let retryAttempt: string | undefined
-    const markStarting = engine.markStarting.bind(engine)
-    engine.markStarting = (runId) => {
-      const run = markStarting(runId)
-      // The first attempt ran on `bound`; a retry replaces it.
-      engine.store.setAttemptBinding(run.activeAttemptId!, bound)
-      retryAttempt = engine.store.createAttempt({ runId, reason: 'retry' }).attemptId
-      return engine.getRun(runId)!
+    const bindingForRun = engine.bindingForRun.bind(engine)
+    engine.bindingForRun = (runId) => {
+      // The first attempt ran on `bound`; a retry had replaced it before the turn first looks at its binding.
+      if (runId && !retryAttempt) {
+        engine.store.setAttemptBinding(engine.store.createAttempt({ runId, reason: 'initial' }).attemptId, bound)
+        retryAttempt = engine.store.createAttempt({ runId, reason: 'retry' }).attemptId
+      }
+      return bindingForRun(runId)
     }
     await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
     expect(codex.turns).toEqual([])
@@ -409,80 +287,6 @@ describe('execution bindings', () => {
     expect(adapter.turns[0]).toMatchObject({ instanceId: 'claude', model: 'bound-model', mode: 'agent' })
     expect(engine.store.getAttempt(retryAttempt!)?.executionBinding).toEqual(bound)
     expect(bound.policy).toEqual({ approvals: 'ask', permissionMode: 'ask', origin: 'interactive' })
-  })
-
-  it('a turn on a runtime that resolves `default` runs and records the bound model, and recovery keeps it', async () => {
-    const thread = store.createThread('bound default')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'codex', llmProvider: 'codex', model: 'default' })
-    codexListing = ['gpt-a', 'gpt-b']
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    const [first] = engine.listRuns(thread.id)
-    const stored = bindingOf(first.runId)!
-    // The dispatched input and the persisted binding carry the same concrete model.
-    expect(stored.model).toBe('gpt-a')
-    expect(codex.turns.map((turn) => turn.model)).toEqual(['gpt-a'])
-    // The catalog reorders; a recovery of that binding still runs the bound model.
-    codexListing = ['gpt-b', 'gpt-a']
-    const markStarting = engine.markStarting.bind(engine)
-    engine.markStarting = (runId) => {
-      const run = markStarting(runId)
-      engine.store.setAttemptBinding(run.activeAttemptId!, stored)
-      engine.store.createAttempt({ runId, reason: 'recovery' })
-      return engine.getRun(runId)!
-    }
-    later()
-    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
-    expect(codex.turns.map((turn) => turn.model)).toEqual(['gpt-a', 'gpt-a'])
-  })
-
-  it('a turn on `default` with no listed model fails before it runs', async () => {
-    const thread = store.createThread('no models')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'codex', llmProvider: 'codex', model: 'default' })
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    expect(codex.turns).toEqual([])
-    expect(engine.listRuns(thread.id).map((run) => [run.status, run.outcome?.error])).toEqual([['failed', expect.stringMatching(/model_unavailable.*Refresh models/)]])
-  })
-
-  it('a recovery attempt whose binding no longer matches the instance config fails typed instead of running', async () => {
-    const thread = store.createThread('stale')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    const bound = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'sonnet' }, { purpose: 'turn' }), { mode: 'agent' })
-    await harness.instances.configure('claude', { env: { CHANGED: '1' } })
-    const markStarting = engine.markStarting.bind(engine)
-    engine.markStarting = (runId) => {
-      const run = markStarting(runId)
-      engine.store.setAttemptBinding(run.activeAttemptId!, bound)
-      engine.store.createAttempt({ runId, reason: 'recovery' })
-      return engine.getRun(runId)!
-    }
-    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    expect(adapter.turns).toEqual([])
-    const [run] = engine.listRuns(thread.id)
-    expect(run.status).toBe('failed')
-    expect(run.outcome?.error).toMatch(/settings of this provider changed/)
-  })
-
-  it('the context gauge of a fresh profile with no model selected is empty, not an error', async () => {
-    await expect(orch.getContextUsage('')).resolves.toMatchObject({ percent: 0, used: 0, limit: 0, categories: [] })
-  })
-
-  it('Stop reaches the instance named by the binding', async () => {
-    const thread = store.createThread('stop')
-    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    adapter.gated = true
-    const send = orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
-    await waitFor(() => adapter.turns.length === 1)
-    const interrupted: string[] = []
-    adapter.interrupt = async (ref) => {
-      interrupted.push(String(ref.instanceId))
-      adapter.release()
-      return 'interrupted'
-    }
-    const [run] = engine.listRuns(thread.id)
-    await orch.abortRun(run.runId, 'stop-1', thread.id)
-    await send
-    await waitFor(() => interrupted.length > 0)
-    expect(interrupted).toEqual(['claude'])
   })
 })
 

@@ -1,4 +1,4 @@
-import type { PhoneSpeechRefusal, SpeechHostMethod, SpeechJobInput, SpeechJobNotice } from '../../shared/speechRelay'
+import type { PhoneSpeechRefusal, SpeechAudioAnswer, SpeechHostMethod, SpeechJobInput, SpeechJobNotice } from '../../shared/speechRelay'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from './phoneSpeechJobs'
 
 /** The window's request bridge to the daemon, narrowed to the speech host methods. */
@@ -30,13 +30,29 @@ const STOPPED_RESULT: PhoneSpeechRefusal = {
 /**
  * Serves phone speech requests from this window until `stop` is called: waits for jobs, claims
  * each one, runs it with this window's models and sends the answer back. Jobs run concurrently;
- * a job the phone cancelled is aborted.
+ * a job the phone cancelled is aborted. `working` hears `true` when this window starts on the first
+ * job it claimed and `false` when the last one ends, so the window can keep its normal priority
+ * while it works even when it is hidden (a hidden window's speech model runs several times slower).
  */
-export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpeechDeps): () => void {
+export function startPhoneSpeechHost(
+  request: SpeechHostRequest,
+  deps: PhoneSpeechDeps,
+  working: (busy: boolean) => void = () => undefined
+): () => void {
   let stopped = false
   let retryMs = FIRST_RETRY_MS
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   const running = new Map<string, RunningJob>()
+  /** Jobs this window claimed and is working on. Every window hears of a job; only the one that claims it works. */
+  const busy = new Set<RunningJob>()
+  const startWork = (entry: RunningJob): void => {
+    busy.add(entry)
+    if (busy.size === 1) working(true)
+  }
+  const endWork = (entry: RunningJob): void => {
+    if (!busy.delete(entry)) return
+    if (busy.size === 0) working(false)
+  }
 
   /** Tells the daemon a job this window took will not be answered; a job it already ended ignores it. */
   const abandon = (entry: RunningJob): void => {
@@ -56,6 +72,7 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
       entry.jobId = job.id
       // The phone may have cancelled, or the window stopped, while the claim was on its way.
       if (stopped || controller.signal.aborted) return
+      startWork(entry)
       const result = await runPhoneSpeechJob(job, deps, {
         signal: controller.signal,
         progress: async (data) => {
@@ -68,7 +85,8 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
             controller.abort()
             return false
           }
-        }
+        },
+        audio: (from) => request<SpeechAudioAnswer>('speech.host.audio', { id: job.id, from })
       })
       if (!controller.signal.aborted && !stopped) {
         await request('speech.host.finish', { id: job.id, result })
@@ -78,6 +96,7 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
       console.warn('A phone speech request failed', error)
     } finally {
       running.delete(notice.id)
+      endWork(entry)
       // Whatever ended the run without an answer, the phone should not wait for one.
       abandon(entry)
     }
@@ -112,6 +131,8 @@ export function startPhoneSpeechHost(request: SpeechHostRequest, deps: PhoneSpee
       entry.controller.abort()
       abandon(entry)
     }
+    if (busy.size > 0) working(false)
+    busy.clear()
     running.clear()
   }
 }

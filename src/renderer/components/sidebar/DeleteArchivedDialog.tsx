@@ -4,7 +4,7 @@ import { Modal } from '../ui/Modal'
 
 /**
  * Confirms a permanent delete of archived threads. Focus starts on the dialog, never on Delete, so a stray Enter
- * does nothing; Escape, Cancel and a click outside delete nothing. Delete closes it at once: the sidebar hides the
+ * does nothing; Escape, Cancel and the close button delete nothing. Delete closes it at once: the sidebar hides the
  * rows and a refusal comes back as a toast.
  */
 export function DeleteArchivedDialog({ request, onConfirm, onCancel }: {

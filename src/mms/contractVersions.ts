@@ -1,5 +1,4 @@
 import { AGENT_DEFINITION_SCHEMA_VERSION } from '../shared/agents/types'
-import { BROWSER_CONTRACT_VERSION } from '../shared/browser/types'
 import { EXECUTION_CONTRACT_VERSION } from '../shared/execution/types'
 import { ENVELOPE_VERSION, NET_PROTO_MAJOR, NET_PROTO_MINOR } from '../shared/net/limits'
 import { INSTALLATION_SCHEMA_VERSION, PROFILE_CONTRACT_VERSION } from '../shared/profiles/types'
@@ -30,15 +29,14 @@ export const CONTRACT_VERSIONS = {
   /**
    * Personal bots' `bots.db` schema: the newest of `BOTS_MIGRATIONS` (`src/mms/bots/store/BotStore.ts`).
    * Written out rather than imported so the CLI doesn't load `node:sqlite` for it
-   * (`tests/bots/botStoreV4Migration.test.ts` checks the two agree).
+   * (`tests/contractVersions.test.ts` checks the two agree).
    */
-  botsDb: 23,
+  botsDb: 28,
   mousseConf: MOUSSE_CONF_VERSION,
   installation: INSTALLATION_SCHEMA_VERSION,
   profile: PROFILE_CONTRACT_VERSION,
   workflowFormat: WORKFLOW_FORMAT_SCHEMA_VERSION,
   agentDefinition: AGENT_DEFINITION_SCHEMA_VERSION,
   resourceLifecycle: RESOURCE_LIFECYCLE_VERSION,
-  execution: EXECUTION_CONTRACT_VERSION,
-  browserWorker: BROWSER_CONTRACT_VERSION
+  execution: EXECUTION_CONTRACT_VERSION
 } as const

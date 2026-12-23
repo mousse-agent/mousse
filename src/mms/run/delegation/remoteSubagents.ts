@@ -1,6 +1,7 @@
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { int, str, type Row } from '../db/rows'
 import type { RunStore } from '../RunStore'
+import type { ComputerId } from '../../../shared/ref'
 
 /**
  * The binding of a remote subagent's task (issue #469) to the run that does it on another of the user's
@@ -41,6 +42,7 @@ export interface RemoteSubagentRecord {
   projectId: string | null
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The far thread's id there (unqualified); null until that computer created it. */
   remoteThreadId: string | null
   /** The far run's id; null until that computer accepted the send. */
@@ -83,6 +85,8 @@ export interface RemoteSubagentRecord {
 export interface RemoteSubagentOverlay {
   node: string
   computerName: string
+  /** That computer's public id (`ThreadRunsOn.computer`). */
+  computer?: ComputerId
   online: boolean
   /** The far thread, qualified, once it exists. */
   ref?: string
@@ -112,6 +116,7 @@ function fromRow(row: Row): RemoteSubagentRecord {
     projectId: str(row.project_id),
     instanceId: str(row.instance_id),
     model: str(row.model),
+    ...(typeof row.effort === 'string' ? { effort: row.effort } : {}),
     remoteThreadId: str(row.remote_thread_id),
     remoteRunId: str(row.remote_run_id),
     deadlineAt: str(row.deadline_at),
@@ -126,6 +131,14 @@ function fromRow(row: Row): RemoteSubagentRecord {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at)
   }
+}
+
+/**
+ * Whether `threadId` only stands in for a subagent's thread on another computer. It has no turn of its own: nothing may
+ * start one there, and nothing but its computer's run ends or answers its tasks.
+ */
+export function isRemoteStandIn(store: RunStore, threadId: string): boolean {
+  return Boolean(store.db.statement('SELECT 1 FROM remote_subagents WHERE child_thread_id = ? LIMIT 1').get(threadId))
 }
 
 /** What a caller may change on a row; `undefined` keeps a field, `null` clears a nullable one. */
@@ -161,8 +174,8 @@ export class RemoteSubagentRecords {
     this.store.db
       .statement(
         `INSERT INTO remote_subagents(delegation_id, child_thread_id, child_run_id, node, prompt, permission_mode,
-           chat_mode, worktree, project_id, instance_id, model, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, read_only, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'starting', ?, ?)`
+           chat_mode, worktree, project_id, instance_id, model, effort, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, read_only, state, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'starting', ?, ?)`
       )
       .run(
         input.delegationId,
@@ -177,6 +190,7 @@ export class RemoteSubagentRecords {
         input.projectId,
         input.instanceId,
         input.model,
+        input.effort ?? null,
         input.remoteThreadId ?? null,
         input.deadlineAt,
         input.limitMinutes ?? null,

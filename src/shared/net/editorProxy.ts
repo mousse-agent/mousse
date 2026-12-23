@@ -112,7 +112,7 @@ export function proxyMessage(reason: ProxyRefusal | ProxyLocalProblem, computer?
       case 'host_untrusted':
         return `The SSH server of ${they} cannot be shown to be the system's own, so Mousse does not vouch for it.`
       case 'blocked':
-        return `${name} blocked this computer.`
+        return `This computer has no access to ${they} yet. Ask for it in Mousse, Settings, Devices.`
       case 'capability':
       case 'access_lost':
         return `This computer is not allowed to work on ${they}.`

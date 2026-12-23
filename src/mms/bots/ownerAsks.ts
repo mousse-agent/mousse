@@ -34,8 +34,7 @@ export type OwnerAskOperation = 'continue' | 'recover'
  * What an unattended event (a wake, a job's notice, a handed-on message) was issued for, fixed when it was issued and
  * never read again from the ask's state then: its ask, the attempt current at that time (absent when the ask had no
  * launch yet: then only its first one), the run its thread last ran then, and whether it was issued to carry that run on
- * after a restart cut it off (`recover`). `legacy`: a wake an older build saved with the ask's id only, read as issued for
- * the attempt current when it was set. `handoff`: the key of the handoff that assigned the ask to this bot. `thread`: the
+ * after a restart cut it off (`recover`). `handoff`: the key of the handoff that assigned the ask to this bot. `thread`: the
  * thread a thread event (a wake on it) was registered for, which this ask's attempt held then.
  */
 export interface OwnerAskBinding {
@@ -43,16 +42,14 @@ export interface OwnerAskBinding {
   attempt?: string
   run?: string
   recover?: true
-  legacy?: true
   handoff?: string
   thread?: string
 }
 
-/** Bindings as a wake keeps them (`bot_reminders.owner_asks_json`): an older build's plain ids read as `legacy`. */
+/** Bindings stored on a wake in `bot_reminders.owner_asks_json`. */
 export function ownerAskBindingsOf(value: unknown): OwnerAskBinding[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((entry): OwnerAskBinding[] => {
-    if (typeof entry === 'string') return [{ ask: entry, legacy: true }]
     if (!entry || typeof entry !== 'object' || typeof (entry as { ask?: unknown }).ask !== 'string') return []
     const { ask, attempt, run, recover, handoff, thread } = entry as Record<string, unknown>
     return [{
@@ -152,7 +149,7 @@ export class OwnerAsks {
       const first = this.nextOrdinal(botId, messageId)
       return texts.map((text, index) => {
         const label = text.trim().replace(/\s+/g, ' ')
-        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error('Give each ask one short line.')
+        if (!label || label.length > MAX_BOT_ITEM_TEXT_CHARS) throw new Error(`Give each ask one non-empty line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (got ${label.length}).`)
         return this.insertAsk(botId, messageId, first + index, activationId, `ask_${randomUUID()}`, label, source, memory, limit)
       })
     })
@@ -312,17 +309,9 @@ export class OwnerAsks {
     return typeof key === 'string' ? key : undefined
   }
 
-  /** The attempt that was current at `at` (an older wake's time): undefined when the ask had none yet. */
-  attemptAt(ask: string, at: string): string | undefined {
-    const key = this.store.get(
-      `SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL AND created_at <= ?
-       ORDER BY attempt DESC LIMIT 1`, ask, at)?.request_key
-    return typeof key === 'string' ? key : undefined
-  }
-
   /**
-   * The attempt of ask `ask` that worked in thread `threadId` at `at`: the proof that an older thread event (a wake on
-   * that thread, its message) was that ask's when it came. Undefined when the ask then had no attempt there.
+   * The attempt of ask `ask` that worked in thread `threadId` at `at`: used to bind a message from that thread.
+   * Undefined when the ask then had no attempt there.
    */
   attemptOnThreadAt(ask: string, threadId: string, at: string): string | undefined {
     const row = this.store.get(

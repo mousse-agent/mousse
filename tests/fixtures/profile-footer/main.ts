@@ -72,7 +72,7 @@ async function main() {
       profiles: [...menu.querySelectorAll('[role=menuitemradio]')].map(row=>({ name: text(row.querySelector('.profile-menu-name')), checked: row.getAttribute('aria-checked'), check: !!row.querySelector('svg'), dot: row.querySelector('.profile-dot').style.background, dotSize: box(row.querySelector('.profile-dot')).width })),
       kebabs: [...menu.querySelectorAll('.profile-menu-kebab')].map(button=>button.getAttribute('aria-label')),
       rows: [...menu.querySelectorAll('[role=menuitem]')].map(text),
-      identity: identity && { name: text(identity.querySelector('strong')), email: text(identity.querySelector('span:not(.profile-avatar):not(.profile-account-devices)')), devices: text(identity.querySelector('.profile-account-devices')), avatar: box(identity.querySelector('.profile-avatar')).width, emptyAvatar: !!identity.querySelector('.plus-avatar-empty') }}
+      identity: identity && { name: text(identity.querySelector('strong')), email: text(identity.querySelector('span:not(.profile-avatar):not(.profile-account-devices)')), ...(identity.querySelector('.hidden-email') ? { shownText: identity.textContent, hiddenEmail: identity.querySelector('.hidden-email').getAttribute('aria-label') } : {}), devices: text(identity.querySelector('.profile-account-devices')), avatar: box(identity.querySelector('.profile-avatar')).width, emptyAvatar: !!identity.querySelector('.plus-avatar-empty'), picture: identity.querySelector('.profile-avatar img')?.getAttribute('src') }}
   })()`)
   const inspect = `({profile:footerQa.profile(),name:${footerName},avatar:document.querySelector('.profile-sidebar-trigger img')?.getAttribute('src'),loading:!!document.querySelector('.profile-sidebar-loading'),errors:footerQa.errors})`
   const evidence: Record<string, unknown> = {}
@@ -131,7 +131,7 @@ async function main() {
 
     // Signed in, three profiles: both columns, the device count and the account row.
     await load({ scenario: 'static', account: 'in', profiles: '3' })
-    await until("document.querySelector('.profile-sidebar-trigger strong')?.textContent==='ada.lovelace@example.com'")
+    await until("document.querySelector('.profile-sidebar-trigger strong')?.textContent==='Mousse ID'")
     await shot('footer-plus')
     await openMenu()
     await shot('menu-plus')

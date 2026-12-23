@@ -1,5 +1,5 @@
 import type { MousseConfigStore } from '../config/MousseConfigStore'
-import { ownerAddressFromLegacy, ownerNameFieldDue, ownerNameOf, readOwnerAddress, type OwnerAddressRecord, type OwnerAddressSurface } from '../../shared/ownerAddress'
+import { ownerNameFieldDue, ownerNameOf, readOwnerAddress, type OwnerAddressRecord, type OwnerAddressSurface } from '../../shared/ownerAddress'
 
 /** Whether a chat turn can still post the name question (`MmsProfileServices` binds it once the bot engine is up). */
 export interface OwnerInvitationLedger {
@@ -26,27 +26,12 @@ export class OwnerAddress {
   /** `changed`: a bot's turn took or spent the chat ask, which windows read as settings. */
   constructor(private readonly config: MousseConfigStore, private readonly now: () => string = () => new Date().toISOString(), private readonly changed: () => void = () => {}) {}
 
-  /**
-   * Once per profile, when the record is missing: it is made from the old `username` as the file holds it (defaults
-   * never fill in either key). A name the generator could not have made is kept as written; anything else is unset. The
-   * old key itself is left as it is, for older builds. A failed write leaves the record missing, to try again next start.
-   */
-  migrate(): void {
-    const profile = (this.config.getSettingsSection().profile ?? {}) as Record<string, unknown>
-    if (Object.hasOwn(profile, KEY)) return
-    try {
-      this.config.replaceProfileKey(KEY, ownerAddressFromLegacy(profile.username))
-    } catch (error) {
-      console.warn('[OwnerAddress] what bots call the owner could not be saved', error instanceof Error ? error.message : error)
-    }
-  }
-
   /** Binds whether a chat turn can still post (the bot engine starts after this service). */
   bind(ledger: OwnerInvitationLedger): void {
     this.ledger = ledger
   }
 
-  /** The record now; unset when the profile has none (a migration that could not write). */
+  /** The record now; unset when the profile has none. */
   get(): OwnerAddressRecord {
     return readOwnerAddress((this.config.getSettingsSection().profile as Record<string, unknown> | undefined)?.[KEY]) ?? { name: null, invitation: null }
   }

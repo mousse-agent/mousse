@@ -20,13 +20,11 @@ import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/ses
 import type { AcpRequestScope } from '../../src/mms/harness/acp/permissions'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
-import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { LlmModelOption } from '../../src/shared/settings'
-import { holdControl } from '../support/steerHoldControl'
+import { deliveryControl } from '../support/deliveryControl'
 
 /** Recorded from `agy` 1.5.14 (`Antigravity ACP Server`) for a 2-question `ask_question` call. */
 const AGY_TWO_QUESTIONS = {
@@ -215,26 +213,6 @@ describe('parseFormElicitation and encodeFormElicitationAnswers', () => {
     // Non-integer text for a required integer field refuses to send schema-invalid content.
     expect(encodeFormElicitationAnswers(fields, { q0: 'option-0', q4: '3.5' })).toBeNull()
   })
-
-  it('keeps a required _other field separate and ignores unsupported or empty schemas', () => {
-    const withRequiredOther = {
-      mode: 'form',
-      message: 'Pick',
-      sessionId: 's1',
-      requestedSchema: {
-        type: 'object',
-        required: ['pick_other'],
-        properties: {
-          pick: { type: 'string', title: 'Pick', enum: ['a', 'b'] },
-          pick_other: { type: 'string', title: 'Reason' }
-        }
-      }
-    } as unknown as CreateElicitationRequest
-    expect(parseFormElicitation(withRequiredOther).map((f) => f.key)).toEqual(['pick', 'pick_other'])
-
-    const empty = { mode: 'form', message: 'Empty', sessionId: 's1', requestedSchema: { type: 'object', properties: {} } } as unknown as CreateElicitationRequest
-    expect(parseFormElicitation(empty)).toEqual([])
-  })
 })
 
 describe('answerFormElicitation policy and lifecycle', () => {
@@ -328,48 +306,6 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     })
   })
 
-  it('generic ACP driver advertises both URL and form elicitation and routes form questions to the widget', async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), 'mousse-acp-elicit-'))
-    cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }))
-    let elicitReply: unknown
-    const agent = inProcessAgent((app: AgentApp) => {
-      app
-        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
-        .onRequest(methods.agent.session.new, () => ({ sessionId: 'acp-s1' }))
-        .onRequest(methods.agent.session.prompt, async (c) => {
-          elicitReply = await c.client.request(methods.client.elicitation.create, AGY_SINGLE_QUESTION)
-          return { stopReason: 'end_turn' }
-        })
-    })
-    const questions = new UserQuestionService()
-    const driver = acpDriver({ connect: (_ctx, request) => agent.connect(request), pty: { available: () => false } })
-    const runtime = driver.create({
-      instanceId: 'acp:test',
-      builtIn: false,
-      config: driver.decodeConfig({ binaryPath: process.execPath }),
-      env: instanceEnv({ instanceId: 'acp:test', driver: 'acp', configRevision: 0, searchPath: [] }),
-      profileHome: stateDir,
-      installationHome: stateDir,
-      stateDir,
-      questions,
-      findBinary: () => undefined,
-      changed: vi.fn()
-    })
-    cleanups.push(() => runtime.stop())
-
-    const turn = runtime.adapter.startTurn(
-      { runId: 'r1', attemptId: 'a1', threadId: 't-acp', cwd: stateDir, instanceId: 'acp:test', llmProvider: '', model: 'default', modelPinned: false, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as unknown as TurnInput,
-      { text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {}, usage: () => {}, providerRef: () => {}, steerAccepted: () => {}, providerMetrics: () => {}, lineEdits: () => {} } as unknown as TurnSink,
-      { drainSteer: () => undefined, heartbeat: () => {} },
-      { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (t: string) => t } } as unknown as AdapterHost
-    )
-    await vi.waitFor(() => expect(questions.listPendingForThread('t-acp')).toHaveLength(1))
-    const [card] = questions.listPendingForThread('t-acp')
-    questions.submitAnswers(card!.requestId, { q0: 'option-0' })
-    await turn
-    expect(elicitReply).toEqual({ action: 'accept', content: { q1: '1' } })
-  })
-
   it('refuses form elicitation during oneShot without prompting', async () => {
     const agent = inProcessAgent((app: AgentApp) => {
       app
@@ -457,11 +393,10 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     await vi.waitFor(() => expect(agent.connections[0]!.killed).toBe(true))
   })
 
-  it('marks the ask_question tool call awaiting so a steer does not hold behind it', async () => {
+  it('marks the ask_question tool call awaiting: a steer waits for the person\'s answer on the card, and never answers it', async () => {
     const STEER = 'Skip it and use blue'
     let asked: unknown
     const agent = inProcessAgent((app: AgentApp) => {
-      let cancel: (() => void) | undefined
       app
         .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [], agentInfo: { name: 'agy', version: '1.4.0' } }))
         .onRequest(methods.agent.session.new, () => ({ sessionId: 's-steer', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }] }] }))
@@ -472,17 +407,20 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
             await c.client.notify(methods.client.session.update, { sessionId: c.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `then ${text}` } } })
             return { stopReason: 'end_turn' }
           }
-          const cancelled = new Promise<void>((resolve) => { cancel = resolve })
           await c.client.notify(methods.client.session.update, {
             sessionId: c.params.sessionId,
             update: { sessionUpdate: 'tool_call', toolCallId: 'call_9880650333549724779', title: 'Run ask_question', name: 'ask_question', status: 'in_progress' }
           })
           asked = await c.client.request(methods.client.elicitation.create, AGY_SINGLE_QUESTION)
-          await cancelled
-          return { stopReason: 'cancelled' }
+          await c.client.notify(methods.client.session.update, {
+            sessionId: c.params.sessionId,
+            update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_9880650333549724779', status: 'completed' }
+          })
+          return { stopReason: 'end_turn' }
         })
-        .onNotification(methods.agent.session.cancel, () => cancel?.())
+        .onNotification(methods.agent.session.cancel, () => cancels.push('cancel'))
     })
+    const cancels: string[] = []
 
     const saved = new Map<string, SavedAcpSession>()
     let models: LlmModelOption[] = []
@@ -507,21 +445,31 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
     })
     cleanups.push(() => sessions.stop())
 
-    const hold = holdControl(ANTIGRAVITY_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
-    const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, steerAccepted: () => {} } as unknown as TurnSink)
+    const hold = deliveryControl(ANTIGRAVITY_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0, on: (event, listener) => questions.on(event, listener), off: (event, listener) => questions.off(event, listener) } })
+    cleanups.push(() => hold.close())
+    const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
     const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
     const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
-    const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (v: string) => v } } as unknown as AdapterHost)
+    const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (v: string) => v } } as unknown as AdapterHost)
 
     await vi.waitFor(() => expect(questions.listPendingForThread('t')).toHaveLength(1))
     hold.steer(STEER)
+    await vi.waitFor(() => expect(hold.wait()?.reason).toEqual({ kind: 'approval', interruptible: false }))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(hold.log).toEqual([])
+    expect(cancels).toEqual([])
+    expect(asked).toBeUndefined()
+    // The person picks Blue on the card: that is the answer, and the steer goes in after the call.
+    const [pending] = questions.listPendingForThread('t')
+    const question = pending!.questions[0]!
+    const blue = question.options!.find((option) => option.label === 'Blue')!
+    expect(questions.settle(pending!.requestId, { [question.id]: blue.id }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
     expect((await result).text).toBe(`then ${STEER}`)
 
-    const events = hold.log.map(([event, detail]) => `${event}:${detail}`)
-    expect(events).toContain('awaiting:call_9880650333549724779:true')
-    expect(events).toContain('awaiting:call_9880650333549724779:false')
-    expect(events.indexOf('awaiting:call_9880650333549724779:true')).toBeLessThan(events.indexOf(`drain:${STEER}`))
-    expect(asked).toEqual({ action: 'cancel' })
-    expect(questions.listPendingForThread('t')).toEqual([])
+    // Offered only after the answer, and read once. This agent (1.4) takes nothing into a running prompt, so once the
+    // call ends the steer goes in by Send now's path: one cancel, after the answer, never before.
+    expect(hold.read).toEqual([STEER])
+    expect(asked).toMatchObject({ action: 'accept' })
+    expect(cancels).toEqual(['cancel'])
   })
 })

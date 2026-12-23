@@ -328,6 +328,34 @@ function main(): void {
       })
       return { runId: run.id }
     },
+    steer: async ({ runId, text }) => {
+      const live = runs.get(runId)
+      const run = live?.run as (CursorSdk.Run & { steer?: (text: string) => Promise<unknown> }) | undefined
+      if (!run || typeof run.steer !== 'function') return { outcome: 'unsupported' }
+      const ack = await run.steer(text)
+      if (ack === 'complete_delivered' || ack === 'revert_to_followup') return { outcome: ack }
+      const followUp = ack && typeof ack === 'object' ? (ack as { run?: CursorSdk.Run }).run : undefined
+      if (!followUp) return { outcome: 'queued' }
+      runs.set(followUp.id, { run: followUp })
+      // The follow-up's reply and end arrive as a sent run's do: its text once it ends, then its end.
+      setImmediate(() => {
+        void followUp.wait().then(
+          (result) => {
+            if (typeof result.result === 'string' && result.result) send({ event: 'delta', runId: followUp.id, update: { type: 'text-delta', text: result.result } })
+            const usage = result.usage as CursorUsage | undefined
+            send({
+              event: 'run_end',
+              runId: followUp.id,
+              status: result.status,
+              ...(result.error ? { error: runError(result.error) } : {}),
+              ...(usage ? { usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens } } : {})
+            })
+          },
+          (error: unknown) => send({ event: 'run_end', runId: followUp.id, status: isCancellation(error) ? 'cancelled' : 'error', ...(isCancellation(error) ? {} : { error: hostError(error) }) })
+        ).finally(() => runs.delete(followUp.id))
+      })
+      return { outcome: 'queued', runId: followUp.id }
+    },
     cancel: async ({ runId }) => {
       const live = runs.get(runId)
       if (!live) return { cancelled: false }

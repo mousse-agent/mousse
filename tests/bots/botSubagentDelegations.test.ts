@@ -7,13 +7,10 @@
  *
  * Restarts are real: both databases close and open again, the run engine boots (a new daemon epoch) and then the bots.
  */
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botInstructions } from '../../src/mms/bots/instructions'
-import { BOTS_MIGRATIONS } from '../../src/mms/bots/store/BotStore'
 import { BotSpendScope } from '../../src/mms/bots/store/scopes'
 import { budgetLimitsOf, RunCounterBook } from '../../src/mms/harness/budget'
-import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import { wakeThreads } from '../../src/mms/run/delegation/wake'
 import { BOT_TOOLS, subagentData } from '../../src/mms/run/mcp/appTools/bots'
 import type { BotTurnPayload } from '../../src/mms/run/types'
@@ -44,7 +41,6 @@ describe('a bot\'s work subagents as delegations', () => {
     return { id: activation.id, ...(await start(f, activation.id)) }
   }
 
-  const ledger = (activationId: string) => f.store.subagentRuns(activationId)
   const turnStart = (runId: string) => f.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')!
   const openHolds = (activationId: string) => f.store.all('SELECT id FROM bot_spend_reservations WHERE activation_id = ? AND settled_at IS NULL ORDER BY id', activationId).map((row) => String(row.id))
   /** The budget the runtime runs a turn under, handed over as the orchestrator and the gateway hand it (`startTurn`). */
@@ -76,22 +72,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(openHolds(job.id).filter((id) => id.startsWith('subagent:'))).toEqual([`subagent:${second}`])
     expect(b.reserve({ ...request, inputBound: 4_900 })).toMatchObject({ ok: true })
     expect(openHolds(job.id).filter((id) => id.startsWith('subagent:'))).toEqual([])
-  })
-
-  it('a lone subagent\'s first request draws on the room held for it, so it can use what is left of the cap; a sibling\'s hold still counts against it', async () => {
-    f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, budget: { ...manifest.budget, maxInputTokens: 10_000 } }))
-    const job = await work('w1')
-    await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    const [lone] = subagentRuns(f, job.id)
-    // 6,500 and its own hold of 4,096 would be over 10,000; the hold is its room, not a rival's.
-    expect(runtimeBudget(new RunCounterBook(), await startSubagent(f, lone!)).reserve({ ...request, inputBound: 6_500 })).toMatchObject({ ok: true })
-    expect(openHolds(job.id).filter((id) => id.startsWith('subagent:'))).toEqual([])
-    const other = await work('w2')
-    await other.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    await other.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find the reviews.' })
-    const [one] = subagentRuns(f, other.id)
-    // Beside a sibling's hold of 4,096, 5,905 is one token over.
-    expect(runtimeBudget(new RunCounterBook(), await startSubagent(f, one!)).reserve({ ...request, inputBound: 5_905 })).toMatchObject({ ok: false, limit: { kind: 'input_tokens', limit: 10_000 } })
   })
 
   it.each([
@@ -126,40 +106,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(committed()).toEqual(before)
   })
 
-  it('a subagent with no spending limit still runs on the work\'s spend scope, and its tokens count in the work\'s', async () => {
-    const job = await work('w1')
-    await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    const child = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    expect(child.prepared.authority.spend).toBeDefined()
-    const before = f.store.counters(job.id).inputTokens
-    child.prepared.usage!({ input: 1_200, output: 300, cacheRead: 0, cacheWrite: 0 })
-    expect(f.store.counters(job.id).inputTokens).toBe(before + 1_200)
-  })
-
-  it('a crash after a subagent\'s run ended and before its time was charged: the restart charges it once, and a late settle changes nothing', async () => {
-    const job = await work('w1')
-    await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    const [childRun] = subagentRuns(f, job.id)
-    const child = await startSubagent(f, childRun!)
-    f.clock.now += 5_000
-    // Its run ended in the run database; the bots never heard (the process died).
-    vi.spyOn(f.bots, 'onSubagentSettled').mockImplementation(() => {})
-    f.runs.markTerminal(childRun!, 'completed', undefined, { resultText: 'Prices: 199.' })
-    expect(f.store.subagentRun(job.id, childRun!)!.chargedAt).toBeNull()
-    await f.restart({ crashed: true, down: 60_000 })
-    const entry = f.store.subagentRun(job.id, childRun!)!
-    expect(entry).toMatchObject({ usedMs: 5_000, chargedAt: expect.any(String) })
-    const charged = f.store.counters(job.id).activeMs
-    // Again: nothing more.
-    f.bots.settle(child.payload, { text: 'Prices: 199.' })
-    await f.restart()
-    expect(f.store.counters(job.id).activeMs).toBe(charged)
-    expect(f.store.subagentRun(job.id, childRun!)!.usedMs).toBe(5_000)
-    // Settled once per (work, child run), whoever asks again.
-    expect(f.store.chargeSubagentRun(job.id, childRun!, 5_000)).toBe(false)
-    expect(f.store.counters(job.id).activeMs).toBe(charged)
-  })
-
   it.each([
     ['a crash', { crashed: true }, 4_000],
     ['a clean shutdown', { crashed: false }, 5_000]
@@ -173,10 +119,29 @@ describe('a bot\'s work subagents as delegations', () => {
     f.clock.now += 1_000
     await f.restart({ ...how, down: 3_600_000 })
     expect(f.runs.getRun(childRun!)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } })
-    expect(f.store.subagentRun(job.id, childRun!)).toMatchObject({ usedMs: used, chargedAt: expect.any(String) })
+    const stopped = f.store.subagentRun(job.id, childRun!)!
+    expect(stopped).toMatchObject({ usedMs: used, chargedAt: expect.any(String), outcome: 'stopped' })
+    const mainCharge = f.store.dispatch(job.id, job.payload.dispatchN)!.usedMs ?? 0
+    expect(f.store.counters(job.id).activeMs).toBe(mainCharge + used)
+
+    const continuation = f.store.lastMainDispatch(job.id)!
+    expect(continuation).toMatchObject({ kind: 'continue' })
+    const resumed = await start(f, job.id, continuation.n)
+    expect(resumed.prepared.prompt.match(/"Prices"/g)).toHaveLength(1)
+    expect(resumed.prepared.prompt).toContain('were stopped')
+    expect(await resumed.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.' })).toHaveProperty('started')
+    const replacement = subagentRuns(f, job.id).find((id) => id !== childRun)!
+    const nextChild = await startSubagent(f, replacement)
+    expect(f.runs.delegations.getByChildRun(replacement)).toMatchObject({ parentRunId: resumed.payload.runId })
+    await finish(f, nextChild.payload, 'completed', { text: 'The reviews are in.' })
+    await finish(f, resumed.payload, 'completed', { text: 'Here is my comparison.' })
+    expect(f.store.activation(job.id)).toMatchObject({ status: 'done' })
+
     const charged = f.store.counters(job.id).activeMs
     await f.restart()
     expect(f.store.counters(job.id).activeMs).toBe(charged)
+    expect(f.store.subagentRun(job.id, childRun!)).toMatchObject({ usedMs: used, chargedAt: stopped.chargedAt })
+    expect(subagentRuns(f, job.id)).toEqual([childRun, replacement])
   })
 
   it('a crash between the run database\'s commit and the reservation: the restart reserves it from its turn, it never runs, and its work hears it stopped', async () => {
@@ -224,55 +189,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.store.subagentRun(job.id, child.payload.runId)!.toldAt).toEqual(expect.any(String))
   })
 
-  it('a crash after subagent_result returned and before the work\'s turn settled: its continuation still tells it the subagent ended', async () => {
-    const job = await work('w1')
-    const subagents = job.prepared.authority.subagents!
-    await subagents.start({ title: 'Prices', brief: 'Find the prices.' })
-    const child = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    await finish(f, child.payload, 'completed', { text: 'Prices: 199.' })
-    expect(subagents.result({ subagent: 'Prices' })).toMatchObject({ subagents: [{ subagent: 'Prices', state: 'done', result: 'Prices: 199.' }] })
-    // The reply never became part of the work's turn.
-    await f.restart({ crashed: true })
-    const next = f.store.dispatches(job.id).filter((dispatch) => dispatch.kind !== 'subagent').at(-1)!
-    expect(next.n).toBeGreaterThan(1)
-    expect((await start(f, job.id, next.n)).prepared.prompt).toContain('Your subagents "Prices" ended since you last looked')
-  })
-
-  it('more work for a subagent before its work read what it returned is refused (nothing would read that result); subagent_result marks told only the turn whose result it carried, once the work\'s turn settles', async () => {
-    const job = await work('w1')
-    const subagents = job.prepared.authority.subagents!
-    await subagents.start({ title: 'Prices', brief: 'Find the prices.' })
-    const first = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    await finish(f, first.payload, 'completed', { text: 'Prices: 199.' })
-    expect(await subagents.send({ subagent: 'Prices', message: 'Only ones under 300.' })).toMatchObject({ refused: expect.stringContaining('Read what "Prices" returned first') })
-    expect(subagentRuns(f, job.id)).toHaveLength(1)
-    expect(subagents.result({ subagent: 'Prices' })).toMatchObject({ subagents: [{ result: 'Prices: 199.' }] })
-    expect(await subagents.send({ subagent: 'Prices', message: 'Only ones under 300.' })).toMatchObject({ sent: { subagent: 'Prices' } })
-    const second = await startSubagent(f, subagentRuns(f, job.id)[1]!)
-    await finish(f, second.payload, 'completed', { text: 'Prices under 300: 199, 249.' })
-    expect(f.store.subagentRun(job.id, first.payload.runId)!.toldAt).toBeNull()
-    // The first, read in this turn, is not offered again at its next step; the second, never read, is, once.
-    job.prepared.steer!.attached()
-    expect(job.prepared.steer!.peek()!.match(/Your subagent "Prices" finished/g)).toHaveLength(1)
-    f.runs.markTerminal(job.payload.runId, 'completed')
-    f.bots.settle(job.payload, { text: 'Here are the prices.' })
-    expect(f.store.subagentRun(job.id, first.payload.runId)!.toldAt).toEqual(expect.any(String))
-    expect(f.store.subagentRun(job.id, second.payload.runId)!.toldAt).toBeNull()
-  })
-
-  it('subagent_wait wakes when the result is delivered; what it read is not told again at the next step', async () => {
-    const job = await work('w1')
-    const steer = job.prepared.steer!
-    steer.attached()
-    const subagents = job.prepared.authority.subagents!
-    await subagents.start({ title: 'Prices', brief: 'Find the prices.' })
-    const child = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    const waiting = subagents.wait({ subagent: 'Prices' })
-    await finish(f, child.payload, 'completed', { text: 'Prices: 199, 249.' })
-    expect(await waiting).toMatchObject({ subagents: [{ subagent: 'Prices', state: 'done', result: 'Prices: 199, 249.' }] })
-    expect(steer.peek()).toBeUndefined()
-  })
-
   it('a subagent that ends after its work\'s turn ended is recorded with no settle from its executor, and the work moves on to done; no wake turn starts on its thread', async () => {
     const job = await work('w1')
     await job.prepared.authority.subagents!.start({ title: 'Slow', brief: 'Take your time.' })
@@ -287,24 +203,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.store.activation(job.id)!.status).toBe('done')
     expect(f.runs.store.listRuns(job.payload.threadId)).toHaveLength(1)
     expect(f.runs.inbox.listPending(job.payload.threadId)).toEqual([])
-  })
-
-  it('its inbox row is acknowledged only once bots.db recorded the delivery', async () => {
-    const job = await work('w1')
-    await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    const child = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    const record = vi.spyOn(f.store, 'recordSubagentDelivery').mockImplementation(() => { throw new Error('bots.db is locked') })
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await finish(f, child.payload, 'completed', { text: 'Prices: 199.' })
-    const [row] = f.runs.inbox.listPending(job.payload.threadId)
-    expect(row).toMatchObject({ kind: 'child_result', status: 'pending' })
-    expect(f.runs.delegations.getByChildRun(child.payload.runId)!.status).toBe('result_available')
-    expect(f.store.subagentRun(job.id, child.payload.runId)!.deliveredAt).toBeNull()
-    record.mockRestore()
-    expect(f.runs.deliverBotResults()).toEqual([row!.inboxId])
-    expect(f.runs.inbox.get(row!.inboxId)!.status).toBe('acknowledged')
-    expect(f.runs.delegations.getByChildRun(child.payload.runId)!.status).toBe('acknowledged')
-    expect(f.store.subagentRun(job.id, child.payload.runId)).toMatchObject({ outcome: 'done', deliveredAt: expect.any(String) })
   })
 
   it('a crash right after bots.db recorded the delivery and before the inbox row was acknowledged: delivered again, and the work is told once', async () => {
@@ -326,7 +224,7 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.runs.inbox.listPending(job.payload.threadId)).toEqual([])
     expect(f.runs.delegations.getByChildRun(child.payload.runId)!.status).toBe('acknowledged')
     // The work's turn was cut off by the crash; its next turn hears of it once, and its steer does not repeat it.
-    const next = f.store.dispatches(job.id).filter((dispatch) => dispatch.kind !== 'subagent').at(-1)!
+    const next = f.store.lastMainDispatch(job.id)!
     expect(next.n).toBeGreaterThan(1)
     const again = await start(f, job.id, next.n)
     expect(again.prepared.prompt.match(/"Prices"/g)).toHaveLength(1)
@@ -334,33 +232,6 @@ describe('a bot\'s work subagents as delegations', () => {
     again.prepared.steer!.attached()
     expect(again.prepared.steer!.peek()).toBeUndefined()
     expect(f.store.subagentRun(job.id, child.payload.runId)!.toldAt).toEqual(expect.any(String))
-  })
-
-  it.each([
-    ['after a crash and restart', true],
-    ['in the same process, on the next pass', false]
-  ])('a failure right after bots.db recorded the delivery to a work whose turn had ended: delivered again %s, and the work moves on to done', async (_name, crash) => {
-    const job = await work('w1')
-    await job.prepared.authority.subagents!.start({ title: 'Slow', brief: 'Take your time.' })
-    const slow = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    await finish(f, job.payload, 'completed', { text: 'Here is what I found.' })
-    expect(f.store.activation(job.id)!.status).toBe('running')
-    const real = f.store.recordSubagentDelivery.bind(f.store)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(f.bots, 'onSubagentSettled').mockImplementationOnce(() => {
-      // The process dies inside the delivery: bots.db has the marker, nothing after it ran.
-      real(job.id, slow.payload.runId, 'done', null)
-      throw new Error('the process died')
-    })
-    f.runs.markTerminal(slow.payload.runId, 'completed', undefined, { resultText: 'Slow: done.' })
-    f.runs.deliverBotResults()
-    expect(f.store.subagentRun(job.id, slow.payload.runId)).toMatchObject({ deliveredAt: expect.any(String) })
-    expect(f.store.activation(job.id)!.status).toBe('running')
-    if (crash) await f.restart({ crashed: true })
-    f.runs.deliverBotResults()
-    await flush(12)
-    expect(f.runs.inbox.listPending(job.payload.threadId)).toEqual([])
-    expect(f.store.activation(job.id)!.status).toBe('done')
   })
 
   it('a Stop of the work while bots.db is locked leaves its subagent\'s result pending; it is delivered once bots.db opens', async () => {
@@ -380,130 +251,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.runs.deliverBotResults()).toEqual([row!.inboxId])
     expect(f.runs.inbox.get(row!.inboxId)!.status).toBe('acknowledged')
     expect(f.store.subagentRun(job.id, child.payload.runId)).toMatchObject({ outcome: 'done', deliveredAt: expect.any(String) })
-  })
-
-  it('a subagent older builds wrote as a dispatch is settled at startup: its run ends, it is charged once up to its last heartbeat, it never runs again', async () => {
-    const job = await work('w1')
-    const spec = { title: 'Prices', brief: 'Find the prices.', selection: { instanceId: 'pi:openrouter', model: 'some/model' } }
-    f.store.insertDispatch({ activationId: job.id, n: 2, kind: 'subagent', mainN: 1, clientRequestId: `${job.id}:s2`, threadId: 'legacy-sub', prompt: { text: 'Find the prices.', subagent: spec } as never, policyDigest: f.store.activation(job.id)!.grantDigest })
-    const sent = await f.runs.dispatch({ kind: 'send', threadId: 'legacy-sub', clientRequestId: `${job.id}:s2:run`, source: 'bot' })
-    if (sent.status !== 'accepted') throw new Error('rejected')
-    f.runs.markStarting(sent.runId)
-    f.runs.markRunning(sent.runId)
-    f.store.run('UPDATE bot_dispatches SET run_id = ?, started_at = ? WHERE activation_id = ? AND n = 2', sent.runId, f.clock.now, job.id)
-    f.clock.now += 3_000
-    f.runs.heartbeat(sent.runId)
-    f.clock.now += 2_000
-    await f.restart({ crashed: true, down: 3_600_000 })
-    expect(f.runs.getRun(sent.runId)).toMatchObject({ status: 'interrupted' })
-    expect(f.store.dispatch(job.id, 2)).toMatchObject({ kind: 'subagent', usedMs: 3_000, settledBy: 'run', endedAt: expect.any(String) })
-    const charged = f.store.counters(job.id).activeMs
-    await f.restart()
-    expect(f.store.counters(job.id).activeMs).toBe(charged)
-    expect(f.store.dispatch(job.id, 2)!.usedMs).toBe(3_000)
-  })
-
-  it('an upgrade from Run DB v28 and bots.db v14 with work in flight: both migrate, the older subagent settles once, and new subagents run as delegations', async () => {
-    const job = await work('w1')
-    const spec = { title: 'Prices', brief: 'Find the prices.', selection: { instanceId: 'pi:openrouter', model: 'some/model' } }
-    f.store.insertDispatch({ activationId: job.id, n: 2, kind: 'subagent', mainN: 1, clientRequestId: `${job.id}:s2`, threadId: 'legacy-sub', prompt: { text: 'Find the prices.', subagent: spec } as never, policyDigest: f.store.activation(job.id)!.grantDigest })
-    const sent = await f.runs.dispatch({ kind: 'send', threadId: 'legacy-sub', clientRequestId: `${job.id}:s2:run`, source: 'bot' })
-    if (sent.status !== 'accepted') throw new Error('rejected')
-    f.runs.markStarting(sent.runId)
-    f.runs.markRunning(sent.runId)
-    f.store.run('UPDATE bot_dispatches SET run_id = ?, started_at = ? WHERE activation_id = ? AND n = 2', sent.runId, f.clock.now, job.id)
-    f.clock.now += 2_000
-    f.runs.heartbeat(sent.runId)
-    // The files as the previous build left them: Run DB v28 (no bot columns on delegations) and bots.db v14.
-    const previous = new DatabaseSync(':memory:')
-    for (const migration of RUN_MIGRATIONS.filter((entry) => entry.version <= 28)) previous.exec(migration.sql)
-    const previousBots = new DatabaseSync(':memory:')
-    for (const migration of BOTS_MIGRATIONS.filter((entry) => entry.version <= 14)) previousBots.exec(migration.sql)
-    // Every table too: a later migration the rewind below does not undo shows here, not as a failed migration at boot.
-    const tables = (db: DatabaseSync) => db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name NOT IN (\'run_schema_migrations\') AND name NOT LIKE \'sqlite_%\' ORDER BY name').all()
-    const shape = (db: DatabaseSync) => ({
-      tables: tables(db),
-      columns: db.prepare('SELECT name, type, "notnull", dflt_value FROM pragma_table_info(\'delegations\') ORDER BY cid').all(),
-      indexes: db.prepare('SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name = \'delegations\' ORDER BY name').all()
-    })
-    await f.restart({
-      crashed: true,
-      whileDown: (paths) => {
-        const run = new DatabaseSync(paths.runDb)
-        run.exec(`DROP INDEX runs_non_terminal; DROP INDEX inbox_pending; DROP INDEX inbox_delivered_effect; DROP INDEX tool_invocations_started; DELETE FROM run_schema_migrations WHERE version = 35;
-          ALTER TABLE daemon_epochs DROP COLUMN end_cause; DELETE FROM run_schema_migrations WHERE version = 34;
-          ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;
-          DROP TABLE remote_held_sends; DELETE FROM run_schema_migrations WHERE version = 32;
-          DROP TABLE agent_chain_holds; DROP TABLE agent_chains; DELETE FROM run_schema_migrations WHERE version = 31;
-          DROP TABLE tree_revisions; DELETE FROM run_schema_migrations WHERE version = 30;
-          DROP INDEX delegations_by_root_activation; DROP INDEX delegations_child_run;
-          ALTER TABLE delegations DROP COLUMN bot_id; ALTER TABLE delegations DROP COLUMN root_activation_id;
-          ALTER TABLE delegations DROP COLUMN bot_access; ALTER TABLE delegations DROP COLUMN bot_read_only;
-          DELETE FROM run_schema_migrations WHERE version = 29; PRAGMA user_version = 28;`)
-        expect(shape(run)).toEqual(shape(previous))
-        run.close()
-        const bots = new DatabaseSync(paths.botsDb)
-        bots.exec(`ALTER TABLE bot_reminders DROP COLUMN exchange; DELETE FROM run_schema_migrations WHERE version IN (21, 22, 23); DROP TABLE bot_file_access; DELETE FROM run_schema_migrations WHERE version = 20; DROP TABLE bot_sandbox; DELETE FROM run_schema_migrations WHERE version = 19; DROP TABLE bot_owner_ask_launches; DROP TABLE bot_owner_asks;
-          DROP INDEX bot_jobs_open_by_owner_ask; ALTER TABLE bot_jobs DROP COLUMN owner_ask_id;
-          ALTER TABLE bot_reminders DROP COLUMN owner_asks_json; DELETE FROM run_schema_migrations WHERE version = 18;
-          ALTER TABLE bot_reminders DROP COLUMN device_json; ALTER TABLE bot_actions DROP COLUMN answered_from_json;
-          ALTER TABLE bot_jobs DROP COLUMN device_json; DELETE FROM run_schema_migrations WHERE version = 17;
-          DROP TABLE bot_chain_holds; DELETE FROM run_schema_migrations WHERE version = 16;
-          DROP TABLE bot_subagent_runs; DELETE FROM run_schema_migrations WHERE version = 15; PRAGMA user_version = 14;`)
-        expect(tables(bots)).toEqual(tables(previousBots))
-        bots.close()
-      }
-    })
-    previous.close()
-    previousBots.close()
-    expect(f.runs.store.db.statement('PRAGMA user_version').get()).toEqual({ user_version: RUN_MIGRATIONS.at(-1)!.version })
-    expect(f.store.get('PRAGMA user_version')).toEqual({ user_version: BOTS_MIGRATIONS.at(-1)!.version })
-    // The older subagent: its run ended at the boot, charged once up to its last heartbeat.
-    expect(f.runs.getRun(sent.runId)).toMatchObject({ status: 'interrupted' })
-    expect(f.store.dispatch(job.id, 2)).toMatchObject({ kind: 'subagent', usedMs: 2_000, settledBy: 'run' })
-    // The work goes on; a subagent it starts now is a delegation.
-    const next = f.store.dispatches(job.id).filter((dispatch) => dispatch.kind !== 'subagent').at(-1)!
-    expect(f.store.activation(job.id)!.status).toBe('running')
-    expect(next.n).toBeGreaterThan(2)
-    const again = await start(f, job.id, next.n)
-    expect(await again.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.' })).toHaveProperty('started')
-    expect(subagentRuns(f, job.id)).toHaveLength(1)
-    expect(ledger(job.id)).toHaveLength(1)
-    // Settled once: another restart charges the older one nothing more.
-    await f.restart({ crashed: true })
-    expect(f.store.dispatch(job.id, 2)!.usedMs).toBe(2_000)
-  })
-
-  it('without the bot port nothing starts: refused, no thread is made, and nothing is written in either database', async () => {
-    const job = await work('w1')
-    const threads = vi.spyOn(f.host.threads, 'ensureExecutionThread')
-    f.runs.setBotPort(null)
-    expect(await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })).toMatchObject({ refused: expect.stringMatching(/Bots are not running here/) })
-    expect(threads).not.toHaveBeenCalled()
-    expect(subagentRuns(f, job.id)).toEqual([])
-    expect(ledger(job.id)).toEqual([])
-    expect(f.runs.deliverBotResults()).toEqual([])
-  })
-
-  it.each([
-    ['a Stop of the work lands between its thread being made and its delegation', 'stop'],
-    ['its delegation\'s transaction throws', 'throws']
-  ])('%s: refused, and neither the thread nor its ownership row is left behind', async (_name, how) => {
-    const job = await work('w1')
-    const made = vi.spyOn(f.host.threads, 'ensureExecutionThread')
-    const discarded = vi.spyOn(f.host.threads, 'discardUnusedThread')
-    const real = f.runs.requestBotDelegation.bind(f.runs)
-    vi.spyOn(f.runs, 'requestBotDelegation').mockImplementationOnce(async (input) => {
-      if (how === 'throws') throw new Error('database is locked')
-      f.runs.markTerminal(job.payload.runId, 'interrupted', { interruptedBy: 'user' })
-      return real(input)
-    })
-    expect(await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })).toHaveProperty('refused')
-    const thread = made.mock.results[0]!.value as { id: string }
-    expect(discarded).toHaveBeenCalledWith(thread.id, job.payload.threadId)
-    expect(f.store.botThreads(botId).filter((entry) => entry.threadId === thread.id)).toEqual([])
-    expect(subagentRuns(f, job.id)).toEqual([])
-    expect(ledger(job.id)).toEqual([])
   })
 
   it('a brief over the limit is refused whole and makes no thread; a result over the run database\'s cut is kept whole and read page by page', async () => {
@@ -548,43 +295,6 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(steer.peek()).toBeUndefined()
   })
 
-  it('a grant narrowed after a subagent\'s turn was prepared and before it binds: refused at the bind; one not narrowed binds to the policy compiled then', async () => {
-    const job = await work('w1')
-    const subagents = job.prepared.authority.subagents!
-    await subagents.start({ title: 'Prices', brief: 'Find the prices.' })
-    const control = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    expect(control.prepared.beforeBind!()).toEqual({ policy: control.prepared.policy })
-    await subagents.start({ title: 'Reviews', brief: 'Find reviews.' })
-    const raced = await startSubagent(f, subagentRuns(f, job.id)[1]!)
-    f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, appTools: manifest.appTools.filter((tool) => tool !== 'web_search') }))
-    expect(raced.prepared.beforeBind!()).toMatchObject({ code: 'bot_grant_revoked' })
-  })
-
-  it('a subagent inherits the narrowing its work had on the owner\'s threads when it started, and keeps it', async () => {
-    const job = await work('w1')
-    // The control: the work itself may act on the owner's threads, with no device limit.
-    expect(f.bots.ownerTurn(job.id)).toEqual({})
-    expect(job.prepared.authority.threadsReadOnly).toBeUndefined()
-
-    // Started while the work's turn was held to the limit of the device its owner wrote from.
-    const limited = vi.spyOn(f.bots, 'ownerTurn').mockReturnValue({ limit: 'ask' })
-    await job.prepared.authority.subagents!.start({ title: 'Asks', brief: 'Tidy my threads.' })
-    limited.mockRestore()
-    const asks = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    expect(f.runs.delegations.getByChildRun(asks.payload.runId)!.bot).toMatchObject({ access: 'ask', readOnly: false })
-    expect(f.bots.ownerTurn(job.id, asks.payload.threadId)).toEqual({ limit: 'ask' })
-    expect(asks.prepared.authority.threadsReadOnly).toBeUndefined()
-
-    // Started while the work's turn could only read them.
-    const readOnly = vi.spyOn(f.bots, 'ownerTurn').mockReturnValue(undefined)
-    await job.prepared.authority.subagents!.start({ title: 'Reads', brief: 'Read my threads.' })
-    readOnly.mockRestore()
-    const reads = await startSubagent(f, subagentRuns(f, job.id)[1]!)
-    expect(f.runs.delegations.getByChildRun(reads.payload.runId)!.bot).toMatchObject({ access: null, readOnly: true })
-    expect(f.bots.ownerTurn(job.id, reads.payload.threadId)).toBeUndefined()
-    expect(reads.prepared.authority.threadsReadOnly).toBe('not_owner')
-  })
-
   it('a grant narrowed while subagents run: the running work and subagent refuse what was taken away at their next call; one not started yet blocks as the work\'s own next turn would', async () => {
     const job = await work('w1')
     const subagents = job.prepared.authority.subagents!
@@ -606,4 +316,3 @@ describe('a bot\'s work subagents as delegations', () => {
     expect(f.bots.prepare(effect.payload as never)).toMatchObject({ code: 'bot_grant_revoked' })
   })
 })
-

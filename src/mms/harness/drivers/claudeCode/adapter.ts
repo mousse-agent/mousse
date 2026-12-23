@@ -17,27 +17,13 @@ import type {
 } from '../../adapter'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 import { AppError } from '../../../../shared/errors'
-import { claudeCommands, type ClaudeCommands, type ClaudeLockedTurn } from '../../claude/locked'
+import { claudeCommands, type ClaudeBotTurn, type ClaudeCommands } from '../../claude/botTurn'
 import { systemTempDirs } from '../../../bots/grants/compile'
-import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import { wallMessage } from '../../../../shared/bots/personal/walls'
-import { CLAUDE_NO_SANDBOX_EVIDENCE, CLAUDE_SANDBOX_PROVIDER, claudeSandboxStartFailure } from '../../../bots/sandbox/claudeSupport'
+import { CLAUDE_SANDBOX_PROVIDER, claudeSandboxStartFailure } from '../../../bots/sandbox/claudeSupport'
 import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
-
-/**
- * A locked instance (PR 6 §3): it runs bot turns only, each under the locked profile. `admit` is read
- * as each turn starts: refused under an organisation's policy or without gate-and-ledger evidence for
- * the CLI version in use; otherwise whether Claude Code's sandbox has evidence for this version on this platform
- * (`sandboxEvidence`), without which a held turn's commands are unavailable. `onProcess` gets each Claude Code process.
- */
-export interface ClaudeLockedProfile {
-  admit(): Promise<{ ok: true; sandboxEvidence: boolean } | { ok: false; reason: string }>
-  /** An organisation policy arrived while the turn runs (`ClaudeLockedTurn.policyAppeared`). */
-  policyAppeared?(): boolean
-  onProcess?(pid: number, threadId: string): void
-}
 
 /** The slice of the provider service a turn drives. */
 export type ClaudeSubscriptionClient = Pick<
@@ -46,18 +32,16 @@ export type ClaudeSubscriptionClient = Pick<
 > & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // A tool call streams its `tool_use` block before it runs: a person's steer waits from there to its result.
-  steerBoundary: 'announce',
-  // Every call is known before it runs: no window after a result.
-  steerSettleMs: null,
+  // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
+  // Claude Code then takes at its next step. An agent's note or a notice waits for a running tool to end first.
+  humanSteerMode: 'native',
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   // An undo or an edit cuts Claude's session at the next turn (issue #360), not as part of the undo.
   rollback: 'none',
   fork: 'native',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced'
 })
@@ -83,8 +67,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     private readonly service: () => ClaudeSubscriptionClient | null,
     /** The user's Mousse MCP servers and skills; read per turn, like the service. */
     private readonly integrations: () => ClaudeIntegrationSource | null = () => null,
-    /** Set for a locked instance, which runs bot turns only. */
-    private readonly locked?: ClaudeLockedProfile,
     /** Mousse's proxy for a held turn's commands with the network open (`sharedBotConnectProxy`). */
     private readonly sandboxProxy: () => Promise<{ port: number }> = () => sharedBotConnectProxy(),
     /** The user's choice to keep this entry's prompt cache for an hour; undefined: the automatic default. */
@@ -93,11 +75,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
 
   /**
    * How a bot turn's Bash runs (`claudeCommands`), from its sandbox policy alone (`authority.sandbox.policy`): open,
-   * held, or unavailable. A held turn whose sandbox can't be given here (a locked entry with no sandbox evidence for
-   * its Claude Code, Mousse's proxy not starting for an open network) is unavailable, and the engine is told
+   * held, or unavailable. A held turn whose proxy can't start for an open network is unavailable, and the engine is told
    * (`startFailed`: the owner's card). A turn without "Run commands" starts nothing for them.
    */
-  private async commandsOf(bot: BotAuthority, sandboxEvidence: boolean): Promise<ClaudeCommands> {
+  private async commandsOf(bot: BotAuthority): Promise<ClaudeCommands> {
     const { policy, computer } = bot.sandbox
     if (policy.kind !== 'held') return claudeCommands(policy, computer)!
     if (!bot.tools.has('shell')) return { kind: 'unavailable', refusal: wallMessage({ kind: 'tool', tool: 'Bash' }) }
@@ -105,7 +86,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       bot.sandbox.startFailed?.(unavailable)
       return { kind: 'unavailable', refusal: botSandboxRefusal(unavailable, computer) }
     }
-    if (!sandboxEvidence) return failed({ reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_NO_SANDBOX_EVIDENCE })
     // The sandbox is built over the bot's folders: a bot with none has nothing for its commands to run in.
     if (!bot.workspace) return { kind: 'unavailable', refusal: wallMessage({ kind: 'policy_unenforceable', tool: 'Bash', missing: ['containment'] }) }
     if (policy.network.kind === 'blocked') return claudeCommands(policy, computer)!
@@ -117,46 +97,21 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   }
 
   /**
-   * A bot turn's profile. On the owner's own entry it runs with their sign-in and environment, every
-   * call through the grant gate, in the bot's files folder (`ownerEntry`). A locked instance runs
-   * nothing but bots, each under the locked profile: anything else is refused before it starts.
+   * A bot turn's profile: runs on the owner's entry with their sign-in and environment, every call
+   * through the grant gate, in the bot's files folder.
    */
-  private async lockedTurn(input: TurnInput, host: AdapterHost, service: ClaudeSubscriptionClient): Promise<ClaudeLockedTurn | undefined> {
-    const refuse = (message: string) => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
-    if (!this.locked) {
-      const bot = host.bot
-      if (!bot) return undefined
-      return {
-        authority: bot,
-        ...(host.tools.resolveAppCall ? { resolveAppCall: host.tools.resolveAppCall } : {}),
-        ownerEntry: true,
-        ...(host.tools.toolLedger ? { ledger: host.tools.toolLedger } : {}),
-        // The bot's files folder: what Claude Code would touch without asking stays the bot's own.
-        cwd: bot.workspace?.files ?? bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-        commands: await this.commandsOf(bot, true),
-        temps: systemTempDirs(),
-        systemPrompt: host.bridge?.sessionInstructions ?? ''
-      }
-    }
+  private async botTurn(input: TurnInput, host: AdapterHost, service: ClaudeSubscriptionClient): Promise<ClaudeBotTurn | undefined> {
     const bot = host.bot
-    if (!bot) throw refuse('This Claude Code runtime is locked for bots, so it runs only bot turns.')
-    const admitted = await this.locked.admit()
-    if (!admitted.ok) throw refuse(admitted.reason)
-    const onProcess = this.locked.onProcess
-    const policyAppeared = this.locked.policyAppeared?.bind(this.locked)
+    if (!bot) return undefined
     return {
       authority: bot,
       ...(host.tools.resolveAppCall ? { resolveAppCall: host.tools.resolveAppCall } : {}),
       ...(host.tools.toolLedger ? { ledger: host.tools.toolLedger } : {}),
-      // Never a root and never the thread's project folder: the activation's scratch folder, or, for
-      // a bot with no folder at all, an empty folder of Mousse's own.
-      cwd: bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-      // Never open unless the owner turned the sandbox off; held only with evidence for this Claude Code here.
-      commands: await this.commandsOf(bot, admitted.sandboxEvidence),
+      // The bot's files folder: what Claude Code would touch without asking stays the bot's own.
+      cwd: bot.workspace?.files ?? bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
+      commands: await this.commandsOf(bot),
       temps: systemTempDirs(),
-      systemPrompt: host.bridge?.sessionInstructions ?? '',
-      ...(onProcess ? { onProcess: (pid: number) => onProcess(pid, input.threadId) } : {}),
-      ...(policyAppeared ? { policyAppeared } : {})
+      systemPrompt: host.bridge?.sessionInstructions ?? ''
     }
   }
 
@@ -169,9 +124,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     return this.service()?.configured() ?? false
   }
 
-  /** A locked runtime runs bot turns in their own folders, never in a thread's. */
   standaloneWorkspace(threadId: string): string | undefined {
-    return this.locked ? undefined : this.service()?.standaloneWorkspace(threadId)
+    return this.service()?.standaloneWorkspace(threadId)
   }
 
   async startTurn(
@@ -186,13 +140,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     // Once the turn succeeded the ref names Claude's session and the turn's prompt: a fork cuts there.
     let providerRef: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    const locked = await this.lockedTurn(input, host, service)
+    const locked = await this.botTurn(input, host, service)
     const cwd = locked ? locked.cwd : input.cwd ?? service.standaloneWorkspace(input.threadId)
-    // A turn that continues a failed one goes on in the live process that failure left, at the history the turn carries
-    // now: nothing is compacted in between, so it matches the boundary that process holds.
-    let history = input.continuesFailedRequest
-      ? input.nativeHistory
-      : host.context.prepareNativeContext(input.llmProvider, input.model)?.nativeHistory ?? input.nativeHistory
+    const headEntryId = input.headEntryId ?? null
+    const history = input.priorHistory
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
@@ -210,8 +161,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     // Output, an accepted steer or a tool makes a replay after context overflow unsafe.
     let progressed = false
     let toolStarted = false
-    // The turn ended at Send now's cut (`onSendNowCut`): with no text, it has no reply to show.
-    let sendNowCut = false
+    // The turn ended with nothing for the model to say (`onNoReply`): with no text, it has no reply to show.
+    let noReply = false
     // A steer cut the turn and the model wrote nothing after it (`onSteerUnanswered`).
     let steerUnanswered = false
     const progress = (): void => {
@@ -220,8 +171,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       ctl.heartbeat()
     }
     const chatInput = (): ClaudeSubscriptionChatInput => ({
-      onSendNowCut: () => {
-        sendNowCut = true
+      onNoReply: () => {
+        noReply = true
       },
       onSteerUnanswered: () => {
         steerUnanswered = true
@@ -237,13 +188,15 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      headEntryId,
       history,
+      ...(input.priorCheckpoint ? { priorCheckpoint: input.priorCheckpoint } : {}),
       ...(input.historyHandedOver ? { historyHandedOver: true } : {}),
       ...(input.handoffUnplanned ? { handoffUnplanned: true } : {}),
-      ...(input.persist === false ? { persist: false as const } : {}),
       onSession: ({ sessionId, promptId }) => {
         providerRef = { ...providerRef, sessionId, ...(promptId ? { nativeTurnId: promptId } : {}) }
         sink.providerRef(providerRef)
@@ -252,7 +205,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // Mousse call with the turn's token (`per_call` turn binding).
       mcp: host.bridge?.mcp ?? null,
       mcpTurnToken: host.bridge?.mcp ? host.bridge.turnToken : undefined,
-      autoCompactTokens: host.context.compactionTokens,
       promptCacheHour: this.promptCacheChoice(),
       // Claude Code loads the project's instruction files itself, as in a terminal (CLAUDE.md, and
       // AGENTS.md as its own settings decide), so Mousse appends only its own session instructions.
@@ -261,21 +213,15 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       ...(locked ? { locked } : {}),
       ...(host.bridge?.permission?.approvals === 'never' ? { approvals: 'never' as const } : {}),
       integrations,
-      drainSteer: () => ctl.drainSteer(),
-      drainSteerEntry: ctl.drainSteerEntry ? (opts) => ctl.drainSteerEntry!(opts) : undefined,
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold: nothing is drained while a foreground tool is announced or running (docs/design/steer-and-interruptions.md §2.4).
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
+      // Queued messages: pushed into the live turn, or the one-shot query's restart.
+      delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      onSteer: (text, token) => {
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(text, token)
       },
       onText: (text) => {
         progress()
@@ -300,13 +246,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
         ctl.heartbeat()
         sink.retry(attempt, detail)
       },
-      // A bot's turn hears of a compaction inside it: its memory pack and job's brief go in again after it.
-      ...(host.bot ? {
-        onCompaction: (phase: 'start' | 'complete') => {
-          ctl.heartbeat()
-          sink.compaction(phase)
-        }
-      } : {}),
+      // Nothing may go into the turn meanwhile: a message pushed into a compaction aborts it, and it starts over.
+      onCompaction: (phase) => {
+        ctl.heartbeat()
+        sink.compaction(phase)
+      },
       onTool: (event) => {
         progress()
         // A thought or a note that came before this call keeps its own row, above it; the next one starts below.
@@ -345,16 +289,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       onLineEdits: (lines) => sink.lineEdits(lines)
     })
-    const run = (): Promise<string> => retryContextOverflowOnce(
-      () => service.chat(chatInput()),
-      () => {
-        const recovered = host.context.recoverOverflow()
-        if (!recovered) return false
-        history = recovered.nativeHistory
-        return true
-      },
-      () => !progressed && !toolStarted && !input.signal.aborted
-    )
+    const run = (): Promise<string> => service.chat(chatInput())
     let text: string
     try {
       text = await run().catch((error: unknown) => {
@@ -372,17 +307,17 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     } catch (error) {
 
       // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
-      if (host.context.nativeHistoryNow) {
-        const history = host.context.nativeHistoryNow()
-        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, history)
+      if (host.context.headEntryIdNow) {
+        const head = host.context.headEntryIdNow()
+        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, head)
         // A turn that failed leaves the same boundary: the next request continues the live process from it, and so does
         // a turn that continues this one (`continuesFailedRequest`).
-        else if (service.commitFailed?.(input.threadId, history)) sink.sessionKept?.()
+        else if (service.commitFailed?.(input.threadId, head)) sink.sessionKept?.()
       }
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(text))
+    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, noReply ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -400,9 +335,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
-      ...(sendNowCut ? { noReply: true } : {}),
+      ...(noReply ? { noReply: true } : {}),
       ...(steerUnanswered ? { steerUnanswered: true } : {})
     }
   }
@@ -445,12 +379,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   /**
    * Native fork (SPEC §16.2, issue #360): Claude's session cut after the turn `ref` names (its prompt,
    * `nativeTurnId`; Mousse's run ordinals do not count Claude's turns), bound to the fork's thread,
-   * whose first turn makes the branch. Null (a portable `full_summary` handoff) without a target, on a
-   * locked instance, for a turn Claude started itself or one recorded before, or when the service
-   * cannot read the cut.
+   * whose first turn makes the branch. Null (a portable `full_summary` handoff) without a target,
+   * for a turn Claude started itself or one recorded before, or when the service cannot read the cut.
    */
   async forkSession(ref: ProviderRef, _atTurnOrdinal: number, target?: { threadId: string }): Promise<ProviderRef | null> {
-    if (!target || this.locked || !ref.sessionId || !ref.nativeTurnId) return null
+    if (!target || !ref.sessionId || !ref.nativeTurnId) return null
     const sessionId = this.service()?.forkConversation?.({ prompt: ref.nativeTurnId, instanceId: ref.instanceId }, target.threadId)
     return sessionId ? { provider: ref.provider, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}), ...(ref.model ? { model: ref.model } : {}), sessionId } : null
   }

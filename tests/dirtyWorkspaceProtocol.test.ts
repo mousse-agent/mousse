@@ -1,12 +1,14 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
-import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
+import { RepositoryIdentityError } from '../src/mms/git/RepositoryIdentity'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import type { FilesChangedEvent } from '../src/shared/types'
+import type { PromptHistory, RestoreReview } from '../src/shared/promptHistory'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { piAdapter } from './run/phase6Fixture'
@@ -26,7 +28,6 @@ describe('sending in a dirty thread workspace', () => {
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
     client = new LocalMmsClient({ homeDir: f.home, endpoint: await server.start(), ownerToken, clientType: 'gui' })
     await client.connect()
-    // A Mousse-run runtime stands in for strong containment, so Undo restores without a review.
     vi.spyOn(mms.orchestrator, 'capabilitiesForThread').mockReturnValue(PI_TEST_CAPABILITIES as never)
   }, 30_000)
   afterEach(async () => {
@@ -39,7 +40,7 @@ describe('sending in a dirty thread workspace', () => {
 
   function threadWithAgent(replies: Array<(cwd: string) => string>) {
     const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length > 0)!
-    mms.settings.set({ provider: { llmProvider: provider.id, model: mms.providerAuth.models.getModels(provider.id)[0].id } })
+    mms.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: mms.providerAuth.models.getModels(provider.id)[0].id } })
     mms.orchestrator.setHarness(testHarness({ adapters: [piAdapter((input) => {
       const next = replies.shift()
       if (!next) throw new Error('Provider fixture exhausted')
@@ -49,96 +50,152 @@ describe('sending in a dirty thread workspace', () => {
     return { thread, directory: mms.threads.getThreadDir(thread.id) }
   }
 
-  it('runs the turn over the user’s pending edits, which are the turn’s, and Undo goes back to where the last turn ended', async () => {
-    const replies: Array<(cwd: string) => string> = [
-      (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'first turn\n'); return 'First.' },
-      (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'agent edit\n'); writeFileSync(join(cwd, 'agent.txt'), 'agent\n'); return 'Second.' }
-    ]
-    const { thread, directory } = threadWithAgent(replies)
-    await client.request('orchestrator.send', { threadId: thread.id, content: 'First turn.', mode: 'agent' })
-    const worktree = new ThreadWorkspaceManager(directory).load()!.worktreePath
-    const head = git(worktree, 'rev-parse', 'HEAD')
-
-    // The user edits a file and drops a screenshot into the worktree, without committing.
-    writeFileSync(join(worktree, 'value.txt'), 'user edit\n')
-    writeFileSync(join(worktree, 'screenshot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]))
-    expect(await client.request('orchestrator.send', { threadId: thread.id, content: 'Second turn.', mode: 'agent' })).toMatchObject({ message: 'Second.' })
-
-    // A turn in the thread's own worktree starts where the last turn ended: edits made there since are the turn's (#1758).
-    const actions = new ThreadActionService(directory).list()
-    const [first, turn] = actions
-    expect(actions).toHaveLength(2)
-    expect(turn!.startSha).toBe(first!.endSha)
-    expect(turn!.changedPaths.map((item) => item.path).sort()).toEqual(['agent.txt', 'screenshot.png', 'value.txt'])
-    // The turns are snapshots: the thread's branch has no commit of Mousse's.
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head)
-
-    await client.request('actions.undoLatest', { threadId: thread.id })
-    expect(f.read(worktree)).toBe('first turn\n')
-    expect(existsSync(join(worktree, 'screenshot.png'))).toBe(false)
-    expect(existsSync(join(worktree, 'agent.txt'))).toBe(false)
-    expect(git(worktree, 'status', '--porcelain', '--untracked-files=all')).toBe('M value.txt')
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head)
+  it('tells windows once the turn has settled, and the prompts’ history then offers Undo', async () => {
+    const { thread } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'value.txt'), 'the turn\n'); writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'Done.' }])
+    const reads: Array<Promise<{ undoTarget?: unknown }>> = []
+    client.onEvent((event) => { if (event.type === 'actions.updated') reads.push(client.request('actions.list', { threadId: thread.id, view: 'prompts' })) })
+    await client.request('events.subscribe', {})
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0))
+    expect((await reads.at(-1)!).undoTarget).toBeDefined()
   }, 45_000)
 
-  it('starts a turn during a merge conflict and records it; Undo refuses with Discard, which runs only when confirmed', async () => {
-    const replies: Array<(cwd: string) => string> = [
-      (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'first turn\n'); return 'First.' },
-      (cwd) => { writeFileSync(join(cwd, 'result.txt'), 'second turn result\n'); return 'Second.' },
-      () => 'After discard.'
-    ]
-    const { thread, directory } = threadWithAgent(replies)
+  /** `actions.undoLatest`: what it would change, or with that review's digest, the Undo. */
+  const ask = async (threadId: string, reviewedDiffSha?: string) => {
+    // As the window does: the answer names the revision of the history the question was asked about.
+    if (!reviewedDiffSha) askedAt = (await client.request<PromptHistory>('actions.list', { threadId, view: 'prompts' })).undoTarget!.journalGeneration
+    return client.request<RestoreReview>('actions.undoLatest', { threadId, reviewedDiffSha, expectedJournalGeneration: askedAt })
+  }
+  let askedAt = 0
+  const undoRuns = (threadId: string) => mms.runEngine.listRuns(threadId).filter((run) => run.source === 'undo').map((run) => run.status)
+  const LINES = 'one\ntwo\nthree\nfour\nfive\n'
+
+  it('Undo lists the file it writes when the person renamed the one the turn changed, and asks again when that changes before the confirm', async () => {
+    const { thread, directory } = threadWithAgent([
+      (cwd) => { writeFileSync(join(cwd, 'old.txt'), LINES); return 'First.' },
+      (cwd) => { writeFileSync(join(cwd, 'old.txt'), LINES.replace('three', 'agent')); return 'Second.' }
+    ])
     await client.request('orchestrator.send', { threadId: thread.id, content: 'First turn.', mode: 'agent' })
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'Second turn.', mode: 'agent' })
     const worktree = new ThreadWorkspaceManager(directory).load()!.worktreePath
-    const side = f.child('side')
-    f.commit(side, 'side\n')
-    // The agent's own work on the branch (its first turn's file) is committed, as an agent might.
-    git(worktree, 'commit', '-qam', 'main')
-    expect(() => git(worktree, 'merge', 'side')).toThrow()
-    const mergeHead = git(worktree, 'rev-parse', 'HEAD')
-
-    // A merge waiting in the worktree does not lock the thread: the next turn runs and is recorded with the files.
-    expect(await client.request('orchestrator.send', { threadId: thread.id, content: 'Second turn.', mode: 'agent' })).toMatchObject({ message: 'Second.' })
-    expect(new ThreadActionService(directory).list().at(-1)?.git).toMatchObject({ operationInProgress: 'merge' })
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(mergeHead)
-
-    const refusal = await client.request('actions.undoLatest', { threadId: thread.id }).catch((error: unknown) => error)
-    expect(refusal).toMatchObject({ code: 'workspace_conflict', details: { conflict: true, discard: true, operation: 'merge', files: ['value.txt', 'result.txt'] } })
-    expect((refusal as Error).message).toContain(worktree)
-
-    await expect(client.request('workspace.discardPendingChanges', { threadId: thread.id })).rejects.toMatchObject({ code: 'confirmation_required' })
-    expect(git(worktree, 'rev-parse', '--verify', '-q', 'MERGE_HEAD')).not.toBe('')
-    const discarded = await client.request<{ backupRef: string; snapshotSha?: string; notice: string }>('workspace.discardPendingChanges', { threadId: thread.id, confirmed: true })
-    expect(discarded.backupRef).toMatch(/^refs\/mousse\/preserved\//)
-    // The thread owns it, so it expires with the thread's Undo window.
-    expect(threadPreservedIndex(directory).owns(discarded.backupRef)).toBe(true)
-    // The merge's conflict is kept with its stages.
-    expect(git(worktree, 'ls-tree', '-r', '--name-only', `${discarded.backupRef}^3`).split('\n')).toEqual(expect.arrayContaining(['stage-1/value.txt', 'stage-2/value.txt', 'stage-3/value.txt']))
-    // The second turn's uncommitted result goes with the conflict, so it is kept where a person can find it, and the result says where.
-    expect(git(worktree, 'show', `${discarded.backupRef}:result.txt`)).toBe('second turn result')
-    expect(discarded.notice).toContain(discarded.backupRef)
-    expect(git(worktree, 'show', `${discarded.snapshotSha}:result.txt`)).toBe('second turn result')
-    expect(git(worktree, 'status', '--porcelain', '--untracked-files=all')).toBe('')
-    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(mergeHead)
-    expect(await client.request('orchestrator.send', { threadId: thread.id, content: 'Continue.', mode: 'agent' })).toMatchObject({ message: 'After discard.' })
+    renameSync(join(worktree, 'old.txt'), join(worktree, 'new.txt'))
+    const first = await ask(thread.id)
+    expect(first.files).toEqual([{ path: 'new.txt', change: 'changed' }])
+    // A save of another file changes nothing about the plan; one of a file it writes does, and is not written over.
+    writeFileSync(join(worktree, 'notes.md'), 'mine\n')
+    expect((await ask(thread.id)).diffSha).toBe(first.diffSha)
+    writeFileSync(join(worktree, 'new.txt'), LINES.replace('three', 'agent').replace('one', 'mine'))
+    const second = await ask(thread.id, first.diffSha)
+    expect(second).toMatchObject({ requiresReview: true, files: [{ path: 'new.txt', change: 'changed' }] })
+    expect(second.diffSha).not.toBe(first.diffSha)
+    expect(readFileSync(join(worktree, 'new.txt'), 'utf8')).toBe(LINES.replace('three', 'agent').replace('one', 'mine'))
+    await ask(thread.id, second.diffSha)
+    expect(readFileSync(join(worktree, 'new.txt'), 'utf8')).toBe(LINES.replace('one', 'mine'))
+    expect(existsSync(join(worktree, 'old.txt'))).toBe(false)
   }, 45_000)
 
-  it('pushes the thread’s commits with uncommitted files in the worktree, and says those were not pushed', async () => {
-    const replies: Array<(cwd: string) => string> = [(cwd) => { writeFileSync(join(cwd, 'value.txt'), 'first turn\n'); return 'First.' }]
-    const { thread, directory } = threadWithAgent(replies)
-    const origin = join(f.root, 'origin.git')
-    git(f.root, 'init', '--bare', '-q', origin); git(f.repo, 'remote', 'add', 'origin', origin)
+  it('Undo lists a file whose line endings alone the turn changed, and runs at once when no file would change', async () => {
+    git(f.repo, 'config', 'core.autocrlf', 'input')
+    const { thread, directory } = threadWithAgent([
+      (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'line\r\n'); return 'First.' },
+      (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'line\n'); return 'Second.' }
+    ])
     await client.request('orchestrator.send', { threadId: thread.id, content: 'First turn.', mode: 'agent' })
-    const worktree = new ThreadWorkspaceManager(directory).load()!.worktreePath
-    git(worktree, 'commit', '-qam', 'the first turn')
-    writeFileSync(join(worktree, 'draft.txt'), 'not committed\n')
-    const result = await client.request<{ notice?: string }>('git.push', { threadId: thread.id })
-    expect(result.notice).toBe('Pushed the commits. 1 uncommitted file was not pushed.')
-    const branch = git(worktree, 'branch', '--show-current')
-    expect(git(origin, 'rev-parse', branch)).toBe(git(worktree, 'rev-parse', 'HEAD'))
-    expect(git(origin, 'ls-tree', '--name-only', branch).split('\n')).not.toContain('draft.txt')
-    expect(existsSync(join(worktree, 'draft.txt'))).toBe(true)
-    expect(git(origin, 'log', '--format=%s', branch)).not.toMatch(/mousse/i)
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'Second turn.', mode: 'agent' })
+    const file = join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt')
+    expect((await ask(thread.id)).files).toEqual([{ path: 'value.txt', change: 'changed' }])
+    // The person put it back already: nothing is left to ask about.
+    writeFileSync(file, 'line\r\n')
+    expect(await ask(thread.id)).toMatchObject({ action: { state: 'completed' } })
+    expect(readFileSync(file, 'utf8')).toBe('line\r\n')
+    expect(undoRuns(thread.id)).toEqual(['completed'])
+  }, 45_000)
+
+  /** Two turns, and an answer to the question about the first sent after the second, as the CLI sends it: with the history as it is now. */
+  const confirmLate = async (threadId: string, second: () => void) => {
+    await client.request('orchestrator.send', { threadId, content: 'First turn.', mode: 'agent' })
+    const { diffSha } = await ask(threadId)
+    second()
+    await client.request('orchestrator.send', { threadId, content: 'Second turn.', mode: 'agent' })
+    return client.request<RestoreReview>('actions.undoLatest', { threadId, reviewedDiffSha: diffSha })
+  }
+
+  it('an answer about one turn never undoes a newer one that recorded no files', async () => {
+    const { thread, directory } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'First.' }, () => 'Second.'])
+    const late = confirmLate(thread.id, () => {
+      writeFileSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'notes.md'), 'mine\n')
+      vi.spyOn(ThreadActionService.prototype, 'snapshotStart').mockRejectedValueOnce(new RepositoryIdentityError({ allowed: false, reason: 'unborn-head' }))
+    })
+    await expect(late).rejects.toMatchObject({ code: 'undo_target_changed' })
+    expect(new ThreadActionService(directory).list().map((action) => [action.scope, action.state])).toEqual([[undefined, 'completed'], ['conversation', 'completed']])
+    expect(undoRuns(thread.id)).toEqual([])
+  }, 45_000)
+
+  it('an answer about one turn asks again when a newer turn made the very same change', async () => {
+    const agent = (cwd: string) => { writeFileSync(join(cwd, 'value.txt'), 'agent\n'); return 'Done.' }
+    const { thread, directory } = threadWithAgent([agent, agent])
+    const file = () => join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt')
+    const late = await confirmLate(thread.id, () => writeFileSync(file(), git(f.repo, 'show', 'HEAD:value.txt') + '\n'))
+    expect(late).toMatchObject({ requiresReview: true, files: [{ path: 'value.txt', change: 'changed' }] })
+    expect(readFileSync(file(), 'utf8')).toBe('agent\n')
+  }, 45_000)
+
+  it('Undo asks again when only the line endings of a file with no exact bytes recorded changed since', async () => {
+    writeFileSync(join(f.repo, '.git', 'info', 'attributes'), 'value.txt text\n')
+    const { thread, directory } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'value.txt'), 'agent\n'); return 'Done.' }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const file = join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt')
+    const first = await ask(thread.id)
+    writeFileSync(file, 'agent\r\n')
+    const second = await ask(thread.id, first.diffSha)
+    expect(second).toMatchObject({ requiresReview: true, files: first.files })
+    expect(readFileSync(file, 'utf8')).toBe('agent\r\n')
+    expect(await ask(thread.id, second.diffSha)).toMatchObject({ action: { state: 'completed' } })
+  }, 45_000)
+
+  it('Undo does not list a file whose bytes on disk are already the ones it restores', async () => {
+    writeFileSync(join(f.repo, 'value.txt'), 'line\r\n'); git(f.repo, 'commit', '-qam', 'CRLF')
+    const { thread, directory } = threadWithAgent([(cwd) => {
+      writeFileSync(join(cwd, '.gitattributes'), 'value.txt text\n')
+      // Saved again with the same bytes, so Git reads it again and records it in its LF form.
+      writeFileSync(join(cwd, 'value.txt'), 'line\r\n'); utimesSync(join(cwd, 'value.txt'), 1, 1); return 'Done.'
+    }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    expect(new ThreadActionService(directory).list().at(-1)!.changedPaths.map((changed) => changed.path)).toEqual(['.gitattributes', 'value.txt'])
+    const review = await ask(thread.id)
+    expect(review.files).toEqual([{ path: '.gitattributes', change: 'deleted' }])
+    await ask(thread.id, review.diffSha)
+    expect(readFileSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt'), 'utf8')).toBe('line\r\n')
+  }, 45_000)
+
+  it('Undo does not list a repository the turn made inside the folder, which it leaves alone', async () => {
+    const { thread, directory } = threadWithAgent([(cwd) => {
+      const vendor = join(cwd, 'vendor')
+      mkdirSync(vendor); git(vendor, 'init', '-q'); writeFileSync(join(vendor, 'x'), 'x\n'); git(vendor, 'add', '.')
+      git(vendor, '-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-qm', 'x')
+      writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'Done.'
+    }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const review = await ask(thread.id)
+    expect(review.files).toEqual([{ path: 'new.txt', change: 'deleted' }])
+    await ask(thread.id, review.diffSha)
+    expect(existsSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'vendor', 'x'))).toBe(true)
+  }, 45_000)
+
+  it('tells the windows that show the folder that its files changed, after Undo and after Redo', async () => {
+    const { thread } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'agent.txt'), 'agent\n'); return 'Done.' }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const review = await ask(thread.id)
+    let told = 0
+    client.onEvent((event) => { if (event.type === 'files.changed' && event.threadId === thread.id && (event.data as FilesChangedEvent).changed.includes('files')) told++ })
+    await client.request('events.subscribe', {})
+    await client.request('files.follow', { folders: [{ threadId: thread.id, files: true }] })
+    for (const change of [() => ask(thread.id, review.diffSha), () => client.request('actions.redo', { threadId: thread.id })]) {
+      await new Promise((done) => setTimeout(done, 500))
+      told = 0
+      await change()
+      await vi.waitFor(() => expect(told).toBeGreaterThan(0), { timeout: 10_000 })
+    }
   }, 45_000)
 
   it('Undo and Redo keep pending edits; edits that overlap refuse the Undo and change nothing', async () => {
@@ -151,13 +208,18 @@ describe('sending in a dirty thread workspace', () => {
     await client.request('orchestrator.send', { threadId: thread.id, content: 'Second turn.', mode: 'agent' })
     const worktree = new ThreadWorkspaceManager(directory).load()!.worktreePath
     writeFileSync(join(worktree, 'notes.md'), 'mine\n')
-    await client.request('actions.undoLatest', { threadId: thread.id })
+    const review = await ask(thread.id)
+    expect(review).toMatchObject({ requiresReview: true, files: [{ path: 'agent.txt', change: 'deleted' }] })
+    expect(existsSync(join(worktree, 'agent.txt'))).toBe(true)
+    // The question is no run; only the confirmed Undo is.
+    expect(undoRuns(thread.id)).toEqual([])
+    await ask(thread.id, review.diffSha)
+    expect(undoRuns(thread.id)).toEqual(['completed'])
     expect(existsSync(join(worktree, 'agent.txt'))).toBe(false)
     expect(git(worktree, 'status', '--porcelain', '--untracked-files=all')).toBe('M value.txt\n?? notes.md')
     await client.request('actions.redo', { threadId: thread.id })
     expect(existsSync(join(worktree, 'agent.txt'))).toBe(true)
     expect(git(worktree, 'status', '--porcelain', '--untracked-files=all')).toBe('M value.txt\n?? agent.txt\n?? notes.md')
-    expect(new ThreadActionService(directory).list().some((action) => action.turnId.startsWith('user-changes:'))).toBe(false)
 
     // The user now builds on the agent's file, which Undo deletes: Undo names it and changes nothing.
     writeFileSync(join(worktree, 'agent.txt'), 'built on it\n')

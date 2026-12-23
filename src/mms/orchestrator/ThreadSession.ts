@@ -1,22 +1,19 @@
-import type { PermissionMode } from '../../shared/permissionMode'
 import type {
   Agent,
-  AgentOrigin,
-  ChatImageAttachment,
+  CacheObservation,
   ChatMessage,
-  ChatMode,
-  NativeLlmContext,
+  ContextMeasurement,
   QueuedMessage,
   Task,
-  Thread
+  Thread,
+  ThreadContextState
 } from '../../shared/types'
-import type { SubagentNoticeItem } from '../../shared/subagents'
+import type { DeliveryController } from './DeliveryController'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
-import type { MessageEstimate } from './contextEstimate'
-import { createNativeContext, isNativeContextBase, isNativeLastTurnUsage, isNativePromptCache, normalizeNativeContext } from './nativeContext'
+import { normalizeContextState } from './contextUsage'
 
 /**
  * Where a delegated `shared` child works: its parent's folder. `access: 'write'` is a general-purpose child with every
@@ -34,61 +31,17 @@ export function isReadOnlyShared(shared: SharedWorkspace | null | undefined): bo
   return Boolean(shared) && shared!.access !== 'write'
 }
 
-/**
- * One steer waiting for a live turn to read it. A person's typed steer has only its text. A promoted queue
- * item carries its id, and what the item carried when it was promoted (its permission limit, the agent it came
- * from), so the entry can stand in for the item if the item is gone: a steer the turn never reads becomes a
- * turn of its own with that identity, never merged into a person's text and never under a looser mode. An
- * agent's note that joins a run (`thread_send`) carries the sender and the mode it may run in.
- */
-export interface SteerEntry {
-  text: string
-  itemId?: string
-  permissionMode?: PermissionMode
-  /** The computer a person sent this from, so a turn it becomes is stopped if that computer is blocked. */
-  sentFrom?: { node: string }
-  origin?: AgentOrigin
-  /** The promoted item's chat mode and images, so a steer the turn never reads comes back as the message it was. */
-  mode?: ChatMode
-  images?: ChatImageAttachment[]
-  /** A voice chat message steered mid-turn: the provider gets the read-aloud instruction for this reply. */
-  spoken?: true
-  /** An agent promoted the item: nothing here may settle a question or approval the user has been asked. */
-  byAgent?: true
-  /**
-   * The transcript message that shows this steer inside the running turn. A turn that never reads the text hides
-   * it again: the text then runs as a turn of its own, whose prompt shows it once.
-   */
-  echoId?: string
-  /**
-   * A bot turn's own steer (`BotTurnSteer`): the token the bot engine took it under. Read, it is accepted there; handed
-   * back, it goes back to the engine, never to the thread's queue (nothing else is ever steered into a bot's turn).
-   */
-  botSteer?: string
-}
-
-/** The images a drain's steers carry, in the order they were steered: they go to the model with the joined text. */
-export function steerImages(entries: readonly SteerEntry[]): ChatImageAttachment[] {
-  return entries.flatMap((entry) => entry.images ?? [])
-}
-
 export interface ActiveTurnControl {
   abort: AbortController
   /** The Run Engine run this turn executes, so a Stop aimed at one run cannot abort a later turn of the thread. */
   runId?: string
-  pendingSteer: SteerEntry[]
-  /** Notices (subagent results) the steers in `pendingSteer` carry, until the model reads them or the turn ends. */
-  carriedSteers?: Array<{ inboxIds: string[]; effectId: string; text: string; subagentNotice?: SubagentNoticeItem[] }>
+  /** The turn's delivery of queued steers, notes and notices (`DeliveryController`), once its provider is called. */
+  delivery?: DeliveryController
   /**
    * The provider's turn is over: the model reads nothing more, though the turn still saves its reply and checkpoint.
    * A steer from here on is a follow-up turn at once (first in the queue), never a steer the turn would hold unread.
    */
   inputClosed?: boolean
-  /**
-   * A remote turn's steers its provider never took (`RemoteTurnOptions.drainSteer`), taken as the turn ends so they run
-   * as follow-ups like the thread's own unread steers. A provider that reads steers only between turns never takes them.
-   */
-  takeExternalSteers?: () => SteerEntry[]
 }
 
 /**
@@ -114,12 +67,15 @@ export class ThreadSession {
     this.transcriptRows = value
     this.noteTranscriptChanged()
   }
-  nativeContext: NativeLlmContext = createNativeContext()
+  /** Last authoritative provider context measurement for this thread. */
+  contextMeasurement: ContextMeasurement = { kind: 'unknown' }
+  /** Last prompt-cache observation for this thread. */
+  cacheObservation: CacheObservation = { kind: 'unknown' }
   /**
-   * Only on a copy read for the context gauge (`measuredSession`): the estimate of each active message, made in the
-   * read worker. Its `nativeContext` then holds no messages, and the gauge sums these instead.
+   * Only on a copy read for the context gauge (`measuredSession`): the thread's latest model-delivered
+   * `headEntryId` computed in the read worker without loading the full transcript.
    */
-  gaugeEstimates?: MessageEstimate[]
+  gaugeHeadEntryId?: string | null
   /** Per-thread model selection; absent means use global settings. */
   modelOverride: Thread['modelOverride'] | undefined
   activeTurn: ActiveTurnControl | null = null
@@ -146,22 +102,17 @@ export class ThreadSession {
    * as the turn has ended. Cleared with the admission.
    */
   stopping = false
-  /** The messages a person sent while the stopped turn still ended, in the order sent (`stopping`). */
-  sentAfterStop: string[] = []
   /**
    * Who stopped the thread's last turn: a person (their Stop, or the Stop of the thread that launched this one) or an
    * agent. Kept while the thread shows stopped, so its end is not announced to the person who stopped it.
    */
   stoppedBy?: 'person' | 'agent'
+  /** What the thread showed when its turn was admitted, if that was a stopped turn (`OrchestratorService.showStopped`). */
+  stoppedTurnBefore?: import('../../shared/types').TurnState
   /**
-   * Queued messages sent now (Steer) while the turn was still being set up, in the order sent. They wait at the
-   * front of the queue and join the turn as soon as it runs; a turn that ends before it runs leaves them to go
-   * first. Cleared with the admission.
-   */
-  steerOnStart: string[] = []
-  /**
-   * Ends the waits of a turn that is still being set up (its worktree, the snapshot it starts from) when a Stop comes
-   * then, so a repository another operation holds cannot keep a stopped thread busy. Cleared once the turn runs.
+   * Ends a turn that has not started when a Stop comes then, the waits of its setup too (its worktree, the snapshot it
+   * starts from), so a repository another operation holds cannot keep a stopped thread busy. Made by the setup, or by a
+   * Stop that comes before it. Cleared once the turn runs, and with the admission.
    */
   setupStop: AbortController | null = null
   /** The wait the windows were last told the queue's pending messages have (`QueuedMessage.waitsFor`). */
@@ -173,11 +124,6 @@ export class ThreadSession {
   activeAssistantMessageId: string | null = null
   lastCompletedAssistantMessageId: string | null = null
   lastCompletedAssistantContent = ''
-  lastMeasuredInput: number | null = null
-  lastMeasuredCacheRead: number | null = null
-  lastMeasuredCacheWrite: number | null = null
-  lastMeasuredContextSignature: string | null = null
-  measuredAtHistoryLength = 0
   failedConnectionRequest: import('../../shared/types').OrchestratorSendInput | null = null
   /** The mode limit the failed request was sent under (a device's), so its Retry runs under it too. */
   failedConnectionLimit: import('../../shared/permissionMode').PermissionMode | null = null
@@ -209,10 +155,10 @@ export class ThreadSession {
    * 'primary'`): its turns never provision a worktree.
    */
   primaryCheckout: { path: string } | null = null
-  /** Cross-process execution lease held while a main-thread turn runs. */
+  /** Execution lease held while a main-thread turn runs. */
   executionLease: ThreadLeaseHandle | null = null
-  /** Steer item ids already injected this turn (one-time drain). */
-  drainedExternalSteerIds = new Set<string>()
+  /** Takes the running turn's agent out of its folder (`enterFolder`). */
+  leaveFolder?: () => void
   /**
    * Per-thread agent/task registries (Phase 4 multi-tenant).
    * Selection must never swap these between threads.
@@ -244,7 +190,7 @@ export class ThreadSession {
 
   load(
     messages: ChatMessage[],
-    nativeContext?: NativeLlmContext,
+    contextState?: ThreadContextState,
     queue?: QueuedMessage[],
     agents?: Agent[],
     tasks?: Task[],
@@ -252,29 +198,13 @@ export class ThreadSession {
   ): void {
     this.messages = [...messages]
     this.modelOverride = modelOverride ? structuredClone(modelOverride) : undefined
-    this.nativeContext = nativeContext
-      ? normalizeNativeContext(nativeContext)
-      : createNativeContext()
+    const normalized = normalizeContextState(contextState)
+    this.contextMeasurement = normalized.measurement
+    this.cacheObservation = normalized.cache
+    this.gaugeHeadEntryId = undefined
     this.queue = queue ? structuredClone(queue) : []
     if (agents) this.agents.load(agents)
     if (tasks) this.tasks.load(tasks)
-    const lastTurnUsage = isNativeLastTurnUsage(this.nativeContext.lastTurnUsage)
-      ? this.nativeContext.lastTurnUsage
-      : undefined
-    this.lastMeasuredInput = lastTurnUsage?.input ?? null
-    this.lastMeasuredCacheRead = lastTurnUsage?.cacheRead ?? null
-    this.lastMeasuredCacheWrite = lastTurnUsage?.cacheWrite ?? null
-    this.lastMeasuredContextSignature = lastTurnUsage?.signature ?? null
-    this.measuredAtHistoryLength = lastTurnUsage?.measuredAtHistoryLength ?? 0
-    if (!lastTurnUsage && this.nativeContext.lastTurnUsage) {
-      delete this.nativeContext.lastTurnUsage
-    }
-    if (this.nativeContext.promptCache !== undefined && !isNativePromptCache(this.nativeContext.promptCache)) {
-      delete this.nativeContext.promptCache
-    }
-    if (this.nativeContext.contextBase !== undefined && !isNativeContextBase(this.nativeContext.contextBase)) {
-      delete this.nativeContext.contextBase
-    }
     this.activeToolCallMessageIds.clear()
     this.callToMessage.clear()
     this.activeThinkingMessageId = null

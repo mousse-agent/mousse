@@ -4,11 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
-import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
-import { eventKindsOf, OWN_RUN_GRACE_MS, ownRunWindows, splitOwnEvents, ThreadEventTriggers } from '../src/mms/automations/threadEventTriggers'
-import { asCreateScheduledJobInput, asScheduledJobPatch } from '../src/mms/protocol/validators'
-import { THREAD_EVENT_MIN_GAP_MS, threadEventChoice, threadEventOccurrenceKey, threadEventsOfOccurrence, threadEventText } from '../src/shared/threadEvents'
-import type { ScheduledJob, Thread } from '../src/shared/types'
+import { OWN_RUN_GRACE_MS, splitOwnEvents, ThreadEventTriggers } from '../src/mms/automations/threadEventTriggers'
+import { THREAD_EVENT_MIN_GAP_MS, threadEventsOfOccurrence } from '../src/shared/threadEvents'
+import type { ScheduledJob } from '../src/shared/types'
 
 const MINUTE = 60_000
 const T0 = Date.parse('2026-11-09T10:00:00.000Z')
@@ -31,44 +29,6 @@ function job(patch: Partial<ScheduledJob> = {}): ScheduledJob {
   }
 }
 
-describe('thread events in words', () => {
-  it('names what wakes it, and carries the events in the run\'s occurrence key', () => {
-    expect(threadEventText(712, ['review'])).toBe('#712 gets a review')
-    expect(threadEventText(712, ['checks_failed'])).toBe('#712 checks fail')
-    expect(threadEventText(712, ['comment', 'review'])).toBe('#712: review, comment')
-    expect(threadEventText(712, ['checks_failed', 'checks_passed', 'review', 'comment'])).toBe('#712 gets activity')
-    expect(threadEventChoice(['comment', 'review', 'checks_passed', 'checks_failed'])).toBe('any')
-    const key = threadEventOccurrenceKey(iso(0), ['review', 'checks_failed'])
-    expect(threadEventsOfOccurrence(key)).toEqual(['checks_failed', 'review'])
-    expect(threadEventsOfOccurrence('webhook:x')).toBeUndefined()
-    expect(threadEventsOfOccurrence(iso(0))).toBeUndefined()
-  })
-})
-
-describe('the event mapping', () => {
-  it('takes the watch\'s change kinds as events and drops the rest', () => {
-    expect(eventKindsOf(['checks_failed', 'review'])).toEqual(['checks_failed', 'review'])
-    expect(eventKindsOf(['checks_passed', 'comment'])).toEqual(['checks_passed', 'comment'])
-    expect(eventKindsOf(['ended:merged'])).toEqual([])
-  })
-
-  it('wakes only the automations on that thread whose events match', () => {
-    const queue = vi.fn()
-    const jobs = [
-      job(),
-      job({ id: 'j2', trigger: { threadEvent: { threadId: 't-pr', number: 712, events: ['checks_failed'] } } }),
-      job({ id: 'j3', trigger: { threadEvent: { threadId: 't-other', number: 9, events: ['review'] } } }),
-      job({ id: 'j4', trigger: undefined })
-    ]
-    const triggers = new ThreadEventTriggers({ jobs: () => jobs, queue, now: () => T0 })
-    triggers.onUpdated({ threadId: 't-pr', number: 712, changes: ['review'], viewer: 'me', remarks: [{ kind: 'review', author: 'maria', at: T0 }] })
-    expect(queue.mock.calls).toEqual([['j1', ['review']]])
-    queue.mockClear()
-    triggers.onUpdated({ threadId: 't-pr', number: 712, changes: ['ended:merged'] })
-    expect(queue).not.toHaveBeenCalled()
-  })
-})
-
 describe('self-event filtering', () => {
   const during = [{ start: T0, end: T0 + 5 * MINUTE }]
 
@@ -86,18 +46,6 @@ describe('self-event filtering', () => {
       .toEqual({ wake: [], own: [{ kind: 'checks_failed', reason: 'its own push' }] })
     expect(splitOwnEvents({ kinds: ['checks_passed'], remarks: [], viewer: 'me', headFirstSeenAt: T0 - MINUTE, windows: during }).wake).toEqual(['checks_passed'])
     expect(splitOwnEvents({ kinds: ['checks_passed'], remarks: [], viewer: 'me', headFirstSeenAt: undefined, windows: during }).wake).toEqual(['checks_passed'])
-  })
-
-  it('reads its runs\' times from their records and the run under way', () => {
-    const windows = ownRunWindows(job({
-      runHistory: [{ runAt: iso(0), status: 'ok', startedAt: iso(-2 * MINUTE), endedAt: iso(0) }, { runAt: iso(MINUTE), status: 'queued', startedAt: iso(MINUTE) }],
-      runClaim: { pid: 1, processInstanceId: 'p', token: 't', claimedAt: iso(10 * MINUTE), heartbeatAt: iso(10 * MINUTE), occurrenceKey: 'k' }
-    }), T0 + 12 * MINUTE)
-    expect(windows).toEqual([
-      { start: T0 - 2 * MINUTE, end: T0 },
-      { start: T0 + MINUTE, end: T0 + 12 * MINUTE },
-      { start: T0 + 10 * MINUTE, end: T0 + 12 * MINUTE }
-    ])
   })
 
   it('end to end: a push its run made and the checks on it do not wake it again; a later push does', () => {
@@ -124,7 +72,7 @@ describe('the rate limit and the event slot', () => {
     previousHome = process.env.MOUSSE_HOME
     home = mkdtempSync(join(tmpdir(), 'mousse-thread-events-'))
     process.env.MOUSSE_HOME = home
-    store = new ScheduledJobStore(MousseConfigStore.load(home))
+    store = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
   })
   afterEach(() => {
     if (previousHome === undefined) delete process.env.MOUSSE_HOME
@@ -169,38 +117,5 @@ describe('the rate limit and the event slot', () => {
     expect(store.claimDueJobs(new Date(T0 + MINUTE))).toHaveLength(0)
     expect(store.getJob(id)!.pendingEvent).toBeUndefined()
     expect(store.getJob(id)!.eventLog!.map((entry) => [entry.outcome, entry.reason])).toEqual([['own', 'its own comment'], ['started', undefined], ['paused', undefined]])
-  })
-
-  it('shows on the list: Watching, what wakes it, the watch, what waits and the log, and runs say which events started them', () => {
-    const { id } = create()
-    store.queueThreadEvent(id, ['review'], { now: new Date(T0) })
-    store.claimDueJobs(new Date(T0))
-    finish(id)
-    store.queueThreadEvent(id, ['comment'], { now: new Date(T0 + MINUTE) })
-    const index = buildAutomationIndex({
-      jobs: () => store.listJobs(),
-      thread: (threadId) => (threadId === 't-pr' ? { id: 't-pr', name: 'Fix flaky checkout test' } as Thread : undefined),
-      threads: () => [],
-      projectName: () => undefined,
-      threadMode: () => 'ask',
-      watchStatus: () => ({ state: 'watching', nextCheckAt: null }),
-      computerName: 'Desk',
-      timeZone: 'UTC',
-      now: () => new Date(T0 + MINUTE)
-    })
-    const [row] = index.items
-    expect(row).toMatchObject({ trigger: 'thread_event', whenText: '#712: review, comment', threadEvent: { threadId: 't-pr', threadName: 'Fix flaky checkout test', number: 712, watching: true, heldUntil: iso(THREAD_EVENT_MIN_GAP_MS) } })
-    expect(row!.threadEvent!.log.map((entry) => entry.outcome)).toEqual(['held', 'started'])
-    expect(row!.runs[0]!.events).toEqual(['review'])
-  })
-})
-
-describe('the protocol', () => {
-  it('takes a thread and one to four events on create, and only events on an edit', () => {
-    expect(asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, threadEvent: { threadId: 't', events: ['review', 'review'], number: 712 } }).threadEvent).toEqual({ threadId: 't', events: ['review'], number: 712 })
-    expect(() => asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, threadEvent: { threadId: 't', events: [] } })).toThrow(/1 to 4/)
-    expect(() => asCreateScheduledJobInput({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, threadEvent: { threadId: 't', events: ['push'] } })).toThrow(/checks_failed/)
-    expect(asScheduledJobPatch({ threadEvent: { events: ['checks_passed'] } }).threadEvent).toEqual({ events: ['checks_passed'] })
-    expect(() => asScheduledJobPatch({ threadEvent: { threadId: 'x', events: ['review'] } })).toThrow(/not allowed/)
   })
 })

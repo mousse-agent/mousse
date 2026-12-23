@@ -32,7 +32,7 @@ export function botJobThreadGuard(botId: string): string {
   return `bot-schedule:${botId}`
 }
 
-export function jobScheduleOf(when: BotSchedule['when']): JobSchedule {
+function jobScheduleOf(when: BotSchedule['when']): JobSchedule {
   return when.kind === 'interval' ? { kind: 'interval', minutes: when.minutes } : { kind: 'cron', expr: when.expr }
 }
 
@@ -239,7 +239,7 @@ export class BotScheduleBook {
     return this.labelOf(when)
   }
 
-  labelOf(when: BotSchedule['when']): string {
+  private labelOf(when: BotSchedule['when']): string {
     try {
       const label = this.options.label(when)
       if (label) return label
@@ -287,7 +287,7 @@ export class BotScheduleBook {
    * Adds a schedule at least a minute apart
    * and starts from now, so it never runs for times before it existed.
    */
-  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; device?: NonNullable<ScheduledJob['bot']>['device'] } = {}): BotScheduleEntry {
+  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; ownerBegan?: boolean; device?: NonNullable<ScheduledJob['bot']>['device'] } = {}): BotScheduleEntry {
     const ownerAsked = options.ownerAsked === true || (input.say !== undefined && createdBy === 'owner')
     const prompt = schedulePrompt(input)
     // A bot's own schedules repeat; once or on demand is the owner's (the Automations page), and has no end.
@@ -314,7 +314,7 @@ export class BotScheduleBook {
       threadId: botJobThreadGuard(botId),
       // Only the owner picks a model by hand; a bot's own schedule runs on its own rows. The name stays beside the pick,
       // for builds that read only the name. One added for another device keeps that device and its limit (`device`).
-      bot: { botId, scheduleId, createdBy, ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
+      bot: { botId, scheduleId, createdBy, ...(options.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
     }, { id: botJobId(botId, scheduleId), nextRunAt: computeNextRun(jobScheduleOfAny(when), null, this.now()) })
     this.options.jobs.wake()
     return this.entryOf(job)!
@@ -359,7 +359,8 @@ export class BotScheduleBook {
         createdAt: job.createdAt,
         ...(job.bot!.model ? { model: job.bot!.model } : {}),
         ...(job.bot!.pick ? { pick: copyPick(job.bot!.pick) } : {}),
-        ...(job.bot!.say !== undefined ? { say: job.bot!.say } : {})
+        ...(job.bot!.say !== undefined ? { say: job.bot!.say } : {}),
+        ...(job.bot!.ownerBegan ? { ownerBegan: true as const } : {})
       }))
   }
 
@@ -386,6 +387,7 @@ export class BotScheduleBook {
             botId,
             scheduleId: row.scheduleId,
             createdBy: row.createdBy,
+            ...(row.ownerBegan ? { ownerBegan: true as const } : {}),
             ...(row.say !== undefined ? { say: row.say, ownerAsked: true } : {}),
             ...(row.model ? { model: row.model, ...(isPinned(row.pick) ? { pick: { ...copyPick(row.pick), instanceId: row.pick.instanceId } } : {}) } : {})
           }
@@ -409,7 +411,7 @@ export class BotScheduleBook {
    * once a minute; one the owner added may also run once or only when started. A new time starts from now, as a new
    * schedule does.
    */
-  update(job: ScheduledJob, patch: ScheduledJobPatch, editor?: { device?: SavedDevice }): ScheduledJob | null {
+  update(job: ScheduledJob, patch: ScheduledJobPatch, editor?: { device?: SavedDevice; ownerBegan?: boolean }): ScheduledJob | null {
     if (!job.bot) throw new BotScheduleError('schedule_not_found', 'This is not a bot\'s automation.')
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined || BOT_PATCH_KEYS.has(key)) continue
@@ -421,9 +423,10 @@ export class BotScheduleBook {
       if (!prompt || prompt.length > 64 * 1024) throw new BotScheduleError('schedule_invalid', 'Each schedule needs something to do.')
       if (prompt.startsWith('/')) throw new BotScheduleError('schedule_locked', 'A bot does the work itself; a workflow can\'t be its Do.')
       changes.prompt = prompt
+      changes.bot = { ...job.bot, ownerBegan: !editor || editor.ownerBegan ? true : undefined }
       if (job.bot.say !== undefined) {
         const say = prompt.startsWith('Say exactly:') ? prompt.slice('Say exactly:'.length).trim() : undefined
-        changes.bot = { ...job.bot, say }
+        changes.bot.say = say
         if (say !== undefined) {
           changes.prompt = schedulePrompt({ say })
           changes.bot.ownerAsked = !editor || (say === job.bot.say && job.bot.ownerAsked === true)

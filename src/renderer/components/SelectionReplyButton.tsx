@@ -113,6 +113,8 @@ export function SelectionReplyButton() {
       update()
     }
     document.addEventListener('selectionchange', update)
+    // Focus moving to a page that covers the conversation (which turns it inert) changes no selection: read it again.
+    document.addEventListener('focusin', follow)
     document.addEventListener('pointerdown', down, true)
     document.addEventListener('pointerup', up, true)
     window.addEventListener('scroll', follow, true)
@@ -120,6 +122,7 @@ export function SelectionReplyButton() {
     return () => {
       cancelAnimationFrame(frame)
       document.removeEventListener('selectionchange', update)
+      document.removeEventListener('focusin', follow)
       document.removeEventListener('pointerdown', down, true)
       document.removeEventListener('pointerup', up, true)
       window.removeEventListener('scroll', follow, true)

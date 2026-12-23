@@ -267,6 +267,8 @@ export interface TurnSteerParams {
   input: UserInput[]
   /** Precondition: the request fails unless this is the thread's active turn. */
   expectedTurnId: string
+  /** Echoed as the `clientId` of the `userMessage` item the steer becomes, once the turn reads it. */
+  clientUserMessageId?: string
 }
 export interface TurnSteerResponse {
   turnId: string
@@ -356,7 +358,7 @@ export type CodexMethod = keyof CodexRequestMap
 // Server → client notifications
 
 export type ThreadItem =
-  | { type: 'userMessage'; id: string; content?: UserInput[] }
+  | { type: 'userMessage'; id: string; content?: UserInput[]; clientId?: string }
   | { type: 'agentMessage'; id: string; text: string; phase?: string | null }
   | { type: 'reasoning'; id: string; summary?: string[]; content?: string[] }
   | { type: 'plan'; id: string; text?: string }

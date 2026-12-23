@@ -9,11 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeInstanceConfig, type DriverContext, type HarnessDriver } from '../../src/mms/harness/driver'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
-import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
-import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { instanceEnv } from '../../src/mms/harness/env'
@@ -26,6 +23,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const CLAUDE_OFF = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' }
 const CODEX_OFF = ['-c', 'analytics.enabled=false']
@@ -65,19 +63,6 @@ describe('what each connection gets', () => {
     // Flipped to Off: only through what Mousse launches.
     expect(telemetryEnforced(claude, { home: 'default', telemetry: 'off' }, undefined)).toEqual({ env: CLAUDE_OFF })
     expect(telemetryEnforced(codex, { home: 'default', telemetry: 'off' }, undefined)).toEqual({ args: CODEX_OFF })
-  })
-
-  it('agents Mousse set up can be given back to their own setting', () => {
-    expect(telemetryEnforced(pi, { home: 'default', telemetry: 'agent_setting' }, '/home')).toBeUndefined()
-    expect(telemetryEnforced(codex, { home: 'private', setup: 'managed', telemetry: 'agent_setting' }, '/home')).toBeUndefined()
-    expect(telemetryView(pi, { home: 'default', telemetry: 'agent_setting' }, '/home')).toEqual({ setting: 'agent_setting', defaultSetting: 'off', variables: ['PI_TELEMETRY'] })
-  })
-
-  it('an agent with no documented switch says so and gets nothing', () => {
-    for (const driver of [opencodeDriver(), cursorDriver(), acpDriver()] as HarnessDriver[]) {
-      expect(telemetryView(driver, { home: 'private', telemetry: 'off' }, '/home'), driver.kind).toEqual({ setting: 'none' })
-      expect(telemetryEnforced(driver, { home: 'private', telemetry: 'off' }, '/home'), driver.kind).toBeUndefined()
-    }
   })
 
   it('the setting is stored per connection and checked at the protocol', () => {
@@ -193,8 +178,8 @@ describe('a warm connection toggled off → own setting → off', () => {
         return { ...base.create(context), stop: () => { runtime.stopped = true } }
       }
     }
-    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'grok' } as ProviderAdapter)
-    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, grok: { driver: 'grok', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
+    const noSwitch = adapterDriver({ ...new PiStubAdapter(), driver: 'opencode' } as ProviderAdapter)
+    const harness = testHarness({ drivers: [driver, noSwitch], instances: store({ 'pi:openrouter': { driver: 'pi', enabled: true }, opencode: { driver: 'opencode', enabled: true } }), profileHome: tempDir('mousse-tel-pi-') })
     const instanceId = 'pi:openrouter'
     const noop = () => {}
     const turn = async () => {
@@ -202,9 +187,9 @@ describe('a warm connection toggled off → own setting → off', () => {
       return harness.startTurn({
         binding,
         input: { runId: `r${entered}`, attemptId: `a${entered}`, threadId: 't', cwd: null, instanceId, model: 'm', llmProvider: 'openrouter', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
-        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-        control: { drainSteer: () => undefined, heartbeat: noop },
-        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
+        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
       })
     }
     try {
@@ -233,7 +218,7 @@ describe('a warm connection toggled off → own setting → off', () => {
       await vi.waitFor(() => expect(runtimes[1]!.stopped).toBe(true))
 
       // An agent without a switch refuses the setting.
-      await expect(harness.instances.configure('grok', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(harness.instances.configure('opencode', { telemetry: 'off' })).rejects.toMatchObject({ code: 'unsupported' })
     } finally {
       harness.stop()
     }

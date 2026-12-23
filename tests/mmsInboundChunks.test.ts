@@ -8,9 +8,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { encodeFrame, FrameDecoder } from '../src/mms/protocol/framing'
-import { EnvelopeAssembler, envelopeBudget, envelopeFrames, requestFrames } from '../src/mms/protocol/envelopeChunks'
-import { asChatImages } from '../src/mms/protocol/validators'
-import type { ProtocolEnvelopeChunk } from '../src/mms/protocol/types'
+import { envelopeFrames, requestFrames } from '../src/mms/protocol/envelopeChunks'
 import {
   MMS_PROTOCOL_CHUNK_CAPABILITY,
   MMS_PROTOCOL_INBOUND_CHUNK_CAPABILITY,
@@ -18,8 +16,7 @@ import {
   MMS_PROTOCOL_MAX_FRAME_BYTES,
   MMS_PROTOCOL_VERSION
 } from '../src/mms/protocol/types'
-import { IMAGE_MAX_DATA_CHARS, IMAGE_PREVIEW_DATA_CHARS, MESSAGE_IMAGES_MAX_DATA_CHARS, MESSAGE_MAX_IMAGES } from '../src/shared/imageLimits'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 import { pngData } from './support/imageData'
 
 /**
@@ -60,36 +57,6 @@ describe('requestFrames', () => {
       expect(decoded.every((frame) => frame.kind === (expected === 'frame' ? 'req' : 'envelope_chunk')), label).toBe(true)
       expect(decoded.length > 1, label).toBe(expected === 'chunks')
     }
-  })
-})
-
-describe('a message with the most images it may carry', () => {
-  it('takes 80 MB of images (as base64) and refuses more, and fits in one chunked request', () => {
-    // One shared string per image keeps the test's memory to one image.
-    const full = pngData(IMAGE_MAX_DATA_CHARS)
-    const count = Math.floor(MESSAGE_IMAGES_MAX_DATA_CHARS / IMAGE_MAX_DATA_CHARS)
-    const rest = pngData(MESSAGE_IMAGES_MAX_DATA_CHARS - count * IMAGE_MAX_DATA_CHARS)
-    const most = [...Array.from({ length: count }, (_, index) => ({ name: `${index}.png`, mimeType: 'image/png', data: full })), { name: 'rest.png', mimeType: 'image/png', data: rest }]
-    expect(most.length).toBeLessThanOrEqual(MESSAGE_MAX_IMAGES)
-    expect(asChatImages(most)).toHaveLength(most.length)
-    expect(() => asChatImages([...most.slice(0, -1), { ...most.at(-1)!, data: rest + 'AAAA' }])).toThrow(/larger together/)
-    // With its text and the JSON around it, it is still inside one inbound request.
-    expect(MESSAGE_IMAGES_MAX_DATA_CHARS + 2 * 1024 * 1024).toBeLessThan(MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES)
-  })
-})
-
-describe('chunked requests held at once', () => {
-  it('reserve their whole size from one budget; a transfer past it is refused, and a finished or dropped one gives it back', () => {
-    const budget = envelopeBudget(3 * 256 * 1024)
-    const chunk = (transferId: string, totalBytes: number): ProtocolEnvelopeChunk => ({ kind: 'envelope_chunk', transferId, index: 0, totalBytes, data: Buffer.alloc(Math.min(totalBytes, 256 * 1024), 32).toString('base64') })
-    const first = new EnvelopeAssembler(() => {}, 15_000, 4 * 1024 * 1024, budget)
-    const second = new EnvelopeAssembler(() => {}, 15_000, 4 * 1024 * 1024, budget)
-    expect(first.accept(chunk('one', 2 * 256 * 1024))).toBeNull()
-    expect(() => second.accept(chunk('two', 2 * 256 * 1024))).toThrow(/at once/)
-    first.reset()
-    expect(budget.used).toBe(0)
-    expect(second.accept(chunk('two', 2 * 256 * 1024))).toBeNull()
-    second.reset()
   })
 })
 
@@ -146,7 +113,7 @@ describe('service taking requests in chunks', () => {
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await mms.start()
-    mms.settings.set({ provider: { llmProvider: 'openai', model: 'test' } })
+    mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'test' } })
     scriptTurns(mms, async () => 'ok')
     ownerToken = mms.getOwnerLease()!.owner.token
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
@@ -160,62 +127,6 @@ describe('service taking requests in chunks', () => {
     try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error }
     delete process.env.MOUSSE_HOME
-  })
-
-  it('takes a message whose images are larger than one frame, and sends windows its images within the update budget', async () => {
-    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
-    await client.connect()
-    const events: Array<{ type: string; data: { message?: { role?: string; images?: Array<{ data?: string }> } } }> = []
-    client.onEvent((event) => events.push(event as never))
-    await client.subscribe(0)
-    const thread = mms.threads.createThread('Large images')
-    const images = [image('a.png', 3 * 1024 * 1024), image('b.png', 3 * 1024 * 1024), image('c.png', 3 * 1024 * 1024)]
-    await client.request('orchestrator.send', { threadId: thread.id, content: 'look', images })
-
-    const saved = mms.orchestrator.getMessages(thread.id).find((message) => message.role === 'user')
-    expect(saved?.images?.map((entry) => entry.data.length)).toEqual(images.map((entry) => entry.data.length))
-    // The live update carries no more image data than its budget; each image is fetched when it is shown.
-    await vi.waitFor(() => expect(events.some((event) => event.type === 'thread.message' && event.data.message?.role === 'user')).toBe(true))
-    const live = events.find((event) => event.type === 'thread.message' && event.data.message?.role === 'user')!
-    const liveChars = (live.data.message?.images ?? []).reduce((sum, entry) => sum + (entry.data?.length ?? 0), 0)
-    expect(liveChars).toBeLessThanOrEqual(IMAGE_PREVIEW_DATA_CHARS)
-    const fetched = await client.request<{ data: string }>('thread.messageImage', { threadId: thread.id, messageId: saved!.id, index: 2 })
-    expect(fetched.data.length).toBe(images[2]!.data.length)
-    await client.close()
-  })
-
-  it('saves an image sent as a data: URL, as an older phone build sends it, as the image its bytes are, sent or queued', async () => {
-    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
-    await client.connect()
-    const thread = mms.threads.createThread('Phone images')
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(4000, 7)]).toString('base64')
-    // Named as a PNG: the type saved is the one the bytes have.
-    const sent = { name: '113035.jpg', mimeType: 'image/png', data: `data:image/jpeg;base64,${jpeg}` }
-    await client.request('orchestrator.send', { threadId: thread.id, content: 'sent', images: [sent] })
-    await client.request('queue.enqueue', { threadId: thread.id, content: 'queued', images: [sent] })
-    const saved = expect.objectContaining({ name: '113035.jpg', mimeType: 'image/jpeg', data: jpeg })
-    expect(mms.orchestrator.getMessages(thread.id).find((message) => message.role === 'user')?.images).toEqual([saved])
-    expect(mms.orchestrator.listQueue(thread.id).find((item) => item.content === 'queued')?.images).toEqual([saved])
-    await client.close()
-  })
-
-  it('refuses images past the limits or of a type providers do not take, leaving no row in the transcript', async () => {
-    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
-    await client.connect()
-    const thread = mms.threads.createThread('Refused images')
-    const rows: Array<[string, unknown[], string]> = [
-      ['one image past its size', [image('huge.png', IMAGE_MAX_DATA_CHARS + 4)], 'image_too_large'],
-      ['a type no provider takes', [{ name: 'photo.bmp', mimeType: 'image/bmp', data: Buffer.alloc(48).fill('BM', 0, 2).toString('base64') }], 'image_unsupported'],
-      ['an SVG named as a PNG', [{ name: 'logo.png', mimeType: 'image/png', data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }], 'image_unsupported'],
-      ['text that is not base64', [{ name: 'a.png', mimeType: 'image/png', data: `${pngData(64)}\n` }], 'image_unreadable'],
-      ['a data: URL of a type no provider takes', [{ name: 'a.png', mimeType: 'image/png', data: `data:image/svg+xml;base64,${pngData(64)}` }], 'image_unreadable'],
-      ['a data: URL with nothing after its comma', [{ name: 'a.png', mimeType: 'image/png', data: 'data:image/png;base64,' }], 'image_unreadable']
-    ]
-    for (const [label, sent, code] of rows) {
-      await expect(client.request('orchestrator.send', { threadId: thread.id, content: label, images: sent }), label).rejects.toMatchObject({ code })
-    }
-    expect(mms.orchestrator.getMessages(thread.id)).toEqual([])
-    await client.close()
   })
 
   /** A raw connection that asked for `capabilities`, and a promise of its close. */

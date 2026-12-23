@@ -1,29 +1,26 @@
 /**
  * What each agent CLI keeps of a thread's sessions outside Mousse's folders goes when the thread is deleted for good
- * (issue #683), and an incognito chat's turns write none of it where the CLI can avoid it (issue #3164).
+ * (issue #683).
  *
  * Inputs, as rows below:
  * - which agent: Claude Code (its home's `projects/`, `session-env/`, `file-history/`), Codex (`thread/delete`, or its
  *   `sessions/` and `archived_sessions/` files when Codex cannot be asked), Pi (its entry's `sessions/`);
  * - which session: the thread's current one, an earlier one Mousse recorded for its runs, one another thread names
  *   too (a fork's source), another thread's, an archived thread's that is not deleted;
- * - a turn of an incognito chat against an ordinary one;
  * - the purge: a person's Delete takes the sessions Mousse recorded for the thread's runs.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import type { ModelCatalog } from '../src/shared/modelCatalog'
 import { removeCodexRollouts } from '../src/mms/harness/sessionFiles'
+import { savedSessionFile } from '../src/mms/harness/vendors/claude/savedSessions'
 import { setup } from './harness/piRpcEngineFixture'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../src/mms/harness/drivers/claudeCode/adapter'
-import { phase6Daemon, ScriptedAdapter, type Phase6Daemon } from './run/phase6Fixture'
 
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
 const scratch: string[] = []
@@ -58,37 +55,14 @@ function claudeSession(project: string, sessionId: string): string[] {
   return files
 }
 
-function fakeQuery(events: unknown[]): Query {
-  const generator = (async function* () {
-    for (const event of events) yield event
-  })()
-  return Object.assign(generator, {
-    close: vi.fn(),
-    interrupt: vi.fn(async () => {}),
-    setMcpServers: vi.fn(async (servers: Record<string, unknown>) => ({ added: Object.keys(servers), removed: [], errors: {} })),
-    supportedModels: vi.fn(async () => [{ value: 'sonnet', displayName: 'Sonnet', description: 'model' }])
-  }) as unknown as Query
-}
-const result = { type: 'result', subtype: 'success', is_error: false, result: 'hello', session_id: 'vendor-session' }
-
-/** The profile's own Claude service, on `settings` as `settings.json` holds them, with turns answered by `query`. */
-function claudeService(query: (input: { options: Options; prompt: unknown }) => Query, settings: Record<string, unknown> = {}) {
+/** The profile's own Claude service, with a saved session per thread as `sessions` says. */
+function claudeService(sessions: Record<string, object>) {
   const home = folder('claude-service-')
-  const binary = join(home, 'claude')
-  write(binary, 'fixture')
-  chmodSync(binary, 0o755)
   const directory = join(home, 'providers', 'claude-subscription')
-  write(join(directory, 'settings.json'), JSON.stringify({ loginPolicy: 'cli', binaryPath: binary, models: [{ id: 'sonnet', label: 'Sonnet' }], ...settings }))
-  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
-    query,
-    runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })),
-    live: false,
-    launchConfig: () => ({ binaryPath: binary }),
-    modelCatalog: () => NO_CATALOG
-  })
-  return { service, home, settingsText: () => readFileSync(join(directory, 'settings.json'), 'utf8') }
+  for (const [threadId, session] of Object.entries(sessions)) write(savedSessionFile(directory, threadId), JSON.stringify({ threadId, session }))
+  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), { modelCatalog: () => NO_CATALOG })
+  return { service, saved: (threadId: string) => existsSync(savedSessionFile(directory, threadId)) }
 }
-const chatInput = (cwd: string) => ({ threadId: 'thread', cwd, model: 'sonnet', prompt: 'hello', permissionMode: 'full' as const, onText: vi.fn() })
 
 describe('Claude Code', () => {
   const gone = '11111111-1111-4111-8111-111111111111'
@@ -99,59 +73,18 @@ describe('Claude Code', () => {
   it('a deleted thread\'s sessions go from Claude Code\'s home, with Mousse\'s record of its prompts; no other session goes', async () => {
     const goneFiles = [...claudeSession('-work-a', gone), ...claudeSession('-work-b', older)]
     const kept = [...claudeSession('-work-a', other), ...claudeSession('-work-a', source)]
-    const { service, settingsText } = claudeService(() => fakeQuery([result]), {
-      sessions: {
-        gone: { sessionId: gone, cwd: '/work/a', turns: [{ prompt: 'what the person wrote' }] },
-        other: { sessionId: other, cwd: '/work/a' },
-        // A fork made from a session the deleted thread recorded: that session is not only the deleted thread's.
-        fork: { sessionId: '55555555-5555-4555-8555-555555555555', cwd: '/work/a', fork: { from: source, at: 'entry-1' } }
-      }
+    const { service, saved } = claudeService({
+      gone: { sessionId: gone, cwd: '/work/a', turns: [{ prompt: 'what the person wrote' }] },
+      other: { sessionId: other, cwd: '/work/a' },
+      // A fork made from a session the deleted thread recorded: that session is not only the deleted thread's.
+      fork: { sessionId: '55555555-5555-4555-8555-555555555555', cwd: '/work/a', fork: { from: source, at: 'entry-1' } }
     })
     await service.forgetThread('gone', [older, source])
     for (const file of goneFiles) expect(existsSync(file), file).toBe(false)
     for (const file of kept) expect(readFileSync(file, 'utf8'), file).toBe('what the person wrote')
     // The project folders other sessions share stay.
     expect(readdirSync(join(claudeHome, 'projects')).sort()).toEqual(['-work-a', '-work-b'])
-    const saved = JSON.parse(settingsText()) as { sessions: Record<string, unknown> }
-    expect(Object.keys(saved.sessions).sort()).toEqual(['fork', 'other'])
-    expect(settingsText()).not.toContain('what the person wrote')
-  })
-
-  it('an incognito chat\'s stopped turn keeps its session record in memory only too, and nothing compacts it from a file', async () => {
-    const stop = new AbortController()
-    const inputs: Array<{ options: Options }> = []
-    const { service, home, settingsText } = claudeService((input) => {
-      inputs.push(input)
-      const events = (async function* () {
-        yield { type: 'stream_event', session_id: 'vendor-session', parent_tool_use_id: null, event: { type: 'message_start' } }
-        stop.abort()
-        yield { type: 'stream_event', session_id: 'vendor-session', parent_tool_use_id: null, event: { type: 'message_stop' } }
-      })()
-      return Object.assign(events, { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
-    })
-    await expect(service.chat({ ...chatInput(home), persist: false, signal: stop.signal })).rejects.toThrow()
-    service.commitInterrupted('thread', 'what the stopped turn left')
-    expect(settingsText()).not.toContain('vendor-session')
-    expect(await service.compactConversation('thread', 'what the stopped turn left', undefined, undefined, new AbortController().signal)).toBe(false)
-    expect(inputs).toHaveLength(1)
-  })
-
-  it.each([
-    ['an ordinary', undefined, { persistSession: undefined, resume: 'vendor-session', saved: true }],
-    ['an incognito', false as const, { persistSession: false, resume: undefined, saved: false }]
-  ])('%s chat\'s turn: what Claude Code and Mousse write, and what the next turn without its process resumes', async (_kind, persist, expected) => {
-    const inputs: Array<{ options: Options }> = []
-    const { service, home, settingsText } = claudeService((input) => {
-      inputs.push(input)
-      return fakeQuery([result])
-    })
-    await service.chat({ ...chatInput(home), ...(persist === false ? { persist } : {}) })
-    expect(inputs[0]!.options.persistSession).toBe(expected.persistSession)
-    expect(settingsText().includes('vendor-session')).toBe(expected.saved)
-    service.commitConversation('thread', 'history')
-    // No live process (`live: false`): a session Claude Code kept no file of cannot be resumed.
-    await service.chat({ ...chatInput(home), history: 'history', ...(persist === false ? { persist } : {}) })
-    expect(inputs[1]!.options.resume).toBe(expected.resume)
+    expect(['gone', 'other', 'fork'].filter(saved)).toEqual(['other', 'fork'])
   })
 })
 
@@ -231,31 +164,5 @@ describe('a deleted thread\'s agent sessions', () => {
       for (const file of goneFiles) expect(existsSync(file), file).toBe(false)
       for (const file of kept) expect(readFileSync(file, 'utf8'), file).toBe('what the person wrote')
     } finally { await f.close() }
-  }, 60_000)
-})
-
-describe('an incognito chat\'s turns', () => {
-  let daemon: Phase6Daemon | undefined
-  afterEach(async () => {
-    await daemon?.stop().catch(() => undefined)
-    daemon = undefined
-  })
-
-  it('ask the agent to keep their session in memory only; an ordinary thread\'s do not', async () => {
-    const seen: Array<{ threadId: string; persist: unknown }> = []
-    const adapter = new ScriptedAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, (input) => {
-      seen.push({ threadId: input.threadId, persist: input.persist })
-      return 'ok'
-    })
-    const d = phase6Daemon(folder('incognito-turns-'), [adapter])
-    daemon = d
-    const chat = d.store.createThread('Throwaway', undefined, undefined, { incognito: true, started: true })
-    const ordinary = d.store.createThread('Ordinary', undefined, undefined, { started: true })
-    for (const thread of [chat, ordinary]) d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
-    await d.orch.send('hello', false, { threadId: chat.id, clientRequestId: 'incognito', awaitMode: 'ack' })
-    await d.orch.send('hello', false, { threadId: ordinary.id, clientRequestId: 'ordinary', awaitMode: 'ack' })
-    await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 30_000 })
-    expect(seen.find((turn) => turn.threadId === chat.id)?.persist).toBe(false)
-    expect(seen.find((turn) => turn.threadId === ordinary.id)?.persist).toBeUndefined()
   }, 60_000)
 })

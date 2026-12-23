@@ -1,30 +1,31 @@
 import { MarkdownFileSpeechControls } from '../readAloud/MarkdownFileSpeechControls'
 import { setReferenceDragData } from '../../shared/chatReferences'
 import { filesEntryReference } from '../utils/fileReference'
-import { useFileWorkspaceStore } from '../stores/filesStore'
+import { fileTabTarget, useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
+import { ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
-import { closeSubagentSideTab } from '../lib/sideThreadActions'
+import { rememberClosedTab, takeClosedTab, useClosedPanelTabs, type ClosedPanelTab } from '../stores/closedPanelTabs'
+import { showToast } from './ui/Toast'
+import { closeSubagentSideTab, showNativeSubagentBeside, showSubagentBeside } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
 import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
-import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
 import { SurfaceChoiceList } from './OpenSurfaceMenu'
-import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
+import { closeNativeTab, openNativeTab, openNativeWebTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -39,8 +40,9 @@ const TAB_ICONS = {
 } as const
 
 /** The panel's tab strip: the active thread's surfaces. */
-export function MainViewTabs() {
-  return <ThreadViewTabs />
+export function MainViewTabs({ botTarget = null }: { botTarget?: string | null } = {}) {
+  // A bot target draws its own strip into the panel's slot (`BotSidePanel`), with the same tab classes.
+  return botTarget ? null : <ThreadViewTabs />
 }
 
 function ThreadViewTabs() {
@@ -50,13 +52,9 @@ function ThreadViewTabs() {
   const opened = useAppStore((state) => state.openedSurfaceKinds)
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
-  const browsers = useAppStore((state) => state.browserTabs)
   const documentTabs = useAppStore((state) => state.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
-  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
-  // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
-  const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
@@ -67,24 +65,11 @@ function ThreadViewTabs() {
   const profilePanelOwners = useProfilePanelOwners((state) => state.owners)
   const activePanelSession = useExtensionsStore((state) => (activeThreadId ? state.activePanelSessionByOwner[panelOwnerKey('thread', activeThreadId)] : undefined))
   const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
-  const addRef = useRef<HTMLDivElement>(null)
-  const stripRef = useRef<HTMLElement>(null)
-  // The tab being closed while focus was in it: once it is gone, focus goes to the tab shown next.
-  const closingKey = useRef<string | null>(null)
-  const addButtonRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const closeMenu = useCallback(() => {
-    setMenuOpen(false)
-    addButtonRef.current?.focus()
-  }, [])
-  const onMenuKeyDown = useMenuKeyboard(menuRef, closeMenu)
-
+  const browserThread = useBrowserThread()
+  const browserState = useNativeBrowser(browserThread)
+  // Until main answered, a Browser view (restored, or kept across a reload) is not taken for a closed one.
+  const browserPending = Boolean(browserThread) && browserState === undefined
   const visibleTerminals = terminals.filter(
-    (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
-  )
-  const visibleBrowsers = browsers.filter(
     (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
   )
   // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
@@ -96,19 +81,20 @@ function ThreadViewTabs() {
   const threadNode = activeThreadId ? threads.find((thread) => thread.id === activeThreadId)?.node : undefined
   const { byNode } = useComputers(Boolean(threadNode) || terminalNodes.some((entry) => entry.node))
   const threadComputer = threadNode ? byNode[threadNode]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
-  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals, browsers: visibleBrowsers })
+  const devices = tabDevices({ threadId: activeThreadId, threadComputer, terminals: visibleTerminals })
   const { scope, workspace } = useActiveFileWorkspace()
   const dirtyPaths = useFileTabStatus((s) => s.dirtyPaths[scope])
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
     terminals: visibleTerminals,
-    browsers: visibleBrowsers,
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     ...(devices ? { devices } : {}),
     extensionPanels,
+    ...(browserState ? { browsers: browserState.tabs } : {}),
+    remoteBrowser: Boolean(threadNode),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -117,44 +103,40 @@ function ThreadViewTabs() {
     })))
   }).filter((item) => !subagentOnly || item.view === 'subagent')
   const visibleViews = items.map((item) => item.view).join(',')
+  const closingAll = useRef(false)
+  // The tabs open now, for a close that waited (a file asking to be saved) while others were closed.
+  const openKeys = useRef<ReadonlySet<string>>(new Set())
+  openKeys.current = new Set(items.map((item) => item.key))
+  const closedTabsKey = `${profileId}\n${activeThreadId ?? ''}`
+  const canReopen = useClosedPanelTabs((state) => Boolean(state.byThread[closedTabsKey]?.length))
+  const [closedFor, setClosedFor] = useState<{ profileId: string; threadId: string | null } | null>(null)
+
+  useEffect(() => {
+    if (!closedFor) return
+    setClosedFor(null)
+    if (!visibleViews && closedFor.profileId === profileId && closedFor.threadId === activeThreadId) {
+      useAppStore.getState().setMainAreaOpen(false)
+    }
+  }, [activeThreadId, closedFor, profileId, visibleViews])
 
   useEffect(() => {
     if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
-    if (views.includes(mainView)) return
+    if (views.includes(mainView) || (mainView === 'browser' && browserPending)) return
     useAppStore.setState({ mainView: views[0] as SurfaceTabItem['view'] })
-  }, [visibleViews, mainView, subagentOnly])
+  }, [visibleViews, mainView, subagentOnly, browserPending])
 
-  useEffect(() => {
-    if (!menuOpen) return
-    const dismiss = (event: PointerEvent) => {
-      if (!addRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenu()
-    }
-    const onResize = () => setMenuOpen(false)
-    window.addEventListener('pointerdown', dismiss)
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('resize', onResize)
-    focusInitialMenuItem(menuRef.current)
-    return () => {
-      window.removeEventListener('pointerdown', dismiss)
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', onResize)
-    }
-  }, [menuOpen, closeMenu])
-
-  const select = async (item: SurfaceTabItem) => {
+  /** Shows a tab. False when the view shown now would not be left, or the thread changed meanwhile. */
+  const select = async (item: SurfaceTabItem): Promise<boolean> => {
     // The open side chat's tab, shown: back to the list.
     if (item.back && item.view === useAppStore.getState().mainView && activeThreadId) {
       useSideChatsStore.getState().open(activeThreadId, null)
-      return
+      return true
     }
     // Leaving the current view may discard an unsaved agent draft.
-    if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
+    if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return false
     const store = useAppStore.getState()
-    if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
+    if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return false
     if (item.view === 'subagent' || item.view === 'extensionPanel') useAppStore.setState({ mainView: item.view })
     else store.setMainView(item.view)
     if (item.view === 'extensionPanel' && item.resourceId && activeThreadId)
@@ -168,27 +150,91 @@ function ThreadViewTabs() {
     if (item.view === 'terminal' && item.resourceId) {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
     }
-    if (item.view === 'browser' && item.resourceId) {
-      // Any tab, the one last shown too, comes out from under the agent's browser.
-      if (activeThreadId && useThreadBrowserStore.getState().pane === activeThreadId) useThreadBrowserStore.getState().closePane(activeThreadId)
-      store.setActiveBrowserTab(store.activeThreadId, item.resourceId)
-    }
     if (item.view === 'documents' && item.resourceId) {
       store.setActiveDocumentTab(item.resourceId)
     }
+    if (item.view === 'browser' && item.resourceId && browserThread) {
+      void selectNativeTab(browserThread, item.resourceId).catch(() => {})
+    }
+    return true
   }
 
-  const close = (item: SurfaceTabItem) => {
+  /** What opens a tab again once it is closed. None for a terminal: closing it ended its shell. */
+  const reopenerOf = (item: SurfaceTabItem): ClosedPanelTab['reopen'] | undefined => {
+    const id = item.resourceId
+    const show = (view: MainView) => useAppStore.setState({ mainView: view, mainAreaOpen: true })
+    if (item.view === 'terminal') return undefined
+    if (item.view === 'files' && id) {
+      const target = fileTabTarget(workspace, id)
+      return () => { useFileWorkspaceStore.getState().openFile(scope, id, target); show('files') }
+    }
+    if (item.view === 'documents') {
+      const tab = documents.find((entry) => entry.id === id)
+      return tab && (() => {
+        useAppStore.setState((state) => ({ documentTabs: [...state.documentTabs, tab] }))
+        useAppStore.getState().setActiveDocumentTab(tab.id)
+        show('documents')
+      })
+    }
+    if (item.view === 'browser' && id) {
+      const url = browserState?.tabs.find((tab) => tab.id === id)?.url
+      return browserThread ? async () => {
+        await (url ? openNativeWebTab(browserThread, url) : openNativeTab(browserThread))
+        const store = useAppStore.getState()
+        if (store.activeThreadId === activeThreadId && store.profileId === profileId) show('browser')
+      } : undefined
+    }
+    if (item.view === 'subagent') {
+      if (!openSubagent || !activeThreadId) return undefined
+      const { id: childId, native } = openSubagent
+      return () => native ? showNativeSubagentBeside(native) : showSubagentBeside(activeThreadId, childId)
+    }
+    if (item.view === 'extensionPanel') {
+      const panel = extensionPanels.find((entry) => entry.sessionKey === id)
+      return panel && (() => openPanelChoice(panel.extensionId, panel.panelId))
+    }
+    const viewedPullRequest = item.view === 'pullRequest' ? useAppStore.getState().viewedPullRequest : null
+    return () => {
+      if (viewedPullRequest) useAppStore.setState({ viewedPullRequest })
+      if (item.view === 'files') useFileWorkspaceStore.getState().deactivateFile(scope)
+      useAppStore.getState().openSurfaceKind(item.view)
+    }
+  }
+
+  const close = async (item: SurfaceTabItem, last = items.length === 1): Promise<boolean> => {
+    if (!openKeys.current.has(item.key)) return true
+    const reopen = reopenerOf(item)
+    const closed = await closeItem(item, last)
+    if (closed && reopen) rememberClosedTab(closedTabsKey, { label: item.label, reopen })
+    return closed
+  }
+
+  const reopenLast = async () => {
+    // Leaving the current view may discard an unsaved agent draft.
+    if (!await confirmNavigation()) return
+    const store = useAppStore.getState()
+    if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
+    const tab = takeClosedTab(closedTabsKey)
+    if (!tab) return
+    const reopened = await Promise.resolve().then(tab.reopen).then((result) => result !== false, () => false)
+    if (!reopened) {
+      // Kept, so it can be tried again.
+      rememberClosedTab(closedTabsKey, tab)
+      showToast({ key: 'panel-tab-reopen-failed', tone: 'error', message: `Could not reopen ${tab.label}` })
+    }
+  }
+
+  const closeItem = async (item: SurfaceTabItem, last: boolean): Promise<boolean> => {
     const store = useAppStore.getState()
     // Closing the last tab closes the panel with it.
-    const last = items.length === 1
     const closePanelIfLast = () => {
       const current = useAppStore.getState()
       if (last && current.activeThreadId === activeThreadId && current.profileId === profileId) current.setMainAreaOpen(false)
     }
     if (item.view === 'files' && item.resourceId) {
-      void closeFileTab(scope, item.resourceId).then((closed) => { if (closed) closePanelIfLast() })
-      return
+      const closed = await closeFileTab(scope, item.resourceId)
+      if (closed) closePanelIfLast()
+      return closed
     }
     if (item.view === 'terminal' && item.resourceId) {
       const tab = store.projectTerminalTabs.find((entry) => entry.id === item.resourceId)
@@ -204,40 +250,59 @@ function ThreadViewTabs() {
       )
       if (remaining.length === 0) store.closeSurfaceKind('terminal')
       closePanelIfLast()
-      return
-    }
-    if (item.view === 'browser' && item.resourceId) {
-      store.closeBrowserTab(item.resourceId)
-      const remaining = store.browserTabs.filter(
-        (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
-      )
-      if (remaining.length === 0) store.closeSurfaceKind('browser')
-      closePanelIfLast()
-      return
+      return true
     }
     if (item.view === 'documents' && item.resourceId) {
       store.closeDocumentTab(item.resourceId)
       closePanelIfLast()
-      return
+      return true
+    }
+    if (item.view === 'browser' && item.resourceId) {
+      if (!browserThread || !await closeNativeTab(browserThread, item.resourceId)) return false
+      closePanelIfLast()
+      return true
     }
     if (item.view === 'subagent') {
       if (activeThreadId) closeSubagentSideTab(activeThreadId)
-      return
+      return true
     }
     if (item.view === 'extensionPanel' && item.resourceId) {
-      void useExtensionsStore.getState().closePanel(item.resourceId).then(closePanelIfLast, () => {})
-      return
+      await useExtensionsStore.getState().closePanel(item.resourceId)
+      closePanelIfLast()
+      return true
     }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
+    return true
+  }
+
+  /** Closes every tab, or every tab but `keep`, which is then the one shown. */
+  const closeAll = async (keep?: SurfaceTabItem) => {
+    if (closingAll.current) return
+    closingAll.current = true
+    try {
+      if (keep && !active(keep) && !await select(keep)) return
+      // Let the editor reject a close before the file browser is removed or terminals are stopped.
+      const isFile = (item: SurfaceTabItem) => item.view === 'files' && Boolean(item.resourceId)
+      const closable = items.filter((item) => item.closable && item !== keep)
+      for (const item of [...closable.filter(isFile), ...closable.filter((item) => !isFile(item))]) {
+        const current = useAppStore.getState()
+        if (current.profileId !== profileId || current.activeThreadId !== activeThreadId || !await close(item, false)) return
+      }
+      if (!keep) setClosedFor({ profileId, threadId: activeThreadId })
+      // Closing a subagent's tab can close the panel with it.
+      else if (useAppStore.getState().activeThreadId === activeThreadId) useAppStore.getState().setMainAreaOpen(true)
+    } finally {
+      closingAll.current = false
+    }
   }
 
   const active = (item: SurfaceTabItem) => {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
-    if (item.view === 'browser') return !agentView && (item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser')))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
+    if (item.view === 'browser') return item.resourceId === undefined || item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
@@ -246,177 +311,79 @@ function ThreadViewTabs() {
   // The + menu's Extensions: panels of extensions on for this thread. A thread of another computer runs its own.
   const activeProjectId = threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
   const panelChoices = activeThreadId && !threadNode ? threadPanelChoices(installedExtensions, extensionConnections, { id: activeThreadId, projectId: activeProjectId }) : []
-  const openPanelChoice = async (extensionId: string, panelId: string) => {
-    setMenuOpen(false)
-    if (!activeThreadId) return
-    if (useAppStore.getState().mainView !== 'extensionPanel' && !await confirmNavigation()) return
+  /** False when the panel did not open. */
+  const openPanelChoice = async (extensionId: string, panelId: string): Promise<boolean> => {
+    if (!activeThreadId) return false
+    if (useAppStore.getState().mainView !== 'extensionPanel' && !await confirmNavigation()) return false
     const sessionKey = await openExtensionPanel({ extensionId, panelId, ownerKind: 'thread', ownerId: activeThreadId }).catch(() => null)
     const store = useAppStore.getState()
-    if (!sessionKey || store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
+    if (!sessionKey || store.activeThreadId !== activeThreadId || store.profileId !== profileId) return false
     useAppStore.setState({ mainView: 'extensionPanel', mainAreaOpen: true })
+    return true
   }
-  // An open panel's menu row focuses its tab; of several browser tabs, the one last selected.
+  // An open panel's menu row focuses its tab.
   const focusOpen = (view: MainView) => {
-    const tabs = items.filter((item) => item.view === view)
-    const item = tabs.find((entry) => entry.view === 'browser' && entry.resourceId === activeBrowserId) ?? tabs[0]
+    const item = items.find((entry) => entry.view === view)
     if (item) void select(item)
   }
 
-  const tabSelect = (key: string) =>
-    [...(stripRef.current?.querySelectorAll<HTMLElement>('[data-tab-key]') ?? [])]
-      .find((element) => element.dataset.tabKey === key)?.querySelector<HTMLButtonElement>('.main-view-tab-select')
-  const activeKey = items.find((item) => active(item))?.key
-  // Files and documents close with Delete; a terminal or browser is not closed by a stray key.
-  const closesWithDelete = (item: SurfaceTabItem) => (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId)
-  const closeFocused = (item: SurfaceTabItem) => {
-    closingKey.current = item.key
-    close(item)
-  }
-  const itemKeys = items.map((item) => item.key).join('\n')
-
-  useLayoutEffect(() => {
-    const key = closingKey.current
-    if (!key || itemKeys.split('\n').includes(key)) return
-    closingKey.current = null
-    const next = activeKey ? tabSelect(activeKey) : undefined
-    if (next) next.focus()
-    else stripRef.current?.focus()
-  }, [itemKeys, activeKey])
-
-  // Keep the shown tab in view (an applet opened from the transcript) by scrolling the strip only, without moving focus.
-  useEffect(() => {
-    const strip = stripRef.current
-    const tab = activeKey ? tabSelect(activeKey)?.parentElement : undefined
-    if (!strip || !tab) return
-    const outer = strip.getBoundingClientRect()
-    const inner = tab.getBoundingClientRect()
-    if (inner.left < outer.left) strip.scrollLeft -= outer.left - inner.left
-    else if (inner.right > outer.right) strip.scrollLeft += inner.right - outer.right
-  }, [activeKey])
-
-  // Arrow keys, Home and End move between the tabs and show the one reached; Delete closes a file or document.
-  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
-    const last = items.length - 1
-    const target = event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
-      : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
-      : event.key === 'Home' ? 0
-      : event.key === 'End' ? last
-      : null
-    if (target !== null) {
-      event.preventDefault()
-      const item = items[target]!
-      void select(item)
-      tabSelect(item.key)?.focus()
-    } else if (event.key === 'Delete' && closesWithDelete(items[index]!)) {
-      event.preventDefault()
-      closeFocused(items[index]!)
+  const tabs = items.map((item) => {
+    const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
+    // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
+    const icon = item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
+      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
+    const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
+    // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
+    const handed = item.view === 'files' && item.resourceId ? fileTabTarget(workspace, item.resourceId)?.handed : undefined
+    const file = item.view === 'files' && item.resourceId && !handed ? item.resourceId : null
+    const tab: PanelStripTab & { item: SurfaceTabItem } = {
+      item,
+      key: item.key,
+      label: item.label,
+      dirty,
+      ...(item.detail ? { detail: item.detail } : {}),
+      title: handed ? handed.path : dirty ? `${item.title} (unsaved)` : item.title ?? item.label,
+      icon,
+      ...(item.image ? { image: item.image } : {}),
+      selected: active(item),
+      closable: Boolean(item.closable),
+      // Files and documents close with Delete; a terminal does not by a stray key.
+      closesWithDelete: (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId),
+      className: item.back || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
+      ...(file ? {
+        extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
+        onDragStart: (event: DragEvent<HTMLButtonElement>) => {
+          setReferenceDragData(event.dataTransfer, filesEntryReference({
+            path: file, name: item.label, kind: 'file', filesRoot: fileTabRoot(scope),
+            threadId: activeThreadId, projectId: threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
+          }))
+          event.dataTransfer.setData('text/plain', file)
+        }
+      } : {})
     }
-  }
-
-  if (items.length === 0) return null
+    return tab
+  })
 
   return (
-    <div className="header">
-    <nav ref={stripRef} className="main-view-tabs" aria-label="Main area view" tabIndex={-1}>
-      {items.map((item, index) => {
-        const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
-        // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
-        const Icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
-          : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
-        const dirty = item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId)
-        const selected = active(item)
-        const name = item.detail ? `${item.label} · ${item.detail}` : item.label
-        return (
-          <div
-            key={item.key}
-            className={`main-view-tab${selected ? ' active' : ''}${item.back || item.view === 'subagent' ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
-            data-tab-key={item.key}
-            // Middle-click closes a tab; stopping the press keeps Chromium's autoscroll away.
-            onMouseDown={item.closable ? (event) => { if (event.button === 1) event.preventDefault() } : undefined}
-            onAuxClick={item.closable ? (event) => { if (event.button === 1) close(item) } : undefined}
-          >
-            <button
-              type="button"
-              className="main-view-tab-select"
-              aria-current={selected ? 'page' : undefined}
-              aria-label={item.detail ? name : undefined}
-              title={dirty ? `${item.title} (unsaved)` : item.title ?? (item.everyThread ? 'Kept in every thread' : item.label)}
-              draggable={item.view === 'files' && Boolean(item.resourceId)}
-              onDragStart={item.view === 'files' && item.resourceId ? (event) => {
-                setReferenceDragData(event.dataTransfer, filesEntryReference({
-                  path: item.resourceId!, name: item.label, kind: 'file', filesRoot: fileTabRoot(scope),
-                  threadId: activeThreadId, projectId: threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
-                }))
-                event.dataTransfer.setData('text/plain', item.resourceId!)
-              } : undefined}
-              onClick={() => void select(item)}
-              onKeyDown={(event) => onTabKeyDown(event, index)}
-            >
-              <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
-              <span className="main-view-tab-label">{item.label}{dirty ? ' •' : ''}</span>
-              {item.detail && <span className="main-view-tab-detail">{item.detail}</span>}
-            </button>
-            {item.view === 'files' && item.resourceId && <MarkdownFileSpeechControls scope={scope} path={item.resourceId} />}
-            {item.closable && (
-              <button
-                type="button"
-                className="main-view-tab-close"
-                aria-label={`Close ${name}`}
-                onClick={(event) => {
-                  // Focus in the tab (its close button pressed by keyboard, or clicked) moves to the tab shown next.
-                  if (event.currentTarget.closest('.main-view-tab')?.contains(document.activeElement)) closeFocused(item)
-                  else close(item)
-                }}
-              >
-                <X size={12} strokeWidth={2} />
-              </button>
-            )}
-          </div>
-        )
-      })}
-      {!subagentOnly && <div className="main-view-tab-add-wrap" ref={addRef}>
-        <button
-          ref={addButtonRef}
-          type="button"
-          className="main-view-tab-add"
-          aria-label="Add panel"
-          title="Add panel"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => {
-            const bounds = addRef.current?.getBoundingClientRect()
-            if (bounds) setMenuPosition({
-              top: bounds.bottom + 6,
-              left: Math.max(8, Math.min(bounds.left, window.innerWidth - 248))
-            })
-            setMenuOpen((open) => !open)
-          }}
-        >
-          <Plus size={14} strokeWidth={2} />
-        </button>
-        {menuOpen && createPortal(
-          <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label="Add panel"
-            style={{ position: 'fixed', ...menuPosition }} onKeyDown={onMenuKeyDown}>
-            <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
-            {panelChoices.length > 0 && <>
-              <p className="surface-menu-heading" role="presentation">Extensions</p>
-              <ul className="surface-menu-list" role="none">
-                {panelChoices.map((choice) => (
-                  <li key={`${choice.extensionId}:${choice.panel.id}`} role="none">
-                    <button type="button" role="menuitem" className="surface-menu-row" title={`${choice.panel.title} · ${choice.extensionName}`}
-                      onClick={() => void openPanelChoice(choice.extensionId, choice.panel.id)}>
-                      <span className="surface-menu-row-label"><Puzzle size={16} strokeWidth={1.8} />{choice.panel.title}</span>
-                      {choice.panel.title !== choice.extensionName && <span className="surface-menu-state">{choice.extensionName}</span>}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>}
-          </div>,
-          document.body
-        )}
-      </div>}
-    </nav>
-    </div>
+    <PanelTabStrip tabs={tabs} label="Main area view" onSelect={(tab) => void select(tab.item)}
+      onClose={(tab) => { void close(tab.item).catch(() => {}) }} onCloseAll={() => { void closeAll().catch(() => {}) }}
+      onCloseOthers={(tab) => { void closeAll(tab.item).catch(() => {}) }} onReopen={canReopen ? () => void reopenLast() : undefined}
+      {...(subagentOnly ? {} : { menu: (closeMenu: () => void) => <>
+        <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} browser={browserThread !== null || Boolean(threadNode)} onFocusOpen={focusOpen} onPick={closeMenu} />
+        {panelChoices.length > 0 && <>
+          <p className="surface-menu-heading" role="presentation">Extensions</p>
+          <ul className="surface-menu-list" role="none">
+            {panelChoices.map((choice) => (
+              <li key={`${choice.extensionId}:${choice.panel.id}`} role="none">
+                <button type="button" role="menuitem" className="surface-menu-row" title={`${choice.panel.title} · ${choice.extensionName}`}
+                  onClick={() => { closeMenu(); void openPanelChoice(choice.extensionId, choice.panel.id) }}>
+                  <span className="surface-menu-row-label"><Puzzle size={16} strokeWidth={1.8} />{choice.panel.title}</span>
+                  {choice.panel.title !== choice.extensionName && <span className="surface-menu-state">{choice.extensionName}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>}
+      </> })} />
   )
 }

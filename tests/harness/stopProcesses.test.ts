@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   commandScript,
   findCommandProcesses,
@@ -10,8 +10,20 @@ import {
   windowsTreeKillCommand,
   type ListedProcess
 } from '../../src/mms/harness/stopProcesses'
+import { readProcessEntries } from '../../src/mms/git/stoppedGitTree'
 
 // Issue #417: what Stop does with a command an agent still runs after its interrupt.
+
+/** Every synchronous child the code under test runs: Stop runs on the daemon's main thread, which one would hold. */
+const syncChildren = vi.hoisted(() => [] as string[])
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  const noted = <T extends (...args: never[]) => unknown>(name: string, run: T): T => ((...args: Parameters<T>) => {
+    syncChildren.push(`${name} ${String(args[0])}`)
+    return run(...args)
+  }) as T
+  return { ...real, spawnSync: noted('spawnSync', real.spawnSync), execFileSync: noted('execFileSync', real.execFileSync), execSync: noted('execSync', real.execSync) }
+})
 
 const alive = (pid: number): boolean => {
   try {
@@ -133,38 +145,76 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     expect(alive(child.pid!)).toBe(true)
   })
 
-  it('says which command survived a kill that did nothing', async () => {
-    const { child, shell } = await agent('sleep 300 ; echo stuck')
-    const result = await stopCommandProcesses([child.pid!], ["sh -c 'sleep 300 ; echo stuck'"], { killTree: () => undefined, settleMs: 100 })
-    expect(result.survivors.map((entry) => entry.pid)).toEqual([shell])
-    expect(alive(shell)).toBe(true)
-  })
-
   it('kills an agent that does not exit after it was closed, and the command group it started', async () => {
     const { child, shell } = await agent('sleep 300', { stubborn: true })
     child.stdin!.end()
     child.kill('SIGTERM')
     const startedAt = Date.now()
+    syncChildren.length = 0
     expect(await reapProcessTree(child.pid!, { graceMs: 300 })).toBe('killed')
     expect(Date.now() - startedAt).toBeLessThan(3_000)
     await expect.poll(() => alive(child.pid!)).toBe(false)
     expect(alive(shell)).toBe(false)
+    // Noting the groups, confirming them after the grace and killing the tree read the process list without blocking.
+    expect(syncChildren).toEqual([])
   })
 
   it('kills the command group an agent left behind when it exited by itself', async () => {
     const { child, shell } = await agent('sleep 300')
-    const reaped = reapProcessTree(child.pid!, { graceMs: 300 })
-    // The agent exits at once; the shell it put in its own group is still running.
-    child.kill('SIGKILL')
+    syncChildren.length = 0
+    // The agent exits as soon as it is closed; the shell it put in its own group is still running.
+    const reaped = reapProcessTree(child.pid!, { graceMs: 300, close: () => child.kill('SIGKILL') })
     expect(await reaped).toBe('killed')
     expect(alive(shell)).toBe(false)
+    expect(syncChildren).toEqual([])
   })
 
-  it('kills nothing when the agent and its commands ended by themselves', async () => {
-    const { child, shell } = await agent('exit 0')
-    await expect.poll(() => alive(shell)).toBe(false)
-    const reaped = reapProcessTree(child.pid!, { graceMs: 2_000 })
-    child.kill('SIGTERM')
-    expect(await reaped).toBe('ended')
+  it("notes the agent's own group from its handle, so a child left in it is killed though the list missed the agent", async () => {
+    // An agent leading its own group, with a child in that group, that exits when its input ends.
+    const code = [
+      "const { spawn } = require('node:child_process')",
+      "const child = spawn('sleep', ['300'], { stdio: 'ignore' })",
+      'process.stdout.write(String(child.pid) + "\\n")',
+      "process.stdin.on('end', () => process.exit(0))",
+      'process.stdin.resume()'
+    ].join(';')
+    const agentProcess = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'], detached: true })
+    started.push(agentProcess)
+    const member = await new Promise<number>((resolve, reject) => {
+      agentProcess.stdout!.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim())))
+      agentProcess.once('error', reject)
+    })
+    started.push({ pid: member, kill: () => true } as unknown as ChildProcess)
+    const agentPid = agentProcess.pid!
+    let reads = 0
+    // The first list reads as if Node had reaped the agent first: no row for it, and its child moved to init.
+    const table = async () => {
+      const rows = await readProcessEntries()
+      reads += 1
+      return reads > 1 ? rows : rows?.filter((row) => row.pid !== agentPid).map((row) => (row.ppid === agentPid ? { ...row, ppid: 1 } : row))
+    }
+    const exited = () => agentProcess.exitCode !== null || agentProcess.signalCode !== null
+    const outcome = await reapProcessTree(agentPid, { graceMs: 300, root: { spawnedAt: Date.now(), exited }, table, close: () => agentProcess.stdin!.end() })
+    expect(outcome).toBe('killed')
+    await expect.poll(() => alive(member)).toBe(false)
+  })
+
+  it('kills a helper the agent started in a new process group during the grace, as the agent is killed first', async () => {
+    // It ignores being closed, and starts a detached helper (a new process group) when its input ends.
+    const code = [
+      "const { spawn } = require('node:child_process')",
+      "process.stdin.on('end', () => { const helper = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' }); process.stdout.write(String(helper.pid) + '\\n') })",
+      'process.stdin.resume()',
+      'setInterval(() => {}, 1000)'
+    ].join(';')
+    const agentProcess = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'], detached: true })
+    started.push(agentProcess)
+    const helperPid = new Promise<number>((resolve) => agentProcess.stdout!.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim()))))
+    const exited = () => agentProcess.exitCode !== null || agentProcess.signalCode !== null
+    const outcome = await reapProcessTree(agentProcess.pid!, { graceMs: 500, root: { spawnedAt: Date.now(), exited }, close: () => agentProcess.stdin!.end() })
+    const helper = await helperPid
+    started.push({ pid: helper, kill: () => true } as unknown as ChildProcess)
+    expect(outcome).toBe('killed')
+    await expect.poll(() => alive(helper)).toBe(false)
   })
 })

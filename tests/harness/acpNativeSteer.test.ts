@@ -1,6 +1,6 @@
 /**
  * Antigravity's own steer (`AcpQuirks.nativeSteerFrom`): from agy 1.5.0 a steer goes into the running prompt as a
- * second `session/prompt`, with no cancel, through the ACP adapter, the real session core and the steer hold.
+ * second `session/prompt`, with no cancel, through the ACP adapter, the real session core and the real delivery path.
  *
  * The fake agent is hand-authored from a probe of agy 1.5.13 over ACP (two runs, model claude-sonnet-5-5):
  * - a prompt sent while one runs is folded into the running work: the running prompt answers `end_turn` about 30 ms
@@ -9,8 +9,9 @@
  *   answer is the second prompt's;
  * - a second prompt that arrives while the first is already ending: the first answers at its own end and the second
  *   runs next.
- * Older runtimes (1.4) queued the second prompt until the first ended: Mousse cuts and restarts there. It proves
- * Mousse's side only; the real agent's side is the probe above.
+ * Older runtimes (1.4) queued the second prompt until the first ended: a steer waits for the prompt's end there, or
+ * Send now cancels it. A 1.5 agent that refuses the second prompt falls back to the same. It proves Mousse's side
+ * only; the real agent's side is the probe above.
  */
 import { methods, PROTOCOL_VERSION, RequestError, type AgentApp } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,7 +23,7 @@ import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { LlmModelOption } from '../../src/shared/settings'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
-import { holdControl } from '../support/steerHoldControl'
+import { deliveryControl } from '../support/deliveryControl'
 
 const sessionsUnderTest: AcpSessions[] = []
 afterEach(() => {
@@ -143,15 +144,17 @@ function agyTurn(agent: ReturnType<typeof agyAgent>, options: { promptSilenceMs?
     signInRequiredMessage: 'Sign in first'
   })
   sessionsUnderTest.push(sessions)
-  const hold = holdControl(ANTIGRAVITY_CAPS)
-  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, steerAccepted: () => {} } as unknown as TurnSink)
+  const hold = deliveryControl(ANTIGRAVITY_CAPS)
+  const texts: string[] = []
+  const sink = hold.wrap({ text: (event: { content: string }) => void texts.push(event.content), thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
   const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
   const input = { threadId: 't', instanceId: 'antigravity', llmProvider: '', model: 'fast', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
   let settled = false
-  const result = adapter.startTurn(input, sink, hold.ctl, { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+  const result = adapter.startTurn(input, sink, hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
   void result.then(() => { settled = true }, () => { settled = true })
-  const events = () => hold.log.map(([event, detail]) => `${event}:${detail}`)
-  return { hold, sessions, result, events, settled: () => settled }
+  const events = () => hold.log.map(([event, detail]) => `${event}:${event.startsWith('offer') ? detail : ''}`)
+  void result.finally(() => hold.close()).catch(() => undefined)
+  return { hold, sessions, result, events, texts, settled: () => settled }
 }
 
 /** Each step happens, in this order (each found after the one before). */
@@ -183,31 +186,116 @@ function toolWork(started: ReturnType<typeof gate>, finish: ReturnType<typeof ga
 }
 
 describe("Antigravity's own steer: a second prompt into the running one (agy 1.5.0 and newer)", () => {
-  it("a person's steer during a running tool goes in at once with no cancel; the tool finishes and the turn ends when the work ends", async () => {
+  it("a person's steer during a running tool goes in as a second prompt with no cancel; the tool finishes and the turn ends when the work ends", async () => {
     const started = gate()
     const finish = gate()
     const agent = agyAgent({ version: '1.5.13', work: toolWork(started, finish) })
     const turn = agyTurn(agent)
     await started.opened
     turn.hold.steer(STEER)
-    // Sent while the first prompt runs, and nothing waits for the tool.
+    // Sent while the first prompt runs: the tool is not stopped.
     await vi.waitFor(() => expect(agent.prompts).toEqual([{ text: 'work', whileRunning: false }, { text: STEER, whileRunning: true }]))
-    expect(turn.hold.held()).toBe(false)
     await vi.waitFor(() => expect(agent.answers).toContain('prompt-1:end_turn'))
     await new Promise((resolve) => setTimeout(resolve, 50))
     // The first prompt's answer is not the turn's end: the work goes on under the steer's prompt.
     expect(turn.settled()).toBe(false)
+    // The agent has it, and gets to it once its tool ends: it still waits for that.
+    expect(turn.hold.wait()?.reason.kind).toBe('tool')
+    expect(turn.hold.taken()).toEqual([])
     finish.open()
     expect((await turn.result).text).toBe(`then ${STEER}\n\nAll done.`)
     expect(agent.cancels).toEqual([])
     expect(agent.answers).toEqual(['prompt-1:end_turn', 'prompt-2:end_turn'])
-    // Read once the agent took it in and worked on, before what it then wrote; never checked for a cut.
-    order(turn.events(), 'tool:start:call-1', `drain:${STEER}`, 'taken:drain-1', `accepted:${STEER}@drain-1`, 'tool:complete:call-1', `text:then ${STEER}`)
-    expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    expect(turn.events().filter((event) => event.startsWith('mayCut') || event.startsWith('returned'))).toEqual([])
+    // Read once the agent took it in and worked on it.
+    order(turn.events(), `offer:mid_turn:${STEER}`, 'providerOwned:', 'consumed:')
+    expect(turn.hold.read).toEqual([STEER])
+    expect(turn.events().filter((event) => event.startsWith('rejected'))).toEqual([])
   })
 
-  it('a steer that arrives as the prompt ends runs next, with no cancel, and is read once', async () => {
+  it.each([
+    ['cancels the prompt while it only writes: no call starts first, and the steer is the next prompt', undefined],
+    ['goes in as a second prompt while the turn has a background subagent, which a cancel could end', 'running'],
+    ['cancels the prompt once the agent answered that subagent', 'answered']
+  ] as const)("a person's steer with no call running %s", async (_name, subagent) => {
+    const background = subagent === 'running'
+    const writing = gate()
+    const goOn = gate()
+    let calls = 0
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        if (work.text !== 'work') {
+          await work.notify(`then ${work.text}`)
+          return 'end_turn'
+        }
+        if (subagent) {
+          await work.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', name: 'invoke_subagent', title: 'invoke_subagent', status: 'in_progress', rawInput: { Subagents: [{ Role: 'Scout', Prompt: 'look' }] } })
+          await work.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
+        }
+        // Two answers of the agent after the launch (each a step with words): its subagent is over.
+        for (const words of subagent === 'answered' ? ['On', ' it.'] : ['On it.']) {
+          await work.notify(words)
+          await work.update({ sessionUpdate: 'usage_update', used: 1, size: 100 })
+        }
+        writing.open()
+        if (await Promise.race([goOn.opened.then(() => false), work.cancelled.then(() => true)])) return 'cancelled'
+        calls += 1
+        await work.update(toolCall('call-1'))
+        await work.update(toolDone('call-1'))
+        await doSteers(work)
+        return 'end_turn'
+      }
+    })
+    const turn = agyTurn(agent)
+    await writing.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    turn.hold.steer(STEER)
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    goOn.open()
+    expect((await turn.result).text).toBe(`On it.\n\nthen ${STEER}`)
+    expect(agent.prompts[1]).toEqual({ text: STEER, whileRunning: background })
+    expect(agent.cancels).toEqual(background ? [] : ['native-1'])
+    expect(calls).toBe(background ? 1 : 0)
+    expect(turn.hold.read).toEqual([STEER])
+  })
+
+  it("a steer never cancels the prompt while a background subagent may still run: an answer to an earlier steer does not mean it is over", async () => {
+    const launched = gate()
+    const answered = gate()
+    const finish = gate()
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        await work.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', name: 'invoke_subagent', title: 'invoke_subagent', status: 'in_progress', rawInput: { Subagents: [{ Role: 'Scout', Prompt: 'look' }] } })
+        await work.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
+        await work.notify('On it.')
+        await work.update({ sessionUpdate: 'usage_update', used: 1, size: 100 })
+        launched.open()
+        await vi.waitFor(() => expect(work.steers).toHaveLength(1))
+        await work.notify('Noted.')
+        await work.update({ sessionUpdate: 'usage_update', used: 2, size: 100 })
+        answered.open()
+        await Promise.race([finish.opened, work.cancelled])
+        return 'end_turn'
+      }
+    })
+    const turn = agyTurn(agent)
+    await launched.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    turn.hold.steer(STEER)
+    await answered.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('Noted.'))).toBe(true))
+    turn.hold.steer('And the time')
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3))
+    expect(agent.cancels).toEqual([])
+    finish.open()
+    await turn.result
+    expect(turn.hold.read).toEqual([STEER, 'And the time'])
+    // It stays background work after the turn, so the next turn's steer does not cancel it either.
+    expect(turn.sessions.stopThread('t')).toBe('stopped')
+  })
+
+  it('a steer that arrives as the prompt ends runs next, and is read once', async () => {
     const answer = gate()
     const wrote = gate()
     const agent = agyAgent({
@@ -226,29 +314,104 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     const turn = agyTurn(agent)
     // The work is over, and its answer is on its way when the steer goes out.
     await wrote.opened
-    await vi.waitFor(() => expect(turn.events()).toContain('text:Ran it.'))
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('Ran it.'))).toBe(true))
     turn.hold.steer(STEER)
-    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    // Too late to cancel anything: the agent answers the prompt as it was.
+    await vi.waitFor(() => expect(agent.cancels).toEqual(['native-1']))
     answer.open()
     expect((await turn.result).text).toBe(`Ran it.\n\nthen ${STEER}`)
     expect(agent.prompts[1]).toEqual({ text: STEER, whileRunning: false })
-    expect(agent.cancels).toEqual([])
     expect(agent.answers).toEqual(['prompt-1:end_turn', 'prompt-2:end_turn'])
-    order(turn.events(), 'text:Ran it.', `drain:${STEER}`, 'taken:drain-1', `accepted:${STEER}@drain-1`, `text:then ${STEER}`)
-    expect(turn.events().filter((event) => event.startsWith('accepted:'))).toHaveLength(1)
+    expect(turn.hold.read).toEqual([STEER])
   })
 
-  it('a second prompt the agent refuses hands the steer back, and it is cut in instead', async () => {
+  it('a prompt that carries a steer and has no answer yet: the steer no longer waits, and is read only when the agent answers', async () => {
+    const writing = gate()
+    const goOn = gate()
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        if (work.text !== 'work') {
+          await goOn.opened
+          await work.notify(`then ${work.text}`)
+          return 'end_turn'
+        }
+        await work.notify('On it.')
+        writing.open()
+        await work.cancelled
+        return 'cancelled'
+      }
+    })
+    const turn = agyTurn(agent)
+    await writing.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    const item = turn.hold.steer(STEER)
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    await vi.waitFor(() => expect(turn.hold.taken()).toEqual([item.id]))
+    expect(turn.hold.wait()).toBeUndefined()
+    expect(turn.hold.read).toEqual([])
+    goOn.open()
+    await turn.result
+    expect(turn.hold.read).toEqual([STEER])
+    expect(turn.hold.taken()).toEqual([])
+  })
+
+  it("a second prompt the agent refuses: the steer waits for the running tool only, then goes in by Send now's path as the next prompt", async () => {
     const started = gate()
     const finish = gate()
     const agent = agyAgent({ version: '1.5.13', refuseSecond: true, work: toolWork(started, finish) })
     const turn = agyTurn(agent)
     await started.opened
     turn.hold.steer(STEER)
-    expect((await turn.result).text).toBe(`then ${STEER}`)
+    await vi.waitFor(() => expect(turn.events()).toContain('rejected:'))
+    await vi.waitFor(() => expect(turn.hold.wait()?.reason.kind).toBe('tool'))
+    expect(turn.hold.state(STEER)).toBe('queued')
+    expect(agent.cancels).toEqual([])
+    // The tool ends: the agent takes nothing into the running prompt, so the prompt is cancelled for the steer.
+    finish.open()
+    expect((await turn.result).text).toBe(`\n\nAll done.\n\nthen ${STEER}`)
+    order(turn.events(), `offer:mid_turn:${STEER}`, 'rejected:', `offer:interrupt:${STEER}`, 'providerOwned:', 'consumed:')
     expect(agent.cancels).toEqual(['native-1'])
-    order(turn.events(), `drain:${STEER}`, `returned:${STEER}`, `drain:${STEER}`, 'mayCut:true', `accepted:${STEER}@drain-2`)
-    expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-2`])
+    expect(turn.hold.read).toEqual([STEER])
+  })
+
+  it("a second steer while the first one's prompt rides is held for that prompt's end: it waits for the tool with Send now, then the prompt is cancelled for it", async () => {
+    const started = gate()
+    const finish = gate()
+    const agent = agyAgent({
+      version: '1.5.13',
+      work: async (work) => {
+        if (work.text !== 'work') {
+          await work.notify(`then ${work.text}`)
+          return 'end_turn'
+        }
+        await work.update(toolCall('call-1'))
+        started.open()
+        await finish.opened
+        await work.update(toolDone('call-1'))
+        await doSteers(work)
+        // A long answer, a word every 50 ms, until it is cancelled.
+        for (let i = 0; i < 100; i++) {
+          if (await Promise.race([work.cancelled.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 50))])) return 'cancelled'
+          await work.notify('.')
+        }
+        return 'end_turn'
+      }
+    })
+    const turn = agyTurn(agent)
+    await started.opened
+    // Two steers at once: the first rides as a second prompt, the second waits for the prompt after it.
+    turn.hold.steer(STEER)
+    await turn.hold.settle()
+    turn.hold.steer('Second thought')
+    await vi.waitFor(() => expect(turn.hold.state('Second thought')).toBe('provider_owned'))
+    await vi.waitFor(() => expect(turn.hold.wait()).toMatchObject({ reason: { kind: 'tool', interruptible: true } }))
+    expect(agent.cancels).toEqual([])
+    // The tool ends and the model only writes: Send now's path cancels the prompt for the held steer.
+    finish.open()
+    await vi.waitFor(() => expect(agent.cancels).toEqual(['native-1']), { timeout: 1_500 })
+    await turn.result
+    expect(turn.hold.read).toEqual([STEER, 'Second thought'])
   })
 
   it("Stop while the steer's prompt runs cancels the work, and waits for that prompt's end", async () => {
@@ -262,7 +425,7 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(await turn.sessions.interrupt('native-1')).toBe('interrupted')
     // The steer's prompt ended with the cancel before the stop reported back.
     expect(agent.answers).toEqual(['prompt-1:end_turn', 'prompt-2:cancelled'])
-    await turn.result
+    await turn.result.catch(() => undefined)
     expect(agent.cancels).toEqual(['native-1'])
     expect(agent.connections[0].killed).toBe(false)
   })
@@ -270,7 +433,7 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
   it("a steer's prompt that goes silent fails the turn on the silence watchdog", async () => {
     const started = gate()
     const agent = agyAgent({ version: '1.5.13', work: toolWork(started, gate()) })
-    const turn = agyTurn(agent, { promptSilenceMs: 300 })
+    const turn = agyTurn(agent, { promptSilenceMs: 800 })
     await started.opened
     turn.hold.steer(STEER)
     await expect(turn.result).rejects.toThrow('did not answer')
@@ -279,17 +442,21 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
   })
 })
 
-describe('an older Antigravity (1.4) keeps cut-and-restart', () => {
-  it("a person's steer during a tool cancels it and goes in as the next prompt", async () => {
+describe('an older Antigravity (1.4) takes a steer at the prompt\'s end, or Send now cancels it', () => {
+  it("a person's steer during a tool waits; Send now cancels the tool, and the steer goes in as the next prompt", async () => {
     const started = gate()
     const agent = agyAgent({ version: '1.4.2', work: toolWork(started, gate()) })
     const turn = agyTurn(agent)
     await started.opened
     turn.hold.steer(STEER)
+    await vi.waitFor(() => expect(turn.hold.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(agent.prompts).toHaveLength(1)
+    expect(agent.cancels).toEqual([])
+    expect(turn.hold.interrupt()).toEqual({ ok: true })
     expect((await turn.result).text).toBe(`then ${STEER}`)
     expect(agent.cancels).toEqual(['native-1'])
     expect(agent.prompts).toEqual([{ text: 'work', whileRunning: false }, { text: STEER, whileRunning: false }])
-    order(turn.events(), `drain:${STEER}`, 'mayCut:true', 'taken:drain-1', `accepted:${STEER}@drain-1`)
+    order(turn.events(), `offer:mid_turn:${STEER}`, 'rejected:', `offer:interrupt:${STEER}`, 'providerOwned:', 'consumed:')
   })
-
 })

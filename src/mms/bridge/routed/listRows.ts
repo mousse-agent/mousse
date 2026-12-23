@@ -1,12 +1,11 @@
 import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
-import { normalizePermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
-import { archivedAtOf } from '../../../shared/archivedAt'
-import type { ListsStatus } from '../remote/MmsListsSource'
-import { parseQualifiedId } from '../../../shared/threadRef'
+import type { ListsStatus } from '../../../shared/bridge/liveLists'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 import { projectOriginOf } from '../../../shared/projectGroups'
+import { parseThreadHide } from '../../../shared/threadHide'
 
 /**
  * Pure parts of the merged lists: how another computer's snapshot becomes rows, where a new row sits
@@ -17,7 +16,7 @@ import { projectOriginOf } from '../../../shared/projectGroups'
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
-/** The activity a sidebar row shows for a status of the lists stream; a failed turn leaves the row idle. */
+/** The activity a sidebar row shows for a status of the live lists; a failed turn leaves the row idle. */
 export function activityOfStatus(status: ListsStatus | undefined): ThreadActivityState | undefined {
   switch (status?.state) {
     case 'processing':
@@ -133,19 +132,19 @@ export interface RowContext {
   offline: boolean
   /** Whether the computer has stopped sharing its threads with this one; its rows are what it last said. */
   notShared?: boolean
-  /** This computer: a remote subagent's thread that runs here is named by its own id. */
-  self?: string
 }
 
-/** A remote subagent stand-in's computer and thread (`Thread.runsOn`), as this computer names that thread. */
-function runsOnRow(raw: unknown, self: string | undefined): Thread['runsOn'] | undefined {
+/** A remote subagent stand-in's computer and thread (`Thread.runsOn`), already named as this computer names them. */
+export function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
   if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
-  const ref = typeof raw.ref === 'string' ? raw.ref : undefined
-  const here = ref ? parseQualifiedId(ref) : undefined
+  const limit = raw.modeLimit
   return {
     node: raw.node,
     computerName: raw.computerName,
-    ...(ref ? { ref: here && here.node === self ? here.id : ref } : {})
+    ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
+    ...(raw.local === true ? { local: true as const } : {}),
+    ...(raw.unpaired === true ? { unpaired: true as const } : {}),
+    ...(isRecord(limit) && isPermissionMode(limit.asked) && isPermissionMode(limit.mode) ? { modeLimit: { asked: limit.asked, mode: limit.mode } } : {})
   }
 }
 
@@ -176,9 +175,7 @@ export function threadRow(
   }
   if (typeof raw.projectId === 'string') row.projectId = raw.projectId
   if (typeof raw.pinnedAt === 'string') row.pinnedAt = raw.pinnedAt
-  // A computer that runs an older Mousse sends the archive time only as `settledAt`.
-  const archivedAt = archivedAtOf(raw)
-  if (archivedAt) row.archivedAt = archivedAt
+  if (typeof raw.archivedAt === 'string' && raw.archivedAt) row.archivedAt = raw.archivedAt
   if (typeof raw.startedAt === 'string') row.startedAt = raw.startedAt
   // Only the dimmed state matters to another computer's sidebar.
   if (raw.titleSource === 'provisional') row.titleSource = 'provisional'
@@ -197,6 +194,9 @@ export function threadRow(
   if (isRecord(raw.sentFrom)) row.sentFrom = raw.sentFrom as unknown as Thread['sentFrom']
   // An agent's thread kept out of the sidebar there stays out of it here; All, search and its launcher's side panel list it.
   if (raw.hidden === true) row.hidden = true
+  if (raw.muted === true) row.muted = true
+  const hide = parseThreadHide(raw.hide)
+  if (hide) row.hide = hide
   // Its first message is bound by the window that sends it, as on the computer that runs it.
   if (raw.firstSendPending === true) row.firstSendPending = true
   // Who started it, so the filters, the Started-by bar and its launcher's Started threads read it as there. The
@@ -211,11 +211,14 @@ export function threadRow(
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
   if (raw.automationManager === true) row.automationManager = true
-  const runsOn = runsOnRow(raw.runsOn, context.self)
+  const runsOn = runsOnRow(raw.runsOn)
   if (runsOn) row.runsOn = runsOn
   // Its goal: the composer here shows it and its Stop or Continue as on that computer.
   const goal = goalRow(raw.goal)
   if (goal) row.goal = goal
+  // Its last message did not start there: said here with the same Retry.
+  if (isRecord(raw.setupFailure) && typeof raw.setupFailure.reason === 'string' && typeof raw.setupFailure.at === 'string')
+    row.setupFailure = raw.setupFailure as unknown as Thread['setupFailure']
   if (context.notShared) row.notShared = true
   else if (context.offline) row.offline = true
   return row
@@ -329,13 +332,11 @@ function sameJson(a: unknown, b: unknown): boolean {
   return indexB >= keysB.length
 }
 
-// ---------------------------------------------------------------------------------------- the cache
+// ---------------------------------------------------------------------------------------- the copy on disk
 
-interface CacheThread {
+interface CopyThread {
   id: string
   archivedAt?: string
-  /** A copy kept from a computer that runs an older Mousse: `archivedAt` under its old name. */
-  settledAt?: string
   updatedAt?: string
   lineage?: { parentThreadId?: string }
 }
@@ -345,19 +346,18 @@ interface CacheThread {
  * ago go first, then the ones updated longest ago; a thread takes the subagents under it with it. The
  * threads that are kept are not changed.
  */
-export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<string, unknown> }>(
-  snapshot: T,
+export function fitLists<T extends { threads: CopyThread[] }>(
+  lists: T,
   maxBytes: number
 ): T {
   const size = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
-  if (size(snapshot) <= maxBytes) return snapshot
-  const archived = (thread: CacheThread): string | undefined => archivedAtOf(thread)
-  const roots = snapshot.threads
+  if (size(lists) <= maxBytes) return lists
+  const roots = lists.threads
     .filter((thread) => !thread.lineage)
     .sort(
       (a, b) =>
-        Number(!archived(a)) - Number(!archived(b)) ||
-        (archived(a) ?? a.updatedAt ?? '').localeCompare(archived(b) ?? b.updatedAt ?? '') ||
+        Number(!a.archivedAt) - Number(!b.archivedAt) ||
+        (a.archivedAt ?? a.updatedAt ?? '').localeCompare(b.archivedAt ?? b.updatedAt ?? '') ||
         a.id.localeCompare(b.id)
     )
   const step = Math.max(1, Math.ceil(roots.length / 20))
@@ -365,7 +365,7 @@ export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<
     const gone = new Set(roots.slice(0, dropped).map((thread) => thread.id))
     for (let grew = true; grew;) {
       grew = false
-      for (const thread of snapshot.threads) {
+      for (const thread of lists.threads) {
         const parent = thread.lineage?.parentThreadId
         if (parent && gone.has(parent) && !gone.has(thread.id)) {
           gone.add(thread.id)
@@ -373,17 +373,7 @@ export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<
         }
       }
     }
-    const fitted = {
-      ...snapshot,
-      threads: snapshot.threads.filter((thread) => !gone.has(thread.id)),
-      ...(snapshot.status
-        ? {
-            status: Object.fromEntries(
-              Object.entries(snapshot.status).filter(([id]) => !gone.has(id))
-            )
-          }
-        : {})
-    }
+    const fitted = { ...lists, threads: lists.threads.filter((thread) => !gone.has(thread.id)) }
     if (size(fitted) <= maxBytes || dropped >= roots.length) return fitted
   }
 }

@@ -7,12 +7,6 @@
  * from the ticket's own outcome (`join.status`) only, never from a pin held before; "already paired" grants nothing
  * back; a computer added over SSH converts its row only on the ticket's `PAIRED`.
  *
- * Controls: the app's (`MOUSSE_NET_ENGINE_CONTROL`) and the helper's (`RUSTFLAGS='--cfg mousse_control="..."'`,
- * which the fake helper's defects mirror) each fail with the reason `checks/phase1b.toml` names. Four of them only
- * show against a helper that misbehaves (a host sending PAIRED before its key confirmation, a helper stopping between
- * PAIRED and storing the outcome, an unpinned host's "already paired" believed): `link-code-bypass`, `done-pin-only`,
- * `pin-stored-memory-only` and `link-pinned-journal` fail here with the fake helper only; the engine's send-link
- * check covers them for the real one.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { attachPairLinks, PAIR_LINK_IPC } from '../../../src/main/pairLink'
@@ -43,9 +37,9 @@ interface Link {
   attemptsLeft: number
 }
 
-/** The host's window shows a Send link. */
-const sendLink = (host: Computer): Promise<Link> =>
-  host.dispatch('netEngine.invite', { kind: 'link' }, true)
+/** The host's window shows a Send link over `way`. */
+const sendLink = (host: Computer, way: 'lan' | 'tailnet' = 'lan'): Promise<Link> =>
+  host.dispatch('netEngine.invite', { kind: 'link', way }, true)
 
 /** What the host's window shows for its link now: the code, the tries left, how it ended. */
 const shown = (host: Computer, invitation: string) =>
@@ -104,9 +98,12 @@ async function pin(joiner: Computer, host: Computer): Promise<void> {
   await joiner.engine.request('peer.add', { identity: host.endpoint, name: host.name, routes: [] })
 }
 
-/** What a one-way SSH add leaves (A uses B): `host` grants `user`, and `user` pins `host`. Answers the grant. */
-async function oneWay(host: Computer, user: Computer): Promise<string> {
-  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name })
+/**
+ * What a one-way SSH add leaves (A uses B): `host` grants `user` over `ways` (an SSH add's own is `ssh`), and `user`
+ * pins `host`. Answers the grant.
+ */
+async function oneWay(host: Computer, user: Computer, ways: string[] = ['ssh']): Promise<string> {
+  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name, ways })
   await pin(user, host)
   return String(answer.grant)
 }
@@ -129,7 +126,7 @@ describe('phase1b.link-app', () => {
     if (!REAL_HELPER)
       fabric.network.routes.set(fakeIdentity('link-joiner'), [JOINER_LAN, JOINER_TAILNET])
     const joiner = await fabric.computer('link-joiner')
-    const link = await sendLink(host)
+    const link = await sendLink(host, REAL_HELPER ? 'tailnet' : 'lan')
     await step('no_link', () => {
       expect(link.uri).toMatch(/^mousse:\/\/pair#[A-Za-z0-9_-]+$/)
       // The code is never in the link.
@@ -630,10 +627,10 @@ describe('phase1b.link-app', () => {
   it(
     'a damaged link after a one-way SSH add changes no grant on either side',
     async () => {
-      // A uses B (B grants A; A pins B); both rows came from the SSH add.
+      // A uses B (B grants A; A pins B); both rows came from the SSH add, and B lets A in on the same network too.
       const a = await fabric.computer('ssh-a'),
         b = await fabric.computer('ssh-b')
-      const grant = await oneWay(b, a)
+      const grant = await oneWay(b, a, ['lan', 'ssh'])
       sshRow(a, b, '')
       sshRow(b, a, grant)
       // B sends a link; A opens a damaged copy of it, and meets B's live grant ("already paired").

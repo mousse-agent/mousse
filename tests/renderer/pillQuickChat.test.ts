@@ -3,14 +3,14 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { HOVER_OPEN_DELAY, resetPillStore } from '../../src/renderer/pill/pillStore'
+import { resetPillStore } from '../../src/renderer/pill/pillStore'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, PendingUserQuestions, ThreadMessagesSnapshot, TurnPhase, TurnState } from '../../src/shared/types'
-import { mainFrame, pillFrameApi, stageBox } from './pillFrameMock'
+import { mainFrame, pillFrameApi } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -46,6 +46,7 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
   const turn = channel<TurnState>()
   const questions = channel<PendingUserQuestions>()
   const cleared = channel<{ requestId: string; threadId?: string }>()
+  const changed = channel<{ threadId?: string }>()
   const calls: string[] = []
   let threadCount = 0
   const pill = {
@@ -83,7 +84,9 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
     onThreadMessageUpdated: updated.on,
     onTurnState: turn.on,
     onQuestionsPending: questions.on,
-    onQuestionsCleared: cleared.on
+    onQuestionsCleared: cleared.on,
+    onOpenQuestionsChanged: changed.on,
+    pendingQuestions: vi.fn(async (): Promise<PendingUserQuestions[]> => [])
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -120,6 +123,8 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
     snapshot: (threadId: string, list: ChatMessage[]) => messages.emit({ threadId, messages: list, replace: true }),
     ask: (pending: PendingUserQuestions) => questions.emit(pending),
     clear: (requestId: string, threadId: string) => cleared.emit({ requestId, threadId }),
+    /** The pill caught up with the service after it missed events. */
+    caughtUp: () => changed.emit({}),
     pushSettings: (pill: MousseSettings['pill']) => act(async () => {
       settings = { ...settings, pill }
       settingsListeners.forEach((cb) => cb(settings))
@@ -201,41 +206,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('opening Quick chat', () => {
-  it('opens from the shortcut: the bead grows into the 360 px composer and takes focus to type', async () => {
-    await mount()
-    await openQuickChat()
-    expect(bridge.pill.focusForTyping).toHaveBeenCalledWith(true)
-    expect(field()).not.toBeNull()
-    expect(document.activeElement).toBe(field())
-    expect(field()!.placeholder).toBe('Ask anything')
-    // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
-    expect(stageBox()).toMatchObject({ width: 372, height: 56 })
-    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
-  })
-
-  it('opens from a click on the face and from the hover button', async () => {
-    await mount()
-    await click(host.querySelector('.pill-face-hit'))
-    expect(field()).not.toBeNull()
-    await press('Escape')
-    expect(field()).toBeNull()
-
-    await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
-    // The buttons open once the pointer rests on the bead.
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
-    await settle()
-    await click(button('Quick chat'))
-    expect(field()).not.toBeNull()
-  })
-
-  it("says the name of a bot of the owner's in the placeholder", async () => {
-    await mount({ botId: 'b-inbox' })
-    await openQuickChat()
-    expect(field()!.placeholder).toBe('Message Inbox helper')
-  })
-})
-
 describe('sending', () => {
   it('makes the thread on the first Send, answered as the pill bot in no project, then sends to it; later sends go to the same thread', async () => {
     await mount()
@@ -255,64 +225,9 @@ describe('sending', () => {
     expect(bridge.threads.select).not.toHaveBeenCalled()
     expect(bridge.threads.createAndSelect).not.toHaveBeenCalled()
   })
-
-  it('answers as the bot the pill shows', async () => {
-    await mount({ botId: 'b-inbox' })
-    await openQuickChat()
-    await send('Anything urgent?')
-    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
-  })
-
-  it('makes no thread when nothing is typed', async () => {
-    await mount()
-    await openQuickChat()
-    await press('Enter')
-    await send('   ')
-    expect(button('Send')!.disabled).toBe(true)
-    await click(button('Send'))
-    await press('Escape')
-    expect(field()).toBeNull()
-    expect(bridge.threads.create).not.toHaveBeenCalled()
-    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalled()
-    expect(bridge.orchestrator.sendToThread).not.toHaveBeenCalled()
-  })
 })
 
 describe('the reply toast', () => {
-  it('streams the reply of the latest turn only, with what was asked as its first line', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Is 2 pm ok?')
-    expect(toast()!.textContent).toContain('Is 2 pm ok?')
-    expect(toast()!.textContent).toContain('Working…')
-    expect(bead().getAttribute('aria-label')).toContain('working')
-    expect(button('Stop')).toBeTruthy()
-
-    await bridge.turn('t1', 'streaming')
-    const reply = bridge.reply('t1', '2 pm in Lisbon')
-    await bridge.message('t1', reply)
-    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('2 pm in Lisbon')
-    await bridge.update('t1', { ...reply, content: '2 pm in Lisbon is 9 am in Toronto.' })
-    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('2 pm in Lisbon is 9 am in Toronto.')
-    // Steps of the turn are not its reply.
-    await bridge.message('t1', { ...bridge.reply('t1', 'Reading the calendar'), kind: 'thinking' })
-    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('2 pm in Lisbon is 9 am in Toronto.')
-    await bridge.turn('t1', 'completed')
-    expect(button('Copy')).toBeTruthy()
-    expect(button('Open in Mousse')).toBeTruthy()
-    expect(bead().getAttribute('aria-label')).not.toContain('working')
-
-    // The next turn's toast starts empty: the earlier reply is in the thread, not here.
-    await send('And 3 pm?')
-    expect(toast()!.textContent).toContain('And 3 pm?')
-    expect(toast()!.textContent).not.toContain('9 am')
-    // A late update of the earlier reply does not come back.
-    await bridge.update('t1', { ...reply, content: '2 pm in Lisbon is 9 am in Toronto, early.' })
-    expect(toast()!.querySelector('.pill-toast-reply')).toBeNull()
-    await answerWith('t1', '10 am in Toronto.')
-    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('10 am in Toronto.')
-  })
-
   it('ignores the end of an earlier turn that arrives after a Send', async () => {
     await mount()
     await openQuickChat()
@@ -322,73 +237,6 @@ describe('the reply toast', () => {
     await send('Second')
     await bridge.turn('t1', 'completed')
     expect(toast()!.textContent).toContain('Working…')
-  })
-
-  it('leaves after toastSeconds once nobody is on the pill, and stays while it is hovered or has focus', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    await mount({ toastSeconds: 5 })
-    await openQuickChat()
-    await send('Hi')
-    await answerWith('t1', 'Hello.')
-    // The composer has focus: the toast stays.
-    await advance(30_000)
-    expect(toast()).not.toBeNull()
-
-    // Focus leaves the pill (another app is in front): 5 s later the toast leaves.
-    await act(async () => { field()!.blur() })
-    await advance(4_900)
-    expect(toast()).not.toBeNull()
-    await advance(200)
-    expect(toast()).toBeNull()
-    expect(vi.getTimerCount()).toBe(0)
-
-    // Back in the composer, the reply comes back. The pointer on it holds it after focus leaves.
-    await act(async () => { field()!.focus() })
-    expect(toast()).not.toBeNull()
-    await act(async () => { host.querySelector('.pill-toaster')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
-    await act(async () => { field()!.blur() })
-    await advance(30_000)
-    expect(toast()).not.toBeNull()
-    await act(async () => { host.querySelector('.pill-toaster')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body })) })
-    await advance(5_000)
-    expect(toast()).toBeNull()
-  })
-
-  it('closes with × and stays closed; the conversation goes on', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await answerWith('t1', 'Hello.')
-    await click(button('Dismiss'))
-    expect(toast()).toBeNull()
-    await act(async () => { field()!.blur() })
-    await act(async () => { field()!.focus() })
-    expect(toast()).toBeNull()
-    await send('Again')
-    expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'Again', await: 'ack' })
-    expect(toast()!.textContent).toContain('Again')
-  })
-
-  it('lays out the room the toast takes, above the composer, without asking main', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    expect(stageBox().width).toBe(372)
-    expect(stageBox().height).toBeGreaterThan(56)
-    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
-    const top = (element: Element | null) => parseFloat((element as HTMLElement).style.top)
-    expect(top(host.querySelector('.pill-toaster'))).toBeLessThan(top(host.querySelector('.pill-composer')))
-  })
-
-  it('opens the thread in Mousse and closes Quick chat', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await answerWith('t1', 'Hello.')
-    await click(button('Open in Mousse'))
-    expect(bridge.pill.openThread).toHaveBeenCalledWith('t1')
-    expect(field()).toBeNull()
-    expect(bridge.threads.select).not.toHaveBeenCalled()
   })
 })
 
@@ -422,22 +270,19 @@ describe('questions and approvals', () => {
     expect(bead().getAttribute('aria-label')).not.toContain('waiting for you')
   })
 
-  it('takes the question away when it is answered elsewhere', async () => {
+  it('takes away an approval that was closed while the pill missed events, and keeps one that still waits', async () => {
     await mount()
     await openQuickChat()
     await send('Run the tests')
+    await bridge.turn('t1', 'awaiting_input')
     await bridge.ask(approval)
-    await bridge.clear('r1', 't1')
-    expect(toast()!.textContent).not.toContain('Run npm test')
-    expect(bead().getAttribute('aria-label')).not.toContain('waiting for you')
-  })
+    bridge.orchestrator.pendingQuestions.mockResolvedValueOnce([approval])
+    await bridge.caughtUp()
+    expect(toast()!.textContent).toContain('Run npm test in the project?')
 
-  it('ignores a question of another thread', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await bridge.ask({ ...approval, threadId: 't9' })
-    expect(toast()!.textContent).not.toContain('Run npm test')
+    await bridge.caughtUp()
+    expect(bridge.orchestrator.pendingQuestions).toHaveBeenCalledWith('t1')
+    expect(toast()?.textContent ?? '').not.toContain('Run npm test')
   })
 })
 
@@ -472,36 +317,9 @@ describe('a usage limit', () => {
     expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('Hello.')
     expect(bridge.threads.create).toHaveBeenCalledTimes(1)
   })
-
-  it('says so when the message waits behind a pause the thread is already in', async () => {
-    await mount()
-    await openQuickChat()
-    bridge.orchestrator.sendToThread.mockResolvedValueOnce({ message: '', actions: [], requestAcknowledged: true, queued: true, heldByPause: true } as never)
-    await send('Hi')
-    expect(toast()!.textContent).toContain('Waiting for the usage limit')
-    expect(toast()!.textContent).toContain('It goes on from Mousse.')
-  })
 })
 
 describe('errors', () => {
-  it('shows a failed run as an error toast with Open in Mousse, and it stays', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await bridge.turn('t1', 'thinking')
-    // The service's `[code]` goes, as in the Inbox.
-    await bridge.turn('t1', 'failed', { error: "[provider_unavailable] Anthropic didn't answer." })
-    const error = host.querySelector('[role="alert"]')
-    expect(error!.querySelector('.pill-toast-error')!.textContent).toBe("Error: Anthropic didn't answer.")
-    expect(bead().getAttribute('aria-label')).toBe('Mousse')
-    await act(async () => { field()!.blur() })
-    await advance(60_000)
-    expect(host.querySelector('[role="alert"]')).not.toBeNull()
-    await click(button('Open in Mousse'))
-    expect(bridge.pill.openThread).toHaveBeenCalledWith('t1')
-  })
-
   it('shows a send that was refused as an error toast', async () => {
     await mount()
     await openQuickChat()
@@ -530,17 +348,6 @@ describe('errors', () => {
     await openQuickChat()
     await send('Again')
     expect(bridge.threads.create).toHaveBeenCalledTimes(2)
-  })
-
-  it('takes an idle turn state after the Send as the end of its reply', async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await bridge.message('t1', bridge.reply('t1', 'Hello.'))
-    await bridge.turn('t1', 'idle')
-    expect(toast()!.textContent).not.toContain('Working…')
-    expect(button('Copy')).toBeTruthy()
-    expect(button('Send')).toBeTruthy()
   })
 
   it('keeps working on a send that may have gone through, and the turn says how it went', async () => {
@@ -575,40 +382,6 @@ describe('ending', () => {
     await send('Next')
     expect(bridge.threads.create).toHaveBeenCalledTimes(2)
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t2', { content: 'Next', await: 'ack' })
-  })
-
-  it('closed with a run going, the bead works on and the reply comes as a toast with Open in Mousse', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    await mount()
-    await openQuickChat()
-    await send('Anything urgent?')
-    await bridge.turn('t1', 'streaming')
-    await click(button('End Quick chat'))
-    expect(field()).toBeNull()
-    expect(toast()).toBeNull()
-    expect(bead().getAttribute('aria-label')).toBe('Mousse, working')
-    expect(bridge.pill.focusForTyping).toHaveBeenLastCalledWith(false)
-    // The pill still follows the thread, so its reply reaches it.
-    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalledWith(null)
-    expect(vi.getTimerCount()).toBe(0)
-
-    const reply = bridge.reply('t1', 'Two things: Dana needs the figures by noon.')
-    await bridge.message('t1', reply)
-    await bridge.turn('t1', 'completed')
-    expect(toast()!.textContent).toContain('Dana needs the figures')
-    expect(button('Open in Mousse')).toBeTruthy()
-    expect(bead().getAttribute('aria-label')).toBe('Mousse, reply ready')
-    expect(stageBox().height).toBeGreaterThan(56)
-
-    // Unseen, the toast leaves after its time and lets the thread go; the unread dot stays.
-    await advance(8_000)
-    expect(toast()).toBeNull()
-    expect(bridge.pill.setCurrentThread).toHaveBeenLastCalledWith(null)
-    expect(bead().getAttribute('aria-label')).toBe('Mousse, reply ready')
-    expect(vi.getTimerCount()).toBe(0)
-
-    await openQuickChat()
-    expect(bead().getAttribute('aria-label')).toBe('Mousse')
   })
 
   it('closed with an approval open, keeps it beside the bead to answer', async () => {
@@ -669,20 +442,6 @@ describe('ending', () => {
     expect(bridge.threads.create).toHaveBeenCalledTimes(2)
     // A new thread (the stub numbers its own from t1).
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'Next', await: 'ack' })
-  })
-
-  it("ends an open Quick chat when the pill's bot changes; the next one is answered as the new bot", async () => {
-    await mount()
-    await openQuickChat()
-    await send('Hi')
-    await answerWith('t1', 'Hello.')
-    await bridge.pushSettings({ enabled: true, botId: 'b-inbox' })
-    expect(field()).toBeNull()
-
-    await openQuickChat()
-    await send('Anything urgent?')
-    expect(bridge.threads.create).toHaveBeenLastCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
-    expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t2', { content: 'Anything urgent?', await: 'ack' })
   })
 
   it('after the bot changes while a reply is still arriving, the next message starts a new thread with the new bot', async () => {

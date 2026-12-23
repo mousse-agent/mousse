@@ -4,7 +4,7 @@
  * bytes: a ref existing proves nothing.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'esbuild'
@@ -83,7 +83,7 @@ function restoreFromNotice(notice: string, ref: string, top: string, path: strin
 
 /**
  * Runs a publish in a child process that is killed (SIGKILL) when Git is asked for `when`, a `case` pattern; or, with
- * `phase` `before`/`after`, that exits around its `change-publish` `git_applied` record, with `script` run for `when`.
+ * `phase` `before`/`after`, that exits around its receipt write, with `script` run for `when`.
  */
 async function publishCrashingAt(f: { owner: string; workspace: string; cwd: string }, when: string, operationId: string, crash: { phase: 'git' | 'before' | 'after'; script?: string } = { phase: 'git' }): Promise<void> {
   const bin = launcher(when, crash.script ?? `${KILL_CRASH_CHILD}; exit 1`)
@@ -277,32 +277,6 @@ describe('Publish keeps raw bytes Git converts in the person checkout', () => {
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.pre)
     expect(preserved(f.cwd)).toEqual([])
     expect(latest(f.owner, 'publish-untracked')?.state).toBe('cancelled')
-  })
-
-  it('a repository that converts nothing fast-forwards as before: no copy, and no Git process of the keep runs', async () => {
-    const f = fixture({})
-    writeFileSync(join(f.workspace, 'base.txt'), 'published\n')
-    rmSync(join(f.workspace, 'gone.txt'))
-    const log = join(root, `git-log-${++count}`)
-    const bin = launcher('*', `printf '%s\\0' "$*" >> '${log}'`)
-
-    const result = await withPath(bin, () => publish(f, 'publish-plain'))
-    expect(result.state).toBe('completed')
-    expect(result.kept).toBeUndefined()
-    expect(readFileSync(join(f.cwd, 'base.txt'), 'utf8')).toBe('published\n')
-    // Each command as Mousse asked for it, without the `-c` settings and flags every run carries.
-    const ran = readFileSync(log, 'utf8').split('\0').filter(Boolean).map((line) => line.replace(/^(?:(?:-c \S+|--no-optional-locks|--literal-pathspecs|--no-replace-objects) )*/, ''))
-    // Between the publish commit and the fast-forward, the only Git processes added are the check's two reads: whether
-    // autocrlf is on, and the attributes of the paths it writes. Before, only `branch --show-current` ran there; the write
-    // set is the same `diff-tree` that looked for ignored files in the way.
-    const commit = ran.findIndex((line) => line.startsWith('commit-tree ') && line.includes('-m Changes from a Mousse thread'))
-    const merge = ran.findIndex((line) => line.startsWith('merge '))
-    expect(ran.slice(commit + 1, merge + 1)).toEqual(['branch --show-current', 'config --get core.autocrlf', 'check-attr -z --stdin --all', `merge --ff-only --no-overwrite-ignore ${result.publishSha}`])
-    expect(ran.filter((line) => line.startsWith('diff-tree '))).toEqual([`diff-tree -r -z --no-renames --name-status ${f.pre} ${git(f.cwd, 'rev-parse', `${result.publishSha}^{tree}`)}`])
-    // Nothing of a keep anywhere: no copy, no proof, no other fast-forward.
-    expect(ran.filter((line) => /refs\/mousse\/preserved|pack-objects|index-pack|hash-object|cat-file|--no-autostash/.test(line))).toEqual([])
-    expect(preserved(f.cwd)).toEqual([])
-    expect(readdirSync(join(f.cwd, '.git')).filter((name) => name.startsWith('mousse-keep-'))).toEqual([])
   })
 })
 

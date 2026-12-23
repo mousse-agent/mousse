@@ -37,15 +37,6 @@ function requireActiveProfile(profileId: string): ReturnType<typeof useAppStore.
 }
 
 /**
- * Sets the composer's busy state from what a send in `threadId` did, while that thread is still the one
- * shown: the busy state belongs to the shown thread, and another thread's send must not change it.
- */
-function settleLoading(profileId: string, threadId: string | null, active: boolean): void {
-  const store = requireActiveProfile(profileId)
-  if (store.activeThreadId === threadId) store.setLoading(active)
-}
-
-/**
  * On a new chat, applies the workspace picked in the composer or the side card
  * (project, new worktree) before the first send, like the composer does.
  * Returns the thread to send to, or null if the user moved away meanwhile.
@@ -258,9 +249,7 @@ async function sendToActiveThread(content: string, profileId: string): Promise<v
   }
   if (!prepared) return
   const activeThreadId = prepared.threadId
-  // Selecting a thread resets loading, so it is set only once the thread is chosen.
   const store = requireActiveProfile(profileId)
-  store.setLoading(true)
   // Promote drafts immediately so switching away mid-title still lists the thread.
   const current = store.threads.find((t) => t.id === activeThreadId)
   if (current && !current.startedAt) {
@@ -270,6 +259,7 @@ async function sendToActiveThread(content: string, profileId: string): Promise<v
       updatedAt: new Date().toISOString()
     })
   }
+  const finishPrompt = store.beginPromptSend(profileId, activeThreadId)
   try {
     const result = await window.mousse.orchestrator.sendToThread(activeThreadId, {
       content: trimmed,
@@ -281,23 +271,14 @@ async function sendToActiveThread(content: string, profileId: string): Promise<v
     // A send the daemon refused ran nothing (a bound one whose thread's settings changed meanwhile, among others).
     if (result.error && result.requestAcknowledged === false) throw result.error
     requireActiveProfile(profileId)
-    if (result.queued) {
-      const stillActive = await window.mousse.orchestrator.isTurnActive(activeThreadId)
-      settleLoading(profileId, activeThreadId, stillActive)
-      return
-    }
-    const stillActive = await window.mousse.orchestrator.isTurnActive(activeThreadId)
-    settleLoading(profileId, activeThreadId, stillActive)
   } catch (error) {
     requireActiveProfile(profileId)
-    const stillActive = await window.mousse.orchestrator
-      .isTurnActive(activeThreadId)
-      .catch(() => true)
-    settleLoading(profileId, activeThreadId, stillActive)
     // Settings changed since they were shown: the thread is read again, so the composer shows what it really runs.
     const refusal = boundSendRefusal(error, Boolean(prepared.expect))
     if (refusal) void window.mousse.threads.get(activeThreadId).then((thread) => { if (thread) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
     throw new Error(refusal ?? 'Failed to send message.')
+  } finally {
+    finishPrompt()
   }
 }
 
@@ -318,26 +299,21 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   const node = workspace.node
   const projectId = action.projectId ? workspace.projectId : undefined
   if (action.projectId && !projectId) throw new Error('Open a thread in this project to run the action.')
-  store.setLoading(true)
+  let finishPrompt: (() => void) | undefined
   try {
     const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), projectId, node ? { node } : projectId ? { rememberedChoices: true } : undefined)
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)
+    finishPrompt = current.beginPromptSend(profileId, thread.id)
     const result = await window.mousse.orchestrator.sendToThread(thread.id, { content: trimmed, mode, await: 'ack' })
     if (result.error && result.requestAcknowledged === false) throw result.error
     requireActiveProfile(profileId)
-    const stillActive = await window.mousse.orchestrator
-      .isTurnActive(thread.id)
-      .catch(() => true)
-    settleLoading(profileId, thread.id, stillActive)
   } catch {
-    const shownThread = requireActiveProfile(profileId).activeThreadId
-    const stillActive = await window.mousse.orchestrator
-      .isTurnActive(shownThread ?? undefined)
-      .catch(() => false)
-    settleLoading(profileId, shownThread, stillActive)
+    requireActiveProfile(profileId)
     throw new Error('Failed to create chat / send message.')
+  } finally {
+    finishPrompt?.()
   }
 }
 

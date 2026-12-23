@@ -17,13 +17,12 @@
  * `settingSources: []` the person's hooks and MCP servers run; without `tools: []` the run declares no tool list (the
  * default toolset); without `enableAgentRetries: false` a run that fails with 503 or 429 is sent four times.
  */
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { classifyOneShotFailure } from '../src/mms/harness/oneShot/runner'
 import { placesLeft } from './harness/realOpencode'
-import { cursorConfig, cursorHostScript, cursorPerson, cursorRuntime, cursorSdkEntry, cursorStub, DUMMY_KEY, sendCursorOnce, type RunFailure } from './harness/realCursor'
+import { cursorConfig, cursorHostScript, cursorPerson, cursorRuntime, cursorStub, DUMMY_KEY, sendCursorOnce, type RunFailure } from './harness/realCursor'
 
 let hostScript: string
 beforeAll(async () => {
@@ -76,38 +75,6 @@ describe('cursor:sdk holds the person’s Cursor setup out of a single request (
     expect(placesLeft(person.profile)).toEqual([])
     // Nothing of Cursor's was made in their home.
     expect(existsSync(join(person.home, '.cursor', 'sdk'))).toBe(false)
-  }, 90_000)
-
-  it('control: with every settings layer on, the same SDK runs their hooks and MCP servers and asks for their plugins', async () => {
-    const { person, markers } = personWithSetup()
-    const stub = await cursorStub('http503')
-    cleanups.push(() => stub.close())
-    // A project folder under Mousse's profile, as a place is.
-    const work = join(person.profile, 'one-shot-control', 'work')
-    mkdirSync(work, { recursive: true })
-    cursorConfig(work, markers, 'CWD')
-    const script = join(person.root, 'control.cjs')
-    writeFileSync(script, `
-const sdk = require(${JSON.stringify(cursorSdkEntry())})
-;(async () => {
-  const agent = await sdk.Agent.create({ apiKey: ${JSON.stringify(DUMMY_KEY)}, model: { id: "default" }, tools: [], local: { cwd: ${JSON.stringify(work)}, store: new sdk.JsonlLocalAgentStore(${JSON.stringify(join(person.root, 'store'))}), settingSources: ['all'], autoReview: false, enableAgentRetries: false } })
-  const run = await agent.send({ text: 'PROMPT_LINE_7f3a' })
-  await run.wait()
-  agent.close()
-  setTimeout(() => process.exit(0), 1500)
-})().catch((error) => { console.error(error); process.exit(1) })
-`)
-    const log = await new Promise<string>((resolve) => {
-      const child = spawn(process.execPath, [script], { env: { ...process.env, ...person.env, CURSOR_BACKEND_URL: stub.url, CURSOR_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
-      let output = ''
-      child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString() })
-      child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString() })
-      child.on('close', () => resolve(output))
-    })
-    const ran = readdirSync(markers)
-    expect(ran, log.slice(-1500)).toEqual(expect.arrayContaining(['hook-sessionStart-USER', 'hook-beforeSubmitPrompt-USER', 'mcp-USER', 'hook-sessionStart-CWD', 'mcp-CWD']))
-    expect(stub.count('GetEffectiveUserPlugins')).toBeGreaterThan(0)
-    expect(log).toMatch(/LocalCursorRulesService load completed meta=\{[^}]*ruleCount: [1-9]/)
   }, 90_000)
 })
 

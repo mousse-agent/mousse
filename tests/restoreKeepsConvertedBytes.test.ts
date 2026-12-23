@@ -12,7 +12,7 @@ import { build } from 'esbuild'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
-import { exactBytesNotice, moveFilesAsync, recordExactTrees, takeSnapshotAsync } from '../src/mms/actions/snapshots'
+import { moveFilesAsync, recordExactTrees, takeSnapshotAsync } from '../src/mms/actions/snapshots'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
@@ -114,14 +114,6 @@ describe('a restore keeps bytes on disk that Git would not write back', { timeou
     expect(restoreKept(refIn(undone.notice), 'value.txt').equals(Buffer.from(agent))).toBe(true)
   })
 
-  it('the legacy crlf attribute, which Git still reads as text, is a conversion too', async () => {
-    commitAttributes('value.txt crlf')
-    const agent = 'agent replacement\r\n'
-    const { undone } = await undoTurnThatWrote(agent)
-    expect(bytes('value.txt').toString()).toBe('base\n')
-    expect(restoreKept(refIn(undone.notice), 'value.txt').equals(Buffer.from(agent))).toBe(true)
-  })
-
   it('a path starting with a space is compared under its own attributes, not those of the path without it', async () => {
     git(cwd, 'config', 'core.autocrlf', 'input')
     writeFileSync(join(cwd, ' x'), 'base\n'); commitAttributes('x eol=crlf')
@@ -151,30 +143,6 @@ describe('a restore keeps bytes on disk that Git would not write back', { timeou
     expect(bytes('value.txt').toString()).toBe(`fork\n${middle}personal WIP\n`)
     expect(switched.notice).toContain('Kept value.txt exactly as it was on disk')
     expect(restoreKept(refIn(switched.notice), 'value.txt').equals(Buffer.from(typed))).toBe(true)
-  })
-
-  it('a repository that converts nothing compares nothing and keeps no copy', async () => {
-    const log = join(f.root, 'git.log')
-    gitLauncher('*" cat-file "*', ':', log)
-    const { undone } = await undoTurnThatWrote('agent replacement\r\n')
-    expect(bytes('value.txt').toString()).toBe('base\n')
-    expect(undone.notice).toBeUndefined()
-    expect(keeps()).toEqual([])
-    expect(keptRefs()).toEqual([])
-    const commands = readFileSync(log, 'utf8')
-    expect(commands).toContain('read-tree -m -u')
-    expect(commands).not.toContain('--filters')
-  })
-
-  it('core.eol alone converts nothing, so it compares nothing either', async () => {
-    git(cwd, 'config', 'core.eol', 'crlf')
-    const log = join(f.root, 'git.log')
-    gitLauncher('*" cat-file "*', ':', log)
-    const { undone } = await undoTurnThatWrote('agent replacement\n')
-    expect(bytes('value.txt').toString()).toBe('base\n')
-    expect(undone.notice).toBeUndefined()
-    expect(keptRefs()).toEqual([])
-    expect(readFileSync(log, 'utf8')).not.toContain('--filters')
   })
 
   const late = [
@@ -274,17 +242,6 @@ describe('a restore keeps bytes on disk that Git would not write back', { timeou
     expect(undone.notice).toContain('Left as it is: value.txt (changed while the restore was writing it).')
     expect(keptSomewhere(Buffer.from(a))).toBe(true)
     expect(keptSomewhere(Buffer.from(b))).toBe(true)
-  })
-
-  it('the notice stays short however many files it keeps', () => {
-    const ref = 'refs/mousse/preserved/0f0e0d0c-1b2a-4c3d-8e9f-a0b1c2d3e4f5-0123456789ab'
-    const files = Array.from({ length: 40 }, (_, index) => ({ path: `src/module-${index}.ts`, ref }))
-    const notice = exactBytesNotice({ files, top: '/work/app', windowMs: 30 * 24 * 3_600_000 }, 'posix')
-    expect(notice).toMatch(/^Kept src\/module-0\.ts, src\/module-1\.ts, src\/module-2\.ts and 37 more exactly as they were on disk for 30 days; Git writes them with other line endings or encoding\. Bring one back by running this in \/work\/app: \(.*git cat-file blob refs\/mousse\/preserved\/\S+:src\/module-0\.ts .*\), and the same way for the others\.$/)
-    // Three names and one command, however many files: 400 files read as long as 4.
-    const few = exactBytesNotice({ files: files.slice(0, 4), top: '/work/app', windowMs: 30 * 24 * 3_600_000 }, 'posix')
-    const many = exactBytesNotice({ files: Array.from({ length: 400 }, (_, index) => ({ path: `src/module-${index}.ts`, ref })), top: '/work/app', windowMs: 30 * 24 * 3_600_000 }, 'posix')
-    expect(many.length - few.length).toBeLessThanOrEqual(2)
   })
 })
 

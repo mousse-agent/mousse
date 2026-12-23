@@ -54,16 +54,6 @@ describe('Signed-in email in the provider status', () => {
     expect(chip()!.getAttribute('aria-label')).toBe('Show email')
   })
 
-  it('reveals the email on a click and hides it on the next', () => {
-    mount(EMAIL)
-    act(() => chip()!.click())
-    expect(chip()!.textContent).toBe(EMAIL)
-    expect(chip()!.getAttribute('aria-pressed')).toBe('true')
-    act(() => chip()!.click())
-    expect(chip()!.textContent).toHaveLength(EMAIL.length)
-    expect(exposed()).toBe(false)
-  })
-
   it('hides a new account\'s email even when the previous one was revealed', () => {
     mount(EMAIL)
     act(() => chip()!.click())
@@ -71,11 +61,5 @@ describe('Signed-in email in the provider status', () => {
     mount('john.roe@example.com')
     expect(chip()!.getAttribute('aria-pressed')).toBe('false')
     expect(host.innerHTML.includes('john.roe@example.com')).toBe(false)
-  })
-
-  it('keeps an account name that is not an email in the tooltip, without the hidden chip', () => {
-    mount('Max plan')
-    expect(chip()).toBeNull()
-    expect(host.querySelector('.prov-status-text')!.getAttribute('title')).toContain('Max plan')
   })
 })

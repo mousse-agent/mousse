@@ -159,16 +159,9 @@ export function registerQuote(text: string): string {
 
 export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
 
-/**
- * A sent message's text in parts: each paragraph that is a Markdown quote (as `expandQuoteTokens` writes it) is a
- * quote part, so the bubble can show it as a pill; the blank lines around it go. `legacy` are the quotes this app
- * replied with before quotes were sent as Markdown, in double quotes: a paragraph that is one of them in double quotes
- * is a quote part too. Other words in double quotes stay text.
- */
-export function splitSentQuotes(text: string, legacy: Iterable<string> = []): SentSegment[] {
+/** Splits a sent message at Markdown quote paragraphs, as written by `expandQuoteTokens`. */
+export function splitSentQuotes(text: string): SentSegment[] {
   const spans: Array<{ index: number; end: number; text: string }> = []
-  const startsParagraph = (at: number) => at === 0 || text.startsWith('\n\n', at - 2)
-  const endsParagraph = (end: number) => end === text.length || text.startsWith('\n\n', end)
   if (text.includes('>')) {
     // Each paragraph whose every line starts with `>`.
     for (let start = 0; start < text.length; ) {
@@ -183,22 +176,10 @@ export function splitSentQuotes(text: string, legacy: Iterable<string> = []): Se
       while (text[start] === '\n') start += 1
     }
   }
-  if (text.includes('"')) {
-    for (const quote of new Set(legacy)) {
-      if (!quote) continue
-      const wrapped = `"${quote}"`
-      for (let at = text.indexOf(wrapped); at >= 0; at = text.indexOf(wrapped, at + 1)) {
-        const end = at + wrapped.length
-        if (startsParagraph(at) && endsParagraph(end)) spans.push({ index: at, end, text: quote })
-      }
-    }
-  }
   if (!spans.length) return [{ kind: 'text', text }]
-  spans.sort((a, b) => a.index - b.index || b.end - a.end)
   const segments: SentSegment[] = []
   let from = 0
   for (const span of spans) {
-    if (span.index < from) continue
     let before = text.slice(from, span.index).replace(/\n\n$/, '')
     if (from > 0) before = before.replace(/^\n\n/, '')
     if (before) segments.push({ kind: 'text', text: before })
@@ -208,12 +189,6 @@ export function splitSentQuotes(text: string, legacy: Iterable<string> = []): Se
   const rest = text.slice(from).replace(/^\n\n/, '')
   if (rest) segments.push({ kind: 'text', text: rest })
   return segments
-}
-
-/** `splitSentQuotes`, with the quotes this app has replied with for messages sent before quotes were Markdown. */
-export function splitSentMessage(text: string): SentSegment[] {
-  if (!text.includes('>') && !text.includes('"')) return [{ kind: 'text', text }]
-  return splitSentQuotes(text, text.includes('"') ? quoteRegistry().values() : [])
 }
 
 /** `expandQuoteTokens` with the app's registry. */

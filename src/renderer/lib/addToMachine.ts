@@ -2,8 +2,9 @@ import type { NodeId } from '../../shared/net'
 import type { Project } from '../../shared/types'
 import { projectGroupIds, type GroupableProject } from '../../shared/projectGroups'
 import { notSharingReason } from '../components/sideCard/deviceMenu'
-import { joinFolder, usualParent } from '../components/newProjectLogic'
+import { expandHome, joinFolder, usualParent } from '../components/newProjectLogic'
 import { localProjectIdOf, type ComposerWorkspace } from './newThread'
+import { cannotRun } from './cannotRun'
 import { isOtherComputer } from './computers'
 import { computerProjectsOf, type ComputerListsView, type ComputerProjects } from './computerProjects'
 import type { Device } from './netDevices'
@@ -94,7 +95,7 @@ export interface AddTarget {
   node: NodeId | typeof HERE
   name: string
   online: boolean
-  /** Why it cannot be picked: it is offline, or it stopped sharing its threads with this one. */
+  /** Why it cannot be picked (`cannotRun`), or that it stopped sharing its threads with this one. */
   reason?: string
   /** Its list is being read or could not be read: what is there is not known yet. */
   projects?: 'loading' | 'failed'
@@ -112,7 +113,7 @@ export function addTargets(devices: readonly Device[], places: DraftProjectPlace
     .filter((device) => isOtherComputer(device) && placeOn(places, device.node) !== 'yes')
     .map((device): AddTarget => {
       const online = device.state === 'open'
-      const reason = !online ? `${device.name} is offline` : notSharing?.has(device.node) ? notSharingReason(device.name) : undefined
+      const reason = cannotRun(device)?.reason ?? (notSharing?.has(device.node) ? notSharingReason(device.name) : undefined)
       const place = placeOn(places, device.node)
       const projects = place === 'loading' || place === 'failed' ? place : undefined
       return { node: device.node, name: device.name, online, ...(reason ? { reason } : {}), ...(projects ? { projects } : {}) }
@@ -204,8 +205,7 @@ export const goesThroughHidden = (path: string): boolean => path.split(/[\\/]+/)
  * meaning "in this folder", so the clone's own folder (`name`) goes in it.
  */
 export function typedDestination(text: string, name: string, home?: string): string {
-  let path = text.trim()
-  if (home && (path === '~' || /^~[\\/]/.test(path))) path = `${home.replace(/[\\/]+$/, '')}${path.slice(1)}`
+  const path = home ? expandHome(text.trim(), home) : text.trim()
   if (/[\\/]$/.test(path) && pathCrumbs(path).length > 0) return joinFolder(path, name)
   return path
 }

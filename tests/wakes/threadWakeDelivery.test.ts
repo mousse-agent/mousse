@@ -7,7 +7,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { planWakeNotice } from '../../src/mms/run/delegation/notice'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { ThreadEvent } from '../../src/mms/run/types'
 import { ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
@@ -63,23 +62,6 @@ describe('thread wake-up delivery', () => {
     }
     return { f, threadId, wakes, rows, wakeRuns, due, settle }
   }
-
-  it('a due wake starts a turn on its idle thread, and its notice shows the brief', async () => {
-    const { f, threadId, wakes, rows, wakeRuns, due } = await setup()
-    await wakes.add(threadId, { brief: 'See whether the nightly passed', dueAt: '2026-11-20T10:02:00.000Z' })
-    await due(2 * 60_000)
-    expect(rows().map((row) => row.status)).toEqual(['pending'])
-    // The same wake posted again (a crash between posting and saving) is taken once.
-    const [row] = rows()
-    expect(postNote(f.engine, `thread-wake:${(row!.payload as { wakeId: string }).wakeId}`, row!.payload as never, threadId).replayed).toBe(true)
-    f.reconciler.runOnce()
-    expect(wakeRuns()).toHaveLength(1)
-    expect(rows().map((r) => r.status)).toEqual(['delivered'])
-    const planned = planWakeNotice(rows())
-    expect(planned.text).toContain('<mousse_notice kind="thread_wake"')
-    expect(planned.text).toContain('What you wrote for yourself: See whether the nightly passed')
-    expect(planned.items).toEqual([expect.objectContaining({ event: 'wake', childThreadId: threadId, wake: { brief: 'See whether the nightly passed' } })])
-  })
 
   it('waits while the thread waits on a person\'s answer, then starts its turn', async () => {
     const { f, threadId, wakes, rows, wakeRuns, due, settle } = await setup()

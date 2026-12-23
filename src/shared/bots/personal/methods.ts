@@ -8,6 +8,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
+import type { BotCardAnswer } from './questions'
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
@@ -61,13 +62,11 @@ export interface BotWorkChoices {
 
 /** What a bot can run on (#673): the ready models that can hold a bot here, and the computers, this one first. */
 export interface BotRunsOnChoices {
-  /** One per model name, for an app from before rows (a single Model picker). */
-  models: Array<{ model: string; label: string }>
   /**
    * The rows' choices, as the app's model picker takes them: each ready entry with the models on it that can hold a
-   * bot, and their reasoning levels. Absent from an older service, whose app shows one Model picker.
+   * bot, and their reasoning levels.
    */
-  providers?: LlmProviderOption[]
+  providers: LlmProviderOption[]
   /** Added entries shown in the picker that cannot run a bot. */
   unavailableProviders?: Array<{ instanceId: string; label: string; reason: string }>
   /** The computer that holds (or will hold) the bot: always `this_computer` for now. */
@@ -89,21 +88,19 @@ export interface BotRunsOnChoices {
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
   /**
-   * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
-   * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
+   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
+   * `bots.model.get`.
+   */
+  lastEveryDevice?: true
+  /**
+   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
+   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
    * and from an older service.
    */
   devices?: BotDeviceChoice[]
 }
 
-/** The pictures a bot made today against its caps (#1088), for the Images row's tooltip. */
-export interface BotImageUsage {
-  today: number
-  perDay: number
-  perTurn: number
-}
-
-/** A bot's rows as Runs on shows them: each a pick on an entry, or null (Same as another picked row, else Pick a model). */
+/** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
 export type BotShownRows = Record<BotModelSlotKey, BotModelPick | null>
 
 /**
@@ -140,8 +137,7 @@ export const BOTS_PERSONAL_EVENTS = ['bots.changed', 'bots.escalation'] as const
  * The Bot UI methods (Bot Phase 1 §5.11). No payload carries a model or an instance id, apart from
  * `BotError.action.instanceId` (a Sign in button) and the Runs on methods (`bots.model.*`, #673). `bots.activate` stays internal, and
  * `bots.memory.reindex` is an engine function (`BotMemoryAdmin.reindex`) until Phase 2. The list,
- * pause and resume methods are `bots.personal.*`: `bots.list` and `bots.resume` already name the
- * Space-bot methods (`BOTS_LOCAL_METHODS`), and a method has one handler.
+ * pause and resume methods are `bots.personal.*`.
  */
 export const BOTS_PERSONAL_V2_METHODS = [
   'bots.personal.list',
@@ -155,13 +151,13 @@ export const BOTS_PERSONAL_V2_METHODS = [
   'bots.chat.send',
   'bots.chat.stop',
   'bots.chat.markRead',
+  'bots.chat.typing',
   'bots.asks.answer',
   'bots.permissions.set',
   'bots.permissions.revoke',
   'bots.schedules.add',
   'bots.schedules.remove',
   'bots.model.get',
-  'bots.model.set',
   'bots.memory.list',
   'bots.memory.forget',
   'bots.memory.export'
@@ -170,10 +166,10 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * Methods added after the required Bot UI set (docs/plans/bot-always-free.md, #673): the app calls them when they are
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
-export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
+export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
-  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list'] as const
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -236,18 +232,16 @@ export const MAX_BOT_CHAT_ATTACHMENT_BYTES = 50 * 1024 * 1024
 export interface BotsPersonalV2Api {
   'bots.personal.list': { params: Record<string, never>; result: { bots: BotSummary[] } }
   /**
-   * `slots`: the rows picked on New bot (#673), all four, each a model on an entry among `bots.model.choices`'
-   * `providers`. A pick that is not offered now is refused (`model_unavailable`) rather than replaced. `model` (an app
-   * from before rows): one model by name on every row; neither, by usage (an app from before picks). Older services
-   * refuse these keys, so the app sends `model` only to a service that has `bots.model.choices`, and `slots` only to one
-   * whose choices carry `providers`. `image`: the Images row (#1088), one of `imageProviders`' models; sent only to a
+   * `slots`: the rows picked on New bot (#673), Talk and maybe Work, each a model on an entry among `bots.model.choices`'
+   * `providers`. The service refuses unavailable picks with `model_unavailable`. Calls without slots leave the bot on
+   * automatic model selection. `image`: the Images row (#1088), one of `imageProviders`' models; sent only to a
    * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
    * saved before the bot is listed anywhere; sent only to a service whose choices carry `reachOnCreate`. Absent, or
    * `all` from an older app, this computer alone. `node` (a window only): made on that other computer of the owner's,
    * New bot's "Lives on", routed there; it always reaches this computer too. `sandbox`: New bot's Sandbox step, written with
    * the bot so its first turn already runs under it; sent only to a service whose choices carry `sandboxOnCreate`.
    */
-  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
+  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
   'bots.get': { params: { botId: string }; result: BotDetail }
   /**
    * Renames the bot, changes its look, or (`description`) edits its prompt in About: the description it works under from
@@ -316,19 +310,34 @@ export interface BotsPersonalV2Api {
   'bots.delete': { params: { botId: string }; result: { purgeAt: string } }
   'bots.chat.list': {
     params: { botId: string; beforeSeq?: number; limit?: number }
-    /** `live`: the working activation, its live chip and its status (the bot's latest line before a step). */
-    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } }
+    /**
+     * `live`: the working activation, its live chip and its status (the bot's latest line before a step). `stale`: a bot
+     * of another computer that did not answer, read from the copy kept here, which may lack messages. `open` (the newest
+     * page only, no `beforeSeq`): every message with something that waits on the owner (`waitsOnOwner`), whatever its
+     * age, oldest first, so the needs-you slot shows all of them however few messages are loaded.
+     */
+    result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true }; result: { message: BotChatMessage } }
-  'bots.chat.stop': { params: { botId: string }; result: Record<string, never> }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
+  'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
+  /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */
+  'bots.browser.resumeAsk': { params: { botId: string; workId: string; askId: string }; result: { resumed: true } }
   'bots.reminders.snooze': { params: { botId: string; messageId: string; choice: import('./chat').BotSnoozeChoice }; result: BotChatMessage }
   /** Cancels one waiting reminder; it is never said or started. One already said leaves the detail as it is. */
   'bots.reminders.cancel': { params: { botId: string; reminderId: string }; result: BotDetail }
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
+  /**
+   * The owner is typing in the bot's message box, sent at most every `BOT_TYPING_SIGNAL_MS` while they type: the bot's
+   * updates they have not seen (job reports, notices, wake-ups) are held until their message lands, or
+   * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
+   */
+  'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
+  /** Puts back what a bot changed in Mousse's settings (`BotSettingsCard`). The line as it is now. */
+  'bots.settings.undo': { params: { botId: string; messageId: string }; result: { message: BotChatMessage } }
   'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number; width?: number }; result: BotWebPicturePiece }
   'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
@@ -343,7 +352,16 @@ export interface BotsPersonalV2Api {
    * batch (`holdId`): one already settled is refused (`hold_settled`). Only from a window on this computer.
    */
   'bots.chainHold.answer': { params: { botId: string; holdId: string; answer: 'continue' | 'stop' }; result: { sent: number; stopped: number; failed: number } }
-  'bots.questions.answer': { params: { botId: string; questionId: string; choice: string; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  /**
+   * The owner's tap on one of a question's answers (`choice`), or their answers to a card of a thread's questions
+   * (`answers`, one per question in its order, sent together: docs/plans/owner-answer-relay.md).
+   */
+  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  /**
+   * The owner's Skip on a question in the chat's needs-you slot: it closes with no answer (or the bot's named default),
+   * and what asked carries on. `question`: its bubble as it is now ("Skipped").
+   */
+  'bots.questions.skip': { params: { botId: string; questionId: string }; result: { question?: BotChatMessage } }
   /** `permissionId` is a `BotDetail.permissions` item's id (its fingerprint). */
   'bots.permissions.set': { params: { botId: string; permissionId: string; enabled: boolean }; result: BotDetail }
   'bots.permissions.revoke': { params: { botId: string; permissionId: string }; result: BotDetail }
@@ -353,15 +371,14 @@ export interface BotsPersonalV2Api {
    */
   'bots.schedules.add': { params: { botId: string; when: BotSchedule['when']; prompt: string; model?: string }; result: BotDetail }
   /**
-   * The bot's models and computer, by hand (#673). `slots`: its rows, each a pick on an entry, or null for "Pick a model"
+   * The bot's models and computer, by hand (#673). `slots`: its rows, each a pick on an entry, or null: Work runs on Talk's model, Talk has none
    * (a bot from before picks, on which Mousse chooses until the owner picks; a model by name from it is `named`).
    * `model`: the Talk row's model by name, or null, for an app from before rows. Model names appear here and on the
    * pickers that use them only. `computers` are this one and the person's other computers; a bot runs on the computer
-   * that holds it, so the others carry `unavailable` (why they cannot be picked) and `offline`. An older service sends
-   * no `slots` or `providers`, and the app shows its single Model picker. `image` is the Images row (#1088), a pick or
-   * null, and `images` today's pictures against the caps; an older service sends neither.
+   * that holds it, so the others carry `unavailable` (why they cannot be picked) and `offline`.
+   * `image` is the Images row (#1088), a pick, or null while Mousse chooses.
    */
-  'bots.model.get': { params: { botId: string }; result: { model: string | null; slots?: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom?: BotCustomSlot[] } & BotRunsOnChoices }
+  'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
    * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window
@@ -374,16 +391,11 @@ export interface BotsPersonalV2Api {
    */
   'bots.reach.list': { params: { botId: string }; result: import('./botOutbox').BotReachView }
   /**
-   * The single picker before rows: one model by name on every row, on the entry that offers it now, or null, which
-   * leaves a bot from before picks by usage. A picked bot is never set back to by usage.
-   */
-  'bots.model.set': { params: { botId: string; model: string | null }; result: { bot: BotSummary } }
-  /**
    * Changes the bot's rows (#673) over the rows as they are now, as a revision with the same grant. `slots`: some rows,
-   * each a pick on an entry offered now (`model_unavailable` otherwise); only those change. `oneWork` (Advanced closing):
-   * Medium work's pick, as it is, on all work. One of the two.
+   * each a pick on an entry offered now (`model_unavailable` otherwise); only those change. `work` as null: work runs on
+   * Talk's model.
    */
-  'bots.model.setSlots': { params: { botId: string; slots?: Partial<BotModelSlots>; oneWork?: true }; result: { bot: BotSummary } }
+  'bots.model.setSlots': { params: { botId: string; slots: Partial<BotModelSlots> }; result: { bot: BotSummary } }
   /**
    * The Images row (#1088): a model among `imageProviders`, saved with the entry's sign-in now (`model_unavailable` when
    * it is not offered), or null, which takes the bot's image tool away from its next turn. A revision with the same grant.
@@ -445,8 +457,8 @@ export interface BotsPersonalV2EventData {
   'bots.tell': BotTelling
   /** The list and the bot's state need refreshing. */
   'bots.changed': { botId: string }
-  /** A new or changed chat row: chat push and notifications (titled with `botName`, absent on older daemons). */
-  'bots.message': { botId: string; message: BotChatMessage; botName?: string }
+  /** A new or changed chat row. */
+  'bots.message': { botId: string; message: BotChatMessage }
   /**
    * The live chip of a working activation; null clears it. `status`: what the bot said it is doing now, its latest line
    * before a step ("Checking prices at Indian stores now"); absent when it said none. Absent from older services.
@@ -464,7 +476,7 @@ export interface BotsPersonalV2EventData {
  * (`path`, '' for the folder itself), for its side panel's Files. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.remote.browserView', 'bots.remote.browserControl', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -498,6 +510,14 @@ export interface BotsElsewhereApi {
    * there with `bots.files.list` as far as that computer lets this one reach the bot. Never kept here.
    */
   'bots.remote.files': { params: { botId: string; path: string }; result: BotFolderListing }
+  'bots.remote.browserView': {
+    params: import('./remoteBrowser').RemoteBotBrowserViewParams
+    result: import('./remoteBrowser').RemoteBotBrowserViewResult
+  }
+  'bots.remote.browserControl': {
+    params: import('./remoteBrowser').RemoteBotBrowserControlParams
+    result: import('./remoteBrowser').RemoteBotBrowserControl
+  }
   /**
    * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
    * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else

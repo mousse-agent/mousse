@@ -1,6 +1,6 @@
 import type { Model } from '@earendil-works/pi-ai'
-import { stream as codexResponsesStream } from '@earendil-works/pi-ai/api/openai-codex-responses'
-import { stream as openAiResponsesStream } from '@earendil-works/pi-ai/api/openai-responses'
+import type { stream as codexResponsesStream } from '@earendil-works/pi-ai/api/openai-codex-responses'
+import type { stream as openAiResponsesStream } from '@earendil-works/pi-ai/api/openai-responses'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../../shared/types'
@@ -61,8 +61,11 @@ async function consumeCodexOneShotStream(
 export async function runCodexDirectOneShot(
   request: { model: string; effort?: string; token: string; system: string; prompt: string; images?: readonly ChatImageAttachment[]; events: DirectOneShotEvents; baseUrl?: string },
   signal: AbortSignal,
-  send: CodexDirectStream = codexResponsesStream
+  send?: CodexDirectStream
 ): Promise<{ text: string }> {
+  signal.throwIfAborted()
+  const transport = send ?? (await import('@earendil-works/pi-ai/api/openai-codex-responses')).stream
+  signal.throwIfAborted()
   const { events } = request
   const images = (request.images ?? []).filter(providerTakesImage)
   const model: Model<'openai-codex-responses'> = {
@@ -81,7 +84,7 @@ export async function runCodexDirectOneShot(
   const context = oneShotContext(request.system, request.prompt, images)
   events.activity()
   events.sending()
-  const stream = send(model, context, {
+  const stream = transport(model, context, {
     apiKey: request.token,
     signal,
     transport: 'sse',
@@ -101,8 +104,11 @@ export async function runCodexDirectOneShot(
 export async function runCodexResponsesOneShot(
   request: { model: string; effort?: string; token: string; baseUrl: string; system: string; prompt: string; images?: readonly ChatImageAttachment[]; events: DirectOneShotEvents },
   signal: AbortSignal,
-  send: CodexResponsesStream = openAiResponsesStream
+  send?: CodexResponsesStream
 ): Promise<{ text: string }> {
+  signal.throwIfAborted()
+  const transport = send ?? (await import('@earendil-works/pi-ai/api/openai-responses')).stream
+  signal.throwIfAborted()
   const { events, effort } = request
   const images = (request.images ?? []).filter(providerTakesImage)
   const model: Model<'openai-responses'> = {
@@ -121,7 +127,7 @@ export async function runCodexResponsesOneShot(
   const context = oneShotContext(request.system, request.prompt, images)
   events.activity()
   events.sending()
-  const stream = send(model, context, {
+  const stream = transport(model, context, {
     apiKey: request.token,
     signal,
     maxRetries: 0,

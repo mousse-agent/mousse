@@ -127,7 +127,8 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     ...(input.catalogueOff ? { catalogueOff: input.catalogueOff } : {}),
     workspace: workspace ? {
       roots: [...workspace.roots], access: workspace.access, writeRoots: [...workspace.writeRoots], scratch: workspace.scratch,
-      ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {})
+      ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {}),
+      ...(permissions.workspace?.sharedOnly ? { sharedOnly: true as const } : {})
     } : null,
     waiting: input.waiting,
     counters: input.counters,

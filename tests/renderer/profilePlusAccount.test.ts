@@ -15,7 +15,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 
 const profiles = [{ id: 'prf_alpha', displayName: 'Work', status: 'active', isDefault: true, revision: 1 }]
-const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
+const LINKED: NetEnginePlus = { configured: true, state: 'connected', plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
 
 let host: HTMLDivElement
 let root: Root
@@ -71,14 +71,23 @@ const row = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((item) => item.textContent?.trim() === label)
 
 describe('the profile footer with Mousse ID', () => {
-  it('shows the linked email, the plan, Manage in dashboard and Sign out', async () => {
+  it('never shows the linked email in the clear: scrambled until clicked, beside the plan, Manage in dashboard and Sign out', async () => {
     await render()
-    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID: ada@example.com, Mousse profile: Work')
-    expect(trigger().querySelector('strong')?.textContent).toBe('ada@example.com')
+    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID, Mousse profile: Work')
+    expect(trigger().getAttribute('title')).toBe('Mousse ID')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+    expect(trigger().textContent).not.toContain('ada@example.com')
     await openMenu()
-    const identity = document.querySelector('.profile-account-identity')?.textContent
-    expect(identity).toContain('ada@example.com')
-    expect(identity).toContain('Mousse ID · Plus')
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.textContent).toContain('Mousse ID')
+    expect(identity.textContent).toContain('Plus')
+    expect(identity.textContent).not.toContain('ada@example.com')
+    const email = identity.querySelector<HTMLButtonElement>('.hidden-email')!
+    expect(email.getAttribute('aria-label')).toBe('Show email')
+    await act(async () => email.click())
+    expect(email.getAttribute('aria-label')).toBe('ada@example.com. Hide email')
+    expect(document.querySelector('.profile-account-hint')).toBeNull()
+    expect(row('Sign out')!.hasAttribute('aria-describedby')).toBe(false)
     expect(accountRows()).toEqual(['Manage in dashboard', 'Account settings', 'Sign out'])
   })
 
@@ -86,7 +95,7 @@ describe('the profile footer with Mousse ID', () => {
     await render()
     await openMenu()
     await act(async () => row('Manage in dashboard')!.click())
-    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work')
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/')
     await openMenu()
     await act(async () => row('Sign out')!.click())
     await flush()
@@ -94,32 +103,39 @@ describe('the profile footer with Mousse ID', () => {
   })
 
   it('offers Sign in with Mousse ID when signed out, which opens the Plus page and Devices', async () => {
-    plus = { configured: true, linked: false }
+    plus = { configured: true, state: 'unlinked' }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
     await openMenu()
     expect(accountRows()).toEqual(['Sign in with Mousse ID', 'Account settings'])
+    expect(document.querySelector('.profile-account-hint')).toBeNull()
     await act(async () => row('Sign in with Mousse ID')!.click())
     await flush()
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
   })
 
-  it('says Signing in… while a sign-in waits, and Mousse ID when Plus named no email', async () => {
-    plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+  it('says Signing in… while a sign-in waits, and Mousse ID with a sign in again hint when Plus named no email', async () => {
+    plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
-    plus = { configured: true, linked: true }
+    await openMenu()
+    expect(document.querySelector('.profile-account-hint')).toBeNull()
+    await act(async () => trigger().click())
+    plus = { configured: true, state: 'connected' }
     act(() => root.unmount())
     root = createRoot(host)
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+    await openMenu()
+    expect(document.querySelector('.profile-account-hint')?.textContent).toBe('Sign out and sign in again to show your email.')
+    expect(row('Sign out')!.getAttribute('aria-describedby')).toBe('profile-account-hint')
   })
 
   it('offers Sign in with Mousse ID again once the pending link expires, and a click starts a new sign-in', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       const expiresAt = Math.floor(Date.now() / 1000) + 60
-      plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+      plus = { configured: true, state: 'linking', link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
       await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined })))
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
       expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
@@ -134,5 +150,64 @@ describe('the profile footer with Mousse ID', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('the profile footer with networking off (release E2E, first run)', () => {
+  it('still offers Sign in with Mousse ID, which turns networking on first, then signs in', async () => {
+    let on = false
+    request.mockImplementation(async (method: string) => {
+      if (method === 'netEngine.enable') {
+        on = true
+        return {}
+      }
+      if (method === 'netEngine.status')
+        return on
+          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, state: 'unlinked' } }
+          : { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
+      if (method === 'netEngine.plus.signIn') return { browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
+      return {}
+    })
+    await render()
+    expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
+    await openMenu()
+    await act(async () => row('Sign in with Mousse ID')!.click())
+    await flush()
+    const methods = request.mock.calls.map(([method]) => method)
+    expect(methods.indexOf('netEngine.enable')).toBeLessThan(methods.indexOf('netEngine.plus.signIn'))
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
+  })
+})
+
+describe('the profile footer with a Mousse ID profile (username and picture)', () => {
+  const PICTURE = 'https://plus.test/v1/avatars/7f3a.webp'
+  const shown = (scope: ParentNode) => scope.querySelector<HTMLElement>('.plus-avatar[data-plus-avatar]')
+
+  it('shows the username and the picture, and still never the email', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    expect(trigger().getAttribute('aria-label')).toBe('ada.l, Mousse profile: Work')
+    expect(trigger().querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('picture')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    await openMenu()
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.querySelector('strong')?.textContent).toBe('ada.l')
+    expect(shown(identity)?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+  })
+
+  it('shows the default swirl when the picture fails to load, or with no profile', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    await act(async () => shown(trigger())!.querySelector('img')!.dispatchEvent(new Event('error')))
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(shown(trigger())?.querySelector('img')?.getAttribute('src')).not.toBe(PICTURE)
+    plus = LINKED
+    act(() => root.unmount())
+    root = createRoot(host)
+    await render()
+    expect(shown(trigger())?.dataset.plusAvatar).toBe('default')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
   })
 })

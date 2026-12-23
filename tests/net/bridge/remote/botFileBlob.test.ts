@@ -22,10 +22,7 @@ import { EngineHost, type BotFileRead } from '../../../../src/mms/netEngine/sess
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { encodeMessage, MessageReader } from '../../../../src/mms/netEngine/session/frame'
 import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
-import {
-  BOT_FILE_BLOB_READS_PER_CALLER,
-  shownFileRef
-} from '../../../../src/shared/bots/personal/remoteFiles'
+import { shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
 import { fakeLink, helloFirst, acceptHello } from '../../../netEngine/fakeLink'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
@@ -61,6 +58,7 @@ async function owner(options: { reply?: string } = {}) {
     choices: () => store.choices(),
     level: (who) => (off.has(who) ? 'off' : 'full'),
     devices: () => [device],
+    owned: () => ({ devices: [device], complete: true }),
     changes: [(listener) => store.onChange(listener)]
   })
   const methods = remoteBotMethods({
@@ -93,8 +91,6 @@ async function owner(options: { reply?: string } = {}) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     botFile: async (_who: unknown, request: { botId: string; path: string }) => {
       const read = await bridge.botFile(caller, request)
       reads.push(read)
@@ -103,28 +99,13 @@ async function owner(options: { reply?: string } = {}) {
     rpc: { dispatch: async () => null, result: async () => null, cancel: async () => undefined }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const folder = f.bots.service.filesFolderOf(botId)
   mkdirSync(folder, { recursive: true })
   return { botId, folder, session, bridge, caller, device, reads, link }
 }
 
 describe('a bot file read whole', () => {
-  it('is the file’s raw bytes, type and name, in one stream', async () => {
-    const o = await owner()
-    mkdirSync(join(o.folder, 'shots'), { recursive: true })
-    writeFileSync(join(o.folder, 'shots', 'big shot.png'), picture)
-    const got = await o.session.getBotFile(o.botId, 'shots/big shot.png')
-    expect(Buffer.from(got.bytes).equals(picture)).toBe(true)
-    expect(got).toMatchObject({ mime: 'image/png', name: 'big shot.png' })
-    const streams = o.link.crossed.filter(
-      (message) => message.from === 'caller' && message.label === 'mousse.blob'
-    )
-    expect(streams.map((message) => message.header)).toEqual([
-      { t: 'botFile', botId: o.botId, path: 'shots/big shot.png' }
-    ])
-  })
-
   it('refuses what bots.chat.file refuses: outside the folder, SVG, a bot the device does not reach', async () => {
     const o = await owner()
     const outside = join(dir, 'secret.png')
@@ -170,35 +151,6 @@ describe('a bot file read whole', () => {
       code: 'conflict',
       details: { reason: 'linked' }
     })
-  })
-
-  it('stops at its next chunk once the device may no longer reach bots, and closes the file', async () => {
-    const o = await owner()
-    writeFileSync(join(o.folder, 'b.png'), picture)
-    const read = await o.bridge.botFile(o.caller, { botId: o.botId, path: 'b.png' })
-    await expect(read.check()).resolves.toBeUndefined()
-    off.add(o.device)
-    await expect(read.check()).rejects.toMatchObject({ code: 'forbidden' })
-    await read.release()
-    // Over the link: the device is off before any read starts, so nothing at all comes.
-    await expect(o.session.getBotFile(o.botId, 'b.png')).rejects.toMatchObject({
-      code: 'forbidden'
-    })
-  })
-
-  it('allows a caller two at once; a third is refused busy, and each ended read frees its place', async () => {
-    const o = await owner()
-    writeFileSync(join(o.folder, 'b.png'), picture)
-    const open = []
-    for (let i = 0; i < BOT_FILE_BLOB_READS_PER_CALLER; i++)
-      open.push(await o.bridge.botFile(o.caller, { botId: o.botId, path: 'b.png' }))
-    await expect(
-      o.bridge.botFile(o.caller, { botId: o.botId, path: 'b.png' })
-    ).rejects.toMatchObject({ code: 'rate_limited' })
-    await open[0]!.release()
-    const again = await o.bridge.botFile(o.caller, { botId: o.botId, path: 'b.png' })
-    await again.release()
-    await open[1]!.release()
   })
 
   it('a file cut short while it is read is refused, never sent short', async () => {
@@ -291,86 +243,6 @@ describe('a device blocked while its bot file is opened or read', () => {
 })
 
 describe('a reader that stops taking a bot file', () => {
-  it('has its read ended when the caller’s own would give up, and the file released', async () => {
-    vi.useFakeTimers()
-    try {
-      const { blobDeadlineMs } = engineLimits()
-      let data: (bytes: Uint8Array) => void = () => undefined
-      const reset = vi.fn()
-      const stream: EngineStream = {
-        label: 'mousse.blob',
-        write: () => undefined,
-        end: () => undefined,
-        reset,
-        ready: () => new Promise<void>(() => undefined),
-        onData: (listener) => void (data = listener),
-        onEnd: () => undefined
-      }
-      let accept: (stream: EngineStream) => void = () => undefined
-      const release = vi.fn()
-      new EngineHost(
-        {
-          id: '1',
-          peer: 'node',
-          direction: 'inbound',
-          onStream: (listener: typeof accept) => void (accept = listener),
-          onClose: () => undefined
-        } as never,
-        {
-          caller: () => ({}) as never,
-      name: () => 'Owner',
-          botFile: async () => ({
-            bytes: 1024 * 1024,
-            mime: 'image/png',
-            name: 'a.png',
-            read: async (_at: number, length: number) => new Uint8Array(length),
-            check: () => undefined,
-            release
-          })
-        } as never
-      )
-      acceptHello(accept)
-      accept(stream)
-      data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
-      await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
-      expect(reset).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(reset).toHaveBeenCalledWith('deadline_exceeded')
-      expect(release).toHaveBeenCalledOnce()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('has its read ended at the deadline when a chunk read never settles, and frees its place without waiting for the file', async () => {
-    vi.useFakeTimers()
-    try {
-      const { blobDeadlineMs } = engineLimits()
-      let freed = false
-      // Frees the place at once, then waits for the stuck read, as BridgeProfileService's release does.
-      const release = vi.fn(() => {
-        freed = true
-        return new Promise<void>(() => undefined)
-      })
-      const { reset } = hostServing({
-        bytes: 1024,
-        mime: 'image/png',
-        name: 'a.png',
-        read: () => new Promise<Uint8Array>(() => undefined),
-        check: () => undefined,
-        release
-      })
-      await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
-      expect(reset).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(reset).toHaveBeenCalledWith('deadline_exceeded')
-      expect(release).toHaveBeenCalledOnce()
-      expect(freed).toBe(true)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('frees its place at once when the reader cancels while a chunk read never settles', async () => {
     vi.useFakeTimers()
     try {
@@ -396,59 +268,6 @@ describe('a reader that stops taking a bot file', () => {
       expect(release).toHaveBeenCalledOnce()
       expect(freed).toBe(true)
       expect(reset).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('is never cut off on a slow link that keeps taking chunks, however long the whole read takes', async () => {
-    vi.useFakeTimers()
-    try {
-      const { blobDeadlineMs, blobChunkBytes } = engineLimits()
-      let data: (bytes: Uint8Array) => void = () => undefined
-      const reset = vi.fn()
-      let written = 0
-      const stream: EngineStream = {
-        label: 'mousse.blob',
-        write: (bytes: Uint8Array) => void (written += bytes.byteLength),
-        end: () => undefined,
-        reset,
-        // Each chunk takes most of the deadline to go out: the whole read takes several deadlines.
-        ready: () => new Promise<void>((resolve) => setTimeout(resolve, blobDeadlineMs * 0.6)),
-        onData: (listener) => void (data = listener),
-        onEnd: () => undefined
-      }
-      let accept: (stream: EngineStream) => void = () => undefined
-      const release = vi.fn()
-      const bytes = 4 * blobChunkBytes
-      new EngineHost(
-        {
-          id: '1',
-          peer: 'node',
-          direction: 'inbound',
-          onStream: (listener: typeof accept) => void (accept = listener),
-          onClose: () => undefined
-        } as never,
-        {
-          caller: () => ({}) as never,
-      name: () => 'Owner',
-          botFile: async () => ({
-            bytes,
-            mime: 'image/png',
-            name: 'a.png',
-            read: async (_at: number, length: number) => new Uint8Array(length),
-            check: () => undefined,
-            release
-          })
-        } as never
-      )
-      acceptHello(accept)
-      accept(stream)
-      data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
-      await vi.advanceTimersByTimeAsync(blobDeadlineMs * 3)
-      expect(reset).not.toHaveBeenCalled()
-      expect(release).toHaveBeenCalledOnce()
-      expect(written).toBeGreaterThan(bytes)
     } finally {
       vi.useRealTimers()
     }

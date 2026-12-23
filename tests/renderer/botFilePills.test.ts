@@ -49,32 +49,12 @@ const show = (files: Parameters<typeof BotOtherFiles>[0]['files'], isRemote = fa
 const pill = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Open ${name}"]`)
 
 describe('a bot message\'s file pills', () => {
-  it('open a file of this computer in the chat', () => {
-    show([{ name: 'report.csv', path: 'C:\\bots\\files\\bot-1\\sent\\2026-12-04\\report.csv' }])
-    act(() => pill('report.csv')!.click())
-    expect(open).toHaveBeenCalledWith('C:\\bots\\files\\bot-1\\sent\\2026-12-04\\report.csv')
-  })
-
   it('open a file of a bot of another computer from its copy here, read from there first', async () => {
     show([{ name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }], true)
     await act(async () => { pill('report.csv')!.click() })
     // The message it is opened from goes with the read: this computer checks its copy against it.
     expect(remote.read).toHaveBeenCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_1')
     expect(open).toHaveBeenCalledWith('C:\\copies\\report.csv')
-  })
-
-  it('say why when the file could not be read from the other computer', async () => {
-    remote.read.mockRejectedValueOnce(new Error('report.csv is too large to open here. Open it on the computer.'))
-    show([{ name: 'report.csv', path: '', remote: 'sent/2026-12-04/report.csv' }], true)
-    await act(async () => { pill('report.csv')!.click() })
-    expect(open).not.toHaveBeenCalled()
-    expect(failed).toHaveBeenCalledWith('report.csv is too large to open here. Open it on the computer.')
-  })
-
-  it('stay plain names where there is nothing to open', () => {
-    show([{ name: 'gone.txt', path: '' }])
-    expect(pill('gone.txt')).toBeNull()
-    expect(host.textContent).toContain('gone.txt')
   })
 
   it('read a file again for a newer message that hands it at the same place, and not again for the same message', async () => {

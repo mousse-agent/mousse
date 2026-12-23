@@ -1,98 +1,55 @@
-import { createContext, useContext, useEffect, useId, useState } from "react";
-import type { UIMessage } from "ai";
-import type { HeldSteer } from "../../../../shared/types";
+import { createContext, useContext, useEffect, useState } from "react";
+import type { SteerWaitReason, SteerWaitState } from "../../../../shared/types";
 
 /**
- * What the Steer block reads about a held steer (docs/design/steer-and-interruptions.md §2.10): the thread, and its
- * turn's `heldSteer` while a person's steer waits for a running tool. Without it (a list shown on its own) the block
- * shows no wait line and no Send now. `newestSteerId`: the newest steered message, which shows a hold that names no
- * queue item (a steer from a device with a permission limit, or a run-bound steer).
+ * What the Steer block reads about the live turn's waiting steers: the thread, and its turn's `steerWait` (why the
+ * turn has not read them yet). Without it (a list shown on its own) the block shows no wait line and no action.
  */
-export type HeldSteerState = { threadId?: string | null; held?: HeldSteer; newestSteerId?: string };
+export type SteerWaitContextValue = { threadId?: string | null; wait?: SteerWaitState };
 
-export const HeldSteerContext = createContext<HeldSteerState | null>(null);
+export const SteerWaitContext = createContext<SteerWaitContextValue | null>(null);
 
-export function useHeldSteer(): HeldSteerState | null {
-  return useContext(HeldSteerContext);
+export function useSteerWait(): SteerWaitContextValue | null {
+  return useContext(SteerWaitContext);
 }
 
-/** The wait line's words and tooltips: terse on the line, what it waits for in the tooltip. */
-export function describeHeldSteer(held: HeldSteer): { label: string; title: string; action: string; actionLabel: string } {
-  // Strict release after the last tool finished: the steer waits for the agent's turn to end, not for a tool.
-  if (held.untilTurnEnd) {
-    return {
-      label: "Waits for the turn to end",
-      title: "Goes in when the turn ends",
-      action: "Send now without waiting for the turn to end",
-      actionLabel: "Send now: does not wait for the turn to end",
-    };
+/** The wait line's words, exactly as the service gives the reason; what it waits for in full goes in the tooltip. */
+export function steerWaitWords(reason: SteerWaitReason): { label: string; title: string } {
+  switch (reason.kind) {
+    case "approval":
+      return { label: "Waiting for your answer", title: "Goes in once you answer the request. A message does not answer it." };
+    case "compaction":
+      return { label: "Waiting for compaction", title: "Goes in once the context is compacted." };
+    case "turn_end":
+      return { label: "Waiting for turn to end", title: "Goes in when the turn ends." };
+    case "tool": {
+      const [first] = reason.calls;
+      const many = reason.calls.length > 1;
+      const label = many ? `Waiting for ${reason.calls.length} tools` : `Waiting for ${first?.name ?? "a tool"}`;
+      const list = reason.calls.map((call) => (call.detail ? `${call.name}: ${call.detail}` : call.name)).join("\n");
+      return { label, title: `Goes in when ${many ? "they finish" : "it finishes"}${list ? `\n${list}` : ""}` };
+    }
   }
-  const many = held.tools > 1;
-  const what = many ? `${held.tools} tools` : held.waitsFor;
-  const list = held.toolList?.map((tool) => (tool.detail ? `${tool.name}: ${tool.detail}` : tool.name)).join("\n");
-  const title = many
-    ? `Goes in when ${what} finish${list ? `\n${list}` : ""}`
-    : `Goes in when ${what} finishes${held.detail ? `\n${held.detail}` : ""}`;
-  return {
-    label: `Waits for ${what}`,
-    title,
-    action: `Stop ${what} and send now`,
-    // Starts with the visible words, so a voice command that says what it sees ("Send now") reaches it.
-    actionLabel: `Send now: stops ${what}`,
-  };
-}
-
-/** The newest steered user message of a transcript: where a hold with no queue item is shown. */
-export function newestSteerMessageId(messages: readonly UIMessage[]): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.role === "user" && (message.metadata as { steered?: boolean } | undefined)?.steered) return message.id;
-  }
-  return undefined;
 }
 
 /**
- * Whether the hold names one of the messages a Steer block shows: by their queue items, or, for a hold that names no
- * item, the block that holds the newest steered message (§2.9: the owner's process can force such entries).
+ * "Waiting for Bash · Send now" in the Steer block's label row. Send now is offered only while the
+ * wait can be interrupted; it names the wait it was shown for (`waitRev`), so a click that comes after the wait
+ * changed (the tool ended and another began, a question appeared) is refused and the new wait shows instead.
  */
-export function heldInBlock(
-  held: HeldSteer | undefined,
-  steerItemIds: readonly (string | undefined)[],
-  block?: { messageIds: readonly string[]; newestSteerId?: string },
-): boolean {
-  if (!held) return false;
-  if (held.itemIds.length === 0) return Boolean(block?.newestSteerId && block.messageIds.includes(block.newestSteerId));
-  return steerItemIds.some((id) => id !== undefined && held.itemIds.includes(id));
-}
-
-/**
- * "Waits for Bash · Send now" in the Steer block's label row. Send now stops the tool and sends the steer at once; it
- * reads "Sending…" until the steer goes in (the hold clears), the click turns out stale, or the hold changes.
- */
-export function SteerHoldLine({ held, threadId }: { held: HeldSteer; threadId?: string | null }) {
-  const [sending, setSending] = useState<{ requestId: string; generation: number } | null>(null);
-  const detailId = useId();
-  // A new hold (a steer joined, or the hold ended and another began) shows its own button.
-  const live = sending && sending.generation === held.holdGeneration ? sending : null;
+export function SteerWaitLine({ wait, threadId }: { wait: SteerWaitState; threadId?: string | null }) {
+  const [sending, setSending] = useState<number | null>(null);
+  // A new wait shows its own button.
+  const live = sending === wait.waitRev ? sending : null;
   useEffect(() => {
-    if (!live) return;
-    return window.mousse?.orchestrator?.onSteerNow?.((outcome) => {
-      if (outcome.requestId === live.requestId && outcome.outcome === "stale") setSending(null);
-    });
-  }, [live]);
-  const words = describeHeldSteer(held);
-  const sendNow = async () => {
-    if (live || !threadId || !held.runId) return;
-    const requestId = crypto.randomUUID();
-    setSending({ requestId, generation: held.holdGeneration });
+    if (sending !== null && sending !== wait.waitRev) setSending(null);
+  }, [sending, wait.waitRev]);
+  const words = steerWaitWords(wait.reason);
+  const interrupt = async () => {
+    if (live !== null || !threadId) return;
+    setSending(wait.waitRev);
     try {
-      const result = await window.mousse.orchestrator.steerNow({
-        threadId,
-        runId: held.runId,
-        holdGeneration: held.holdGeneration,
-        itemIds: held.itemIds,
-        clientRequestId: requestId,
-      });
+      const result = await window.mousse.queue.interrupt({ threadId, runId: wait.runId, waitRev: wait.waitRev });
       if (!result.ok) setSending(null);
     } catch {
       setSending(null);
@@ -101,31 +58,62 @@ export function SteerHoldLine({ held, threadId }: { held: HeldSteer; threadId?: 
   return (
     <>
       <span className="steer-group-sep" aria-hidden="true">·</span>
-      <span className="steer-hold-wait" title={words.title} data-steer-hold={held.holdGeneration}>
+      <span className="steer-hold-wait" title={words.title} data-steer-wait={wait.reason.kind}>
         {words.label}
       </span>
-      {/* What it waits for, in full: the button's description, so a screen reader reaches it (a tooltip on text cannot take focus). */}
-      <span id={detailId} className="steer-hold-detail" hidden>
-        {words.title}
-      </span>
-      {threadId && held.runId ? (
+      {threadId && wait.reason.interruptible ? (
         <>
           <span className="steer-group-sep" aria-hidden="true">·</span>
           <button
             type="button"
             className="steer-hold-send"
-            title={live ? undefined : words.action}
-            aria-label={live ? "Sending…" : words.actionLabel}
-            aria-describedby={detailId}
-            aria-busy={live ? true : undefined}
+            title={live !== null ? undefined : "Stop what the turn is doing and send this now"}
+            aria-label={live !== null ? "Sending…" : "Send now"}
+            aria-busy={live !== null ? true : undefined}
             // Not `disabled`: the button keeps keyboard focus while it sends.
-            aria-disabled={live ? true : undefined}
-            onClick={() => void sendNow()}
+            aria-disabled={live !== null ? true : undefined}
+            onClick={() => void interrupt()}
           >
-            {live ? "Sending…" : "Send now"}
+            {live !== null ? "Sending…" : "Send now"}
           </button>
         </>
       ) : null}
     </>
+  );
+}
+
+/**
+ * A message whose delivery is uncertain (the turn may have read it before Mousse stopped): "May have been delivered",
+ * with Resend (send it again as a message of its own) and Dismiss. Nothing is sent again on its own.
+ */
+export function UncertainSteerLine({ itemId, threadId }: { itemId: string; threadId?: string | null }) {
+  const [busy, setBusy] = useState(false);
+  const resolve = async (action: "resend" | "dismiss") => {
+    if (busy || !threadId) return;
+    setBusy(true);
+    try {
+      await window.mousse.queue.resolveUncertain(threadId, itemId, action, crypto.randomUUID());
+    } catch {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="steer-uncertain" data-steer-uncertain={itemId}>
+      <span className="steer-hold-wait" title="Mousse stopped while the turn had it: it may or may not have been read.">
+        May have been delivered
+      </span>
+      {threadId ? (
+        <>
+          <span className="steer-group-sep" aria-hidden="true">·</span>
+          <button type="button" className="steer-hold-send" aria-disabled={busy || undefined} onClick={() => void resolve("resend")}>
+            Resend
+          </button>
+          <span className="steer-group-sep" aria-hidden="true">·</span>
+          <button type="button" className="steer-hold-send" aria-disabled={busy || undefined} onClick={() => void resolve("dismiss")}>
+            Dismiss
+          </button>
+        </>
+      ) : null}
+    </div>
   );
 }

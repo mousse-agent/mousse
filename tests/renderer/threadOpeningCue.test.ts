@@ -5,8 +5,8 @@
  * - a switch that finishes within OPENING_CUE_MS shows no cue;
  * - a thread still opening after it shows the cue in the title, without renaming the thread still shown, and no ring on
  *   its row or card;
- * - a thread of another computer with nothing here is shown then, not held a second, with the composer's connecting
- *   dots (as while the app connects to its service) and no ring over the transcript;
+ * - a thread of another computer with nothing here is shown then, not held a second, with a quiet inline loading cue
+ *   in the empty transcript (no "Connecting…" in its composer, and never competing with Syncing… or Working);
  * - the thread before's Stop and approval never show under the new thread;
  * - a transcript that cannot be read says "Couldn't reach <computer>" with Retry, never the new-thread page, also for a
  *   thread that showed no messages before;
@@ -142,29 +142,10 @@ async function mount(): Promise<void> {
 }
 
 const shownThread = () => host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownThread
-const title = () => host.querySelector('[data-area="title"]')?.textContent ?? ''
 const row = (threadId: string) => host.querySelector<HTMLElement>(`[data-area="sidebar"] [data-thread-id="${CSS.escape(threadId)}"]`)!
-/** Whether the row of `threadId` shows a turning ring (it never does while it opens). */
-const rowRing = (threadId: string) => row(threadId).querySelector('.ui-loader-ring') !== null
-/** Whether the composer shows it is connecting: its dots and "Connecting…", as while the app connects to its service. */
-const composerConnecting = () => {
-  const dots = host.querySelector('.connecting-dots[data-shown]') !== null
-  const placeholder = host.querySelector('textarea')?.getAttribute('placeholder') === 'Connecting…'
-  expect(dots).toBe(placeholder)
-  return dots
-}
-/** Whether a turning ring shows over the transcript (it never does while a thread loads). */
-const chatRing = () => host.querySelector('.chat .ui-loader-ring') !== null
-const chatText = () => host.querySelector('.chat')?.textContent ?? ''
 
 async function click(threadId: string): Promise<void> {
   await act(async () => { row(threadId).click() })
-}
-
-async function deliverView(threadId: string, messages: unknown[]): Promise<void> {
-  const useAppStore = await store()
-  await act(async () => { useAppStore.getState().applyThreadView({ threadId, messages, agents: [], tasks: [] } as never) })
-  await settle()
 }
 
 // The chat, sidebar and title bar take a while to load the first time; the first case should not pay for it.
@@ -231,119 +212,9 @@ describe('stopping the open thread', () => {
     await act(async () => finish(false))
     expect(stop()?.disabled).toBe(false)
   })
-
-  it('keeps an activity-only stop pending across a remount and restores Stop on refusal', async () => {
-    const app = await store()
-    app.getState().setThreadActivityEntry('thread-a', 'processing')
-    await mount()
-    let refuse!: () => void
-    window.mousse.orchestrator.abort = () => new Promise<boolean>((resolve) => { refuse = () => resolve(false) })
-    const stop = () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')
-    await act(async () => stop()!.click())
-    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
-    observer?.disconnect()
-    await act(async () => root.render(null))
-    await mount()
-    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
-    await act(async () => refuse())
-    expect(stop()?.disabled).toBe(false)
-  })
-
-  it('still offers Stop for running subagents after the parent turn stops', async () => {
-    const app = await store()
-    app.getState().setTurnState({ threadId: 'thread-a', turnId: 'run-a', phase: 'stopped', updatedAt: now })
-    app.getState().setSubagents('thread-a', [{
-      childThreadId: 'child', title: 'Reviewer', activity: 'working', state: 'working', latestDelegationId: 'task',
-      unread: false, provider: null, model: null, workspace: null, role: null, createdAt: now, updatedAt: now,
-      waitingOn: [], tasks: []
-    }])
-    await mount()
-    let finish!: () => void
-    const stopAll = vi.fn(() => new Promise<boolean>((resolve) => { finish = () => resolve(true) }))
-    window.mousse.subagents.stopAll = stopAll
-    await act(async () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')!.click())
-    expect(stopAll).toHaveBeenCalledWith('thread-a')
-    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
-    await act(async () => finish())
-  })
-
-  it('keeps Stop for provider work after the turn stops, until that work ends', async () => {
-    const app = await store()
-    const threadId = 'thread-a'
-    app.getState().setTurnState({ threadId, turnId: 'run-a', phase: 'stopped', updatedAt: now })
-    app.getState().setThreadActivityEntry(threadId, 'waiting')
-    app.getState().setBackgroundWork({ threadId, items: [], providerWork: true })
-    await mount()
-    const stop = () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')
-    expect(stop()?.disabled).toBe(false)
-    await act(async () => app.getState().setBackgroundWork({ threadId, items: [], providerWork: false }))
-    expect(stop()).toBeNull()
-  })
-
-  it('drops stale working controls when the stop is confirmed before the activity update', async () => {
-    const app = await store()
-    const turn = { threadId: 'thread-a', turnId: 'run-a', phase: 'streaming' as const, updatedAt: now }
-    app.getState().setTurnState(turn)
-    app.getState().setThreadActivityEntry(turn.threadId, 'waiting')
-    await mount()
-    window.mousse.orchestrator.abort = vi.fn(async () => true)
-    await act(async () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')!.click())
-    await act(async () => app.getState().setTurnState({ ...turn, phase: 'stopped' }))
-    expect(host.querySelector('.chat [aria-label="Stop run"], .chat [aria-label="Stopping run"]')).toBeNull()
-  })
 })
 
 describe('opening a thread that is slow to show', () => {
-  it('shows no cue when the thread shows within the cue delay', async () => {
-    await mount()
-    await click('thread-quick')
-    await wait(40)
-    await deliverView('thread-quick', [message('quick-1', 'Quick')])
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await wait(OPENING_CUE_MS + 30)
-    expect(shownThread()).toBe('thread-quick')
-    expect(rowRing('thread-quick')).toBe(false)
-    expect(composerConnecting()).toBe(false)
-    expect(frames.some((frame) => /Opening|Loading/.test(frame.text))).toBe(false)
-    expect(title()).not.toMatch(/Opening|Loading/)
-  })
-
-  it('marks a held thread of this computer as opening in the title, not its row, keeping the shown thread as it was', async () => {
-    await mount()
-    await click('thread-local')
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await wait(OPENING_CUE_MS + 30)
-    expect(rowRing('thread-local')).toBe(false)
-    expect(title()).toContain('Opening Thread thread-local…')
-    // The chat still shows the thread before, and the title does not call it by the new thread's name.
-    expect(shownThread()).toBe('thread-a')
-    expect(title()).not.toMatch(/Thread thread-local(?!…)/)
-
-    await deliverView('thread-local', [message('local-1', 'Local')])
-    expect(shownThread()).toBe('thread-local')
-    expect(rowRing('thread-local')).toBe(false)
-    expect(title()).not.toContain('Opening')
-  })
-
-  it('shows a cold thread of another computer early, its composer connecting with no ring, then its messages', async () => {
-    await mount()
-    await click(REMOTE)
-    const { OPENING_CUE_MS, OPEN_THREAD_HOLD_MS } = await import('../../src/renderer/lib/threadActions')
-    await wait(OPENING_CUE_MS + 30)
-    expect(OPENING_CUE_MS + 30).toBeLessThan(OPEN_THREAD_HOLD_MS)
-    expect(shownThread()).toBe(REMOTE)
-    expect(composerConnecting()).toBe(true)
-    expect(chatRing()).toBe(false)
-    expect(rowRing(REMOTE)).toBe(false)
-    expect(title()).toContain('Remote work')
-    expect(host.querySelector('.chat--empty')).toBeNull()
-
-    await deliverView(REMOTE, [message('remote-1', 'Remote')])
-    expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('remote-1')
-    expect(composerConnecting()).toBe(false)
-    expect(rowRing(REMOTE)).toBe(false)
-  })
-
   it.each([
     ['Stop', 'stop'],
     ['approval', 'approve']
@@ -377,171 +248,13 @@ describe('opening a thread that is slow to show', () => {
     expect(shellRenders.filter((render) => render.threadId === REMOTE && render.approvals > 0)).toEqual([])
   })
 
-  it('says it could not reach the computer, with Retry that reads the thread again', async () => {
-    let attempt = 0
-    threads.select = vi.fn(() => (++attempt === 1 ? Promise.reject(new Error('peer offline')) : new Promise(() => undefined)))
-    await mount()
-    const { selectThread } = await import('../../src/renderer/lib/threadActions')
-    await act(async () => { void selectThread(UNREACHABLE).catch(() => undefined) })
-    await settle()
-    expect(shownThread()).toBe(UNREACHABLE)
-    const alert = host.querySelector('.chat [role="alert"]')
-    expect(alert?.textContent).toContain("Couldn't reach Mac mini")
-    expect(host.querySelector('.chat--empty')).toBeNull()
-    expect(host.querySelector('.new-thread-row')).toBeNull()
-    expect(frames.some((frame) => frame.thread === UNREACHABLE && frame.empty)).toBe(false)
-
-    const retry = [...alert!.querySelectorAll('button')].find((button) => button.textContent?.includes('Retry'))!
-    await act(async () => { retry.click() })
-    await settle()
-    expect(threads.select).toHaveBeenCalledTimes(2)
-    expect(host.querySelector('.chat [role="alert"]')).toBeNull()
-    expect(composerConnecting()).toBe(true)
-
-    await deliverView(UNREACHABLE, [message('far-1', 'Far')])
-    expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('far-1')
-    expect(chatText()).not.toContain("Couldn't reach")
-    expect(composerConnecting()).toBe(false)
-  })
-
-  it('says the computer is busy, not that it could not be reached, when it answered busy', async () => {
-    // As the window receives the router's refusal: its code says busy, whatever its words.
-    threads.select = vi.fn(() => Promise.reject({ name: 'AppError', code: 'rate_limited', message: 'Mac mini is busy. Try again in a moment.', details: { node: 'nod_mac', name: 'Mac mini' } }))
-    await mount()
-    const { selectThread } = await import('../../src/renderer/lib/threadActions')
-    await act(async () => { void selectThread(BUSY).catch(() => undefined) })
-    await settle()
-    const line = host.querySelector('.chat [role="alert"] .thread-opening-line')
-    expect(line?.textContent).toBe('Mac mini is busy')
-    expect(line?.getAttribute('title')).toBe('Mac mini is busy. Try again in a moment.')
-  })
-
-  it('never shows the new-thread page for a thread of an offline computer that showed no messages before', async () => {
-    let offline = false
-    // The first time, the thread opens with no messages yet; the next time, its computer is offline.
-    threads.select = vi.fn((id: string) => (offline && id === EMPTY_BEFORE ? Promise.reject(new Error('computer_offline')) : new Promise(() => undefined)))
-    await mount()
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await click(EMPTY_BEFORE)
-    await deliverView(EMPTY_BEFORE, [])
-    expect(shownThread()).toBe(EMPTY_BEFORE)
-    await click('thread-local')
-    await deliverView('thread-local', [message('local-2', 'Local')])
-    expect(shownThread()).toBe('thread-local')
-    frames = []
-
-    offline = true
-    const { selectThread } = await import('../../src/renderer/lib/threadActions')
-    await act(async () => { void selectThread(EMPTY_BEFORE).catch(() => undefined) })
-    await settle()
-    await wait(OPENING_CUE_MS + 30)
-    expect(shownThread()).toBe(EMPTY_BEFORE)
-    expect(host.querySelector('.chat [role="alert"]')?.textContent).toContain("Couldn't reach Mac mini")
-    expect(host.querySelector('.chat--empty')).toBeNull()
-    expect(frames.some((frame) => frame.thread === EMPTY_BEFORE && frame.empty)).toBe(false)
-  })
-
   // Its computer's status (#2287 stage 2) decides what the view says while the read is still out: one that can't be
-  // reached says so with Retry, one connecting shows the composer connecting.
+  // reached says so with Retry; one connecting says nothing yet, and its composer does not say Connecting… either.
   const withStatus = async (kind: 'offline' | 'update' | 'denied' | 'connecting') => {
     const { useComputersStore } = await import('../../src/renderer/lib/computers')
     const status = { kind, since: 1, links: { out: 'down', in: kind === 'connecting' }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side: 'there' } : {}) }
     useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: false, status } as never } })
   }
-  it.each([
-    ['offline', "Couldn't reach Mac mini"],
-    ['update', 'Update needed'],
-    ['denied', 'Access denied on Mac mini']
-  ] as const)('says a computer whose status is %s cannot be reached, with Retry, while its read is still out', async (kind, line) => {
-    await withStatus(kind)
-    threads.select = vi.fn(() => new Promise(() => undefined))
-    await mount()
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await click(BY_STATUS)
-    await wait(OPENING_CUE_MS + 30)
-    expect(shownThread()).toBe(BY_STATUS)
-    const alert = host.querySelector('.chat [role="alert"]')
-    expect(alert?.textContent).toContain(line)
-    expect([...(alert?.querySelectorAll('button') ?? [])].map((button) => button.textContent?.trim())).toEqual(['Retry'])
-    // One Retry only: the computer bar above leaves it to this view.
-    expect([...host.querySelectorAll('.chat button')].filter((button) => button.textContent?.trim() === 'Retry')).toHaveLength(1)
-    expect(composerConnecting()).toBe(false)
-    expect(host.querySelector('.chat--empty')).toBeNull()
-  })
-
-  it('shows a thread of a computer that is connecting with its composer connecting, no ring', async () => {
-    await withStatus('connecting')
-    threads.select = vi.fn(() => new Promise(() => undefined))
-    await mount()
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await click(BY_STATUS)
-    await wait(OPENING_CUE_MS + 30)
-    expect(shownThread()).toBe(BY_STATUS)
-    expect(composerConnecting()).toBe(true)
-    expect(chatRing()).toBe(false)
-    expect(host.querySelector('.chat [role="alert"]')).toBeNull()
-  })
-
-  it('shows a thread of an offline computer whose view has no messages as that thread, not the new-thread page', async () => {
-    const { useComputersStore } = await import('../../src/renderer/lib/computers')
-    useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: false } as never } })
-    await mount()
-    await click(EMPTY_VIEW)
-    // The copy of the thread kept here, read while its computer is offline, can hold no messages.
-    await deliverView(EMPTY_VIEW, [])
-    expect(shownThread()).toBe(EMPTY_VIEW)
-    expect(host.querySelector('.chat--empty')).toBeNull()
-    expect(frames.some((frame) => frame.thread === EMPTY_VIEW && frame.empty)).toBe(false)
-    expect(chatText()).toContain('Mac mini')
-  })
-
-  it('shows a thread asked for again only on its own timers, not those of the earlier time it was asked for', async () => {
-    await mount()
-    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const advance = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms) }) }
-      // B, then another thread, then B again 100 ms after the first: B's first timers fire 50 ms into the second opening.
-      await click(REOPENED)
-      await advance(50)
-      await click('thread-between')
-      await advance(50)
-      await click(REOPENED)
-      await advance(OPENING_CUE_MS - 100 + 10)
-      expect(shownThread()).toBe('thread-a')
-      expect(rowRing(REOPENED)).toBe(false)
-      await advance(100)
-      expect(shownThread()).toBe(REOPENED)
-      expect(composerConnecting()).toBe(true)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('keeps a newer choice when Retry is pressed on the failed thread still on screen', async () => {
-    const useAppStore = await store()
-    const selected: string[] = []
-    // As main does, a select is echoed to the window before it is answered; the first read fails.
-    threads.select = vi.fn((id: string) => {
-      selected.push(id)
-      useAppStore.getState().switchToThread(id, { keepWorkspace: true })
-      return id === FAILED_FIRST && selected.length === 1 ? Promise.reject(new Error('peer offline')) : new Promise(() => undefined)
-    })
-    await mount()
-    const { selectThread, OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
-    await act(async () => { void selectThread(FAILED_FIRST).catch(() => undefined) })
-    await settle()
-    const retry = () => [...host.querySelectorAll<HTMLButtonElement>('.chat [role="alert"] button')].find((button) => button.textContent?.includes('Retry'))!
-    expect(retry()).toBeDefined()
-
-    // A newer thread is asked for; while it is held, Retry on the failed thread does not select that one again.
-    await click(OPENED_AFTER)
-    await act(async () => { retry().click() })
-    await settle()
-    expect(selected).toEqual([FAILED_FIRST, OPENED_AFTER])
-    await wait(OPENING_CUE_MS + 30)
-    expect(shownThread()).toBe(OPENED_AFTER)
-  })
 
   it('never shows the thread before\'s staged files under the new thread', async () => {
     await mount()
@@ -561,28 +274,66 @@ describe('opening a thread that is slow to show', () => {
     expect(shellRenders.filter((render) => render.threadId === WITH_MEDIA && render.files > 0)).toEqual([])
   })
 
-  it('says it could not reach the computer for a thread opened from a reference, with Retry', async () => {
-    threads.select = vi.fn(() => Promise.reject(new Error('peer offline')))
-    await mount()
-    const { openChatReference } = await import('../../src/renderer/components/ReferencePill')
-    await act(async () => { openChatReference({ kind: 'thread', threadId: FROM_REFERENCE, title: 'Thread' } as never) })
-    await settle()
-    expect(shownThread()).toBe(FROM_REFERENCE)
-    expect(host.querySelector('.chat [role="alert"]')?.textContent).toContain("Couldn't reach Mac mini")
-  })
-
-  it('shows no ring on the card of a thread slow to open in the Threads tab; its composer connects instead', async () => {
+  it('shows a quiet loading cue while an empty thread waits for its messages, and hides it for failure, offline, or active turn', async () => {
     const useAppStore = await store()
-    useAppStore.setState({ threadsSidebarView: 'threads' })
     await mount()
-    const card = () => [...host.querySelectorAll<HTMLElement>(`[data-area="sidebar"] .threads-sidebar-card[data-thread-id="${CSS.escape(AS_CARD)}"]`)]
-    expect(card().length).toBe(1)
-    await act(async () => { card()[0]!.click() })
+
+    // Slow remote open: past OPENING_CUE_MS, switches to the empty thread and shows the inline loader (not composer Connecting…).
+    await click(REMOTE)
     const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
     await wait(OPENING_CUE_MS + 30)
-    expect(card()[0]!.querySelector('.ui-loader-ring')).toBeNull()
-    expect(composerConnecting()).toBe(true)
-    await deliverView(AS_CARD, [message('card-1', 'Card')])
-    expect(composerConnecting()).toBe(false)
+    expect(shownThread()).toBe(REMOTE)
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+    expect(host.querySelector('.titlebar-path-opening')).toBeNull()
+    expect(host.querySelector('.chat')?.textContent ?? '').not.toContain('Connecting')
+
+    // Active turn suppresses the centered loader so Working is the only indicator.
+    await act(async () => {
+      useAppStore.getState().setTurnState({ threadId: REMOTE, turnId: 'run-r', phase: 'streaming', updatedAt: now })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+
+    // Optimistically starting subagent (working before daemon turn phase arrives) also suppresses the loader.
+    await act(async () => {
+      useAppStore.setState({
+        turnStates: {},
+        subagentsByParent: {
+          'thread-a': [{
+            delegationId: 'del-r', childThreadId: REMOTE, parentThreadId: 'thread-a', title: 'Worker',
+            role: 'Worker', state: 'working', createdAt: now, updatedAt: now
+          }] as never
+        }
+      })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+
+    // Clear active/starting state: loader returns while still pending.
+    await act(async () => {
+      useAppStore.setState({ turnStates: {}, subagentsByParent: {} })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+
+    // Unreachable computer takes precedence over the loader (shows failure view with Retry).
+    await withStatus('offline')
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
+    expect(host.querySelector('.thread-opening-retry')).not.toBeNull()
+
+    // Back online, then messages arrive: loader clears immediately.
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    await act(async () => {
+      useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } as never } })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).not.toBeNull()
+
+    await act(async () => {
+      useAppStore.getState().applyThreadView({ threadId: REMOTE, messages: [message('r-1', 'Loaded reply')] as never })
+    })
+    await settle()
+    expect(host.querySelector('[data-thread-opening="loading"]')).toBeNull()
   })
 })

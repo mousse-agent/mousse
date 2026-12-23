@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { originalImageOf, pathsOf } from '../src/main/clipboardOriginalImage'
+import { originalImageOf } from '../src/main/clipboardOriginalImage'
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9])
 let directory = ''
@@ -41,11 +41,5 @@ describe('the original of a pasted picture', () => {
     expect(await originalImageOf(clipboard({ 'text/uri-list': uri(photo, photo), JFIF: Buffer.from(jpeg) }))).toBeNull()
     expect(await originalImageOf(clipboard({ 'x-special/gnome-copied-files': Buffer.from(`copy\n${uri(photo, text)}`), 'text/uri-list': uri(photo) }))).toBeNull()
     expect(await originalImageOf(clipboard({ 'image/jpeg': Buffer.from('not a jpeg') }))).toBeNull()
-  })
-
-  it('reads local file URLs one per line', () => {
-    const photo = join(tmpdir(), 'a b.jpg')
-    expect(pathsOf(Buffer.from(`# comment\r\n${pathToFileURL(photo).href}\r\nhttps://x.test/c.jpg\n`))).toEqual([photo])
-    expect(pathsOf(Buffer.from(`copy\n${pathToFileURL(photo).href}`))).toEqual([photo])
   })
 })

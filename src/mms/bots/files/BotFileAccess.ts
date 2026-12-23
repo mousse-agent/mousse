@@ -93,6 +93,23 @@ export class BotFileAccess {
     return { decide: (path, access) => this.decide(botId, path, access) }
   }
 
+  /** The folders the owner allowed the bot one by one; none for a bot that may use the whole computer. */
+  sharedFolders(botId: string): string[] {
+    const { scope } = this.setting(botId)
+    return scope.kind === 'wholeComputer' ? [] : scope.folders.map((folder) => folder.displayPath)
+  }
+
+  /** The bot's file check in a chat Group, read live: only to read, and only in those folders. */
+  groupScopeOf(botId: string): BotFileScope {
+    return {
+      decide: (path, access) => {
+        const decided = this.decide(botId, path, access)
+        if (!decided.ok || (access === 'read' && this.setting(botId).scope.kind !== 'wholeComputer')) return decided
+        return { ok: false, reason: 'outside', real: decided.real, folder: folderToAsk(decided.real) }
+      }
+    }
+  }
+
   /** The Files section's rows: the files folder, scratch, then each granted place, missing ones as unavailable. */
   entries(botId: string, own: { files?: string; scratch?: string }): BotFileAccessEntry[] {
     const entries: BotFileAccessEntry[] = []

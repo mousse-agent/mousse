@@ -1,8 +1,9 @@
 import { NetError } from '../../../shared/net/errors'
-import { logBusy } from '../../../shared/net/busy'
+import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
+import { logBusy } from '../../log/busy'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
-import { parseRelayDestination } from '../../../shared/netEngine/routes'
+import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
+import { relayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
   ENGINE_LABELS,
@@ -16,14 +17,12 @@ import {
   type EngineStream
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
-import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice } from '../../../shared/netEngine/local'
-import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
+import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures
- * (which the helper counts as bulk whatever it is told), a thread agent's (`THREAD_VIEW_STREAM_METHOD`) and a browser
- * tab's loopback tunnels (`mousse.tunnel` opened for `loopback`, so a page that loads never holds up a terminal or the
- * chat), else interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
+ * the helper counts as bulk whatever it is told), a thread's (`THREAD_VIEW_STREAM_METHOD`) and loopback tunnels, else
+ * interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
   if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
@@ -70,6 +69,8 @@ class HelperStream implements EngineStream {
   ) {}
   /** A person's answer (`isUserActionMethod`), set when this computer opens it: it may take the answers' places. */
   userAction = false
+  /** The other side reset it, with its reason; heard after its reader (`HelperConnection.onRevoked`). */
+  onReset?: (code: string) => void
 
   /** Marks that `stream.open` has been sent to the helper and holds a slot until it settles. */
   markOpening(): void {
@@ -85,6 +86,7 @@ class HelperStream implements EngineStream {
     reset: (code) => {
       this.writable = false
       this.deliver({ kind: 'end', reason: code })
+      this.onReset?.(code)
     }
   }
 
@@ -216,11 +218,11 @@ class HelperStream implements EngineStream {
 }
 
 /**
- * Streams that stay open as long as they are read: a subscription (a thread, a terminal, the lists) or a tunnel. On
- * their own they could take every place of a connection and leave none for a call, so they never take the last
- * `appCallReserve` places (`SlotPool.hasRoom`).
+ * Streams that stay open as long as they are read: a live view (a thread, a terminal, the lists, a bot's chat), a
+ * browser's picture or a tunnel. On their own they could take every place of a connection and leave none for a call, so
+ * they never take the last `appCallReserve` places (`SlotPool.hasRoom`).
  */
-const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel'])
+const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel', 'mousse.botsub', 'mousse.botview'])
 
 /**
  * A person's answer to an approval or a question, or its dismissal, sent to the computer that asked: places of their
@@ -275,8 +277,8 @@ class SlotPool {
  * Shared stream-slot accounting for one physical helper connection (`STREAMS_PER_CONNECTION` counts both directions
  * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
  * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
- * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
- * connection, and never holds one of the places calls need.
+ * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): its access
+ * exchange stays open as long as the connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
   private readonly app = new SlotPool(
@@ -284,7 +286,10 @@ class ConnectionSlots {
     () => engineLimits().appCallReserve,
     () => engineLimits().appUserActionReserve
   )
-  private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
+  private readonly bot = new SlotPool(
+    () => engineLimits().botStreamsPerConnection,
+    () => engineLimits().appCallReserve
+  )
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
     return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
@@ -347,6 +352,7 @@ class ConnectionSlots {
 
 /** One connection the helper reported up (`conn.up`), as the engine session uses it. */
 export class HelperConnection implements EngineConnection {
+  selectedPath = false
   private readonly streamListeners: Array<(stream: EngineStream) => void> = []
   private readonly closeListeners: Array<(reason: string) => void> = []
   private readonly early: EngineStream[] = []
@@ -356,6 +362,8 @@ export class HelperConnection implements EngineConnection {
   readonly id: string
   /** Shared with the reverse direction on a both-ways connection (`conn.up {both}`). */
   readonly slots: ConnectionSlots
+  /** A stream opened here ended because the grant it was served under is gone (`EngineHelper.grantGone`). */
+  onRevoked?: () => void
   constructor(
     private readonly channel: AppChannel,
     /** The helper's number for the connection: per spawn, never reused. */
@@ -364,7 +372,7 @@ export class HelperConnection implements EngineConnection {
     readonly direction: 'inbound' | 'outbound',
     readonly grant?: string,
     readonly endpoint?: string,
-    /** The role this computer holds at the peer, on an outbound connection (`conn.up` says, when it knows). */
+    /** The authenticated grant role in this direction, as the helper reports it. */
     readonly role?: string,
     /** The route it runs over (`conn.up.route`, protocol 1.1). */
     readonly route?: EngineRoute,
@@ -378,10 +386,16 @@ export class HelperConnection implements EngineConnection {
 
   open(label: EngineLabel, method?: string): EngineStream {
     if (!this.open_) throw new NetError('peer_offline')
-    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () =>
+    // The wait for a place on this side, if there is one: it ends with the place, a refusal or the stream itself.
+    let placed: (() => void) | undefined
+    const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () => {
+      placed?.()
       this.released(stream)
-    )
+    })
     stream.userAction = isUserActionMethod(method)
+    stream.onReset = (code) => {
+      if (code === 'grant_revoked') this.onRevoked?.()
+    }
     this.streams.add(stream)
     const start = (): void => {
       if (!this.open_) return stream.failed('peer_offline')
@@ -409,8 +423,10 @@ export class HelperConnection implements EngineConnection {
         stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
+      placed = remoteCallWait('placeHere')
       this.slots.enqueue(stream, () => {
         clearTimeout(timer)
+        placed?.()
         start()
       })
     }
@@ -482,9 +498,10 @@ export class HelperConnection implements EngineConnection {
 
 /** The pairing a helper identity belongs to, and the grant it holds on this computer. */
 export interface HelperPeers {
+  hasAlternates?(identity: string): boolean
   /** `uses`: this computer uses that one (false for a pairing that only lets it in here); unset reads as true. */
   byIdentity(
-    identity: string
+    identity: string, grant?: string, requested?: NodeId
   ): { node: NodeId; grant: string; endpoint: string; uses?: boolean } | undefined
 }
 
@@ -507,7 +524,14 @@ export class EngineHelper {
   /** The call back being tried on each inbound connection (`served`), by its number: whether it went through. */
   private readonly trying = new Map<number, Promise<boolean>>()
   /** Connections up for an identity with no pairing here yet, by the helper's number. */
+  private readonly pendingStreams = new Map<number, Record<string, unknown>[]>()
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
+  /** A dial reply and conn.up may arrive in either order. Only the connection number binds them. */
+  private readonly dialing = new Map<string, number>()
+  private readonly requested = new Map<number, { identity: string; node: NodeId; selected?: boolean }>()
+  private readonly awaitingDial = new Set<number>()
+  /** Outbound sessions on a reused transport share stream credit, never grant state. */
+  private readonly sharedClients = new Map<number, Map<NodeId, HelperConnection>>()
   /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
   private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
   private readonly pausedListeners: Array<(reason: string | undefined) => void> = []
@@ -523,8 +547,6 @@ export class EngineHelper {
       name(): string
       /** The profile the endpoint belongs to: a helper started on another profile's endpoint refuses `hello`. */
       profile?(): string
-      /** A connection came up for an identity with no pairing here (the host may owe it a row, §5.1). */
-      unclaimed?(identity: string, inbound: boolean): void
     }
   ) {
     channel.onEvent((event) => this.event(event))
@@ -532,9 +554,15 @@ export class EngineHelper {
       for (const connection of [...this.connections.values(), ...this.reverse.values()])
         connection.close(reason)
       this.connections.clear()
+      for (const clients of this.sharedClients.values()) for (const client of clients.values()) client.down(reason)
+      this.sharedClients.clear()
       this.reverse.clear()
       this.unclaimed.clear()
+      this.pendingStreams.clear()
       this.ups.clear()
+      this.awaitingDial.clear()
+      this.requested.clear()
+      this.dialing.clear()
       this.trying.clear()
       for (const entry of this.attachRetries.values()) clearTimeout(entry.timer)
       this.attachRetries.clear()
@@ -542,33 +570,73 @@ export class EngineHelper {
   }
 
   /**
-   * The helper's `hello` with this computer's name and profile; answers what it said of itself. The app offers
-   * protocol 1.2 (pairing flow §1): a 1.2 helper lists what it implements in `features`; a 1.1 helper answers
-   * `[1, 1]` with no list, and a 1.0 helper `[1, 0]`, serving 1a's messages only. The app says it takes streams of
-   * grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said so (§8.4).
+   * The helper's `hello` with this computer's name and profile; answers what it said of itself. Protocol 1.2 (pairing
+   * flow §1): the helper refuses a lower one, and lists in `features` only what depends on how it runs. The app says it
+   * takes streams of grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said
+   * so (§8.4). The helper connects as soon as it starts, also before it answers. Its events wait for the answer:
+   * greeting the computer at the other end needs this one's identity, and a greeting without it is refused for as long
+   * as that connection lasts.
    */
   async hello(): Promise<Record<string, unknown>> {
     const profile = this.options.profile?.()
-    const answer = await this.channel.request('hello', {
-      proto: [1, 2],
-      features: ['grant-roles'],
-      name: this.options.name(),
-      ...(profile ? { profile } : {})
-    })
-    this.info = answer
-    this.setPaused(typeof answer.paused === 'string' ? answer.paused : undefined)
-    return answer
+    const release = this.channel.holdEvents()
+    return this.channel.request(
+      'hello',
+      {
+        proto: [1, 2],
+        features: ['grant-roles'],
+        name: this.options.name(),
+        ...(profile ? { profile } : {})
+      },
+      undefined,
+      (answer) => {
+        this.info = answer
+        this.setPaused(typeof answer.paused === 'string' ? answer.paused : undefined)
+        release()
+      }
+    )
   }
 
   /**
    * Asks the helper to connect to a pairing; its `conn.up` attaches the connection. A connection the helper holds
    * up already (`already`) whose use here ended (its hello was refused) is attached again.
    */
-  async dial(identity: string): Promise<{ conn?: number; already: boolean }> {
+  async dial(
+    identity: string,
+    node?: NodeId,
+    target?: { way: 'lan' | 'direct' | 'relay'; address?: string; destination?: string } | 'automatic'
+  ): Promise<{ conn?: number; already: boolean }> {
+    if (target) {
+      const peer = node && this.options.peers.byIdentity(identity, undefined, node)
+      if (!peer || peer.node !== node || peer.uses === false) throw new NetError('peer_offline')
+    } else if (node && this.options.peers.hasAlternates?.(identity) === false) node = undefined
     // A connection the other computer dialled that carries calls both ways is this computer's way to it: no dial back.
-    const both = this.callBack(identity)
+    const both = target ? undefined : this.callBack(identity, node)
     if (both !== undefined) return { conn: both, already: true }
-    const answer = await this.channel.request('dial', { identity })
+    if (node) this.dialing.set(identity, (this.dialing.get(identity) ?? 0) + 1)
+    let answer
+    try {
+      answer = target && target !== 'automatic'
+        ? await this.channel.request('path.try', { ...target, identity, activate: true })
+        : await this.channel.request('dial', { identity })
+      if (node && typeof answer.conn === 'number') {
+        const connection = this.connections.get(answer.conn)
+        if (connection?.isOpen()) await this.shareOutbound(connection, identity, node)
+        else this.requested.set(answer.conn, { identity, node, selected: !!target && target !== 'automatic' })
+      }
+    } finally {
+      if (node) {
+        const remaining = (this.dialing.get(identity) ?? 1) - 1
+        if (remaining) this.dialing.set(identity, remaining)
+        else this.dialing.delete(identity)
+        for (const conn of this.awaitingDial) {
+          const event = this.ups.get(conn)
+          if (event?.identity !== identity || (remaining && !this.requested.has(conn))) continue
+          this.awaitingDial.delete(conn)
+          this.claimConn(conn, event, event)
+        }
+      }
+    }
     this.reattach(identity)
     return {
       ...(typeof answer.conn === 'number' ? { conn: answer.conn } : {}),
@@ -576,13 +644,35 @@ export class EngineHelper {
     }
   }
 
+  private async shareOutbound(transport: HelperConnection, identity: string, node: NodeId): Promise<void> {
+    if (transport.endpoint !== identity || transport.direction !== 'outbound') throw new NetError('peer_offline')
+    if (transport.peer === node) return
+    const peer = this.options.peers.byIdentity(identity, undefined, node)
+    if (!peer || peer.node !== node || peer.uses === false) throw new NetError('peer_offline')
+    const clients = this.sharedClients.get(transport.conn) ?? new Map<NodeId, HelperConnection>()
+    if (clients.get(node)?.isOpen()) return
+    const client = new HelperConnection(this.channel, transport.conn, node, 'outbound', undefined,
+      identity, transport.role, transport.route, false, transport.slots)
+    client.selectedPath = transport.selectedPath
+    clients.set(node, client)
+    this.sharedClients.set(transport.conn, clients)
+    try {
+      await this.options.attach(client)
+    } catch (error) {
+      client.close('refused')
+      client.resetStreams('refused')
+      throw error
+    }
+  }
+
   /**
    * Attaches again each outbound connection to `identity` the helper still holds up but whose use here ended (a
-   * `mousse.hello` the other computer refused before it recorded the pairing).
+   * `mousse.hello` the other computer refused before it recorded the pairing). `inbound`: its inbound ones too (a newer
+   * ceremony replaced the pairing they were attached to, and they belong to the new row now).
    */
-  reattach(identity: string): void {
+  reattach(identity: string, inbound = false): void {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'out' || this.unclaimed.has(conn)) continue
+      if (event.identity !== identity || (!inbound && event.dir !== 'out') || this.unclaimed.has(conn) || this.awaitingDial.has(conn)) continue
       const connection = this.connections.get(conn)
       if (connection?.isOpen()) continue
       connection?.resetStreams('cancelled')
@@ -596,12 +686,12 @@ export class EngineHelper {
    * (again, when its use ended, as a hello the other computer refused before it granted this computer). Answers that
    * connection's number, or undefined without one. The helper says `both` only once the caller's HELLO agreed it.
    */
-  callBack(identity: string): number | undefined {
-    if (this.options.peers.byIdentity(identity)?.uses === false) return undefined
+  callBack(identity: string, node?: NodeId): number | undefined {
+    if (this.options.peers.byIdentity(identity, undefined, node)?.uses === false) return undefined
     for (const [conn, event] of this.ups) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
       const inbound = this.connections.get(conn)
-      if (!inbound?.isOpen()) continue
+      if (!inbound?.isOpen() || (node && inbound.peer !== node)) continue
       if (!this.reverse.get(conn)?.isOpen()) this.attachReverse(conn, event, 'outbound')
       return conn
     }
@@ -612,10 +702,11 @@ export class EngineHelper {
    * Calls `identity` back once on a connection it dialled here, whether or not this computer uses it yet: true once
    * that computer served the call (its hello answered, so it holds a live grant for this one), false otherwise.
    */
-  async served(identity: string): Promise<boolean> {
+  async served(identity: string, node?: NodeId): Promise<boolean> {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'in' || event.both !== true) continue
-      if (!this.connections.get(conn)?.isOpen()) continue
+      if (event.identity !== identity || event.dir !== 'in' || !callsBack(event)) continue
+      const incoming = this.connections.get(conn)
+      if (!incoming?.isOpen() || (node && incoming.peer !== node)) continue
       if (await this.tryCallBack(conn, event)) return true
     }
     return false
@@ -645,12 +736,16 @@ export class EngineHelper {
     direction: 'inbound' | 'outbound',
     grant?: string,
     settled?: (through: boolean) => void,
-    retryFailures = 0
+    retryFailures = 0,
+    role?: string
   ): HelperConnection | undefined {
-    const peer = this.options.peers.byIdentity(String(event.identity))
+    const requested = direction === 'outbound' ? this.connections.get(conn)?.peer : undefined
+    const peer = this.options.peers.byIdentity(String(event.identity), grant, requested)
     if (!peer) return undefined
     if (direction === 'outbound') this.clearAttachRetry(conn)
-    this.reverse.get(conn)?.resetStreams('cancelled')
+    const previous = this.reverse.get(conn)
+    previous?.close('cancelled')
+    previous?.resetStreams('cancelled')
     const connection = new HelperConnection(
       this.channel,
       conn,
@@ -658,48 +753,71 @@ export class EngineHelper {
       direction,
       grant,
       peer.endpoint,
-      undefined,
+      role,
       readRoute(event.route),
       true,
       this.connections.get(conn)?.slots
     )
     this.reverse.set(conn, connection)
+    if (direction === 'outbound')
+      connection.onRevoked = () => {
+        if (this.reverse.get(conn) === connection) this.grantGone(String(event.identity))
+      }
     void this.options.attach(connection).then(
       () => {
-        if (direction === 'outbound') this.clearAttachRetry(conn)
+        if (direction === 'outbound') {
+          this.clearAttachRetry(conn)
+          // Wire support alone doesn't prove that the peer accepts calls back.
+          if (connection.isOpen() && this.reverse.get(conn) === connection && isDirectClient(connection)) {
+            const signal = (ready: boolean) => {
+              if (this.channel.isOpen() && this.ups.has(conn)) void this.channel.request('path.callback', { conn, ready }).catch(() => undefined)
+            }
+            signal(true)
+            connection.onClose(() => signal(false))
+          }
+        }
         settled?.(true)
       },
       () => {
         connection.close('refused')
         settled?.(false)
-        if (direction === 'outbound' && !settled)
+        // Also after a single try (`served`): this computer may have started to use the other one while it ran.
+        if (direction === 'outbound')
           this.scheduleAttachRetry(conn, String(event.identity), true, retryFailures)
       }
     )
     return connection
   }
 
-  /** Whether the helper speaks protocol 1.`minor` or later (its `hello` answer). */
-  speaks(minor: number): boolean {
-    const proto = this.info.proto
-    return Array.isArray(proto) && proto[0] === 1 && typeof proto[1] === 'number' && proto[1] >= minor
+  /**
+   * The grant `identity` served this computer's calls under is gone: it paired again, or lets this computer in no more.
+   * Its helper then closes the connections this computer dialled. Those it dialled itself stay up for its own calls,
+   * so this computer's use of each ends here: the hello said on it was for the pairing that went, and the next use says
+   * its own. A computer that lets this one in no more refuses that hello.
+   */
+  private grantGone(identity: string): void {
+    for (const [conn, connection] of [...this.reverse]) {
+      const event = this.ups.get(conn)
+      if (connection.direction !== 'outbound' || !connection.isOpen() || event?.identity !== identity) continue
+      this.attachReverse(conn, event, 'outbound')
+    }
   }
 
-  /**
-   * Whether the helper implements `feature` (its 1.2 `hello` lists it). A new field or operation is sent only then:
-   * an older helper ignores a field it does not know and would answer as if it had not been sent. `grant-roles` is
-   * read from any helper that lists it (a 1.0 or 1.1 helper lists nothing): without it every grant is `owner`, so
-   * the app lets a device in below Full control only when it is listed.
-   */
+  /** Whether the helper has answered `hello`: until then `info` says nothing, and its routes are not known. */
+  ready(): boolean {
+    return Array.isArray(this.info.proto)
+  }
+
+  /** Whether the helper's `hello` lists `feature`: something that depends on how it runs (`front`, account trust's). */
   has(feature: EngineFeature): boolean {
     const features = this.info.features
-    return (this.speaks(2) || feature === 'grant-roles') && Array.isArray(features) && features.includes(feature)
+    return Array.isArray(features) && features.includes(feature)
   }
 
-  /** What the helper implements beyond 1.1, as its `hello` listed it. */
+  /** What the helper's `hello` listed of how it runs. */
   features(): EngineFeature[] {
     const features = this.info.features
-    if (!this.speaks(2) || !Array.isArray(features)) return []
+    if (!Array.isArray(features)) return []
     return features.filter((item): item is EngineFeature =>
       (ENGINE_FEATURES as readonly unknown[]).includes(item)
     )
@@ -766,10 +884,40 @@ export class EngineHelper {
   /** A pairing was recorded for `identity`: its connections that came up before it attach now. */
   claim(identity: string): void {
     for (const [conn, event] of [...this.unclaimed])
-      if (event.identity === identity) {
-        this.unclaimed.delete(conn)
-        this.up(event)
-      }
+      if (event.identity === identity) this.claimConn(conn, event)
+  }
+
+  private withStreamGrant(
+    event: Record<string, unknown>,
+    waiting: Record<string, unknown>[] | undefined
+  ): Record<string, unknown> {
+    const identity = String(event.identity)
+    const named = readGrant(event.grant)
+    if (event.dir !== 'in' || (named !== undefined && this.options.peers.byIdentity(identity, named))) return event
+    for (const stream of waiting ?? []) {
+      const grant = readGrant(stream.grant)
+      if (grant === undefined || !this.options.peers.byIdentity(identity, grant)) continue
+      const role = typeof stream.role === 'string' && GRANT_ROLE.test(stream.role) ? stream.role : undefined
+      return { ...event, grant, ...(role ? { role } : {}) }
+    }
+    return event
+  }
+
+  private claimConn(
+    conn: number,
+    original: Record<string, unknown>,
+    claimed = this.withStreamGrant(original, this.pendingStreams.get(conn))
+  ): void {
+    const waiting = this.pendingStreams.get(conn)
+    this.unclaimed.delete(conn)
+    this.up(claimed)
+    if (this.unclaimed.has(conn)) {
+      this.unclaimed.set(conn, original)
+      return
+    }
+    if (claimed !== original) this.ups.set(conn, claimed)
+    this.pendingStreams.delete(conn)
+    for (const stream of waiting ?? []) this.event(stream)
   }
 
   close(): void {
@@ -810,7 +958,7 @@ export class EngineHelper {
       if (reversed) {
         if (
           event.dir === 'in' &&
-          event.both === true &&
+          callsBack(event) &&
           this.connections.get(conn)?.isOpen() &&
           !this.reverse.get(conn)?.isOpen()
         )
@@ -831,25 +979,29 @@ export class EngineHelper {
     const conn = event.conn as number,
       identity = event.identity as string
     this.clearAttachRetry(conn)
-    const peer = this.options.peers.byIdentity(identity)
-    if (!peer) {
+    const direction = event.dir === 'in' ? 'inbound' : 'outbound'
+    // Serving authority exists only on inbound connections, from the grant `conn.up` reports (§3.6),
+    // or from the first stream that commits a provisional Pair with IP grant on that connection.
+    const grant = direction === 'inbound' ? readGrant(event.grant) : undefined
+    if (direction === 'inbound' && grant === undefined) {
       this.unclaimed.set(conn, event)
-      try {
-        this.options.unclaimed?.(identity, event.dir === 'in')
-      } catch {
-        // The row is owed again at the next connection or start.
-      }
       return
     }
-    const direction = event.dir === 'in' ? 'inbound' : 'outbound'
-    // Serving authority exists only on inbound connections, from the grant `conn.up` reports (§3.6).
-    const grant =
-      direction === 'inbound' &&
-      (typeof event.grant === 'number' || typeof event.grant === 'string')
-        ? String(event.grant)
-        : undefined
-    if (direction === 'inbound' && grant === undefined) return
-    const role = direction === 'outbound' && typeof event.role === 'string' ? event.role : undefined
+    // The helper announces a renewal with conn.up before path.reopen identifies
+    // its predecessor. Keep an unambiguous existing owner across that boundary.
+    let target = direction === 'outbound' ? this.requested.get(conn) : undefined
+    if (direction === 'outbound' && !target && this.options.peers.hasAlternates?.(identity)) {
+      const previous = [...this.connections.values()].filter(c =>
+        c.direction === 'outbound' && c.endpoint === identity && c.isOpen())
+      const first = previous[0]
+      if (first && previous.every(c => c.peer === first.peer)) target = { identity, node: first.peer }
+    }
+    const peer = this.options.peers.byIdentity(identity, grant, target?.identity === identity ? target.node : undefined)
+    if (!peer) {
+      this.unclaimed.set(conn, event)
+      return
+    }
+    const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
     const connection = new HelperConnection(
       this.channel,
       conn,
@@ -860,7 +1012,16 @@ export class EngineHelper {
       role,
       readRoute(event.route)
     )
+    connection.selectedPath = !!this.requested.get(conn)?.selected || event.selectedPath === true
     this.connections.set(conn, connection)
+    // An explicit fresh dial can also replace the current path, without a
+    // path.reopen event. Move every existing owner of this endpoint onto it.
+    if (direction === 'outbound' && this.requested.has(conn)) {
+      for (const old of this.connections.values()) {
+        if (old === connection || old.direction !== 'outbound' || old.endpoint !== identity) continue
+        this.moveOwners(old, connection)
+      }
+    }
     void this.options.attach(connection).then(
       () => this.clearAttachRetry(conn),
       () => {
@@ -871,7 +1032,31 @@ export class EngineHelper {
     )
   }
 
+  private moveOwners(old: HelperConnection, next: HelperConnection): void {
+    if (!old.endpoint || old.endpoint !== next.endpoint || old.direction !== 'outbound') return
+    for (const previous of [old, ...(this.sharedClients.get(old.conn)?.values() ?? [])]) {
+      if (previous.isOpen() && previous.peer !== next.peer)
+        void this.shareOutbound(next, old.endpoint, previous.peer).catch(() => {
+          // A rejected hello cannot acknowledge a handoff. The previous session stays on its path.
+        })
+    }
+  }
+
   private event(event: Record<string, unknown>): void {
+    if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
+      const old = this.connections.get(event.from)
+      const next = this.connections.get(event.conn)
+      if (old) {
+        const up = this.ups.get(event.conn)
+        if (up?.identity === old.endpoint && up?.dir === 'out') {
+          up.selectedPath = true
+          if (next) next.selectedPath = true
+          for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.selectedPath = true
+        }
+      }
+      if (old && next) this.moveOwners(old, next)
+      return
+    }
     if (event.ev === 'conn.up') {
       if (
         typeof event.conn !== 'number' ||
@@ -880,6 +1065,10 @@ export class EngineHelper {
       )
         return
       this.ups.set(event.conn, event)
+      if (event.dir === 'out' && this.dialing.has(event.identity) && !this.requested.has(event.conn)) {
+        this.awaitingDial.add(event.conn)
+        return
+      }
       this.up(event)
       return
     }
@@ -887,9 +1076,17 @@ export class EngineHelper {
       if (typeof event.conn !== 'number') return
       this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
+      this.pendingStreams.delete(event.conn)
+      // Who dialled it, for those told of its end after this: the helper names that only when it comes up.
+      event.dir ??= this.ups.get(event.conn)?.dir
       this.ups.delete(event.conn)
+      this.awaitingDial.delete(event.conn)
+      this.requested.delete(event.conn)
       this.trying.delete(event.conn)
       const reason = typeof event.reason === 'string' ? event.reason : 'closed'
+      if (reason === 'grant_revoked' && event.dir === 'out') this.grantGone(String(event.identity))
+      for (const client of this.sharedClients.get(event.conn)?.values() ?? []) client.down(reason)
+      this.sharedClients.delete(event.conn)
       const other = this.reverse.get(event.conn)
       this.reverse.delete(event.conn)
       other?.down(reason)
@@ -907,14 +1104,60 @@ export class EngineHelper {
       this.setPaused(undefined)
       return
     }
+    if (event.ev === 'stream.reset') {
+      for (const [conn, waiting] of this.pendingStreams) {
+        const remaining = waiting.filter((stream) => stream.handle !== event.handle)
+        if (remaining.length === 0) this.pendingStreams.delete(conn)
+        else if (remaining.length !== waiting.length) this.pendingStreams.set(conn, remaining)
+      }
+      return
+    }
     if (event.ev === 'stream.incoming') {
-      const connection =
+      let connection =
         typeof event.conn === 'number' ? this.connections.get(event.conn) : undefined
       const handle = event.handle,
         label = event.label
       if (typeof handle !== 'number') return
+      if (typeof event.conn === 'number' && this.awaitingDial.has(event.conn)) {
+        const waiting = this.pendingStreams.get(event.conn) ?? []
+        if (waiting.length >= 32) this.channel.reset(handle, 'refused')
+        else {
+          waiting.push(event)
+          this.pendingStreams.set(event.conn, waiting)
+        }
+        return
+      }
       const cls = event.class === 'bulk' ? 'bulk' : 'interactive'
       const role = typeof event.role === 'string' && GRANT_ROLE.test(event.role) ? event.role : undefined
+      const pending =
+        typeof event.conn === 'number' && !connection ? this.unclaimed.get(event.conn) : undefined
+      if (pending?.dir === 'in') {
+        const conn = event.conn as number
+        const streamGrant = readGrant(event.grant)
+        // Paired again on this connection, it came up under the grant it held before: the stream names the one it has now.
+        if (readGrant(pending.grant) === undefined || (streamGrant !== undefined && streamGrant !== readGrant(pending.grant))) {
+          if (
+            streamGrant === undefined ||
+            typeof label !== 'string' ||
+            !(ENGINE_LABELS as readonly string[]).includes(label)
+          ) {
+            this.channel.reset(handle, 'refused')
+            return
+          }
+          if (this.options.peers.byIdentity(String(pending.identity), streamGrant)) {
+            this.claimConn(conn, pending, { ...pending, grant: streamGrant, ...(role ? { role } : {}) })
+            connection = this.connections.get(conn)
+          }
+        }
+        if (!connection) {
+          const waiting = this.pendingStreams.get(conn) ?? []
+          if (waiting.length < 32) {
+            waiting.push(event)
+            this.pendingStreams.set(conn, waiting)
+          } else this.channel.reset(handle, 'refused')
+          return
+        }
+      }
       // Only the engine's labels (the helper resets the rest too).
       if (!connection || typeof label !== 'string' || !(ENGINE_LABELS as readonly string[]).includes(label)) {
         this.channel.reset(handle, 'refused')
@@ -932,7 +1175,7 @@ export class EngineHelper {
         }
         let served = this.reverse.get(event.conn as number)
         if (!served?.isOpen() || served.grant !== grant)
-          served = this.attachReverse(event.conn as number, up, 'inbound', grant)
+          served = this.attachReverse(event.conn as number, up, 'inbound', grant, undefined, 0, role)
         if (!served) {
           this.channel.reset(handle, 'refused')
           return
@@ -943,43 +1186,57 @@ export class EngineHelper {
       connection.incoming(handle, label as EngineLabel, cls, role)
       // The dialler opened a stream: this computer may call it back on the same connection, when it uses that one.
       if (
-        up?.both === true &&
+        up &&
+        callsBack(up) &&
         !this.reverse.get(event.conn as number)?.isOpen() &&
-        this.options.peers.byIdentity(String(up.identity))?.uses !== false
+        this.options.peers.byIdentity(String(up.identity), undefined, connection.peer)?.uses !== false
       )
         this.attachReverse(event.conn as number, up, 'outbound')
     }
   }
 }
 
+/**
+ * Whether this computer may call back on the other one's connection. Never on a relay's bulk companion: the helper that
+ * dialled it refuses every stream opened there, a hello too.
+ */
+const callsBack = (event: Record<string, unknown>): boolean =>
+  event.both === true && readRoute(event.route)?.class !== 'relay_bulk'
+
+function readGrant(value: unknown): string | undefined {
+  return typeof value === 'number' || typeof value === 'string' ? String(value) : undefined
+}
+
 const ROUTE_KINDS = new Set(['tcp', 'ws', 'ssh'])
 const ROUTE_CLASSES = new Set(['lan', 'tailnet', 'public', 'tunnel', 'ssh'])
 const RELAY_CLASSES = new Set(['relay', 'relay_bulk'])
+const RELAY_KINDS = new Set<NetEngineRelayKind>(['mousse', 'own', 'other'])
 type PipeRoute = Exclude<EngineRoute, { kind: 'quic' }>
 
 /** `conn.up.route` as the app keeps it; anything else is no route. */
 export function readRoute(value: unknown): EngineRoute | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { kind, class: cls, destination, address } = value as {
+  const { kind, class: cls, destination, address, relay_kind: relayKind } = value as {
     kind?: unknown
     class?: unknown
     destination?: unknown
     address?: unknown
+    relay_kind?: unknown
   }
   // A Direct QUIC path (Phase 7): the dialling side names the class it reached, the answering side none.
   if (kind === 'quic') return cls === 'lan' || cls === 'public' ? { kind, class: cls } : { kind }
   if (typeof kind !== 'string' || typeof cls !== 'string') return undefined
-  // A relay connection (Phase 3): its class and the relay it runs through.
-  if (kind === 'relay')
-    return RELAY_CLASSES.has(cls)
-      ? {
-          kind,
-          class: cls as PipeRoute['class'],
-          ...(typeof destination === 'string' && parseRelayDestination(destination)
-            ? { destination }
-            : {})
-        }
-      : undefined
+  // A relay connection (Phase 3): its class, the relay it runs through and whose relay that is.
+  if (kind === 'relay') {
+    if (!RELAY_CLASSES.has(cls)) return undefined
+    const shown = typeof destination === 'string' ? relayDestination(destination) : undefined
+    return {
+      kind,
+      class: cls as PipeRoute['class'],
+      ...(shown ? { destination: shown } : {}),
+      ...(RELAY_KINDS.has(relayKind as NetEngineRelayKind) ? { relayKind: relayKind as NetEngineRelayKind } : {})
+    }
+  }
   return ROUTE_KINDS.has(kind) && ROUTE_CLASSES.has(cls)
     ? {
         kind: kind as PipeRoute['kind'],
@@ -994,4 +1251,11 @@ export function deviceRoute(route: EngineRoute | undefined): NetEngineDevice['ro
   if (!route) return undefined
   if (route.kind === 'relay' || route.kind === 'quic') return route.kind
   return route.class === 'relay_bulk' || route.class === 'relay' ? 'relay' : route.class
+}
+
+/** Only a ready client can carry our calls. Match the helper's path.callback classes. */
+export function isDirectClient(path?: Pick<EngineConnection, 'direction' | 'route'>): boolean {
+  if (path?.direction !== 'outbound') return false
+  const route = deviceRoute(path.route)
+  return route === 'lan' || route === 'tailnet' || route === 'public' || route === 'quic'
 }

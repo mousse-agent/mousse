@@ -1,6 +1,7 @@
 import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotMarks, BotMarksByRef } from '../../shared/bots/personal/marks'
-import { botRowLine } from '../components/bots/botChatShape'
+import { presenceRow } from '../components/bots/botChatShape'
+import { summaryPresence } from '../../shared/bots/personal/presence'
 
 /**
  * The Bots list's order and filter (#2030): this computer's bots and the other computers' in one list, pinned first,
@@ -44,7 +45,7 @@ export const botAway = (bot: BotSummary): boolean => Boolean(bot.lives?.offline)
 /** What the row says the bot does, as the state filter reads it: a bot whose computer is offline says nothing more. */
 function stateOf(bot: BotSummary): BotStateFilter {
   if (botAway(bot)) return 'all'
-  const tone = botRowLine(bot).tone
+  const tone = presenceRow(summaryPresence(bot)).tone
   return tone === 'needs' ? 'needs' : tone === 'working' ? 'working' : 'all'
 }
 

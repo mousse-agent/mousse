@@ -80,6 +80,7 @@ export class SqliteExecutionLedger implements ExecutionLedger {
       const previous = this.required(id)
       if (!(to in transitions)) fail('bad_request', 'Unknown execution state.')
       const next = { ...previous, ...patch, state: to, updatedAt: now }
+      if (previous.state === 'uncertain' && patch?.error === undefined) delete next.error
       if (previous.state === to) {
         if (
           (patch?.result !== undefined && !same(previous.result ?? null, patch.result)) ||
@@ -88,7 +89,10 @@ export class SqliteExecutionLedger implements ExecutionLedger {
           fail('conflict', 'Replayed execution outcome differs.')
         return previous
       }
-      if (terminal.has(previous.state) || !transitions[previous.state].includes(to))
+      // Only a node-owned RPC can recover an unknown outcome. Its method must opt in at the dispatcher.
+      const rpcRecovery = previous.state === 'uncertain' && isId('node', previous.scope) &&
+        (to === 'running' || to === 'completed' || to === 'failed')
+      if (!rpcRecovery && (terminal.has(previous.state) || !transitions[previous.state].includes(to)))
         fail('conflict', 'Execution transition is not permitted.')
       if (now < previous.updatedAt) fail('bad_request', 'Execution update time decreased.')
       this.db.charge(1, Buffer.byteLength(json(next)))
@@ -159,7 +163,7 @@ export class SqliteExecutionLedger implements ExecutionLedger {
   /**
    * Delete settled request rows that no retry can still need. Only rows owned by a node (the
    * request ledger of the RPC dispatcher) are eligible: space-scoped rows are bot outcomes that
-   * can be exported, and rows a budget reservation references keep their accounting history.
+   * can be exported.
    * Uncertain rows go too: for a node-owned request they only ever answer "may have happened".
    * `beforeDelete` runs in the same transaction, so aliases leave together with their rows.
    */
@@ -172,7 +176,7 @@ export class SqliteExecutionLedger implements ExecutionLedger {
     return this.db.transaction(() => {
       const ids = this.db.database
         .prepare(
-          `SELECT id FROM net_executions e WHERE e.scope>='nod_' AND e.scope<'nod\`' AND e.state IN ('completed','failed','expired','uncertain','cancelled') AND e.updated_at<? AND NOT EXISTS(SELECT 1 FROM net_budget_reservations r WHERE r.execution=e.id) ORDER BY e.updated_at,e.id LIMIT ?`
+          `SELECT id FROM net_executions e WHERE e.scope>='nod_' AND e.scope<'nod\`' AND e.state IN ('completed','failed','expired','uncertain','cancelled') AND e.updated_at<? ORDER BY e.updated_at,e.id LIMIT ?`
         )
         .all(olderThan, limit)
         .map((row) => row.id as ExecutionId)

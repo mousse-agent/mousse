@@ -1,0 +1,624 @@
+import { randomBytes } from 'node:crypto'
+import { access, chmod, copyFile, lstat, mkdir, readFile, readlink, rename, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
+import { mousseCommitEnvNow, operationInProgressAsync } from '../actions/git'
+import { gitDirectoryEnvAsync, withDrivers } from '../git/gitEnv'
+import { readOnlyGitAsync, runReadOnlyGitAsync } from '../git/readOnlyGit'
+import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
+import { gitRunError, LISTING_MAX_BUFFER, runGitProcess } from '../git/runGitProcess'
+import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
+import { renameFolderAsync } from '../lifecycle/renameFolder'
+import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
+import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
+import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
+import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
+import type { WorktreeList, WorktreeRecord, WorktreeSave } from './WorktreeList'
+
+/**
+ * Save, then delete, and bring back: how an unused worktree leaves the disk without losing anything, and comes back on use.
+ *
+ * - **Save** ({@link saveWorktreeAsync}): one commit under `refs/mousse/saved/<record id>`, on top of the commit HEAD is on.
+ *   Its tree is every file of the folder byte for byte (tracked, untracked and small ignored files, Git's filters left
+ *   out, so nothing is converted), and its second parent holds the staged state (the index's tree). Nothing in the
+ *   worktree is written: the files are read, and the index is read from a copy. Mousse's own control files stay out.
+ *   It cannot be saved with a merge, rebase or conflict in progress, another repository inside it, or more ignored files
+ *   than the 1,000-file and 16 MB limits.
+ * - **Delete** ({@link sweepWorktreeAsync}, {@link finishSweepAsync}): the record says `sweeping` with the save, the folder
+ *   is renamed aside in its own folder and deleted entry by entry against the save with the verified deleter
+ *   (`verifiedDelete.ts`). A file written meanwhile is added to the save first. Then Git's registration of the worktree
+ *   goes, so its branch is free, and the record says `saved`. No branch is ever deleted. A stop at any point leaves
+ *   `sweeping`, finished from the save the next time.
+ * - **Bring back** ({@link bringBackSavedAsync}): the worktree is added again at its path, on its branch when the branch
+ *   still points at the saved commit and detached there otherwise, through its maker's normal setup; the saved files are
+ *   written back, the staged state restored, the record made live and the save's ref dropped.
+ */
+
+export const SAVED_REF_PREFIX = 'refs/mousse/saved/'
+
+/** The ref that names a record's save. */
+export function savedRef(recordId: string): string {
+  return `${SAVED_REF_PREFIX}${recordId}`
+}
+
+/**
+ * How the folder is walked for the save and the delete: every file read once for its SHA-256 and the id Git gives its
+ * bytes, with what `lstat` says of it. Links are listed, never followed; a file with other hard links is allowed (removing
+ * one name loses no bytes). No byte limit: what a save may hold was checked before (the ignored-file limits).
+ */
+const SWEEP_WALK: WalkOptions = { otherLinks: true, signatures: true, limits: { entries: 500_000, fileBytes: Number.POSITIVE_INFINITY, bytes: Number.POSITIVE_INFINITY } }
+/** How many times one delete keeps what was written meanwhile and goes on, before it stops for the next run. */
+const SWEEP_ROUNDS = 3
+const CONTROL_FILES = new Set(MOUSSE_CONTROL_FILE_PATHS)
+/**
+ * The most bytes of files a bring back writes from a save (those that differ from the commit HEAD was on): they are read
+ * from Git in one piece, under its output limit. A worktree with more is not saved, so a save that cannot come back is
+ * never made.
+ */
+export const SAVE_RESTORE_LIMIT_BYTES = 200 * 1024 * 1024
+const ZERO = (format: 'sha1' | 'sha256'): string => '0'.repeat(format === 'sha256' ? 64 : 40)
+
+const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
+const present = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false)
+const iso = (now: number): string => new Date(now).toISOString()
+
+/** Git in the repository whose common folder is `commonDir`, for Mousse's own objects and refs. */
+function repositoryGit(commonDir: string): (args: string[], options?: { input?: string; env?: NodeJS.ProcessEnv }) => Promise<string> {
+  return (args, options = {}) => lifecycleGitAsync(commonDir, args, options.input, LISTING_MAX_BUFFER, options.env)
+}
+
+/** The bytes Git prints, for blobs. */
+async function gitBytes(cwd: string, args: string[], input: string): Promise<Buffer> {
+  const argv = await withoutRepoProgramsAsync(cwd, args, { stdin: input })
+  const ran = await runGitProcess(argv, { cwd, input, maxBuffer: LISTING_MAX_BUFFER, env: repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd) }) })
+  if (ran.error || ran.status !== 0) throw gitRunError(argv, ran)
+  return ran.stdoutBytes
+}
+
+/** The mode Git records for an entry of the walk. */
+function gitMode(entry: ContentEntry): string {
+  return entry.kind === 'link' ? '120000' : entry.mode & 0o111 ? '100755' : '100644'
+}
+
+/** Every file and link of a tree: path to mode and blob. */
+async function treeEntries(git: ReturnType<typeof repositoryGit>, tree: string): Promise<Map<string, { mode: string; blob: string }>> {
+  const entries = new Map<string, { mode: string; blob: string }>()
+  for (const line of (await git(['ls-tree', '-r', '-z', '--full-tree', tree])).split('\0')) {
+    const tab = line.indexOf('\t')
+    if (tab < 0) continue
+    const [mode, type, blob] = line.slice(0, tab).split(' ') as [string, string, string]
+    if (type === 'blob') entries.set(line.slice(tab + 1), { mode, blob })
+  }
+  return entries
+}
+
+/**
+ * Writes the bytes of `entries` (files and links of the folder at `root`) into the object store, as they are, and checks
+ * each id against the one the walk read. Undefined when one changed since.
+ */
+async function writeBlobs(git: ReturnType<typeof repositoryGit>, root: string, entries: readonly ContentEntry[]): Promise<string | undefined> {
+  const files = entries.filter((entry) => entry.kind === 'file')
+  if (files.some((entry) => /[\r\n]/.test(entry.path))) return 'A file name with a line break cannot be saved'
+  if (files.length) {
+    const ids = (await git(['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: files.map((entry) => join(root, entry.path)).join('\n') + '\n' })).split(/\r?\n/)
+    const changed = files.find((entry, index) => ids[index] !== entry.blob)
+    if (changed) return `${changed.path} changed while the worktree was being saved`
+  }
+  for (const link of entries.filter((entry) => entry.kind === 'link')) {
+    const id = await git(['hash-object', '-w', '--stdin'], { input: await readlink(join(root, link.path)) })
+    if (id !== link.blob) return `${link.path} changed while the worktree was being saved`
+  }
+  return undefined
+}
+
+/**
+ * A tree of `base` (a tree id, or none) with `entries` added or replaced and `gone` taken out, built in a private index in
+ * the repository's Git directory, never the worktree's.
+ */
+async function buildTree(git: ReturnType<typeof repositoryGit>, commonDir: string, objectFormat: 'sha1' | 'sha256', base: string | undefined, entries: readonly ContentEntry[], gone: readonly string[] = []): Promise<string> {
+  // One of Mousse's own index files in the Git directory (`mousse-*.index`), which the Git check lets it write.
+  const index = join(commonDir, `mousse-save-${randomBytes(6).toString('hex')}.index`)
+  const env = { GIT_INDEX_FILE: index }
+  try {
+    if (base) await git(['read-tree', base], { env })
+    const lines = [
+      ...gone.map((path) => `0 ${ZERO(objectFormat)}\t${path}\0`),
+      ...entries.map((entry) => `${gitMode(entry)} ${entry.blob}\t${entry.path}\0`)
+    ]
+    if (lines.length) await git(['update-index', '-z', '--add', '--remove', '--index-info'], { input: lines.join(''), env })
+    return await git(['write-tree'], { env })
+  } finally {
+    await rm(index, { force: true })
+  }
+}
+
+/** The staged state: the tree of a copy of the worktree's index, so the index itself is never written. */
+async function stagedTree(path: string, adminDir: string): Promise<{ tree: string } | { cannot: string }> {
+  const index = join(adminDir, 'index')
+  if (!await exists(index)) return { tree: await readOnlyGitAsync(path, ['rev-parse', 'HEAD^{tree}']) }
+  const copy = join(adminDir, `mousse-save-${randomBytes(6).toString('hex')}.index`)
+  try {
+    await copyFile(index, copy)
+    return { tree: await lifecycleGitAsync(path, ['write-tree'], undefined, undefined, { GIT_INDEX_FILE: copy }) }
+  } catch {
+    return { cannot: 'Has unresolved conflicts' }
+  } finally {
+    await rm(copy, { force: true })
+  }
+}
+
+/** Points the record's ref at a save commit of `tree`, with the base and the staged state as its parents. */
+async function commitSave(git: ReturnType<typeof repositoryGit>, input: { tree: string; base: string; staged: string; ref: string; old?: string }): Promise<string> {
+  const env = mousseCommitEnvNow()
+  const commit = await git(['commit-tree', input.tree, '-p', input.base, '-p', input.staged, '-m', 'Saved worktree\n\nMousse saved this worktree before deleting its folder; it is written back when the worktree is used again.'], { env })
+  await git(['update-ref', input.ref, commit, ...(input.old ? [input.old] : [])])
+  return commit
+}
+
+/** Drops a save's ref, only while it still names `commit`. */
+export async function dropSave(commonDir: string, save: WorktreeSave): Promise<void> {
+  await repositoryGit(commonDir)(['update-ref', '-d', save.ref, save.commit]).catch(() => undefined)
+}
+
+/**
+ * Why the worktree at `path` cannot be saved now, read without reading its files: a merge, rebase or conflict in
+ * progress, or more ignored files than a save holds (the 1,000-file and 16 MB limits) once the folders in `trimmed`
+ * (paths from its top, which a trim deletes first) are gone. Undefined when it can.
+ */
+export async function saveProblemAsync(path: string, trimmed: readonly string[] = []): Promise<string | undefined> {
+  const read = (args: string[]): Promise<string> => readOnlyGitAsync(path, args, LISTING_MAX_BUFFER)
+  const operation = await operationInProgressAsync(path)
+  if (operation) return `Has a ${operation} in progress`
+  if (await read(['ls-files', '-u', '-z'])) return 'Has unresolved conflicts'
+  const skip = new Set(trimmed)
+  const ignored = parseIgnoredListing(await read([...IGNORED_LISTING_ARGS])).filter((entry) => !CONTROL_FILES.has(entry.replace(/\/$/, '')) && !skip.has(entry.replace(/\/$/, '')))
+  if (!ignored.length) return undefined
+  const measured = await measureIgnoredAsync(path, ignored)
+  if ('refused' in measured) return `Has ignored files that cannot be saved (${measured.refused})`
+  if ('tooLarge' in measured) return `Has more ignored files than can be saved (${ignored[0]}; at most ${IGNORED_COPY_LIMITS.files} files and ${sizeText(IGNORED_COPY_LIMITS.bytes)})`
+  return undefined
+}
+
+export type SaveOutcome = { save: WorktreeSave; commonDir: string; objectFormat: 'sha1' | 'sha256'; proof: ContentEntry[] } | { cannot: string }
+
+/**
+ * Saves the worktree at `path` under `refs/mousse/saved/<recordId>` (see the module's notes). `proof` is the folder as the
+ * save read it, for the delete that follows. Reads only, but for the objects and the ref the save writes in the repository.
+ */
+export async function saveWorktreeAsync(path: string, recordId: string, limitBytes = SAVE_RESTORE_LIMIT_BYTES): Promise<SaveOutcome> {
+  // The save reads each file's exact bytes, so no filter driver the repository or the user configures needs to run, and
+  // none does: in a dispatch's or a pull request's worktree none may.
+  return withDrivers(false, path, () => saveDriversOff(path, recordId, limitBytes))
+}
+
+async function saveDriversOff(path: string, recordId: string, limitBytes: number): Promise<SaveOutcome> {
+  const registration = await worktreeRegistrationOf(path)
+  if ('problem' in registration) return { cannot: registration.problem }
+  const { commonDir, adminDir } = registration
+  const read = (args: string[]): Promise<string> => readOnlyGitAsync(path, args, LISTING_MAX_BUFFER)
+  const problem = await saveProblemAsync(path)
+  if (problem) return { cannot: problem }
+  const objectFormat = (await read(['rev-parse', '--show-object-format'])) === 'sha256' ? 'sha256' : 'sha1'
+  let proof: ContentEntry[]
+  try { proof = await walkOwnedContentAsync(path, true, { ...SWEEP_WALK, objectFormat }) }
+  catch (error) {
+    const message = (error as Error).message
+    return { cannot: /Nested repository/.test(message) ? 'Contains another repository' : `Cannot be saved: ${message}` }
+  }
+  const base = await read(['rev-parse', '--verify', 'HEAD^{commit}'])
+  const head = await runReadOnlyGitAsync(path, ['symbolic-ref', '-q', 'HEAD'])
+  const branch = head.status === 0 ? head.stdout.trim().replace(/^refs\/heads\//, '') : ''
+  const staged = await stagedTree(path, adminDir)
+  if ('cannot' in staged) return staged
+  const git = repositoryGit(commonDir)
+  const saved = proof.filter((entry) => entry.kind !== 'directory' && !CONTROL_FILES.has(entry.path))
+  const changed = await writeBlobs(git, path, saved)
+  if (changed) return { cannot: changed }
+  const tree = await buildTree(git, commonDir, objectFormat, undefined, saved)
+  const restoreBytes = await bytesToWrite(git, `${base}^{tree}`, tree)
+  if (restoreBytes > limitBytes) return { cannot: `Cannot save: more than ${Math.round(limitBytes / 1024 / 1024)} MB of changed files` }
+  const env = mousseCommitEnvNow()
+  const stagedCommit = await git(['commit-tree', staged.tree, '-p', base, '-m', 'Staged state of a saved worktree'], { env })
+  const ref = savedRef(recordId)
+  const commit = await commitSave(git, { tree, base, staged: stagedCommit, ref })
+  return { save: { ref, commit, branch }, commonDir, objectFormat, proof }
+}
+
+/** The bytes a bring back writes from `tree` over a checkout of `fromTree`: every blob that differs between them. */
+async function bytesToWrite(git: ReturnType<typeof repositoryGit>, fromTree: string, tree: string): Promise<number> {
+  const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', fromTree, tree])).split('\0').filter(Boolean)
+  const blobs = fields.flatMap((field) => /^:\d+ (?!160000)\d+ [0-9a-f]+ ([0-9a-f]+) [AMT]/.exec(field)?.[1] ?? [])
+  if (!blobs.length) return 0
+  return (await git(['cat-file', '--batch-check=%(objectsize)'], { input: blobs.join('\n') + '\n' })).split(/\r?\n/).reduce((sum, size) => sum + (Number(size) || 0), 0)
+}
+
+/**
+ * The proof of what is left of a folder being deleted, from its save: every folder, Mousse's control files, and every
+ * file and link whose bytes and mode are the save's. Anything else was written after the save; the delete keeps it.
+ */
+async function proofFromSave(root: string, commonDir: string, save: WorktreeSave): Promise<{ proof: ContentEntry[]; objectFormat: 'sha1' | 'sha256' }> {
+  const git = repositoryGit(commonDir)
+  const objectFormat = (await git(['rev-parse', '--show-object-format'])) === 'sha256' ? 'sha256' : 'sha1'
+  const saved = await treeEntries(git, `${save.commit}^{tree}`)
+  const entries = await walkOwnedContentAsync(root, true, { ...SWEEP_WALK, objectFormat })
+  const proof = entries.filter((entry) => {
+    if (entry.kind === 'directory' || CONTROL_FILES.has(entry.path)) return true
+    const held = saved.get(entry.path)
+    return held !== undefined && held.blob === entry.blob && held.mode === gitMode(entry)
+  })
+  return { proof, objectFormat }
+}
+
+/** HEAD of the worktree whose folder (or what is left of it) is `root`, read through its `.git` file; undefined without one. */
+async function headAt(root: string): Promise<string | undefined> {
+  try {
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(join(root, '.git'), 'utf8'))?.[1]
+    if (!pointer) return undefined
+    return await lifecycleGitAsync(resolve(root, pointer), ['rev-parse', '--verify', 'HEAD^{commit}'])
+  } catch { return undefined }
+}
+
+export type SweepOutcome = { saved: WorktreeRecord } | { cannot: string } | { kept: string } | { restored: WorktreeRecord }
+
+/** Why a worktree Git has locked (`git worktree lock`) stays where it is: it is never trimmed, saved and deleted, or removed. */
+export const LOCKED_REASON = 'Locked in Git'
+
+/** Whether Git has the worktree at `path` locked (`git worktree lock`), read from its own Git folder. */
+export async function worktreeLockedAsync(path: string): Promise<boolean> {
+  const registration = await worktreeRegistrationOf(path)
+  return !('problem' in registration) && await present(join(registration.adminDir, 'locked'))
+}
+
+/**
+ * Saves a live or trimmed worktree, records it `sweeping`, renames its folder aside and deletes it against the save
+ * ({@link finishSweepAsync}). `afterSave` checks the folder once the save is made; `stillDue` runs right before the
+ * rename, with nothing awaited after it: a reason from either leaves the worktree as it was, and so does a rename that
+ * fails (files in use on Windows). The caller holds the owner's thread
+ * lease and the repository's, and has trimmed the dependency folders.
+ */
+export async function sweepWorktreeAsync(input: { list: WorktreeList; record: WorktreeRecord; stillDue: () => string | undefined; afterSave?: (save: WorktreeSave) => Promise<string | undefined>; now?: () => number; beforeRemove?: (path: string) => void }): Promise<SweepOutcome> {
+  const { list, record } = input
+  const now = input.now ?? Date.now
+  if (record.state.kind !== 'live' && record.state.kind !== 'trimmed') return { kept: `The worktree is ${record.state.kind}` }
+  if (await worktreeLockedAsync(record.path)) return { kept: LOCKED_REASON }
+  const previous = record.state
+  const saved = await saveWorktreeAsync(record.path, record.id)
+  if ('cannot' in saved) return saved
+  // A caller's check of the folder once it is saved: a reason leaves the worktree as it was, and the save goes. A lock
+  // taken while it was saved does too.
+  const refused = await worktreeLockedAsync(record.path) ? LOCKED_REASON : await input.afterSave?.(saved.save)
+  if (refused) { await dropSave(saved.commonDir, saved.save); return { kept: refused } }
+  const aside = join(dirname(record.path), `.${basename(record.path)}.sweep-${randomBytes(4).toString('hex')}`)
+  const sweeping = await list.changeState(record.id, ['live', 'trimmed'], { kind: 'sweeping', at: iso(now()), save: saved.save, aside, commonDir: saved.commonDir })
+  if (!sweeping) { await dropSave(saved.commonDir, saved.save); return { kept: 'The worktree changed since it was checked' } }
+  const back = async (reason: string): Promise<SweepOutcome> => {
+    await list.changeState(record.id, ['sweeping'], previous)
+    await dropSave(saved.commonDir, saved.save)
+    return { kept: reason }
+  }
+  const why = input.stillDue()
+  if (why) return back(why)
+  try { await renameFolderAsync(record.path, aside) }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return back(code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' ? 'Files in this worktree are in use' : (error as Error).message)
+  }
+  return finishSweepAsync({ list, record: sweeping, proof: saved.proof, objectFormat: saved.objectFormat, now, ...(input.beforeRemove ? { beforeRemove: input.beforeRemove } : {}) })
+}
+
+/**
+ * Why the folder that holds the worktree at `path` is out of reach, or undefined: a chosen worktree folder that is not
+ * connected (read only), or no folder at all above the worktree, as an unplugged drive's empty mount point looks.
+ */
+async function offlineFolder(path: string): Promise<string | undefined> {
+  const folder = chosenFolderHolding(path)
+  if (folder && !await folderConnectedReadOnly(folder)) return driveNotConnectedText(folder)
+  return await present(dirname(path)) ? undefined : driveNotConnectedText(dirname(path))
+}
+
+/**
+ * Finishes the delete of a `sweeping` record against its save: what is left of the folder is deleted entry by entry, a
+ * file written after the save is added to it first, Git's registration of the worktree goes, and the record says
+ * `saved`. A folder that was never renamed aside (a stop right before) is still the worktree: the record goes back to
+ * live and the save is dropped. Anything that stops it (files in use, a commit made in what is left) leaves `sweeping`
+ * for the next time. The caller holds the owner's thread lease and the repository's.
+ */
+export async function finishSweepAsync(input: { list: WorktreeList; record: WorktreeRecord; proof?: ContentEntry[]; objectFormat?: 'sha1' | 'sha256'; now?: () => number; beforeRemove?: (path: string) => void }): Promise<SweepOutcome> {
+  const { list, record } = input
+  const now = input.now ?? Date.now
+  if (record.state.kind !== 'sweeping') return { kept: `The worktree is ${record.state.kind}` }
+  const { aside, commonDir } = record.state
+  let save = record.state.save
+  // A drive or worktree folder that is not there makes both folders look gone: the record is left as it is (rule 6).
+  const offline = await offlineFolder(record.path)
+  if (offline) return { kept: offline }
+  const git = repositoryGit(commonDir)
+  // A stop after a late write moved the save's ref on, before the record named it: the record takes the newer save.
+  const tip = await git(['rev-parse', '--verify', '-q', save.ref]).catch(() => '')
+  if (tip && tip !== save.commit && await git(['rev-list', '--parents', '-n', '1', tip]).then((line) => line.split(' ').slice(1).join(' ')) === await git(['rev-list', '--parents', '-n', '1', save.commit]).then((line) => line.split(' ').slice(1).join(' '))) {
+    save = { ...save, commit: tip }
+    if (!await list.changeState(record.id, ['sweeping'], { ...record.state, save })) return { kept: 'The worktree changed since it was checked' }
+  }
+  if (!await present(aside)) {
+    // Never renamed aside (a stop right before): still the worktree, when Git registers it there for this repository.
+    const registration = await present(record.path) ? await worktreeRegistrationOf(record.path) : undefined
+    if (registration && !('problem' in registration) && resolve(registration.commonDir) === resolve(commonDir)) {
+      const restored = await list.changeState(record.id, ['sweeping'], { kind: 'live' })
+      await dropSave(commonDir, save)
+      return restored ? { restored } : { kept: 'The worktree changed since it was checked' }
+    }
+  } else {
+    const base = await git(['rev-parse', `${save.commit}^1`])
+    let proof = input.proof
+    let objectFormat = input.objectFormat
+    if (!proof || !objectFormat) ({ proof, objectFormat } = await proofFromSave(aside, commonDir, save))
+    let finished = false
+    for (let round = 1; round <= SWEEP_ROUNDS && !finished; round++) {
+      let refused: string | undefined
+      let grew = false
+      const stopped = await deleteVerifiedAsync({
+        root: aside,
+        top: dirname(aside),
+        proof,
+        place: 'cleanup',
+        walk: { ...SWEEP_WALK, objectFormat },
+        ...(input.beforeRemove ? { beforeRemove: input.beforeRemove } : {}),
+        steps: {
+          begin: async () => {
+            const current = await list.get(record.id)
+            if (current?.state.kind !== 'sweeping' || current.state.save.commit !== save.commit) throw new Error('The worktree record changed while it was being deleted')
+          },
+          // The folder is the sweep's alone since the rename, and the caller holds the thread's and the repository's leases.
+          held: async () => () => undefined,
+          recaptureAdmin: async (folder) => {
+            const head = await headAt(folder)
+            if (head && head !== base) throw new Error('A commit was made in the worktree while it was being deleted; what is left of it stays')
+          },
+          keepLate: async (late) => {
+            const added = await addToSave(list, record.id, commonDir, objectFormat!, save, late)
+            if ('kept' in added) { refused = added.kept; return added }
+            save = added.save
+            return undefined
+          },
+          save: ({ content }) => { if (content) { proof = content; grew = true } }
+        }
+      })
+      if (!stopped) finished = true
+      else if (refused || stopped.readOnly || !grew) return { kept: stopped.kept }
+    }
+    if (!finished) return { kept: `Files in this worktree kept changing while it was being deleted, ${SWEEP_ROUNDS} times; the rest is deleted later` }
+  }
+  const unregistered = await unregisterDeletedAsync({ commonDir, path: record.path, place: 'cleanup', held: async () => () => undefined, unregistered: async () => undefined })
+  if ('kept' in unregistered) return { kept: unregistered.kept }
+  const saved = await list.changeState(record.id, ['sweeping'], { kind: 'saved', at: iso(now()), save, commonDir })
+  return saved ? { saved } : { kept: 'The worktree record changed while it was being deleted' }
+}
+
+/** Adds files written after the save (found by the delete) to it: a new save commit with the same parents. */
+async function addToSave(list: WorktreeList, id: string, commonDir: string, objectFormat: 'sha1' | 'sha256', save: WorktreeSave, late: LateWrites): Promise<{ save: WorktreeSave } | { kept: string }> {
+  const git = repositoryGit(commonDir)
+  const entries = late.entries.filter((entry) => entry.kind !== 'directory' && !CONTROL_FILES.has(entry.path))
+  try {
+    const changed = await writeBlobs(git, late.root, entries)
+    if (changed) return { kept: `Files were written into the worktree while it was being deleted, and ${changed}; what is left stays` }
+    const parents = (await git(['rev-list', '--parents', '-n', '1', save.commit])).split(' ').slice(1)
+    const tree = await buildTree(git, commonDir, objectFormat, `${save.commit}^{tree}`, entries, late.gone)
+    if (await bytesToWrite(git, `${parents[0]}^{tree}`, tree) > SAVE_RESTORE_LIMIT_BYTES) return { kept: `Files written into the worktree while it was being deleted make it more than ${Math.round(SAVE_RESTORE_LIMIT_BYTES / 1024 / 1024)} MB of changed files, which cannot be saved; what is left stays` }
+    const commit = await commitSave(git, { tree, base: parents[0]!, staged: parents[1]!, ref: save.ref, old: save.commit })
+    const next = { ...save, commit }
+    const current = await list.get(id)
+    if (current?.state.kind !== 'sweeping') return { kept: 'The worktree record changed while it was being deleted' }
+    await list.changeState(id, ['sweeping'], { ...current.state, save: next })
+    return { save: next }
+  } catch (error) {
+    return { kept: `Files written into the worktree while it was being deleted could not be saved (${(error as Error).message.split('\n')[0]}); what is left stays` }
+  }
+}
+
+/**
+ * Brings a `sweeping` or `saved` worktree back at its path: a delete under way is finished first, `add` makes the
+ * worktree (`git worktree add <target…>` through its maker's normal setup) on the save's branch when that branch still
+ * points at the commit HEAD was on, or detached there, then the saved files are written back byte for byte, the staged
+ * state is restored, the record made live and the save's ref dropped. A worktree already at the path that Git registers
+ * for the same repository is a bring back cut short, and is finished. The caller holds the owner's thread lease and the
+ * repository's.
+ */
+export async function bringBackSavedAsync(input: { list: WorktreeList; record: WorktreeRecord; add: (target: string[]) => Promise<void>; beforeLive?: () => Promise<void> }): Promise<WorktreeRecord> {
+  const { list } = input
+  let record = input.record
+  if (record.state.kind === 'sweeping') {
+    const finished = await finishSweepAsync({ list, record })
+    if ('restored' in finished) return finished.restored
+    if (!('saved' in finished)) throw new Error(`The worktree could not be brought back yet: ${'kept' in finished ? finished.kept : finished.cannot}`)
+    record = finished.saved
+  }
+  if (record.state.kind !== 'saved') throw new Error(`The worktree is ${record.state.kind}, not saved`)
+  const { save, commonDir } = record.state
+  const git = repositoryGit(commonDir)
+  const [base, staged] = (await git(['rev-list', '--parents', '-n', '1', save.commit])).split(' ').slice(1) as [string, string]
+  const path = record.path
+  if (await present(path)) {
+    const registration = await worktreeRegistrationOf(path)
+    if ('problem' in registration || resolve(registration.commonDir) !== resolve(commonDir)) throw new Error(`Something else is at the worktree's path ${path}; it is left as it is`)
+  } else {
+    await mkdir(dirname(path), { recursive: true })
+    const tip = save.branch ? await git(['rev-parse', '--verify', '-q', `refs/heads/${save.branch}^{commit}`]).catch(() => '') : ''
+    if (tip === base) { try { await input.add([path, save.branch]) } catch { await input.add(['--detach', path, base]) } }
+    else await input.add(['--detach', path, base])
+  }
+  // A bring back stopped after Git registered the worktree and before its files were written: HEAD's files that are
+  // missing are checked out first (a sparse worktree's own way: reapplying its patterns).
+  if ((await runReadOnlyGitAsync(path, ['config', '--bool', 'core.sparseCheckout'])).stdout.trim() === 'true') await lifecycleGitAsync(path, ['sparse-checkout', 'reapply']).catch(() => undefined)
+  else {
+    const missing: string[] = []
+    for (const file of (await git(['ls-tree', '-r', '-z', '--name-only', `${base}^{tree}`])).split('\0').filter(Boolean)) if (!await present(join(path, file))) missing.push(file)
+    if (missing.length) await lifecycleGitAsync(path, ['checkout', base, '--pathspec-from-file=-', '--pathspec-file-nul'], missing.join('\0') + '\0')
+  }
+  await writeSavedFiles(git, path, `${base}^{tree}`, `${save.commit}^{tree}`)
+  await lifecycleGitAsync(path, ['read-tree', `${staged}^{tree}`])
+  await lifecycleGitAsync(path, ['update-index', '-q', '--refresh']).catch(() => undefined)
+  if ((await runReadOnlyGitAsync(path, ['config', '--bool', 'core.sparseCheckout'])).stdout.trim() === 'true') {
+    await lifecycleGitAsync(path, ['sparse-checkout', 'reapply']).catch(() => undefined)
+  }
+  // What the caller records of the worktree being back (its workspace record) is written before the record goes live and
+  // the save is dropped, so a stop in between brings it back again rather than leaving it half recorded.
+  await input.beforeLive?.()
+  const live = await list.changeState(record.id, ['saved'], { kind: 'live' })
+  await dropSave(commonDir, save)
+  return live ?? record
+}
+
+/**
+ * Writes the saved files over a fresh checkout of the save's base: every path whose saved bytes or mode differ from the
+ * checkout's tree is written as saved, and every path the save does not have is removed. A file goes in whole (written
+ * beside it, then renamed), with its permissions.
+ */
+async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: string, fromTree: string, toTree: string): Promise<void> {
+  const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', fromTree, toTree])).split('\0').filter(Boolean)
+  const changes: Array<{ path: string; mode: string; head: string; blob: string; status: string }> = []
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+    const change = /^:\d+ (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[index]!)
+    if (change && change[1] !== '160000') changes.push({ path: fields[index + 1]!, mode: change[1]!, head: change[2]!, blob: change[3]!, status: change[4]! })
+  }
+  // A file already there is replaced only while it is HEAD's version (as Git reads it) and not yet the saved one: one
+  // written since (a bring back cut short, then used) stays.
+  const files: typeof changes = []
+  for (const change of changes) if ((await lstat(join(root, change.path)).catch(() => undefined))?.isFile()) files.push(change)
+  const hashes = async (args: string[]): Promise<string[]> => files.length ? (await lifecycleGitAsync(root, ['hash-object', ...args, '--stdin-paths'], files.map((change) => change.path).join('\n') + '\n')).split(/\r?\n/) : []
+  const [clean, raw] = [await hashes([]), await hashes(['--no-filters'])]
+  const present = new Map(files.map((change, index) => [change.path, { clean: clean[index], raw: raw[index] }]))
+  const due = changes.filter((change) => {
+    const found = present.get(change.path)
+    return !found || found.raw !== change.blob && found.clean === change.head
+  })
+  const writes = due.filter((change) => change.status !== 'D')
+  const removes = due.filter((change) => change.status === 'D').map((change) => change.path)
+  for (const path of removes.sort((a, b) => b.length - a.length)) {
+    await unlink(join(root, path)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+    // Folders the removal emptied go too, up to the worktree's top.
+    for (let folder = dirname(path); folder !== '.' && folder !== ''; folder = dirname(folder)) {
+      try { await rmdir(join(root, folder)) } catch { break }
+    }
+  }
+  if (!writes.length) return
+  const out = await gitBytes(root, ['cat-file', '--batch'], writes.map((write) => write.blob).join('\n') + '\n')
+  let position = 0
+  for (const write of writes) {
+    const end = out.indexOf(0x0a, position)
+    const size = Number(out.subarray(position, end).toString('latin1').split(' ')[2])
+    const data = out.subarray(end + 1, end + 1 + size)
+    position = end + 1 + size + 1
+    const target = join(root, write.path)
+    await mkdir(dirname(target), { recursive: true })
+    const existing = await lstat(target).catch(() => undefined)
+    if (existing?.isDirectory() && !existing.isSymbolicLink()) await rm(target, { recursive: true })
+    if (write.mode === '120000') {
+      if (existing) await unlink(target).catch(() => undefined)
+      await symlink(data.toString(), target)
+      continue
+    }
+    const mode = write.mode === '100755' ? 0o755 : 0o644
+    const temporary = `${target}.mousse-${randomBytes(4).toString('hex')}`
+    await writeFile(temporary, data, { flag: 'wx', mode })
+    await chmod(temporary, mode)
+    await rename(temporary, target)
+  }
+}
+
+/**
+ * Finishes the deletes of this profile's `sweeping` records (a stop cut them short): each under its owner's thread lease
+ * (`lease`, which returns its release, or undefined when the thread is busy) and the repository's. One that cannot finish
+ * now stays `sweeping` and is tried again at the next start or run.
+ */
+export async function finishSweepsAsync(list: WorktreeList, owns: (record: WorktreeRecord) => boolean, lease: (record: WorktreeRecord) => Promise<(() => void) | undefined>): Promise<Array<{ record: WorktreeRecord; outcome: SweepOutcome }>> {
+  const outcomes: Array<{ record: WorktreeRecord; outcome: SweepOutcome }> = []
+  for (const record of await list.list()) {
+    if (record.state.kind !== 'sweeping' || !owns(record)) continue
+    const release = await lease(record)
+    if (!release) { outcomes.push({ record, outcome: { kept: 'The thread is in use' } }); continue }
+    try {
+      const current = await list.get(record.id)
+      if (current?.state.kind === 'sweeping') outcomes.push({ record, outcome: await finishSweepAsync({ list, record: current }) })
+    } catch (error) {
+      outcomes.push({ record, outcome: { kept: (error as Error).message } })
+    } finally { release() }
+  }
+  return outcomes
+}
+
+export type ReleaseOutcome = { released: true } | { saved: WorktreeRecord } | { kept: string }
+
+/**
+ * Whether a save holds nothing but the commit its worktree was made on, read from the save itself: nothing staged (its
+ * staged tree is the commit's), no file added, removed or with another mode, and each file whose bytes differ from the
+ * commit's is the commit's once Git converts it as it does on adding it (line endings, say). That is read in the
+ * worktree at `path`, still there, with its filter drivers only when `filters` allows them. A file Git was told to
+ * assume unchanged and that was edited differs, so its save is kept.
+ */
+async function saveHoldsOnlyItsCommit(path: string, commonDir: string, save: WorktreeSave, filters: boolean): Promise<boolean> {
+  const git = repositoryGit(commonDir)
+  const [tree, base, staged] = (await git(['rev-parse', `${save.commit}^{tree}`, `${save.commit}^1^{tree}`, `${save.commit}^2^{tree}`])).split(/\r?\n/)
+  if (staged !== base) return false
+  if (tree === base) return true
+  const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', base!, tree!])).split('\0').filter(Boolean)
+  const changed: Array<{ path: string; blob: string }> = []
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+    const change = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[index]!)
+    if (!change || change[5] !== 'M' || change[1] !== change[2] || change[1] === '120000' || change[1] === '160000') return false
+    changed.push({ path: fields[index + 1]!, blob: change[3]! })
+  }
+  const ids = (await withDrivers(filters, path, () => lifecycleGitAsync(path, ['hash-object', '--stdin-paths'], changed.map((entry) => entry.path).join('\n') + '\n', LISTING_MAX_BUFFER))).split(/\r?\n/)
+  return changed.every((entry, index) => ids[index] === entry.blob)
+}
+
+/**
+ * Takes away a worktree Mousse made that nobody claimed (one prepared for a new thread, or one a pull request start made
+ * before it failed), now, the way every worktree leaves: saved, then deleted against the save (`sweepWorktreeAsync`).
+ * `untouched` is the caller's check that the folder holds nothing but the commit it was made on, run once the save is
+ * made: a folder it finds touched stays as it is (`kept`). Whether there is work to keep is read from the save itself
+ * ({@link saveHoldsOnlyItsCommit}, with the checkout's filter drivers when `filters` allows them): when it holds nothing
+ * but the commit and nothing was written into the folder while it was deleted (the save is the one made), the save and
+ * the record go too (`released`), and the caller drops the branch it made for it. Otherwise the save stays, its work
+ * kept (`saved`), as it does for a release a stop cut short after the save. One whose folder is already gone with no save
+ * has its registration and record dropped (`released`). `stillDue` runs right before the folder is renamed aside. The
+ * caller holds the thread's lease, when there is a thread, and the repository's.
+ */
+export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; filters: boolean; untouched: () => Promise<string | undefined>; stillDue: () => string | undefined }): Promise<ReleaseOutcome> {
+  const { list } = input
+  const record = await list.atPath(input.path)
+  if (!record || record.state.kind === 'lost' || (record.state.kind === 'live' || record.state.kind === 'trimmed') && !await present(input.path)) {
+    // Its folder is gone (deleted outside Mousse, or a release a stop cut short after the delete): nothing to save.
+    if (await present(input.path)) return { kept: 'The worktree has no record on the worktree list' }
+    const unregistered = await unregisterDeletedAsync({ commonDir: input.commonDir, path: input.path, place: 'cleanup', held: async () => () => undefined, unregistered: async () => undefined })
+    if ('kept' in unregistered) return unregistered
+    if (record) await list.forget(record.id)
+    return { released: true }
+  }
+  // Saved already, or being deleted against its save (a release a stop cut short): the save stays.
+  if (record.state.kind === 'saved') return { saved: record }
+  if (record.state.kind === 'sweeping') {
+    const finished = await finishSweepAsync({ list, record })
+    if ('saved' in finished) return finished
+    return { kept: 'kept' in finished ? finished.kept : 'cannot' in finished ? finished.cannot : 'The worktree changed since it was checked' }
+  }
+  let made: string | undefined
+  let holdsNothing = false
+  const swept = await sweepWorktreeAsync({
+    list, record, stillDue: input.stillDue,
+    afterSave: async (save) => {
+      made = save.commit
+      const touched = await input.untouched()
+      if (!touched) holdsNothing = await saveHoldsOnlyItsCommit(input.path, input.commonDir, save, input.filters)
+      return touched
+    }
+  })
+  if ('cannot' in swept) return { kept: swept.cannot }
+  if ('kept' in swept) return swept
+  if ('restored' in swept) return { kept: 'The worktree changed since it was checked' }
+  const saved = swept.saved
+  if (!holdsNothing || saved.state.kind !== 'saved' || saved.state.save.commit !== made) return { saved }
+  await dropSave(saved.state.commonDir, saved.state.save)
+  await list.forget(saved.id)
+  return { released: true }
+}

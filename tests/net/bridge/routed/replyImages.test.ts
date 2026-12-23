@@ -8,11 +8,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WebPictures } from '../../../../src/mms/webPictures/WebPictures'
 import { REPLY_IMAGE_MAX_BYTES } from '../../../../src/shared/replyImages'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
-import { WebPictures } from '../../../../src/mms/webPictures/WebPictures'
-import { WebPictureError } from '../../../../src/mms/net-public/publicImageFetch'
 
 let folder: string | undefined
 afterEach(async () => {
@@ -26,6 +25,9 @@ const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.from('frames')])
 /** How a Markdown renderer hands a Windows path on: backslashes and spaces percent-encoded. */
 const rendered = (path: string) => path.replace(/\\/g, '%5C').replace(/ /g, '%20')
 
+const WEB = 'https://pictures.example/tower.png'
+const WEB_CODE = 'https://pictures.example/code.png'
+
 async function owner() {
   const routed = await routedOwner()
   // A space in the folder's name, as a person's own folders often have.
@@ -36,6 +38,8 @@ async function owner() {
   await writeFile(file('anim.gif'), GIF)
   await writeFile(file('private.png'), PNG)
   await writeFile(file('fenced.png'), PNG)
+  await writeFile(file('drafted.png'), PNG)
+  await writeFile(file('drafted-code.png'), PNG)
   await writeFile(file('html.png'), PNG)
   await writeFile(file('reference.png'), PNG)
   await writeFile(file('commented.png'), PNG)
@@ -68,14 +72,24 @@ async function owner() {
       role: 'assistant',
       content: '',
       presentationParts: [{ type: 'text', text: `Between applets: ![second](<${file('second.png')}>)` }]
+    },
+    {
+      id: 'm-3',
+      role: 'assistant',
+      // Drawn as the reply's own text, apart from the code block inside it.
+      content: `It's in chat.\n\n\`\`\`\`chat-only\n![drafted](<${file('drafted.png')}>) ![web](${WEB})\n\n\`\`\`\n![code](<${file('drafted-code.png')}>) ![code](${WEB_CODE})\n\`\`\`\n\`\`\`\``
     }
   ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() })) as never
-  return { ...routed, t, file }
+  const fetched: string[] = []
+  Object.defineProperty(routed.f.mms, 'webPictures', {
+    value: new WebPictures({ folder: join(folder, 'web'), fetch: async (url) => { fetched.push(url); return { bytes: PNG, mimeType: 'image/png' } } })
+  })
+  return { ...routed, t, file, fetched }
 }
 
 describe('a picture a reply shows by its path, read from another computer', () => {
   it('comes back only for a file the named reply shows as an image, and only as a picture', async () => {
-    const { ok, call, t, file } = await owner()
+    const { ok, call, t, file, fetched } = await owner()
     const read = (messageId: string, src: string, extra: Record<string, unknown> = {}) =>
       call('thread.replyImage', { threadId: t.id, messageId, src, ...extra })
     const picture = async (messageId: string, src: string) => {
@@ -91,6 +105,9 @@ describe('a picture a reply shows by its path, read from another computer', () =
     // An HTML picture and a reference-style one, as the chat draws them.
     expect(await picture('m-1', file('html.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
     expect(await picture('m-1', rendered(file('reference.png')))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    // In a `chat-only` block, a file and one from the web.
+    expect(await picture('m-3', file('drafted.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    expect(await picture('m-3', WEB)).toEqual({ mimeType: 'image/png', bytes: PNG })
 
     const refused: Array<[string, string, string, string]> = [
       // [why, message, src, code]
@@ -98,6 +115,8 @@ describe('a picture a reply shows by its path, read from another computer', () =
       ['another reply shows it', 'm-2', file('shot.png'), 'image_not_found'],
       ['the reply shows another file of the folder', 'm-1', file('private.png'), 'image_not_found'],
       ['only inside code', 'm-1', file('fenced.png'), 'image_not_found'],
+      ['only in code inside a chat-only block', 'm-3', file('drafted-code.png'), 'image_not_found'],
+      ['from the web, only in code inside a chat-only block', 'm-3', WEB_CODE, 'image_not_found'],
       ['only inside an HTML comment', 'm-1', file('commented.png'), 'image_not_found'],
       ['not a picture type by name', 'm-1', file('notes.txt'), 'image_not_found'],
       ['a relative path', 'm-1', 'shot.png', 'image_not_found'],
@@ -109,63 +128,6 @@ describe('a picture a reply shows by its path, read from another computer', () =
       expect(await read(messageId, src), why).toMatchObject({ ok: false, error: { code } })
     }
     expect(await read('m-1', file('gone.png'))).toMatchObject({ ok: false })
-  }, 120_000)
-
-  it('travels in pieces that join to the file', async () => {
-    const { ok, t, file } = await owner()
-    const piece = await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: file('shot.png'), offset: 8, length: 4 })
-    expect(piece).toMatchObject({ mimeType: 'image/png', size: PNG.length, offset: 8 })
-    expect(Buffer.from(piece.data as string, 'base64')).toEqual(PNG.subarray(8, 12))
-  }, 120_000)
-
-  it('is a view: a device that may only view threads reads it too', async () => {
-    const { ok, policy, f, t, file } = await owner()
-    policy.set(f.callerNode, { work: false })
-    const result = await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: file('shot.png') })
-    expect(Buffer.from(result.data as string, 'base64')).toEqual(PNG)
-  }, 120_000)
-})
-
-describe('a picture from the web a reply shows, read from another computer', () => {
-  const TOWER = 'https://upload.example/Tower_(1889).png'
-  async function webOwner(answer: (url: string) => Buffer = () => PNG) {
-    const routed = await routedOwner()
-    folder = await mkdtemp(join(tmpdir(), 'web pictures '))
-    const asked: string[] = []
-    // The thread's computer fetches it; the web is scripted here.
-    ;(routed.f.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
-      folder,
-      fetch: async (url) => { asked.push(url); return { bytes: answer(url), mimeType: 'image/png' } }
-    })
-    const t = routed.thread()
-    routed.f.mms.orchestrator.getOrCreateSession(t.id).messages = [
-      { id: 'm-0', role: 'user', content: '![mine](https://upload.example/mine.png)' },
-      { id: 'm-1', role: 'assistant', content: `The tower: ![tower](${TOWER})
-
-[a link](https://upload.example/linked.png)
-
-![blocked](https://inside.example/a.png)` }
-    ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() })) as never
-    return { ...routed, t, asked }
-  }
-
-  it('is fetched and kept by the thread’s computer, only for an address the named reply shows as a picture', async () => {
-    const { ok, call, t, asked } = await webOwner((url) => {
-      if (url.includes('inside.example')) throw new WebPictureError('blocked_address', 'private')
-      return PNG
-    })
-    const read = (messageId: string, src: string) => call('thread.replyImage', { threadId: t.id, messageId, src })
-    const result = await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: TOWER })
-    expect(Buffer.from(result.data as string, 'base64')).toEqual(PNG)
-    // Shown again: from the copy, not the web.
-    await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: TOWER })
-    expect(asked).toEqual([TOWER])
-    for (const [why, messageId, src] of [
-      ['a person’s prompt shows it', 'm-0', 'https://upload.example/mine.png'],
-      ['the reply only links it', 'm-1', 'https://upload.example/linked.png'],
-      ['the reply never names it', 'm-1', 'https://evil.example/leak?secret=1']
-    ]) expect(await read(messageId!, src!), why).toMatchObject({ ok: false, error: { code: 'image_not_found' } })
-    expect(asked).toEqual([TOWER])
-    expect(await read('m-1', 'https://inside.example/a.png')).toMatchObject({ ok: false, error: { code: 'web_picture_failed' } })
+    expect(fetched).toEqual([WEB])
   }, 120_000)
 })

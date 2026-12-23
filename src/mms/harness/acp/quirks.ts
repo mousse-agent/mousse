@@ -29,7 +29,10 @@ export interface AcpQuirks {
    * The agent runs background commands (`run_command` left open at `end_turn`) and background subagents
    * (`invoke_subagent` whose launch completes before the child does) after `session/prompt` returns, then wakes up
    * out-of-turn with updates and tool calls when they finish (Antigravity `agy acp`). Mousse tracks that pending work
-   * (`LiveProcessHost.backgroundWork`) and runs each reactive wakeup as a `provider-continuation` turn.
+   * (`LiveProcessHost.backgroundWork`) and runs each reactive wakeup as a `provider-continuation` turn. agy 1.6 ends the
+   * prompt that way only for an `IsDaemon` command: for any other command it sent to the background it holds
+   * `session/prompt` open, with no update, until the command ends, so such a prompt gets the longer
+   * `COMMAND_SILENCE_MS` window.
    */
   backgroundWork?: boolean
   /**
@@ -44,6 +47,12 @@ export interface AcpQuirks {
    * reply is the provider's failure (`acpErrorNoticeReply`).
    */
   errorNotice?: boolean
+  /**
+   * Attach Mousse and relay MCP servers under stable thread-derived names (`mousse_<12hex>`, `mousse-relay_<12hex>`)
+   * instead of bare names: agy 1.6.1 appends a random 8-hex suffix when two sessions share a process and overwrites
+   * `.json` schema files across processes.
+   */
+  threadScopedMcp?: boolean
 }
 
 export const NO_QUIRKS: Readonly<AcpQuirks> = Object.freeze({})

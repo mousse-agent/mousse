@@ -22,7 +22,6 @@ import { codexModelRouteView, ROUTE_METHOD_LABEL, routeAuthReading, routeLimitRe
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
-import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
 import { codexBotSandboxSupport } from '../vendors/codex/botSandbox'
 import { CODEX_DIRECT_FACTS } from '../oneShot/routes'
@@ -37,6 +36,7 @@ export const CODEX_CAPS: HarnessCaps = Object.freeze({
   contextUsage: 'reported',
   // Codex asks Mousse before each tool under the approval policy Mousse sets.
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -185,6 +185,11 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
  */
 async function readUsage(service: CodexProviderService, signal: AbortSignal, proxyKeys?: UsageProxyKeys): Promise<RuntimeUsage> {
   if (service.customRoute()) return routeUsage(service.agreedRoute()?.baseUrl, proxyKeys, signal)
+  if (!service.account()?.email) await service.status().catch(() => undefined)
+  const account = service.account()
+  const signedInAs = account?.email
+    ? { email: account.email, ...(account.workspaceId ? { organization: account.workspaceId } : {}) }
+    : undefined
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -193,7 +198,8 @@ async function readUsage(service: CodexProviderService, signal: AbortSignal, pro
     windows,
     ...(snapshotPlan(limits.snapshot) ? { plan: snapshotPlan(limits.snapshot) } : {}),
     ...(snapshotResets(limits.snapshot) ? { resets: snapshotResets(limits.snapshot) } : {}),
-    ...(limits.live ? {} : { message: "Codex couldn't be reached.", readAt: new Date(limits.at).toISOString() })
+    ...(signedInAs ? { signedInAs } : {}),
+    ...(limits.live ? {} : { message: "Codex couldn't be reached.", staleReason: 'read_failed' as const, readAt: new Date(limits.at).toISOString() })
   }
 }
 
@@ -391,20 +397,13 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     relay: { approvals: 'mousse' },
     // Codex passes MCP image content to the model; the ChatGPT models it runs read images.
     mcpImageResults: true,
-    mirrorsVendorFile: true,
     // Codex's analytics switch, a config override on the command line (the managed runtime's wire
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
     decodeConfig: decodeCodexConfig,
-    // Its turns run on ephemeral threads, and Codex deletes a deleted thread's own (`thread/delete`).
-    incognito: true,
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
-    // Every entry holds a bot to its grant through Codex's approvals: its turn runs in Codex's asking
-    // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).
-    botAuthority: () => true,
-    botApprovals: () => true,
     // Its sandbox holds a bot's commands as the owner set it (`codexBotSandbox`): probed through the entry's own Codex
     // and environment, as its runtime would start it now.
     botSandbox: (_config, _env, instanceId) => codexBotSandboxSupport({ platform, program: instanceId ? adapters.get(instanceId)?.botSandboxProgram() : undefined }),
@@ -427,8 +426,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       const service = options.builtIn()
       return {
         ...serviceRuntime(service),
-        // The user's own Codex mirrors its launch settings and sign-out to its settings.json for an older Mousse.
-        vendorMirror: service.vendorMirror(ALL_MIRROR_FIELDS),
         validateLaunch: (patch) => service.validateLaunch(patch),
         launchChanged: () => service.launchChanged(),
         auth: async ({ force }) => readAuth(service, await service.status({ force })),
@@ -442,7 +439,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -462,8 +459,10 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       forgetConversation: (threadId) => service.forgetConversation(threadId),
       forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
       // Codex compacts with no focus of its own.
-      compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
+      compactConversation: (request) => service.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
       oneShotTransport: (spec) => service.oneShotTransport(spec),
+      imageModels: () => service.imageModels(),
+      generateImage: (spec, signal) => service.generateImage(spec, signal),
       // Codex's app-server stays open between turns and holds codex.exe; an update needs it closed.
       releaseExecutable: () => service.stopAll('Codex is being updated.'),
       // No new app-server while the update replaces codex.exe: it would hold the files again.
@@ -694,8 +693,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       ...serviceRuntime(service),
       // A home that is a link is never used, so the account behind the link is never asked or run as.
       configured: () => !homeProblem() && service.configured(),
-      // An added entry mirrors only its sign-out to its settings.json for an older Mousse.
-      vendorMirror: service.vendorMirror(SIGN_OUT_MIRROR_FIELDS),
       validateLaunch: (patch) => service.validateLaunch(patch),
       launchChanged: () => service.launchChanged(),
       auth: async ({ force }) => {

@@ -18,6 +18,7 @@ export const AgentChat = memo(function AgentChat({
   error,
   openingTurn,
   startingSince,
+  openingPrompt,
   classNames,
   slots,
   toolRenderers,
@@ -169,6 +170,7 @@ export const AgentChat = memo(function AgentChat({
           status={status}
           openingTurn={openingTurn}
           startingSince={startingSince}
+          openingPrompt={openingPrompt}
           classNames={classNames}
           slots={slots}
           toolRenderers={toolRenderers}
@@ -256,6 +258,3 @@ function findPendingQuestion(
   }
   return null;
 }
-
-// Legacy component alias kept for compatibility.
-export const AnAgentChat = AgentChat;

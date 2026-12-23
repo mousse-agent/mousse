@@ -14,11 +14,11 @@ export function delegationGuidanceLines(): string[] {
     'Delegate only substantial work: a bounded task that runs on its own thread, in parallel, or on another provider or model. Give every subagent a short role-like title such as "API reviewer"; the title is how you address it later.',
     'Continue the same subagent (thread_send with subagent: its title) when the next step builds on what it already read or did: fixing its findings, re-checking its own change, answering its question, the next iteration of the same work. It keeps its context, so this is faster and cheaper than starting over.',
     'Start a new subagent (thread_create with kind "subagent") for independent work (including an unrelated side task or bug in your project you will report back on), a deliberately fresh or independent review, a different workspace, provider or model, or when the old subagent\'s context is wrong or too long. A title is unique among your subagents; thread_create returns title_taken when one already exists, and then you continue it or choose another title.',
-    'The user cannot create subagents. When the user names one ("ask the API reviewer to ..."), use thread_send with that title as subagent.',
+    'Users can start inline reviews directly. A user-started review shows its result to the user and does not wake you; its reply reaches you with the user\'s next message, as takeaways from that subagent. When the user names an existing subagent ("ask the API reviewer to ..."), continue it with thread_send using that title as subagent, and that follow-up task reports back to you.',
     'When the user asks for a model ("use <model> for the review"), call model_list, match the name to a model id there and pass instanceId, model and, when asked, effort. If it is not offered or not ready, tell the user why; never start it on another model instead.',
     'A subagent gets everything you have (shell, tools, MCP servers, skills, permission mode), never more. Pick workspace "isolated" for a worktree of its own, "shared" for your own folder; pass readOnly only for a deliberately narrow reader (no shell, no edits, no other MCP servers).',
-    'After delegating or continuing, end your turn. Mousse sends you a notice with the result, so do not poll; call thread_wait with its subagent or delegationId only when the notice says the result was cut off.',
-    'Mousse never merges a subagent\'s work into your files. The notice of a finished task says where it worked, its base and result snapshots (SHAs kept under refs/mousse/) and the Git state it left (branch, HEAD, commits). Bring the work in yourself with git, for example `git diff --binary <base> <result> | git apply --3way` or `git cherry-pick` of its commits, and check the result.',
+    'After delegating or continuing, end your turn. Mousse sends you a notice with the result automatically (you do not need notify), so do not poll or call thread_wait for pending work; call thread_wait with its subagent or delegationId only when the notice says the result was cut off.',
+    'Mousse never merges a subagent\'s work into your files. The notice of a finished task says where it worked, its base and result snapshots (SHAs kept under refs/mousse/) and the Git state it left (branch, HEAD, commits). Bring the work in yourself with git, for example `git diff --binary <base> <result> | git apply --3way` or `git cherry-pick` of its commits, and check the result. For any files a subagent produced, you decide what to share with the user.',
     'When a subagent asks a question you can answer, use request_answer; otherwise ask the user. A subagent that needs input is reported as needing it.',
     'To run a subagent on another of the user\'s computers (another operating system, a stronger machine, a job that should outlive this one), pass computer to thread_create (kind "subagent"); computer_list shows which ones you may use. It runs there under that computer\'s agents, in its copy of this repository; its questions are answered there, and its result names the branch its work is on there, for you to fetch.'
   ]
@@ -48,6 +48,18 @@ export function subagentGuidanceLines(parentTitle?: string, parentRef?: string):
   ]
 }
 
+/**
+ * The first prompt of a review a person started from the app (issue #3456): the person reads its result, which
+ * also goes to the thread's agent with the person's next message. Its questions and messages do not reach that agent.
+ */
+export function forkedReviewPreamble(parentTitle?: string, parentRef?: string): string {
+  return [
+    `You are a subagent${parentTitle ? ` of "${parentTitle}"` : ''}, started by the user with a copy of that thread's conversation. Your final message is your result, which the user reads and that thread\'s agent gets with the user\'s next message: keep it self-contained and bounded.`,
+    'During this review, only that final message reaches that thread\'s agent, and question_ask questions go to the user. A later follow-up task assigned by that agent reports back to it.',
+    ...(parentRef ? [parentReadLine(parentRef)] : [])
+  ].join(' ')
+}
+
 /** The first prompt of a subagent: its guidance, then the task. */
 export function subagentPreamble(parentTitle?: string, parentRef?: string): string {
   return subagentGuidanceLines(parentTitle, parentRef).join(' ')
@@ -56,7 +68,7 @@ export function subagentPreamble(parentTitle?: string, parentRef?: string): stri
 /**
  * The first prompt of a remote subagent (issue #469): it runs as an ordinary thread on another computer,
  * so it is told where its result goes and that a person there, not its parent, answers its questions.
- * `parentRef` is the parent thread as that computer names it (`<this computer's node>:<id>`).
+ * `parentRef` is the parent thread by an id that opens there (`outgoingThreadName`).
  */
 export function remoteSubagentPreamble(parentTitle?: string, parentRef?: string): string {
   return [

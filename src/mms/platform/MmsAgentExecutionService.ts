@@ -2,12 +2,10 @@ import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readS
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AgentDefinitionError } from '../../shared/agents/errors'
-import type { AgentExecutionResult, AgentRuntimeContextSnapshot, AgentRuntimeToolApprovalRequest } from '../../shared/agents/execution'
+import type { AgentExecutionResult, AgentRuntimeContextSnapshot, AgentRuntimeHostBindings, AgentRuntimeToolApprovalRequest } from '../../shared/agents/execution'
 import type { AgentDefinitionDomainServices, DefinitionTryRunPending, DefinitionTryRunResult } from '../agentDefinitions/registerMethods'
 import type { UserQuestionAnswers } from '../../shared/types'
 import { approvalTooLongReason, assertRuntimeSettingsSupported } from '../agentDefinitions/runtimePolicy'
-import type { BrowserRuntimePort } from '../../shared/browser/runtime'
-import type { AgentRuntimeHostWithBrowser } from '../orchestrator/browser'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -40,7 +38,6 @@ export class MmsAgentExecutionService {
   private readonly lifecycle = new OwnedWorkBarrier()
   private readonly root: string
   private readonly canonicalRoot: string
-  private browserRuntime?: BrowserRuntimePort
   /** Running Try Runs, by run id: who started them and the thread their questions are asked on. */
   private readonly running = new Map<string, { definitionId: string; connectionId: string; threadId: string; threadTitle: string }>()
 
@@ -58,11 +55,6 @@ export class MmsAgentExecutionService {
   /** The work `getActiveCount` counts, each with the threads it belongs to. */
   getActiveWork(): OwnedWorkEntry[] { return this.lifecycle.entries() }
   async dispose(): Promise<void> { this.beginShutdown(); await this.lifecycle.waitForIdle() }
-
-  /** Host-injected dispatcher. Root adapts platform.browser to BrowserRuntimePort. */
-  setBrowserRuntime(port: BrowserRuntimePort | undefined): void {
-    this.browserRuntime = port
-  }
 
   /**
    * The questions a connection's running Try Runs of a definition wait on. Their thread is a hidden
@@ -106,12 +98,11 @@ export class MmsAgentExecutionService {
     mkdirSync(workspace, { recursive: true })
     // Try Run uses its own workspace and transcript. A definition's paths never
     // become host authority merely because they appear in the settings document.
-    const host: AgentRuntimeHostWithBrowser = {
+    const host: AgentRuntimeHostBindings = {
       workspaceRoots: [realpathSync(workspace)],
       approveToolRequest: (request: AgentRuntimeToolApprovalRequest) => this.approve(runRoot, request),
       // The person who started the Try Run watches it, and answers its questions in the panel.
-      attended: true,
-      ...(this.browserRuntime ? { browserRuntime: this.browserRuntime } : {})
+      attended: true
     }
     assertRuntimeSettingsSupported(resolved, host)
     const thread = this.services.threads.createThread(`Try Agent: ${resolved.settings.identity.name}`)
@@ -126,7 +117,7 @@ export class MmsAgentExecutionService {
     let result: AgentExecutionResult | undefined
     try {
       registry.create({ cliType: resolved.runtimeKind, executionMode: 'headless', worktreePath: workspace, branch: '', task: input.prompt, status: 'running' }, runId)
-      this.services.events.broadcast('threads:updated', this.services.threads.listAllThreads())
+      this.services.events.emit({ channel: 'threads:updated', data: this.services.threads.listAllThreads() })
       this.services.orchestrator.recordAgentDefinitionMessages(thread.id, [{ id: `${runId}:user`, role: 'user', content: input.prompt, timestamp: userAt, turnId: runId }])
       const context: AgentRuntimeContextSnapshot = { profileId: this.services.profileId, threadId: thread.id, definitionId: resolved.definitionId,
         history: [], selectedFiles: [], memory: { scope: resolved.settings.memory.scope, entries: [] } }
@@ -158,7 +149,7 @@ export class MmsAgentExecutionService {
       this.running.delete(runId)
       this.lifecycle.signal.removeEventListener('abort', cancelQuestions)
       cancelQuestions()
-      this.services.events.broadcast('threads:updated', this.services.threads.listAllThreads())
+      this.services.events.emit({ channel: 'threads:updated', data: this.services.threads.listAllThreads() })
     }
   }
 

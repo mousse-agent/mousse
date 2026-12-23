@@ -56,7 +56,7 @@ Quotes are from the founders' notes of 17 Oct and 29 Oct 2026.
 - Any bot settings form, a model picker, a permissions page, a timeline or an event log.
 - A bot-specific page, rail item or sidebar tab.
 - Node editing of workflows (founders: "Users will not construct workflow nodes").
-- Space bots and team bots: Teams UI owns adding a bot to a group or Space (§6.2).
+- Team bots: Teams UI owns adding a bot to a group (§6.2).
 - Backend design: Bot Architecture owns runtimes, enforcement, triggers and isolation. This plan lists what the UI needs (§6.1).
 
 ---
@@ -132,7 +132,7 @@ One small dialog in the Chats dialog style (`chat-dialog`), in three short steps
 
 1. **Look.** The dialog opens with one already picked: a colour and accessory the owner's other bots don't use yet (§4.3), so Next works at once. A large live preview sits on the left with **Shuffle** and the character under it. On the right are the eight colours, the eye shapes and the 12 accessories, each shown on the chosen character. Most owners will not touch any of it.
 2. **What it does.** **Name**: one line, optional; the placeholder says "Optional. Leave it empty and the bot names itself." **What should it do?**: one text box; the placeholder gives an example, "every morning, tell me which emails need a reply." Next waits for the sentence.
-3. **Runs on.** This computer, then a model for Talk and for Work (Light, Medium and Hard work under Advanced), each picked in the app's model picker (#673). **Create bot** is here, and stays off until every row has a model. The first bot's rows start empty; later ones start from the owner's last bot's picks. An older service without `bots.model.choices` has no Runs on step, so Create bot is on step 2.
+3. **Runs on.** This computer, then a model for Talk, and one for Work when it should differ, each picked in the app's model picker (#673). **Create bot** is here, and stays off until Talk has a model. The first bot's rows start empty; later ones start from the owner's last bot's picks. An older service without `bots.model.choices` has no Runs on step, so Create bot is on step 2.
 
 Back and Next move between the steps; a finished step in the bar can be clicked to return to it. Every step has the same height, so the dialog and its buttons never move. Enter in the name moves on, Cmd/Ctrl+Enter is Next or Create bot, Escape closes, and focus lands on each step's first control. What was put in, and the step, are a draft that survives moving between steps, closing and reopening; once anything is put in, a click beside the dialog no longer closes it. A refused create shows its message on the step that can fix it: a model no longer offered on Runs on, a refused name or sentence on What it does. From Automations the dialog opens on What it does with the automation's words.
 
@@ -213,7 +213,7 @@ The Chats layout, as in the reference image:
 - **Hidden.** Mousse picks the model from the user's signed-in subscriptions (Bot Architecture's automatic choice). It never appears in the UI.
 - **No subscription signed in:** the bot's first message says so in plain words, with a **Sign in** button that opens Settings → Providers. It does not name models.
 - **Asking** ("think harder", "be quicker", "use Opus") is accepted and acted on without showing a model name. The bot replies "Okay, I'll take more time on this", not "Switched to …".
-- **Runs on (#673, added later).** No automatic choice: a bot's models are picked by its owner. About → Runs on and New bot's Runs on step (`BotModelRows`) show them as rows: **Talk** and **Work**, and with **Advanced**, **Light work**, **Medium work** and **Hard work**. Each row is a label and one control, the app's own model picker (provider entry, model and reasoning level in one choice), every control the same width in one column. No explanatory text, no usage meters; details are in tooltips. Advanced is open while the work rows differ, and closing it puts Medium work's model on all work. A bot made before picks shows "Pick a model" where Mousse still chooses, with a tooltip saying so. There is no Images row (no image path a bot can use yet). These pickers are the only bot screens that name a model, apart from one chat line for the owner when a picked model can't run ("I can't use Haiku 5.5 on Team Claude: it's turned off.", with Pick a model), said once while the problem lasts and never given to the bot. `use_model` shows a chip ("switched models · for work") that never names the model.
+- **Runs on (#673, added later).** No automatic choice: a bot's models are picked by its owner. About → Runs on and New bot's Runs on step (`BotModelRows`) show them as rows: **Talk**, **Work** and **Images**. Work with no model says "Same as Talk" (#3714). Each row is a label and one control, the app's own model picker (provider entry, model and reasoning level in one choice), every control the same width in one column. No explanatory text, no usage meters; details are in tooltips. A bot made before picks shows "Pick a model" where Mousse still chooses, with a tooltip saying so. These pickers are the only bot screens that name a model, apart from one chat line for the owner when a picked model can't run ("I can't use Haiku 5.5 on Team Claude: it's turned off.", with Pick a model), said once while the problem lasts and never given to the bot. `use_model` shows a chip ("switched models · for work") that never names the model.
 
 ### 4.8 The menu and About this bot
 
@@ -300,7 +300,7 @@ Names are proposals; Bot Architecture owns the final shape.
 ### 6.2 With Teams UI and Teams Architecture
 
 - **The Chats tab is shared.** Teams UI keeps team chat on the Chats surface (`teams-ui.md`: "team chat *is* the Chats surface"). This plan no longer proposes removing it. Bots is a section in it, beside Groups.
-- **The face** (§4.3) should be the same for a bot in a group or Space, and Teams UI's presence row can use its states.
+- **The face** (§4.3) should be the same for a bot in a group, and Teams UI's presence row can use its states.
 - **A team bot** uses the same chat, ask card and About panel, with the audience shown. Teams UI owns where team bots are listed.
 - **Shared subscriptions:** the hidden automatic model may use a team subscription. That is never shown either. Teams Architecture decides whether it is allowed.
 

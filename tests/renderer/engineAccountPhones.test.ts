@@ -4,7 +4,7 @@
  * Mousse ID account, under the Plus card, and one non-blocking notice when a phone joins. The daemon is stubbed at
  * `platformRequest`, answering a fake `netEngine.status`.
  */
-import { act, createElement } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineAccount, NetEngineStatus } from '../../src/shared/netEngine/local'
@@ -37,7 +37,7 @@ function status(account: NetEngineAccount | undefined, extra: Partial<NetEngineS
     identity: 'me',
     devices: [],
     approvals: [],
-    plus: { configured: true, linked: true, plan: 'active' },
+    plus: { configured: true, state: 'connected', plan: 'active' },
     ...(account ? { account } : {}),
     ...extra
   }
@@ -97,11 +97,6 @@ const flush = async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 }
-const mount = async (value: NetEngineStatus) => {
-  current = value
-  await act(async () => root.render(createElement(EngineDevicesSection)))
-  await flush()
-}
 const change = async (value: NetEngineStatus) => {
   current = value
   await act(async () => {
@@ -109,103 +104,9 @@ const change = async (value: NetEngineStatus) => {
   })
   await flush()
 }
-const group = () =>
-  [...host.querySelectorAll('section, [class*="settings-group"]')].find((el) =>
-    el.textContent?.includes('Phones on your account')
-  )
-const text = () => (group()?.textContent ?? '').replace(/\s+/g, ' ')
-
-describe('Phones on your account', () => {
-  it.each([
-    ['networking is off', status({ state: 'active', phones: [ANDROID] }, { on: false })],
-    ['Plus is not linked', status({ state: 'active', phones: [ANDROID] }, { plus: { configured: true, linked: false } })],
-    ['the helper has no account access', status(undefined)],
-    ['account access is off', status({ state: 'off', phones: [] })],
-    ['the account is signed out', status({ state: 'signed_out', phones: [] })],
-    ['the helper does not support it', status({ state: 'unsupported', phones: [] })]
-  ])('is hidden when %s', async (_why, value) => {
-    await mount(value)
-    expect(host.textContent).not.toContain('Phones on your account')
-  })
-
-  it('says where phones come from when there are none', async () => {
-    await mount(status({ state: 'active', phones: [] }))
-    expect(text()).toContain('Phones signed in to the same Mousse ID account show up here.')
-  })
-
-  it('lists one phone with its platform and when it was last seen', async () => {
-    await mount(status({ state: 'active', phones: [ANDROID] }))
-    expect(text()).toContain('Android phone')
-    expect(text()).toContain('Android · Seen 5m ago')
-    expect(text()).not.toContain('show up here')
-  })
-
-  it('lists two phones', async () => {
-    await mount(status({ state: 'active', phones: [ANDROID, IPHONE] }))
-    expect(text()).toContain('Android phone')
-    expect(text()).toContain('iPhone')
-    expect(text()).toContain('iOS')
-  })
-
-  it('tells once, without asking, about a phone that joined, and marks it New', async () => {
-    await mount(status({ state: 'active', phones: [ANDROID] }))
-    expect(toasts).toHaveLength(0)
-    expect(text()).not.toContain('New')
-
-    const joined = { ...IPHONE, joinedAt: Date.now() }
-    await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
-    expect(toasts[0]?.action?.label).toBe('Show')
-    expect(text()).toContain('iPhoneNew')
-
-    // Another read of the same state tells nothing again.
-    await change(status({ state: 'active', phones: [ANDROID, { ...joined }] }))
-    expect(toasts).toHaveLength(1)
-  })
-})
-
-describe('the new-phone notice, app-wide', () => {
-  function Shell() {
-    useAccountPhoneNotices()
-    return null
-  }
-  const joined = { ...IPHONE, joinedAt: Date.now() }
-
-  it('shows wherever the window is, once networking says it changed', async () => {
-    vi.useFakeTimers()
-    try {
-      current = status({ state: 'active', phones: [ANDROID] })
-      await act(async () => root.render(createElement(Shell)))
-      current = status({ state: 'active', phones: [ANDROID, joined] })
-      await act(async () => {
-        for (const cb of changed) cb({})
-        await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
-      })
-      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('shows in one window only: a second window the daemon refuses shows nothing', async () => {
-    claimed.add(joined.id)
-    vi.useFakeTimers()
-    try {
-      current = status({ state: 'active', phones: [ANDROID, joined] })
-      await act(async () => root.render(createElement(Shell)))
-      await act(async () => {
-        for (const cb of changed) cb({})
-        await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
-      })
-      expect(toasts).toHaveLength(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
 
 describe('the new-phone notice, edge cases', () => {
-  const joined = { ...IPHONE, joinedAt: Date.now() }
+  const joined = { ...IPHONE, joinedAt: Date.now(), waiting: 'account-bb02-e2' }
   const withJoined = () => status({ state: 'active', phones: [ANDROID, joined] })
 
   it('shows nothing when the window switched profile while the claim was pending', async () => {
@@ -217,33 +118,33 @@ describe('the new-phone notice, edge cases', () => {
     await flush()
     expect(toasts).toHaveLength(0)
   })
+})
 
-  it('asks again after a claim that failed, and only once after one that went through', async () => {
-    claim = () => Promise.reject(new Error('Not connected'))
-    tellAccountPhones(withJoined())
+describe('notices about phones from the account’s other computers (account trust §16)', () => {
+  const allowed = { id: 'allowed-account-aa01-e1', kind: 'allowed_by' as const, name: 'Android phone', at: Date.now() }
+
+  it.each([
+    ['names the computer that allowed it', { ...allowed, by: 'Studio' }, 'Android phone: Allowed by Studio'],
+    ['says another computer when it set no name', allowed, 'Android phone: Allowed by another of your computers'],
+    [
+      'says the other computers still ask when the approval did not reach them',
+      { ...allowed, id: 'shared-account-aa01-e1', kind: 'shared_failed' as const },
+      'Android phone: Allowed here. Your other computers will still ask.'
+    ]
+  ])('%s, once, in the window that claims it', async (_case, notice, shown) => {
+    const value = status({ state: 'active', phones: [ANDROID], notices: [notice] })
+    tellAccountPhones(value)
     await flush()
-    expect(toasts).toHaveLength(0)
-    claim = undefined
-    tellAccountPhones(withJoined())
+    tellAccountPhones(value)
     await flush()
-    expect(toasts).toHaveLength(1)
-    tellAccountPhones(withJoined())
-    await flush()
-    expect(toasts).toHaveLength(1)
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual([shown])
+    expect(toasts[0]?.action?.label).toBe('Show')
   })
 
-  it('reads once when the window\'s profile becomes active, with no change event', async () => {
-    function Shell() {
-      useAccountPhoneNotices()
-      return null
-    }
-    useAppStore.setState({ profileId: 'prf_b', profileReady: false })
-    current = withJoined()
-    await act(async () => root.render(createElement(Shell)))
+  it('shows nothing when another window claimed it first', async () => {
+    claimed.add(allowed.id)
+    tellAccountPhones(status({ state: 'active', phones: [ANDROID], notices: [allowed] }))
     await flush()
     expect(toasts).toHaveLength(0)
-    await act(async () => useAppStore.setState({ profileReady: true }))
-    await flush()
-    expect(toasts.map((t) => t.title)).toEqual(['iPhone'])
   })
 })

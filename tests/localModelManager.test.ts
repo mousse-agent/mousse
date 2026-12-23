@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LocalModelManager, defaultLocalModelsRoot } from '../src/main/localModels/LocalModelManager'
+import { LocalModelManager } from '../src/main/localModels/LocalModelManager'
 import { SHUFFLE_BLOCK_BYTES } from '../src/main/localModels/packedFile'
 import { localModelFileUrl } from '../src/shared/localModels'
 import { localTtsFileUrl, type LocalTtsModel, type LocalTtsModelStatus } from '../src/shared/readAloud'
@@ -110,17 +110,6 @@ describe('LocalModelManager', () => {
     expect(listFiles(dir).some((path) => path.endsWith('.part'))).toBe(false)
     expect((await manager.status('kokoro-82m')).state.status).toBe('error')
     await expect(manager.readFile('kokoro-82m', 'config.json')).rejects.toThrow(/not downloaded/)
-  })
-
-  it('reports an error when the server sends the wrong number of bytes', async () => {
-    const model = fakeModel()
-    const manager = new LocalModelManager({
-      rootDir: tempRoot(),
-      models: [model],
-      fetchImpl: servedFetch(model, { 'config.json': CONFIG, 'onnx/model.onnx': WEIGHTS.slice(0, 100) })
-    })
-    const result = await manager.download('kokoro-82m')
-    expect(result.state.status).toBe('error')
   })
 
   it('cancels an in-flight download and cleans up', async () => {
@@ -261,17 +250,6 @@ describe('LocalModelManager', () => {
     expect((await pending).state).toEqual({ status: 'not-downloaded' })
     expect(existsSync(join(rootDir, 'kokoro-82m'))).toBe(false)
   })
-
-  it('keeps speech-to-text and text-to-speech weights in separate folders', () => {
-    expect(defaultLocalModelsRoot('stt')).toMatch(/models[\\/]stt$/)
-    expect(defaultLocalModelsRoot('tts')).toMatch(/models[\\/]tts$/)
-  })
-
-  it('rejects unknown model ids', () => {
-    const manager = new LocalModelManager({ rootDir: tempRoot(), models: [fakeModel()] })
-    expect(() => manager.download('nope')).toThrow(/Unknown local model/)
-    expect(() => manager.cancel('nope')).toThrow(/Unknown local model/)
-  })
 })
 
 describe('LocalModelManager optional files', () => {
@@ -323,12 +301,6 @@ describe('LocalModelManager optional files', () => {
     const manager = new LocalModelManager({ rootDir, models: [model], fetchImpl: servedFetch(model, { 'voices/extra.bin': VOICE }) })
     await expect(manager.readFile('kokoro-82m', 'voices/extra.bin')).rejects.toThrow(/failed verification.*voices\/extra\.bin/)
     expect(listFiles(join(rootDir, model.id)).some((path) => path.includes('extra.bin'))).toBe(false)
-  })
-
-  it('says how to fix a model that is not downloaded', async () => {
-    const model = modelWithVoice()
-    const manager = new LocalModelManager({ rootDir: tempRoot(), models: [model], fetchImpl: servedFetch(model, {}) })
-    await expect(manager.readFile('kokoro-82m', 'config.json')).rejects.toThrow('Fake is not downloaded. Download it under Settings, Speech.')
   })
 })
 

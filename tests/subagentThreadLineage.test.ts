@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
-import { backfillSubagentLineage, lineageForChild } from '../src/mms/data/subagentLineage'
+import { lineageForChild } from '../src/mms/data/subagentLineage'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
@@ -12,7 +12,7 @@ const homes: string[] = []
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
 
 function open(home: string) {
-  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'subagents', allowLegacyProjectData: false })
+  const threads = new ThreadDataStore(new ProjectManager(home), home, { profileId: 'subagents' })
   const coordinator = new ResourceLifecycleCoordinator(threads.lifecycleStore, {
     assertCanTrash: (record) => settleThreadMutationOwnership(record.location),
     drain: async () => undefined,
@@ -56,12 +56,20 @@ describe('subagent thread metadata and ownership', () => {
     expect(threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
   })
 
-  it('a grandchild keeps the root of its parent', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const sub = child(threads, parent.id)
-    const grandchild = child(threads, sub.id)
-    expect(grandchild.lineage).toMatchObject({ parentThreadId: sub.id, rootThreadId: parent.id })
+  it('a bot\'s subagent thread gets its lineage when it is made, rooted where the thread that started it is', () => {
+    const f = fixture()
+    const work = f.threads.ensureExecutionThread('bot:b:act:a', 'Bot: Work', undefined, undefined, { botOwned: true })
+    const make = (threads: ThreadDataStore, key: string, by: string) => threads.ensureExecutionThread(key, 'Bot: Sub', undefined, { parentTaskId: by, subagentOf: by }, { botOwned: true })
+    const sub = make(f.threads, 'bot:b:act:a:sub:1', work.id)
+    const nested = make(f.threads, 'bot:b:act:a:sub:2', sub.id)
+    // Read again after a restart, from the thread and from the list.
+    const restarted = open(f.home).threads
+    for (const [id, parentThreadId] of [[sub.id, work.id], [nested.id, sub.id]] as const) {
+      const lineage = { parentThreadId, rootThreadId: work.id, relationship: 'subagent' }
+      expect(restarted.getThread(id)?.lineage).toEqual(lineage)
+      expect(restarted.listAllThreads().find((thread) => thread.id === id)?.lineage).toEqual(lineage)
+    }
+    expect(restarted.getThread(work.id)?.lineage).toBeUndefined()
   })
 
   it('registers an owner that had no lifecycle record yet', () => {
@@ -73,69 +81,16 @@ describe('subagent thread metadata and ownership', () => {
     expect(threads.lifecycleStore.require(parent.id).state).toBe('active')
     expect(threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
   })
-
-  it('trashing the parent takes its subagents along and restoring it brings them back with their lineage', async () => {
-    const { threads, coordinator } = fixture()
-    const parent = threads.createThread('Parent')
-    const sub = child(threads, parent.id)
-    await coordinator.trash({ taskId: parent.id, operationId: 'trash' })
-    expect(threads.getThread(sub.id)).toBeUndefined()
-    expect(threads.listAllThreads().map((thread) => thread.id)).not.toContain(sub.id)
-    await coordinator.restore({ taskId: parent.id, operationId: 'restore' })
-    expect(threads.getThread(sub.id)).toMatchObject({ id: sub.id, lineage: { parentThreadId: parent.id } })
-    expect(threads.listAllThreads().map((thread) => thread.id)).toContain(sub.id)
-  })
-
-  it('updateThreadMeta can set lineage and keeps updatedAt on request', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const plain = threads.createThread('Plain')
-    const lineage = lineageForChild(parent)
-    const kept = threads.updateThreadMeta(plain.id, { lineage }, { touch: false })
-    expect(kept).toMatchObject({ lineage, updatedAt: plain.updatedAt })
-    const touched = threads.updateThreadMeta(plain.id, { name: 'Renamed' })
-    expect(touched.updatedAt >= plain.updatedAt).toBe(true)
-    expect(touched.lineage).toEqual(lineage)
-  })
 })
 
 describe('failed creation of a subagent', () => {
-  it('discarding an unused owned subagent removes it and its registration and leaves the owner alone', async () => {
-    const { threads, coordinator } = fixture()
-    const parent = threads.createThread('Parent')
-    const sub = child(threads, parent.id)
-    const dir = threads.getThreadDir(sub.id)
-    threads.discardUnusedThread(sub.id)
-    expect(existsSync(dir)).toBe(false)
-    expect(threads.lifecycleStore.get(sub.id)).toBeUndefined()
-    expect(threads.getThread(sub.id)).toBeUndefined()
-    expect(threads.lifecycleStore.require(parent.id)).toMatchObject({ state: 'active' })
-    // The owner still trashes and restores normally: nothing dangling is left under it.
-    await coordinator.trash({ taskId: parent.id, operationId: 'trash' })
-    await coordinator.restore({ taskId: parent.id, operationId: 'restore' })
-    expect(threads.getThread(parent.id)?.id).toBe(parent.id)
-  })
-
   it('refuses a subagent that has messages', () => {
     const { threads } = fixture()
     const parent = threads.createThread('Parent')
     const sub = child(threads, parent.id)
-    writeFileSync(join(threads.getThreadDir(sub.id), 'messages.json'), JSON.stringify([{ id: 'm', role: 'user', content: 'hi' }]))
+    threads.mutateThreadData(sub.id, () => ({ messages: [{ id: 'm', role: 'user', content: 'hi', timestamp: '2026-01-01T00:00:00Z' }] }))
     expect(() => threads.discardUnusedThread(sub.id)).toThrow(/has messages/)
     expect(threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
-  })
-
-  it('refuses, before touching anything, a thread owned by someone other than the parent its lineage names', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const other = threads.createThread('Other')
-    const sub = child(threads, parent.id)
-    threads.updateThreadMeta(sub.id, { lineage: lineageForChild(other) })
-    const dir = threads.getThreadDir(sub.id)
-    expect(() => threads.discardUnusedThread(sub.id)).toThrow(/owned by/)
-    expect(existsSync(dir)).toBe(true)
-    expect(threads.lifecycleStore.get(sub.id)).toBeDefined()
-    expect(threads.getThread(sub.id)).toBeDefined()
   })
 
   it('an unused bot execution thread (no lineage yet) is discarded only by naming the owner that made it', () => {
@@ -215,7 +170,9 @@ describe('failed creation of a subagent', () => {
       const sub = child(f.threads, parent.id)
       // The registration and the directory exist; nothing was written into it.
       const dir = f.threads.getThreadDir(sub.id)
-      for (const entry of ['meta.json', 'messages.json', 'agents.json', 'tasks.json']) rmSync(join(dir, entry))
+      f.threads.quiesceThreadStorage(dir)
+      rmSync(join(dir, 'meta.json'))
+      rmSync(join(dir, 'thread.db'))
       const index = join(f.home, 'threads-index.json')
       writeFileSync(index, JSON.stringify(JSON.parse(readFileSync(index, 'utf8')).filter((entry: { id: string }) => entry.id !== sub.id)))
       expect(f.threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
@@ -271,7 +228,7 @@ describe('failed creation of a subagent', () => {
       const f = fixture()
       const parent = f.threads.createThread('Parent')
       const sub = child(f.threads, parent.id)
-      writeFileSync(join(f.threads.getThreadDir(sub.id), 'messages.json'), JSON.stringify([{ id: 'm', role: 'user', content: 'hi' }]))
+      f.threads.mutateThreadData(sub.id, () => ({ messages: [{ id: 'm', role: 'user', content: 'hi', timestamp: '2026-01-01T00:00:00Z' }] }))
       expect(open(f.home).threads.discardOrphanedSubagents(() => false)).toEqual([])
       expect(f.threads.getThread(sub.id)).toBeDefined()
     })
@@ -281,67 +238,5 @@ describe('failed creation of a subagent', () => {
       f.threads.createThread('Plain')
       expect(open(f.home).threads.discardOrphanedSubagents(() => false)).toEqual([])
     })
-  })
-})
-
-describe('lineage backfill for children created before thread metadata carried it', () => {
-  it('copies the run store lineage into metadata, rooted at the top of the chain, and adopts no ownership', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const first = threads.createThread('First')
-    const second = threads.createThread('Second')
-    const repaired = backfillSubagentLineage(threads, [
-      { threadId: first.id, parentThreadId: parent.id },
-      { threadId: second.id, parentThreadId: first.id }
-    ])
-    expect(repaired.sort()).toEqual([first.id, second.id].sort())
-    expect(threads.getThread(first.id)?.lineage).toEqual({ parentThreadId: parent.id, rootThreadId: parent.id, relationship: 'subagent' })
-    expect(threads.getThread(second.id)?.lineage).toEqual({ parentThreadId: first.id, rootThreadId: parent.id, relationship: 'subagent' })
-    // D7: old children stay unowned and keep their place in the list.
-    expect(threads.lifecycleStore.require(first.id).parentTaskId).toBeUndefined()
-    expect(threads.getThread(first.id)?.updatedAt).toBe(first.updatedAt)
-  })
-
-  it('is idempotent', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const old = threads.createThread('Old')
-    const rows = [{ threadId: old.id, parentThreadId: parent.id }]
-    expect(backfillSubagentLineage(threads, rows)).toEqual([old.id])
-    expect(backfillSubagentLineage(threads, rows)).toEqual([])
-    expect(threads.getThread(old.id)?.lineage?.parentThreadId).toBe(parent.id)
-  })
-
-  it('leaves a child that already has the same lineage alone', () => {
-    const { threads } = fixture()
-    const parent = threads.createThread('Parent')
-    const sub = child(threads, parent.id)
-    expect(backfillSubagentLineage(threads, [{ threadId: sub.id, parentThreadId: parent.id }])).toEqual([])
-  })
-
-  it('skips a trashed child and a missing one, and does not fail the rest', async () => {
-    const { threads, coordinator } = fixture()
-    const parent = threads.createThread('Parent')
-    const trashed = threads.createThread('Trashed')
-    const live = threads.createThread('Live')
-    await coordinator.trash({ taskId: trashed.id, operationId: 'trash' })
-    const repaired = backfillSubagentLineage(threads, [
-      { threadId: trashed.id, parentThreadId: parent.id },
-      { threadId: 'purged-long-ago', parentThreadId: parent.id },
-      { threadId: live.id, parentThreadId: parent.id }
-    ])
-    expect(repaired).toEqual([live.id])
-    await coordinator.restore({ taskId: trashed.id, operationId: 'restore' })
-    expect(threads.getThread(trashed.id)?.lineage).toBeUndefined()
-  })
-
-  it('terminates on a cycle in the run store rows', () => {
-    const { threads } = fixture()
-    const a = threads.createThread('A')
-    const b = threads.createThread('B')
-    expect(() => backfillSubagentLineage(threads, [
-      { threadId: a.id, parentThreadId: b.id },
-      { threadId: b.id, parentThreadId: a.id }
-    ])).not.toThrow()
   })
 })

@@ -41,6 +41,30 @@ export interface BridgeArtifactResult {
   kind: 'bridge.artifact.result.v1'
   descriptor: StreamDescriptor
   artifact: RpcArtifactRef
+  /** How large the value is; its digest is the blob's id. */
+  bytes: number
+}
+
+/** Whether `value` is an artifact result made for the request `rpc` of `method`. */
+function isArtifactResult(value: unknown, rpc: RpcId, method: string): value is BridgeArtifactResult {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 4) return false
+  const { kind, descriptor, artifact: ref, bytes } = value as BridgeArtifactResult
+  return (
+    kind === 'bridge.artifact.result.v1' &&
+    validateStreamDescriptor(descriptor) &&
+    descriptor.kind === 'node.artifact' &&
+    descriptor.artifact?.rpc === rpc &&
+    descriptor.artifact.method === method &&
+    !!ref &&
+    Object.keys(ref).length === 3 &&
+    isId('stream', ref.stream) &&
+    isId('event', ref.event) &&
+    isBlobId(ref.blob) &&
+    descriptor.id === ref.stream &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    bytes <= DEFAULT_MAX_BLOB_BYTES
+  )
 }
 
 /** A stream grants exactly one same-user request's registered method capability. */
@@ -56,7 +80,6 @@ export class BridgeArtifacts implements StreamAuthority {
       blobs: BlobStore
       rpc: DurableRpcDispatcher
       clock: Clock
-      fallback: StreamAuthority
       ownsRequest?: (rpc: RpcId, method: string, target: NodeId) => boolean
       canonicalRequest?: (rpc: RpcId, method: string, target: NodeId) => RpcId | undefined
       onPublished?: (stream: StreamId, record: import('../../shared/net').StoredRecord) => void
@@ -109,8 +132,7 @@ export class BridgeArtifacts implements StreamAuthority {
 
   canRead(stream: StreamId, peer: RpcCaller): boolean {
     const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.kind !== 'node.artifact')
-      return !isEngineCaller(peer) && this.options.fallback.canRead(stream, peer)
+    if (descriptor?.kind !== 'node.artifact') return false
     try {
       this.scope(descriptor, peer)
       return true
@@ -119,9 +141,6 @@ export class BridgeArtifacts implements StreamAuthority {
     }
   }
   canFetchBlob(stream: StreamId, blob: BlobId, peer: RpcCaller): boolean {
-    const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.kind !== 'node.artifact')
-      return !isEngineCaller(peer) && this.options.fallback.canFetchBlob(stream, blob, peer)
     return this.canRead(stream, peer) && this.options.blobs.isReferenced(blob, stream)
   }
   acceptBlob(
@@ -132,10 +151,7 @@ export class BridgeArtifacts implements StreamAuthority {
     peer: RpcCaller
   ): void {
     const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.kind !== 'node.artifact') {
-      if (isEngineCaller(peer)) throw new NetError('forbidden')
-      return this.options.fallback.acceptBlob(stream, blob, bytes, sealed, peer)
-    }
+    if (descriptor?.kind !== 'node.artifact') throw new NetError('forbidden')
     const method = this.scope(descriptor, peer)
     if (
       !method.uploadEnabled ||
@@ -154,12 +170,6 @@ export class BridgeArtifacts implements StreamAuthority {
     sealed: boolean,
     peer: RpcCaller
   ): void {
-    const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.kind !== 'node.artifact') {
-      if (isEngineCaller(peer)) throw new NetError('forbidden')
-      this.options.fallback.blobCommitted?.(stream, blob, bytes, sealed, peer)
-      return
-    }
     this.acceptBlob(stream, blob, bytes, sealed, peer)
     if (this.options.blobs.size(blob) !== bytes) throw new NetError('conflict')
     this.options.db.transaction(() => {
@@ -177,10 +187,7 @@ export class BridgeArtifacts implements StreamAuthority {
     peer: RpcCaller
   ): AppendOutcome {
     const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.kind !== 'node.artifact') {
-      if (isEngineCaller(peer)) throw new NetError('forbidden')
-      return this.options.fallback.append(stream, id, bytes, sig, peer)
-    }
+    if (descriptor?.kind !== 'node.artifact') throw new NetError('forbidden')
     // An engine caller is proven by its pinned channel and grant, not a v1 signature: its staged record is
     // accepted into its own input artifact (scope checks the artifact's caller) without the author checks.
     const engine = isEngineCaller(peer)
@@ -326,10 +333,10 @@ export class BridgeArtifacts implements StreamAuthority {
   }
 
   /**
-   * The result of a routed call that came back as an artifact (a durable result over a reply's size): its record
-   * is read from the stream the owner made for it, then its blob. Over v1 that is the Hub's path, with the request
-   * expected for as long as it is read. Over an engine pairing the stream is stored under the pairing's local id and
-   * bound to it, and the pinned channel is the proof of its records (no author check).
+   * The result of a routed call that came back as an artifact (a durable result over a reply's size). Over v1 its record
+   * is read from the stream the owner made for it, then its blob, with the request expected for as long as it is read.
+   * Over an engine pairing the pinned channel is the proof, so the reply's own size and digest are enough to read the
+   * blob, and nothing of it is stored here.
    */
   async resolveRouted(
     value: unknown,
@@ -338,66 +345,24 @@ export class BridgeArtifacts implements StreamAuthority {
     rpc: RpcId,
     method: string,
     signal: AbortSignal | undefined,
-    engine?: { bind(stream: StreamId, node: NodeId): void }
+    engine: boolean
   ): Promise<unknown> {
     if (!engine) {
       this.expected.set(rpc, { method, target })
       try {
-        return await this.resolveResult(value, client as SyncSession, rpc, method, signal)
+        return await this.resolveResult(value, client as unknown as SyncSession, rpc, method, signal)
       } finally {
         this.expected.delete(rpc)
       }
     }
     if (signal?.aborted) throw new NetError('cancelled')
-    const result = value as BridgeArtifactResult,
-      descriptor = result?.descriptor,
-      ref = result?.artifact
-    if (
-      !result ||
-      typeof result !== 'object' ||
-      result.kind !== 'bridge.artifact.result.v1' ||
-      Object.keys(result).length !== 3 ||
-      !validateStreamDescriptor(descriptor) ||
-      descriptor.kind !== 'node.artifact' ||
-      !ref ||
-      Object.keys(ref).length !== 3 ||
-      !isId('stream', ref.stream) ||
-      !isId('event', ref.event) ||
-      !isBlobId(ref.blob) ||
-      descriptor.id !== ref.stream ||
-      descriptor.artifact?.rpc !== rpc ||
-      descriptor.artifact.method !== method
-    )
-      throw new NetError('forbidden')
-    const local: StreamDescriptor = { ...descriptor, authority: target }
-    this.options.db.transaction(() => {
-      const known = this.options.store.getStream(local.id)
-      if (known && known.authority !== target) throw new NetError('forbidden')
-      if (!known) this.options.store.createStream(local, 1)
-      engine.bind(local.id, target)
-    })
-    if (!this.options.store.getById(ref.stream, ref.event))
-      await this.readUntil(client, ref.stream, ref.event, signal)
-    const record = this.options.store.getById(ref.stream, ref.event)
-    if (!record) throw new NetError('forbidden')
-    const envelope = decodeEnvelope(record.envelope)
-      .envelope as import('../../shared/net').Envelope<'artifact.published'>
-    const publication = envelope.blobs?.find((row) => row.id === ref.blob)
-    if (
-      envelope.type !== 'artifact.published' ||
-      envelope.stream !== ref.stream ||
-      envelope.body?.purpose !== 'result' ||
-      envelope.body.rpc !== rpc ||
-      !publication ||
-      publication.sealed
-    )
-      throw new NetError('forbidden')
-    return this.fetchResult(client, ref, publication.bytes, signal)
+    if (!isArtifactResult(value, rpc, method)) throw new NetError('forbidden')
+    return this.fetchResult(client, value.artifact, value.bytes, signal)
   }
 
   /** Reads `stream` until the record `event` is stored (or the stream says it never will be). */
   private readUntil(
-    session: Pick<BridgeClient, 'subscribe'>,
+    session: Pick<SyncSession, 'subscribe'>,
     stream: StreamId,
     event: EventId,
     signal: AbortSignal | undefined
@@ -477,28 +442,17 @@ export class BridgeArtifacts implements StreamAuthority {
       (value as { kind?: unknown }).kind !== 'bridge.artifact.result.v1'
     )
       return value
-    const result = value as BridgeArtifactResult,
-      descriptor = result.descriptor,
-      ref = result.artifact
     const original = this.options.canonicalRequest?.(rpc, method, session.peer.node) ?? rpc
     if (
       !(
         this.options.ownsRequest?.(rpc, method, session.peer.node) ||
         this.expects(rpc, method, session.peer.node)
       ) ||
-      Object.keys(result).length !== 3 ||
-      !validateStreamDescriptor(descriptor) ||
-      !ref ||
-      Object.keys(ref).length !== 3 ||
-      !isId('stream', ref.stream) ||
-      !isId('event', ref.event) ||
-      !isBlobId(ref.blob) ||
-      descriptor.id !== ref.stream ||
-      descriptor.artifact?.rpc !== original ||
-      descriptor.artifact.method !== method ||
-      !this.canReceive(descriptor, session.peer)
+      !isArtifactResult(value, original, method) ||
+      !this.canReceive(value.descriptor, session.peer)
     )
       throw new NetError('forbidden')
+    const { descriptor, artifact: ref } = value
     this.options.store.createStream(descriptor, 1)
     if (!this.options.store.getById(ref.stream, ref.event)) await this.readUntil(session, ref.stream, ref.event, signal)
     if (!this.canReceive(descriptor, session.peer)) throw new NetError('forbidden')
@@ -576,7 +530,8 @@ export class BridgeArtifacts implements StreamAuthority {
       result: {
         kind: 'bridge.artifact.result.v1',
         descriptor: publication.descriptor,
-        artifact: publication.ref
+        artifact: publication.ref,
+        bytes: bytes.length
       },
       commit: publication.commit
     }

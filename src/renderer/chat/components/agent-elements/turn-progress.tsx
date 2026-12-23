@@ -36,11 +36,12 @@ export type TurnProgressState = {
   startedAt?: string;
   updatedAt?: string;
   /**
-   * A person's steer is held (`TurnState.heldSteer`): the line's tooltip says when it goes in. `turn_end`: strict
-   * release keeps it until the agent's turn ends, and no call of the turn runs (`HeldSteer.untilTurnEnd`), so a tool
-   * the line shows (a subagent's, a background call) is not what it waits for.
+   * A steer waits for the turn (`TurnState.steerWait`): the line's tooltip says when it goes in. `turn_end`: it waits
+   * for the agent's turn to end, so a tool the line shows (a subagent's, a background call) is not what it waits for.
    */
   steerHeld?: boolean | "turn_end";
+  /** The other computer the thread runs on, while it is offline: what the turn does now is not known. */
+  offlineComputer?: string;
 };
 
 /** The tooltip sentence a running tool's line adds while a steer waits for it. */
@@ -247,14 +248,15 @@ export function stepSeenAt(state: TurnProgressState | null | undefined, now = Da
   return now;
 }
 
-/** The steps that show the thinking icon: those that read "Thinking…", and the turn's start. */
-const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "waiting", "finishing"]);
+/** The steps that show the thinking icon. The wait for the first output uses the three dots. */
+const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "finishing"]);
 
-/** A turn not started yet reads "Starting…"; the wait for the model's first output says only that it thinks. */
+/** A turn not started yet reads "Starting…"; the wait for the model's first output reads "Waiting…": nothing says yet that it thinks. */
 const STARTING: TurnProgress = { kind: "starting", label: "Starting…", title: "Starting the agent and its tools" };
-const WAITING: TurnProgress = { kind: "waiting", label: "Thinking…", title: "Waiting for the model's first output" };
+const WAITING: TurnProgress = { kind: "waiting", label: "Waiting…", title: "Waiting for the model's first output" };
 /** A step of the turn's setup that took a moment (`TurnStep` `preparing`), before the agent starts. */
 const PREPARING: Record<TurnSetupStep, TurnProgress> = {
+  folder: { kind: "preparing", label: "Waiting for the folder…", title: "This thread's folder hasn't answered yet: its disk may be asleep, or macOS may be asking whether Mousse may use it" },
   check: { kind: "preparing", label: "Checking worktree…", title: "Checking this thread's worktree before the turn. Waits for other work on the same repository." },
   worktree: { kind: "preparing", label: "Creating worktree…", title: "Making this thread's worktree: a copy of the project on a new branch" },
   restore: { kind: "preparing", label: "Restoring worktree…", title: "Making this thread's worktree again from its last snapshot" },
@@ -289,7 +291,7 @@ function textOnScreen(messages: readonly UIMessage[]): boolean {
  * the turn already says it (an approval waiting, a compaction running, an answer the agent waits for, which the header
  * shows, or text being written, which is on screen). A call that just finished is said in the past tense until
  * something new starts. A turn sent and not started yet (its thread, workspace, agent and tools being set up) reads
- * "Starting…"; waiting for the model and finishing read "Thinking…", with what it is in the tooltip.
+ * "Starting…", waiting for the model "Waiting…" and finishing "Thinking…", with what it is in the tooltip.
  */
 export function describeTurnProgress(input: TurnProgressInput): TurnProgress | null {
   const progress = describeProgress(input);
@@ -317,9 +319,10 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   if (state?.stopping) return { kind: "stopping", label: "Stopping…" };
   if (phase === "awaiting_input") return null;
   if (messages.some(isWaitingPermissionRequest)) return null;
-  const last = messages[messages.length - 1];
-  const compacting = last && isCompactionRow(last) && (last.metadata as { compacting?: boolean } | undefined)?.compacting === true;
+  // Its row says so, also with a steer that waits for it at the end of the turn.
+  const compacting = messages.some((message) => isCompactionRow(message) && (message.metadata as { compacting?: boolean } | undefined)?.compacting === true);
   if (compacting) return standalone ? { kind: "compacting", label: "Compacting context…" } : null;
+  const last = messages[messages.length - 1];
 
   if (step?.kind === "retrying") {
     const until = step.delayMs !== undefined ? (stepSince ?? now) + step.delayMs : NaN;
@@ -397,6 +400,7 @@ export function announcementOf(progress: TurnProgress | null): string {
     case "starting":
       return "Starting";
     case "waiting":
+      return "Waiting";
     case "thinking":
     case "finishing":
       return "Thinking";
@@ -420,7 +424,7 @@ export function announcementOf(progress: TurnProgress | null): string {
  * that interval, and only the latest text by then is said. The region's text is set directly, so a step change
  * renders nothing more than it did. An empty text clears it at once and does not count as speaking.
  */
-function useCalmAnnouncement(ref: { current: HTMLElement | null }, text: string): void {
+export function useCalmAnnouncement(ref: { current: HTMLElement | null }, text: string): void {
   const saidAt = useRef(-Infinity);
   useEffect(() => {
     const region = ref.current;
@@ -485,8 +489,17 @@ export function TurnProgressRow({
   standalone,
   thought,
   run,
+  syncing,
+  quiet,
 }: {
   messages: readonly UIMessage[];
+  /**
+   * The thread is catching up with its computer: with no step of its own to show, the line says "Syncing…". When the
+   * turn turns out to be working, the same line crossfades to its step instead of a new one taking its place.
+   */
+  syncing?: ThreadSyncLine;
+  /** The turn is not under way (the line is mounted only for `syncing`): it describes no step of its own. */
+  quiet?: boolean;
   awaitingSubagents?: boolean;
   standalone?: boolean;
   /** The latest thought of the turn's current run of work, if it has one. */
@@ -501,7 +514,9 @@ export function TurnProgressRow({
   const liveThought = useLiveThought(thought ? thoughtSourceOf(thought) : undefined);
   const thoughtText = liveThought || (thought ? thoughtTextFromPart(thought) : "");
   // A thought still being written keeps its last full paragraph as the line while a new one begins.
-  const headline = thoughtHeadline(thoughtText, { live: thought?.state === "input-available" });
+  // While its computer is offline nothing says the turn still works, so the line says nothing.
+  const offline = Boolean(state?.offlineComputer);
+  const headline = offline ? "" : thoughtHeadline(thoughtText, { live: thought?.state === "input-available" });
   const [ownOpen, setOwnOpen] = useState(false);
   const kept = useToolOpen(run?.openKey, false);
   const open = Boolean(run && run.count > 0) && (kept ? kept[0] : ownOpen);
@@ -538,7 +553,7 @@ export function TurnProgressRow({
   // still says "Writing…", and turn-progress.css hides it once the reply above it shows text.
   const paced = useReplyPacing();
   const untilText = !described && paced && state?.phase === "streaming" && textOnScreen(messages);
-  const progress = untilText ? WRITING : described;
+  const progress = quiet || offline ? null : untilText ? WRITING : described;
   const until = progress?.until;
   useEffect(() => {
     if (until == null) return;
@@ -547,7 +562,15 @@ export function TurnProgressRow({
   }, [until]);
   const failed = run && progress?.kind !== "failed-tool" ? run.failed : 0;
   const statusRef = useRef<HTMLSpanElement>(null);
-  useCalmAnnouncement(statusRef, announcementOf(progress));
+  // "Syncing…" shows only while the line has nothing else to say; its step replaces it in place, with a fade.
+  const syncShown = !!syncing && !progress && !headline;
+  const syncedRef = useRef(false);
+  const swapIn = syncedRef.current && !syncShown && !!progress;
+  if (syncShown) syncedRef.current = true;
+  else if (progress) syncedRef.current = false;
+  const syncComputer = syncing?.name;
+  useCalmAnnouncement(statusRef, syncShown && syncing.phase === "shown"
+    ? (syncComputer ? `Syncing with ${syncComputer}` : "Syncing thread") : announcementOf(progress));
   const dots = !!progress && !THINKING_KINDS.has(progress.kind) && !progress.tool;
   const pauseDots = useOffscreenPause<HTMLSpanElement>(dots);
   // Whatever took the chevron's focus took it as it mounted; no line that mounts later may take it.
@@ -573,7 +596,7 @@ export function TurnProgressRow({
   return (
     <>
     <div className="turn-live flex flex-col min-w-0 max-w-full" data-find-ignore data-turn-live
-      data-until-text={untilText || undefined} hidden={!headline && !progress && !open}>
+      data-until-text={untilText || undefined} hidden={!headline && !progress && !open && !syncShown}>
       <div className="turn-live-lines flex items-start gap-1 min-w-0 max-w-full select-none"
         data-toggles={chevron ? "" : undefined} onClick={chevron ? toggle : undefined}>
       <div className="turn-live-text an-row-stack min-w-0 max-w-full">
@@ -585,8 +608,20 @@ export function TurnProgressRow({
           <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
         </div>
       )}
+      {syncShown && (
+        <div key="syncing" className="turn-progress turn-syncing flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing"
+          data-thread-syncing={syncing.phase} title={syncComputer ? `Checking ${syncComputer} for new messages` : "Refreshing this conversation"}>
+          <span className="turn-progress-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <TextShimmer as="span" className="turn-progress-label">Syncing…</TextShimmer>
+          {syncing.named && syncing.name && <span className="turn-progress-detail">{syncing.name}</span>}
+        </div>
+      )}
       {progress && (
-        <div className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={progress.kind} title={progress.title}>
+        <div key="step" data-swap-in={swapIn || undefined} className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={progress.kind} title={progress.title}>
           {THINKING_KINDS.has(progress.kind) ? (
             <span className="turn-progress-icon" aria-hidden="true">
               <ThinkingIcon size={18} active />
@@ -633,4 +668,13 @@ export function TurnProgressRow({
     <span ref={statusRef} className="sr-only" role="status" data-live-announce data-find-ignore />
     </>
   );
+}
+
+/** "Syncing…" on a thread's live line, while it catches up with its computer (`useThreadCatchUp`). */
+export interface ThreadSyncLine {
+  phase: "shown" | "leaving";
+  /** The computer's name. */
+  name?: string;
+  /** The line has shown long enough to name the computer too. */
+  named: boolean;
 }

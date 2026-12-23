@@ -1,5 +1,6 @@
 import { checkMessage } from '../../../../shared/bots/personal/walls'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { resolveEffectiveSkills } from '../../../integrations/catalog/EffectiveIntegrationResolver'
 import type { SkillDescriptor } from '../../../../shared/integrations'
 import type { AppToolHost } from './host'

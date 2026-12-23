@@ -24,10 +24,13 @@ export type NewProjectRow =
   | { kind: 'browse-open'; name: string; path: string; up?: true }
   /** Makes an empty folder and a Git repository in it. */
   | { kind: 'create'; name: string; destination: string | null }
-  /** Adds a folder that is already there, by its path. */
-  | { kind: 'add-path'; path: string }
-  /** Another computer: a folder its projects are in, which fills the field. */
-  | { kind: 'suggest'; path: string }
+  /** Adds a folder that is already there, by its path; `missing` when its computer said it is not, and it cannot be added. */
+  | { kind: 'add-path'; path: string; missing?: true }
+  /**
+   * A folder to go on from, which fills the field: one another computer's projects are in, or, with its `name`, one in
+   * the folder typed.
+   */
+  | { kind: 'suggest'; path: string; name?: string }
   /** A repository that is not on GitHub: shown, but it cannot be cloned. */
   | { kind: 'not-github' }
   /** Where a clone or a new project would go is already a project here: it opens with a new thread instead. */
@@ -62,6 +65,24 @@ export function isProjectName(text: string): boolean {
 }
 
 const separatorOf = (path: string) => (path.includes('\\') && !path.includes('/') ? '\\' : '/')
+
+/** A path with "~" at its start in `home`, the home folder of the computer it is for. */
+export function expandHome(path: string, home: string): string {
+  return /^~(?:$|[\\/])/.test(path) ? `${home.replace(/[\\/]+$/, '')}${path.slice(1)}` : path
+}
+
+/**
+ * The folder a typed path is in, with its last separator, and the name typed after it. Null for anything that is not
+ * a full path, and for a network share, which is not listed.
+ */
+export function typedFolder(text: string): { folder: string; name: string } | null {
+  const typed = text.trim()
+  if (!isFolderPath(typed) || /^[\\/]{2}/.test(typed)) return null
+  if (typed === '~') return { folder: '~/', name: '' }
+  // On macOS and Linux a "\" can be part of a name.
+  const cut = Math.max(typed.lastIndexOf('/'), typed.startsWith('/') ? -1 : typed.lastIndexOf('\\')) + 1
+  return { folder: typed.slice(0, cut), name: typed.slice(cut) }
+}
 
 /** `name` inside `parent`, with the parent's own separator. */
 export function joinFolder(parent: string, name: string): string {
@@ -217,6 +238,37 @@ export function newProjectRows(text: string, where: { remote: false; parent: str
   if (/^(?:https?:\/\/|ssh:\/\/|git@)/i.test(typed)) return [{ label: 'Clone', rows: [{ kind: 'not-github' }] }]
   if (isProjectName(typed)) return [{ label: 'New', rows: [{ kind: 'create', name: typed, destination: into(typed) }] }]
   return []
+}
+
+/**
+ * A typed path with what its computer says of it: the folders it can go on to, under "Add", and whether it is there at
+ * all. The folders whose name starts with what is typed come first, then the ones that contain it; hidden ones, which
+ * only a computer with Full control is told of, come last unless one is typed. `listed` is null until a list is known.
+ */
+export function withFolders(
+  groups: readonly RowGroup[],
+  listed: { folder: string; name: string; view: { path: string | null; folders: readonly { name: string; path: string }[] } } | null,
+  missing: boolean
+): RowGroup[] {
+  const [add, ...rest] = groups
+  const row = add?.rows[0]
+  if (!add || row?.kind !== 'add-path') return [...groups]
+  const own: RowGroup = missing ? { ...add, rows: [{ ...row, missing: true }] } : add
+  if (!listed) return [own, ...rest]
+  const typed = listed.name.toLowerCase()
+  const rank = ({ name }: { name: string }) => (name.toLowerCase().startsWith(typed) ? 0 : 2) + (/^[.$]/.test(name) && !/^[.$]/.test(typed) ? 1 : 0)
+  const matches = listed.view.folders.filter(({ name }) => name.toLowerCase().includes(typed)).sort((a, b) => rank(a) - rank(b))
+  if (matches.length === 0) return [own, ...rest]
+  const separator = listed.folder.slice(-1)
+  const folders: RowGroup = {
+    label: listed.view.path ?? listed.folder,
+    rows: matches.map(({ name }) => ({ kind: 'suggest', name, path: `${listed.folder}${name}${separator}` }))
+  }
+  // A folder with projects that the list has too is offered once.
+  const others = rest
+    .map((group) => ({ ...group, rows: group.rows.filter((other) => other.kind !== 'suggest' || !matches.some(({ path }) => sameFolder(path, other.path))) }))
+    .filter((group) => group.rows.length > 0)
+  return [own, folders, ...others]
 }
 
 /**

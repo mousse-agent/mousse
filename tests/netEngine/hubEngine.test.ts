@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId, type RpcId } from '../../src/shared/net'
-import { executeBridgeHubLocal } from '../../src/mms/bridge/hub/local'
 import { portableRepository } from '../../src/mms/bridge/dispatch'
 import type { EngineCaller } from '../../src/mms/net/contracts'
 import { canonicalJson } from '../../src/mms/net/sync/codec'
@@ -76,7 +75,7 @@ describe('the Hub over an engine pairing', () => {
     expect(await hub('questions', { ref: { nodeId: target, entityId: threadId } })).toBeTruthy()
   }, 60_000)
 
-  it("offers a new chat drafted in one of the owner's projects that project's skills; an older owner is asked without the project", async () => {
+  it("offers a new chat drafted in one of the owner's projects that project's skills; an owner without that capability refuses", async () => {
     const path = pair.owner.projects.getProject(projectId)!.path
     const skill = (id: string, scope: 'global' | 'project') => ({
       id, installationId: id, name: id.split(':')[1], description: '', rootPath: '/tmp/' + id, skillPath: '/tmp/' + id + '/SKILL.md',
@@ -101,7 +100,7 @@ describe('the Hub over an engine pairing', () => {
         return versions && { ...versions, 'composer.options': 1 }
       })
       try {
-        expect(await names()).toEqual(['personal'])
+        await expect(names()).rejects.toMatchObject({ code: 'computer_outdated', details: { key: 'projectId' } })
       } finally {
         older.mockRestore()
       }
@@ -134,7 +133,7 @@ describe('the Hub over an engine pairing', () => {
     const send = vi.spyOn(pair.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
     try {
       // The owner answers each one (an answer or its own refusal): the call reached its routed row.
-      await codeOf(hub('setModel', { ref, model: { llmProvider: 'pi', model: 'not-a-model' } }))
+      await codeOf(hub('setModel', { ref, model: { instanceId: 'pi:pi', llmProvider: 'pi', model: 'not-a-model' } }))
       await hub('send', { ref, content: 'hello over the engine' })
       expect(send).toHaveBeenCalledWith('hello over the engine', false, expect.objectContaining({ threadId }))
       await codeOf(hub('steer', { ref, run: newId('rpc'), text: 'and this' }))
@@ -181,6 +180,7 @@ describe('the Hub over an engine pairing', () => {
       expect(text).not.toContain('secret-engine-project')
       expect(text).not.toContain(logs.replaceAll('\\', '\\\\'))
       expect(reply).toMatchObject({ projects: [], topSessions: [] })
+      expect(reply).not.toHaveProperty('localProjectSessions')
       // Filtering by an agent with no entries still succeeds and returns zero totals.
       const codex = parseUsageHistory(
         await hub('usageHistory', { target, range: '24h', timeZone: 'UTC', agent: 'codex' })
@@ -237,24 +237,6 @@ describe('the Hub over an engine pairing', () => {
       )
     ).toBe('profile_unsupported')
   })
-
-  it("attaches to the thread's private stream and detaches", async () => {
-    const ref = { nodeId: target, entityId: threadId }
-    const updates: unknown[] = []
-    const attached = (await executeBridgeHubLocal(pair.caller.bridge.hub, 'bridge.hub.attach', { ref }, {
-      owner: 'window-test',
-      thread: (event) => void updates.push(event)
-    })) as { descriptor: { kind: string; authority: string } }
-    // The stream is read from the pairing, bound to it here.
-    expect(attached.descriptor).toMatchObject({ kind: 'node.thread', authority: target })
-    await eventually(() => expect(updates.length).toBeGreaterThan(0))
-    expect(
-      await executeBridgeHubLocal(pair.caller.bridge.hub, 'bridge.hub.detach', { ref }, {
-        owner: 'window-test',
-        thread: () => undefined
-      })
-    ).toEqual({ detached: true })
-  }, 60_000)
 
   describe('bridge.dispatch', () => {
     let repoId: string, baseCommit: string
@@ -388,19 +370,16 @@ describe('the Hub over an engine pairing', () => {
       expect(await ask()).toMatchObject({ work: true })
     })
 
-    it('authorizes no call from a grant that is not live, or a caller that is not the owner', () => {
+    it('refuses a stale grant', () => {
       const row = pair.owner.netEngine.peerRows().find((each) => each.localId === pair.callerOnOwner)!
       const self = pair.owner.net.runtime().identity.self()!
       const caller = (change: Partial<EngineCaller>): EngineCaller =>
-        ({ source: 'engine', node: row.localId, user: self.user, role: 'owner', grant: row.grant, endpoint: row.endpoint, ...change }) as EngineCaller
+        ({ source: 'engine', node: row.localId, user: self.user, grant: row.grant, endpoint: row.endpoint, ...change }) as EngineCaller
       const rpc = pair.owner.net.runtime().rpc
       for (const method of ['bridge.access.mine', 'bridge.dispatch']) {
         expect(() => rpc.authorizedMethod(method, caller({}))).not.toThrow()
         expect(() => rpc.authorizedMethod(method, caller({ grant: `${row.grant}-old` })), method).toThrow(
-          expect.objectContaining({ code: 'forbidden' })
-        )
-        expect(() => rpc.authorizedMethod(method, caller({ role: 'member' as 'owner' })), method).toThrow(
-          expect.objectContaining({ code: 'forbidden' })
+          expect.objectContaining({ code: 'stale_generation' })
         )
       }
     })

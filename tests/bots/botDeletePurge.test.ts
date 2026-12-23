@@ -43,7 +43,13 @@ describe('delete', () => {
     // An activation still working ends with the delete (its queued run never starts).
     const working = await f.bots.activate({ botId, input: 'Again', clientRequestId: 'q1' })
     expect(working.status).toBe('running')
+    const home = f.store.registry(botId)!.homeThreadId!
+    expect(f.bots.liveBotOfThread(home)).toBe(botId)
+    expect(f.bots.liveBotOfThread(runThread)).toBe(botId)
+    expect(f.bots.liveBotOfThread('independent')).toBeUndefined()
     const { purgeAt } = await f.bots.service.delete(botId)
+    expect(f.bots.liveBotOfThread(home)).toBeUndefined()
+    expect(f.bots.liveBotOfThread(runThread)).toBeUndefined()
     expect(Date.parse(purgeAt)).toBe(f.clock.now + 30 * DAY)
     expect(f.archived.sort()).toEqual([`thread:bot:${botId}`, runThread, working.threadId].sort())
     expect(f.trashed).toEqual([])
@@ -108,55 +114,6 @@ describe('the 30-day purge', () => {
     expect(f.purged).toEqual([botId])
     expect(f.store.deletedRegistry()).toEqual([])
   })
-
-  it('two sweeps at once purge a bot once', async () => {
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    let release!: () => void
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const trash = f.host.trashThread!
-    f.host.trashThread = async (threadId) => {
-      await held
-      return trash(threadId)
-    }
-    const first = f.bots.sweepDeleted(f.clock.now + 31 * DAY)
-    const second = f.bots.sweepDeleted(f.clock.now + 31 * DAY)
-    release()
-    expect(await first).toEqual([botId])
-    expect(await second).toEqual([botId])
-    expect(f.purged).toEqual([botId])
-    expect(f.trashed).toHaveLength(1)
-  })
-
-  it('a purge is finished only once its definition and files are gone', async () => {
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    const remove = f.host.definitions.remove.bind(f.host.definitions)
-    f.host.definitions.remove = () => { throw new Error('busy') }
-    expect(await f.bots.sweepDeleted(f.clock.now + 31 * DAY)).toEqual([])
-    expect(f.store.deletedRegistry().map((row) => row.botId)).toEqual([botId])
-    f.host.definitions.remove = remove
-    expect(await f.bots.sweepDeleted(f.clock.now + 31 * DAY)).toEqual([botId])
-    expect(f.store.deletedRegistry()).toEqual([])
-    expect(f.host.definitions.get(botId)).toBeUndefined()
-    expect(existsSync(f.bots.filesFolder(botId))).toBe(false)
-  })
-
-  it('the sweep runs from the scheduler tick, once a day', async () => {
-    await f.bots.reconcileOnStartup()
-    const t1 = f.clock.now
-    await f.tickSchedules(new Date(t1))
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    // Deleted long ago (a profile that was closed for a month).
-    f.store.run('UPDATE bot_registry SET deleted_at = ? WHERE bot_id = ?', new Date(t1 - 31 * DAY).toISOString(), botId)
-    f.clock.now = t1 + 60 * 60_000
-    await f.tickSchedules(new Date(f.clock.now))
-    expect(f.purged).toEqual([])
-    f.clock.now = t1 + DAY + 60_000
-    await f.tickSchedules(new Date(f.clock.now))
-    expect(f.purged).toEqual([botId])
-  })
 })
 
 describe('scratch', () => {
@@ -172,3 +129,28 @@ describe('scratch', () => {
     expect(existsSync(f.bots.filesFolder(botId))).toBe(true)
   })
 })
+
+describe("the bot's browser", () => {
+  it('closes its tabs on delete and erases its sign-ins and site data at the purge, nothing of another bot', async () => {
+    f.close()
+    const calls: string[] = []
+    f = botFixture({ browser: { closeBot: async (botId) => { calls.push(`close ${botId}`) }, forgetBot: async (botId) => { calls.push(`erase ${botId}`) } } })
+    const { botId } = await workedBot()
+    const other = await workedBot('Watch flight prices to Lisbon.')
+    await f.bots.service.delete(botId)
+    expect(calls).toEqual([`close ${botId}`])
+    expect(await f.bots.sweepDeleted(f.clock.now + 30 * DAY + 1)).toEqual([botId])
+    expect(calls).toEqual([`close ${botId}`, `erase ${botId}`])
+    expect(calls.some((call) => call.endsWith(other.botId))).toBe(false)
+  })
+
+  it('leaves an erase waiting from the delete in place when the bot is imported back: it runs before its browser opens', async () => {
+    f.close()
+    const calls: string[] = []
+    f = botFixture({ browser: { closeBot: async (botId) => { calls.push(`close ${botId}`) }, forgetBot: async (botId) => { calls.push(`erase ${botId}`) } } })
+    const { botId } = await workedBot()
+    f.bots.notifyBotImported(botId)
+    expect(calls).toEqual([])
+  })
+})
+

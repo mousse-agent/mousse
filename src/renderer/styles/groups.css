@@ -1,0 +1,590 @@
+.group-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 20px;
+  color: var(--text-secondary);
+}
+.groups-tree,
+.group-details,
+.group-dialog,
+.group-workspace {
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.group-line,
+.group-link,
+.group-picker h4,
+.group-details header,
+.group-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-line {
+  border-radius: var(--ui-row-radius);
+  padding-right: 4px;
+}
+.group-line:hover,
+.group-branches > .group-link:hover {
+  background: var(--ui-hover);
+}
+.group-line[data-selected] {
+  background: var(--ui-selected-fill);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+.group-link {
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: inherit;
+}
+.group-link > span:not(.group-symbol) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-link svg {
+  flex: none;
+}
+.group-link small {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-branches {
+  margin: 0 0 8px 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+}
+.group-branches > .group-link {
+  border-radius: var(--ui-row-radius);
+}
+@media (hover: hover) {
+  .group-line:not(:hover, :focus-within, [data-selected]) .group-info-icon {
+    opacity: 0;
+  }
+}
+.group-initial,
+.group-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+}
+.group-symbol {
+  color: var(--accent);
+  box-shadow: var(--ui-specular);
+}
+.group-workspace.chat-workspace {
+  flex-direction: row;
+  container-type: inline-size;
+}
+.group-workspace .chat-conversation {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+.group-workspace .chat-conversation-header {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.group-workspace .chat-conversation-header h1 {
+  color: var(--text-primary);
+}
+.group-workspace .chat-conversation-header button:hover {
+  text-decoration: underline;
+}
+.group-workspace .chat-conversation-header > button {
+  margin-left: auto;
+}
+.group-details {
+  width: min(344px, 46%);
+  padding: 16px;
+  border-left: 1px solid var(--ui-line);
+  overflow: auto;
+}
+.group-details header,
+.group-picker h4 {
+  justify-content: space-between;
+}
+.group-details h2,
+.group-identity h2,
+.group-identity h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.group-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 0;
+}
+.group-identity .group-symbol {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+}
+.group-identity p,
+.group-picker small,
+.group-details > p,
+.group-dialog p,
+.group-dialog footer span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.group-identity .settings-btn {
+  margin-top: 8px;
+}
+.group-details .settings-group {
+  padding-top: 0;
+  margin-bottom: 24px;
+}
+.group-details .settings-group-title,
+.group-picker h4 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.group-dialog .modal {
+  width: min(440px, 100%);
+}
+.group-dialog label,
+.group-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-dialog .modal-body {
+  gap: 12px;
+  scroll-padding-block: 16px;
+}
+.group-dialog .modal-body > * {
+  flex-shrink: 0;
+  margin-block: 0;
+}
+.group-dialog .modal-footer span {
+  margin-right: auto;
+}
+.group-dialog input,
+.group-search {
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  padding: 8px;
+  min-width: 0;
+}
+.group-search {
+  padding: 0 8px;
+  margin: 8px 0;
+}
+.group-dialog .group-search input {
+  flex: 1;
+  height: var(--settings-control-h);
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.group-dialog .group-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+:is(.group-details, .group-picker) .settings-item {
+  --settings-row-y: 8px;
+  flex-wrap: nowrap;
+  column-gap: 12px;
+}
+:is(.group-details, .group-picker) .settings-item-lead {
+  margin-right: 0;
+}
+:is(.group-details, .group-picker) .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+:is(.group-details, .group-picker) .settings-item-control {
+  flex: none;
+}
+.group-picker .settings-item-text {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-picker .settings-item-desc {
+  flex: none;
+}
+.group-picker .settings-item-desc,
+.group-details .settings-item-control {
+  text-transform: capitalize;
+}
+:is(.group-details, .group-picker) .settings-item.is-inactive {
+  opacity: 0.65;
+}
+.group-details .group-retention-value {
+  text-transform: none;
+}
+.group-dialog [role='alert'],
+.group-workspace [role='alert'] {
+  color: var(--danger);
+}
+.group-workspace .chat-conversation > p {
+  margin: 16px;
+}
+@container (max-width:600px) {
+  .group-workspace .chat-conversation:has(+ .group-details) {
+    display: none;
+  }
+  .group-details {
+    width: 100%;
+    border: 0;
+  }
+}
+
+.group-join .modal-body {
+  overflow-wrap: anywhere;
+}
+.group-join code {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-primary);
+  user-select: text;
+}
+.group-join .modal,
+.group-creation .modal {
+  width: min(390px, 100%);
+}
+.group-creation .group-project {
+  display: grid;
+  gap: 8px;
+}
+.group-creation .ui-select,
+.group-creation input {
+  width: 100%;
+}
+.group-creation .group-selfhost {
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  min-height: 32px;
+  /* Room for the focus fill around the text; the text itself stays on the dialog's left edge. */
+  margin-left: -8px;
+  padding-inline: 8px;
+}
+.group-creation .group-selfhost:hover {
+  color: var(--text-primary);
+}
+.group-creation .group-destination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-creation .group-destination button {
+  margin-left: auto;
+  flex: none;
+}
+.group-creation .group-join-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-creation .group-join-option .settings-btn {
+  flex: none;
+  padding-inline: var(--space-12, 12px);
+}
+.group-join .modal-footer .settings-btn,
+.group-creation .modal-footer .settings-btn {
+  padding: 4px var(--space-12, 12px);
+}
+.group-join .modal-footer button,
+.group-creation .modal-footer button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--settings-control-h, 28px);
+  white-space: normal;
+}
+/* Keyboard focus: a field brightens its own hairline, like the search box above; the self-host link
+   takes the shared focus fill (polish.css) and reads like hover. */
+.group-dialog input:focus-visible {
+  border-color: var(--accent);
+}
+.group-creation .group-selfhost:focus-visible {
+  border-radius: var(--ui-control-radius);
+  color: var(--text-primary);
+}
+.group-creation .group-create-status:empty {
+  display: none;
+}
+
+.group-info-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.group-invitation .modal-footer .settings-btn,
+.group-info-actions .settings-btn {
+  padding-inline: var(--space-12, 12px);
+}
+.group-invitation .modal-footer > button:first-child {
+  margin-right: auto;
+}
+.group-invitation .invite-copy {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  color: var(--btn-primary-fg);
+  cursor: pointer;
+}
+.group-invitation .modal-body > svg {
+  align-self: center;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Join requests waiting for an owner or admin: a quiet count on the Group row, two buttons on each request. */
+.group-requests-count { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); }
+.group-request-actions { display: inline-flex; gap: 4px; }
+.group-request-approve { color: var(--accent); }
+.group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.group-header-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.group-invite-field { display: flex; align-items: center; gap: 6px; }
+.group-invite-field input { flex: 1; min-width: 0; }
+.group-invite-field .copy-announce { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.group-invite-field .copy-announce-status:empty { display: none; }
+.group-invite-field .copy-announce-status { font-size: 12px; color: var(--text-secondary); }
+.group-invite-field .copy-announce-status.failed { color: var(--danger); }
+.group-pending-invites .settings-group { padding-top: 8px; }
+.group-pending-invites .settings-item-control { display: inline-flex; align-items: center; gap: 6px; }
+.group-pending-invites > p { margin-top: 6px; }
+
+/* Your bots here: text keeps the full row width beside the avatar, and actions wrap cleanly below. */
+.group-bots .settings-group-head {
+  flex-wrap: wrap;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.group-details .group-bot-row .settings-item-title,
+.group-details .group-bot-row .settings-item-desc {
+  overflow-wrap: break-word;
+}
+.group-details .group-bot-row .settings-item-body {
+  padding-left: 40px;
+}
+.group-bot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8, 8px);
+}
+.group-bot-empty,
+.group-bot-notice,
+.group-bot-alert {
+  margin: 0;
+  padding: var(--space-12, 12px) 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.group-bot-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8, 8px);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bot-alert {
+  color: var(--danger);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bots .settings-group-rows > :first-child {
+  border-top: 0;
+}
+.group-bot-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8, 8px);
+}
+.group-bot-dialog-field .ui-select {
+  width: 100%;
+}
+.group-bot-dialog-note {
+  margin: 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  color: var(--text-secondary);
+}
+/* What switching a bot's memory on here means, under its switch. */
+.group-bot-memory-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 4px);
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  list-style: disc;
+}
+/* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
+.group-transcript {
+  --bot-text: 1rem;
+  --bot-meta: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.group-transcript .chat-participant-message {
+  margin-block: 0;
+}
+.group-transcript .chat-participant-message.is-group-start {
+  margin-top: 16px;
+}
+.group-transcript .chat-participant-message:not(.is-group-start) {
+  margin-top: 3px;
+}
+.group-transcript .chat-participant-message:first-child {
+  margin-top: 0;
+}
+.group-transcript .chat-participant-message.bot-message > .bot-from-row {
+  max-width: 86%;
+}
+.group-transcript .bot-bubble,
+.group-transcript .bot-you-bubble {
+  font-size: var(--bot-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* In the bubble's own padding, so nothing moves when the message is confirmed and the clock goes. */
+.group-transcript .bot-you-bubble > .bot-bubble-sending {
+  position: absolute;
+  right: 2px;
+  bottom: 4px;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.group-transcript .group-message-text {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* A bot's question, in its message: its words and answers under what the bot said first. */
+.group-message-text:empty { display: none; }
+.group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
+.group-question > .group-message-text { font-weight: 600; }
+.group-question > .bot-question-settled { padding: 0; }
+.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
+.group-question-own .bot-card-input { flex: 1; min-width: 0; }
+.group-transcript .bot-from-face {
+  display: inline-flex;
+}
+.group-transcript .bot-from-face .chat-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.group-transcript .group-avatar-spacer {
+  flex: none;
+  width: 28px;
+}
+.group-transcript .group-person-name {
+  color: var(--text-secondary);
+}
+.group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+/* Group channels reuse the bot chat's pill composer (BotComposer + bots.css), full channel width inside the padding. */
+.group-conversation .chat-input-area.group-input-area {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0 24px 18px;
+  box-sizing: border-box;
+}
+.group-composer-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-composer-notices:empty {
+  display: none;
+}
+.group-composer-notices .composer-notice {
+  margin-bottom: 0;
+}
+.group-composer-notices:not(:empty) {
+  margin-bottom: 6px;
+}
+@media (max-width: 950px) {
+  .group-conversation .chat-input-area.group-input-area {
+    padding: 0 12px 14px;
+  }
+}
+.group-mention-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  width: 100%;
+  min-width: 0;
+}
+.group-mention-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.group-mention-avatar .chat-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.group-mention-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-mention-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary, rgba(128, 128, 128, 0.5));
+  flex: none;
+}
+.group-mention-dot.is-online {
+  background: var(--success, #3ba55c);
+}

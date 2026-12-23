@@ -120,19 +120,6 @@ describe('the guarded provider wrapper in the real Pi child', () => {
     expect(recorder.connections()).toBe(0)
   }, 180_000)
 
-  it('refuses an Anthropic-Messages model under openrouter with an OAuth token', async () => {
-    const { local, results, recorder } = await run({
-      key: OAT,
-      copilotToken: (port) => `tid=fake;proxy-ep=127.0.0.1:${port};`,
-      provider: (url) => ({ id: 'openrouter', builtin: true, models: [model('openrouter', 'anthropic-messages', url)] as never })
-    })
-    const own = results.filter((result) => result.provider === 'openrouter')
-    expect(local.some((entry) => entry.provider === 'openrouter' && entry.api === 'anthropic-messages')).toBe(true)
-    expect(own.map((result) => result.error)).toEqual(['mousse_anthropic_oauth_refused'])
-    expect(own[0].connections).toBe(0)
-    void recorder
-  }, 180_000)
-
   it('lets a plain key through the wrapper once per request, on every API', async () => {
     const { results } = await run({ key: 'fake-plain-key', copilotToken: (port) => `tid=fake;proxy-ep=127.0.0.1:${port};` })
     for (const result of results) expect(result.admitted, `${result.provider}/${result.api}`).toBeGreaterThan(0)

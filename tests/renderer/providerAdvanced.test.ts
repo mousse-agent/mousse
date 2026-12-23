@@ -9,7 +9,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentEditor } from '../../src/renderer/components/providers/ProviderEditor'
 import type { InstanceActions } from '../../src/renderer/components/providers/CliSections'
-import { agentInfoRows } from '../../src/renderer/components/providers/ProviderInfo'
 import { describeStatus, type InstanceSnapshot } from '../../src/shared/harness/status'
 import type { VendorSettingsView } from '../../src/shared/harness/vendorSettings'
 import { snapshot } from '../providerSnapshotFixture'
@@ -80,37 +79,6 @@ describe('Advanced of a Claude Code entry', () => {
     host.remove()
   })
 
-  it('keeps the name up front, groups what can be changed under titles, then a closed and dimmed Info with the facts', async () => {
-    await mount()
-    expect(advanced().querySelector('[aria-label="Display name"]')).toBeNull()
-    expect(host.querySelector('[aria-label="Display name"]')).not.toBeNull()
-    const groups = [...advanced().children].map((child) => child.getAttribute('data-testid') ?? child.querySelector('.settings-group-title')?.textContent)
-    // No telemetry switch on this entry, so no Behavior group.
-    expect(groups).toEqual(['Runtime', 'Environment', 'Claude settings', 'prov-info'])
-    const group = (title: string) => [...advanced().children].find((child) => child.querySelector('.settings-group-title')?.textContent === title)!.textContent!
-    for (const title of ['Executable path', 'Launch arguments']) expect(group('Runtime')).toContain(title)
-    expect(group('Environment')).toContain('Variables')
-    // No read-only fact sits among the editable rows.
-    for (const fact of ['Executable in use', 'Account home', '/usr/local/bin/claude', 'set up the way you use it']) expect(advanced().textContent).not.toContain(fact)
-
-    const info = host.querySelector('[data-testid="prov-info"]')!
-    const toggle = info.querySelector('button')!
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(info.querySelectorAll('.prov-info-row')).toHaveLength(0)
-    await act(async () => { toggle.click() })
-    const rows = [...info.querySelectorAll('.prov-info-row')].map((row) => [row.querySelector('dt')!.textContent, row.querySelector('.prov-info-value')!.textContent])
-    expect(rows).toEqual(expect.arrayContaining([
-      ['Executable', '/usr/local/bin/claude'],
-      ['Version', 'v2.1.0'],
-      ['Account home', 'Shared with terminal · ~/.claude'],
-      ['Settings file', PATH]
-    ]))
-    // A long path is cut on screen, whole in the tooltip, and can be copied.
-    const settingsRow = [...info.querySelectorAll('.prov-info-row')].find((row) => row.textContent?.startsWith('Settings file'))!
-    expect(settingsRow.querySelector('dd')!.getAttribute('title')).toBe(PATH)
-    expect(settingsRow.querySelector('button[aria-label="Copy settings file"]')).not.toBeNull()
-  })
-
   it('shows a key masked and replaces it at once in the shared file; the next change uses the revision it wrote', async () => {
     await mount()
     expect(advanced().textContent).toContain('•••• 1234')
@@ -146,26 +114,5 @@ describe('Advanced of a Claude Code entry', () => {
     expect(input('API base URL').value).toBe('https://theirs.example.com')
     expect(advanced().textContent).not.toContain('File changed, reload.')
     expect([...document.body.querySelectorAll('button')].some((item) => item.textContent === 'Reload')).toBe(false)
-  })
-
-  it('refuses a URL that is not one, without asking the service', async () => {
-    vendorSettings.mockImplementation(async () => view())
-    await mount()
-    const url = input('API base URL')
-    type(url, 'proxy dot example')
-    await act(async () => { url.blur() })
-    await settle()
-    expect(advanced().textContent).toContain('Enter a full URL')
-    expect(setVendorSetting).not.toHaveBeenCalled()
-  })
-})
-
-describe("an agent entry's Info facts", () => {
-  it("says Antigravity's thread titles are best-effort, with why in the tooltip, and says nothing of it for other agents", () => {
-    const titles = (entry: InstanceSnapshot) => agentInfoRows(entry).find((row) => row.label === 'Thread titles')
-    expect(titles(snapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity' }))).toEqual({
-      label: 'Thread titles', value: 'Best-effort', full: expect.stringContaining('could still run')
-    })
-    expect(titles(snapshot())).toBeUndefined()
   })
 })

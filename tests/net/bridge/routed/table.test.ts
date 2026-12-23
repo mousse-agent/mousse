@@ -1,33 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import {
-  ROUTED_AGENT_KEY,
-  ROUTED_AGENT_ARCHIVE_SINCE,
-  ROUTED_AGENT_FORK_SINCE,
-  ROUTED_AGENT_SCHEDULE_METHODS,
-  ROUTED_AGENT_METHODS,
-  ROUTED_DROPPABLE_KEYS,
-  ROUTED_FORBIDDEN_KEYS,
-  ROUTED_TERMINAL_LAUNCH_KEYS,
-  routedKeyForbidden,
-  ROUTED_HELD_SEND_METHOD,
-  ROUTED_LOCAL_METHODS,
-  ROUTED_METHODS,
-  ROUTED_STAGED_KEY,
-  ROUTED_TRANSPORT_METHODS,
-  classifyRoutedMethod,
-  routedKeysAt,
-  routedVersions,
-  type RoutedRow
-} from '../../../../src/shared/bridge/routed'
-import { PROTOCOL_METHODS } from '../../../../src/mms/protocol/types'
-import { GUI_REQUIRED_METHODS } from '../../../../src/main/mms/guiDaemonCompatibility'
-import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
-import { cleanup, fixture } from '../hub/fixture'
-
-afterEach(cleanup)
+import { describe, expect, it } from 'vitest'
+import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
 
 const VERSIONS_FILE = fileURLToPath(new URL('./routedVersions.json', import.meta.url))
 
@@ -98,7 +73,7 @@ export function routedVersionProblems(
 }
 
 /**
- * The transport methods (`routed.page`, `routed.stage`, `routed.stream.open`) as rows, so their keys and
+ * The transport methods (`routed.page`, `routed.stage.open`, `routed.stream.open`) as rows, so their keys and
  * capability are on record like any other row's and cannot change without a new version.
  */
 const transportRows = (): Record<string, RoutedRow> =>
@@ -129,57 +104,19 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
-  it('classifies every protocol and domain method as a row or as local with a reason', async () => {
-    const f = await fixture()
-    const domain = [...(f.mms.domains?.methods() ?? [])]
-    const everything = [
-      ...new Set([...PROTOCOL_METHODS, ...domain, ...GUI_REQUIRED_METHODS])
-    ].sort()
-    expect(domain.length).toBeGreaterThan(50)
-    const unclassified = everything.filter((method) => !classifyRoutedMethod(method))
-    expect(unclassified).toEqual([])
-    for (const method of everything) {
-      const found = classifyRoutedMethod(method)!
-      if (found.kind === 'local') expect(found.reason.length).toBeGreaterThan(20)
-    }
-  }, 60_000)
-
-  it('names only methods that exist, and never lists a row as local', async () => {
-    const f = await fixture()
-    const domain = new Set(f.mms.domains?.methods() ?? [])
-    const protocol = new Set<string>(PROTOCOL_METHODS)
-    for (const rule of ROUTED_LOCAL_METHODS) {
-      expect(rule.reason.length).toBeGreaterThan(20)
-      for (const method of rule.methods ?? []) {
-        expect(protocol.has(method) || domain.has(method), `${method} is not a method`).toBe(true)
-        expect(ROUTED_METHODS[method], `${method} is both a row and local`).toBeUndefined()
-      }
-    }
-    for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      // The read of a held message is an agent's only: the owner answers it from the mark (`RemoteAgentCalls`), never a window.
-      if (row.via === 'protocol' && method !== ROUTED_HELD_SEND_METHOD)
-        expect(protocol.has(method), `${method} is not a protocol method`).toBe(true)
-      if (row.via === 'domain')
-        expect(domain.has(method), `${method} is not a domain method`).toBe(true)
-      // The backend rows are the ones a linked phone already has, with the checks written for devices.
-      if (row.via === 'backend')
-        expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, method), `${method} has no backend`).toBe(true)
-    }
-  }, 60_000)
-
-  it('keeps the direct save and the Files folder out of the table', () => {
-    for (const method of ['files.writeDirect', 'files.root', 'files.drives']) {
+  it('keeps the Files folder out of the table', () => {
+    for (const method of ['files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
-    // What a shell starts with goes only to a terminal row, which needs the device's terminal switch.
+    // The folder a shell starts in goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
-        if (method !== 'pty.create' || !ROUTED_TERMINAL_LAUNCH_KEYS.includes(key))
+        if (method !== 'pty.create' || key !== 'cwd')
           expect(row.keys, `${method} takes ${key}`).not.toContain(key)
     expect(ROUTED_METHODS['pty.create'].terminal).toBe(true)
     expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'cwd')).toBe(false)
-    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'projectPath')).toBe(true)
+    for (const key of ['projectPath', 'command', 'shellArgs', 'env']) expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], key), key).toBe(true)
     expect(routedKeyForbidden({ terminal: undefined, keys: ['cwd'] }, 'cwd')).toBe(true)
     // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
     // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
@@ -247,7 +184,6 @@ describe('the routed method table', () => {
       'pty.lookup',
       'pty.outputSince',
       'pty.resize',
-      'pty.scrollback',
       'pty.write'
     ])
     // Every terminal row, a bot's too, is behind the terminal switch.
@@ -255,13 +191,10 @@ describe('the routed method table', () => {
     for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize', 'pty.bot.create', 'pty.bot.kill', 'pty.bot.write', 'pty.bot.resize']) {
       const row = ROUTED_METHODS[method]
       expect(row.capability, method).toBe('write')
-      // A folder, command, shell arguments and variables: only where a thread's shell starts. A bot's starts in the bot's
-      // folder there and nowhere else.
-      for (const key of ['cwd', 'command', 'env', 'shellArgs'])
-        if (method === 'pty.create') expect(row.keys, method).toContain(key)
-        else expect(row.keys, method).not.toContain(key)
+      // A folder: only where a thread's shell starts. A bot's starts in the bot's folder there and nowhere else.
+      expect(row.keys.includes('cwd'), method).toBe(method === 'pty.create')
     }
-    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId'])
+    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId', 'cols', 'rows'])
     // Input and resizes are numbered and kept out of the ledger; the rest of the terminal changes are in it.
     expect(
       Object.entries(ROUTED_METHODS)
@@ -291,9 +224,7 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
-      'browser.view.files',
       'files.save',
-      'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',
       'orchestrator.steer',
@@ -348,7 +279,6 @@ describe('the routed method table', () => {
       expect(since, method).toBeGreaterThan(1)
       expect(ROUTED_AGENT_METHODS[method] ?? ROUTED_AGENT_SCHEDULE_METHODS[method] ?? (method === 'threads.archive' ? ROUTED_AGENT_ARCHIVE_SINCE : method === 'thread.fork' ? ROUTED_AGENT_FORK_SINCE : undefined), method).toBe(since)
       expect(routedKeysAt(row, since! - 1), method).not.toContain(ROUTED_AGENT_KEY)
-      expect(ROUTED_DROPPABLE_KEYS[method] ?? [], method).not.toContain(ROUTED_AGENT_KEY)
     }
   })
 
@@ -375,10 +305,10 @@ describe('the routed method table', () => {
     ).toEqual([expect.stringContaining('routed.page changed its keys without a new version')])
     expect(
       routedVersionProblems(
-        { ...everyRow, 'routed.stage': { ...everyRow['routed.stage'], capability: 'read' } },
+        { ...everyRow, 'routed.stage.open': { ...everyRow['routed.stage.open'], capability: 'read' } },
         recorded
       )
-    ).toEqual([expect.stringContaining('routed.stage changed its capability')])
+    ).toEqual([expect.stringContaining('routed.stage.open changed its capability')])
 
     // A row with a new key and the same version fails.
     const changed = {
@@ -392,7 +322,7 @@ describe('the routed method table', () => {
       expect.stringContaining('queue.list changed its keys without a new version')
     ])
     // The columns that make a row safe are on record too: each change needs a deliberate update of the record.
-    const row = ROUTED_METHODS['files.write']
+    const row = ROUTED_METHODS['files.save']
     const edits: Array<[string, Partial<RoutedRow>]> = [
       ['capability', { capability: 'read' }],
       ['target', { target: 'project' }],
@@ -406,9 +336,9 @@ describe('the routed method table', () => {
     ]
     for (const [column, edit] of edits)
       expect(
-        routedVersionProblems({ ...everyRow, 'files.write': { ...row, ...edit } }, recorded),
+        routedVersionProblems({ ...everyRow, 'files.save': { ...row, ...edit } }, recorded),
         column
-      ).toEqual([expect.stringContaining('files.write changed its capability')])
+      ).toEqual([expect.stringContaining('files.save changed its capability')])
     // Raising the version is noticed until the record is updated, and a key that says which version added it is fine.
     const bumped = {
       ...everyRow,

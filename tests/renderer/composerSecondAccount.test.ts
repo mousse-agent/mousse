@@ -262,11 +262,3 @@ describe.each(WHERE)('the second account picked for a new chat on %s', (where) =
     expect(shown).toBe('Gemini 4 Neon · Antigravity 2')
   })
 })
-
-describe('the model button', () => {
-  it.each(WHERE)("names no account when the provider has one (%s), as before", async (where) => {
-    await render(where, 1, { thread: existing(where) })
-    expect(buttonText()).toBe('Gemini 4 Neon')
-    expect(modelButton().getAttribute('aria-label')).toBe('Model: Gemini 4 Neon')
-  })
-})

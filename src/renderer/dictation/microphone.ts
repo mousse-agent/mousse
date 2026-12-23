@@ -1,4 +1,4 @@
-import { RnnoiseWorkletNode, loadRnnoise } from '@sapphi-red/web-noise-suppressor'
+import type { RnnoiseWorkletNode } from '@sapphi-red/web-noise-suppressor'
 import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url'
 import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url'
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url'
@@ -98,11 +98,28 @@ export async function finishMicrophone(microphone: Pick<Microphone, 'levels' | '
   await microphone.drain()
 }
 
+type NoiseSuppressorModule = typeof import('@sapphi-red/web-noise-suppressor')
+
+let noiseSuppressorModule: Promise<NoiseSuppressorModule> | null = null
+
+function loadNoiseSuppressor(): Promise<NoiseSuppressorModule> {
+  if (!noiseSuppressorModule) {
+    const loading = import('@sapphi-red/web-noise-suppressor')
+    loading.catch(() => {
+      if (noiseSuppressorModule === loading) noiseSuppressorModule = null
+    })
+    noiseSuppressorModule = loading
+  }
+  return noiseSuppressorModule
+}
+
 let rnnoiseBinary: Promise<ArrayBuffer> | null = null
 
 function loadRnnoiseBinary(): Promise<ArrayBuffer> {
   if (!rnnoiseBinary) {
-    const loading = loadRnnoise({ url: rnnoiseWasmUrl, simdUrl: rnnoiseSimdWasmUrl })
+    const loading = loadNoiseSuppressor().then(({ loadRnnoise }) =>
+      loadRnnoise({ url: rnnoiseWasmUrl, simdUrl: rnnoiseSimdWasmUrl })
+    )
     loading.catch(() => {
       if (rnnoiseBinary === loading) rnnoiseBinary = null
     })
@@ -183,9 +200,18 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
 }
 
 async function startRnnoise(context: AudioContext): Promise<RnnoiseWorkletNode | null> {
+  // @sapphi-red/web-noise-suppressor subclasses AudioWorkletNode at module load.
+  if (typeof AudioWorkletNode === 'undefined') {
+    console.warn('Background noise reduction is unavailable; recording without it.')
+    return null
+  }
   try {
-    const [wasmBinary] = await Promise.all([loadRnnoiseBinary(), context.audioWorklet.addModule(rnnoiseWorkletUrl)])
-    return new RnnoiseWorkletNode(context, { wasmBinary, maxChannels: 1 })
+    const [noiseSuppressor, wasmBinary] = await Promise.all([
+      loadNoiseSuppressor(),
+      loadRnnoiseBinary(),
+      context.audioWorklet.addModule(rnnoiseWorkletUrl)
+    ])
+    return new noiseSuppressor.RnnoiseWorkletNode(context, { wasmBinary, maxChannels: 1 })
   } catch (error) {
     console.warn('Background noise reduction is unavailable; recording without it.', error)
     return null

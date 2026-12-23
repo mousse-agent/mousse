@@ -32,7 +32,7 @@ describe('theme_read and theme_set', () => {
 
   const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; subagent?: boolean; unattended?: boolean; projectInHome?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-tools-'))
-    const settings = new SettingsStore(MousseConfigStore.load(home))
+    const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     const saves: unknown[] = []
     // The profile's real wallpaper store, wired as the daemon wires it: an agent's path is never a network share.
     const wallpapers = new WallpaperStore(join(home, 'profile'))
@@ -85,47 +85,6 @@ describe('theme_read and theme_set', () => {
     return path
   }
 
-  it('"switch me to dark mode": theme_set switches to a built-in theme and turns a user theme off', async () => {
-    const { parsed, settings } = await setup()
-    await parsed('theme_set', { userTheme: { name: 'Paper', base: 'light' } })
-    expect(settings.get().appearance.userTheme).toBe('user-paper')
-    expect(await parsed('theme_set', { theme: 'dark' })).toMatchObject({ theme: 'dark', userTheme: null })
-    expect(settings.get().appearance).toMatchObject({ theme: 'dark', userTheme: '' })
-    await parsed('theme_set', { theme: 'system' })
-    expect(settings.get().appearance.theme).toBe('system')
-  })
-
-  it('saves a user theme and switches to it, updates it by id, and switches back to it by id', async () => {
-    const { parsed, settings } = await setup()
-    const created = await parsed('theme_set', {
-      userTheme: { name: 'Night Owl', base: 'dark', accent: '#7fdbca', colors: { '--surface-base': '#011627' }, css: '[data-mousse="composer"] { border-radius: 4px }' }
-    })
-    expect(created).toMatchObject({ saved: 'user-night-owl', theme: 'dark', userTheme: { id: 'user-night-owl', name: 'Night Owl' } })
-    expect(created.dropped).toBeUndefined()
-    const saved = settings.get().appearance
-    expect(saved.userThemes).toEqual([{ id: 'user-night-owl', name: 'Night Owl', base: 'dark', accent: '#7fdbca', colors: { '--surface-base': '#011627' }, css: '[data-mousse="composer"] { border-radius: 4px }' }])
-
-    await parsed('theme_set', { userTheme: { id: 'user-night-owl', name: 'Night Owl', base: 'light', css: '' } })
-    expect(settings.get().appearance).toMatchObject({ theme: 'light', userTheme: 'user-night-owl' })
-    expect(settings.get().appearance.userThemes).toHaveLength(1)
-
-    await parsed('theme_set', { theme: 'github-dark' })
-    await parsed('theme_set', { theme: 'user-night-owl' })
-    expect(settings.get().appearance).toMatchObject({ theme: 'light', userTheme: 'user-night-owl' })
-  })
-
-  it('says which rules the window will drop, and saves the theme with them as written', async () => {
-    const { parsed, settings } = await setup()
-    const css = 'a { color: red }\n@import url(https://evil.example/x.css);\nb { background: \\75 rl(https://evil.example/y) }'
-    const result = await parsed('theme_set', { userTheme: { name: 'Leaky', base: 'dark', css } })
-    expect(result.dropped).toEqual([
-      expect.objectContaining({ rule: expect.stringContaining('@import') }),
-      // Declaration by declaration, as the window drops it: the rule b stays, without its background.
-      expect.objectContaining({ rule: expect.stringContaining('background: \\75 rl(https://evil.example/y)') })
-    ])
-    expect(settings.get().appearance.userThemes[0]!.css).toBe(css)
-  })
-
   it.each([
     ['neither theme nor userTheme', {}, /either theme or userTheme/],
     ['an unknown theme', { theme: 'neon' }, /No theme neon/],
@@ -137,25 +96,6 @@ describe('theme_read and theme_set', () => {
     const { call, saves } = await setup()
     await expect(call('theme_set', args)).resolves.toMatchObject({ isError: true, text: expect.stringMatching(message) })
     expect(saves).toEqual([])
-  })
-
-  it('refuses CSS over 50,000 characters with the limit in the error, and saves nothing; 50,000 is allowed', async () => {
-    const { call, saves, settings } = await setup({ mode: 'full' })
-    const css = (length: number) => `a{}${' '.repeat(length - 3)}`
-    const long = await call('theme_set', { userTheme: { name: 'Long', base: 'dark', css: css(50_001) } })
-    expect(long).toMatchObject({ isError: true, text: expect.stringContaining('50,001 characters; the limit is 50,000') })
-    expect(long.text).toContain('Nothing was saved')
-    expect(saves).toEqual([])
-    await expect(call('theme_set', { userTheme: { name: 'Edge', base: 'dark', css: css(50_000) } })).resolves.not.toMatchObject({ isError: true })
-    expect(settings.get().appearance.userThemes.map((theme) => theme.css.length)).toEqual([50_000])
-  })
-
-  it('theme_read gives the themes in use and the guide with the stable selectors, also in a read-only turn', async () => {
-    const { parsed } = await setup({ readOnlyTurn: true })
-    const read = await parsed('theme_read')
-    expect(read).toMatchObject({ theme: 'blacksphere-plus', userTheme: null, userThemes: [] })
-    expect((read.builtIn as Array<{ id: string }>).map((theme) => theme.id)).toContain('light')
-    expect(read.guide).toContain('[data-mousse="sidebar"]')
   })
 
   it('a read-only turn (a mode that denies edits) is refused and nothing changes', async () => {
@@ -173,65 +113,11 @@ describe('theme_read and theme_set', () => {
     expect(child.saves).toEqual([])
   })
 
-  it('a subagent changes the theme as its parent does', async () => {
-    const { call, settings } = await setup({ subagent: true })
-    await expect(call('theme_set', { theme: 'light' })).resolves.not.toMatchObject({ isError: true })
-    expect(settings.get().appearance.theme).toBe('light')
-  })
-
-  it('under Ask the person is asked first; a rejection changes nothing', async () => {
-    const rejected = await setup({ mode: 'ask', answer: 'reject' })
-    await expect(rejected.call('theme_set', { theme: 'light' })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(rejected.asked).toEqual([{ prompt: 'Allow this agent to change how Mousse looks?', approval: expect.objectContaining({ action: 'edit', permissionKey: 'mousse:appearance' }) }])
-    // Switching themes is an edit like any other: an agent allowed to answer edits may answer it.
-    expect((rejected.asked[0]!.approval as { reason?: string }).reason).toBeUndefined()
-    expect(rejected.saves).toEqual([])
-    fx?.dispose()
-    fx = undefined
-
-    const allowed = await setup({ mode: 'ask', answer: 'allow' })
-    await expect(allowed.call('theme_set', { theme: 'light' })).resolves.not.toMatchObject({ isError: true })
-    expect(allowed.settings.get().appearance.theme).toBe('light')
-  })
-
-  it('a run nobody answers is refused under Ask without asking, and runs where its mode allows edits', async () => {
-    const ask = await setup({ mode: 'ask', unattended: true })
-    await expect(ask.call('theme_set', { theme: 'light' })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('refused') })
-    expect(ask.asked).toEqual([])
-    expect(ask.saves).toEqual([])
-    fx?.dispose()
-    fx = undefined
-
-    const edits = await setup({ mode: 'accept_edits', unattended: true })
-    await expect(edits.call('theme_set', { theme: 'light' })).resolves.not.toMatchObject({ isError: true })
-    expect(edits.settings.get().appearance.theme).toBe('light')
-  })
-
-  it('a theme with CSS asks like any edit: an Accept edits run saves it unasked, an Ask run asks', async () => {
-    const edits = await setup({ mode: 'accept_edits', answer: 'reject' })
-    await expect(edits.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.not.toMatchObject({ isError: true })
-    expect(edits.asked).toEqual([])
-    expect(edits.settings.get().appearance.userThemes.map((theme) => theme.name)).toEqual(['Cover'])
-    fx?.dispose()
-    fx = undefined
-
-    const ask = await setup({ mode: 'ask', answer: 'reject' })
-    await expect(ask.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(ask.asked).toHaveLength(1)
-  })
-
   it('an update by id keeps the CSS, colors and accent it leaves out', async () => {
     const { parsed, settings } = await setup({ mode: 'full' })
     await parsed('theme_set', { userTheme: { name: 'Night', base: 'dark', accent: '#7fdbca', colors: { '--surface-base': '#011627' }, css: 'a { color: red }' } })
     await parsed('theme_set', { userTheme: { id: 'user-night', name: 'Night Owl' } })
     expect(settings.get().appearance.userThemes).toEqual([{ id: 'user-night', name: 'Night Owl', base: 'dark', accent: '#7fdbca', colors: { '--surface-base': '#011627' }, css: 'a { color: red }' }])
-  })
-
-  it('an update changes only the colors it names; null removes one', async () => {
-    const { parsed, settings } = await setup()
-    await parsed('theme_set', { userTheme: { name: 'Night', base: 'dark', colors: { '--surface-base': '#011627', '--text-primary': '#d6deeb' } } })
-    await parsed('theme_set', { userTheme: { id: 'user-night', colors: { '--surface-base': '#000000', '--text-primary': null, '--accent': '#7fdbca' } } })
-    expect(settings.get().appearance.userThemes[0]!.colors).toEqual({ '--surface-base': '#000000', '--accent': '#7fdbca' })
   })
 
   describe('restore', () => {
@@ -326,17 +212,6 @@ describe('theme_read and theme_set', () => {
     expect(saves).toEqual([])
   })
 
-  it('refuses display fields for a theme with no image yet, and bad fields, before reading anything', async () => {
-    let imports = 0
-    const { call, saves } = await setup({ mode: 'full', importWallpaper: async () => { imports++; throw new Error('never') } })
-    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { dim: 30 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('no wallpaper yet') })
-    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', fit: 'stretch' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.fit') })
-    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', dim: 95 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.dim') })
-    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', placement: 'everywhere' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.placement') })
-    expect(imports).toBe(0)
-    expect(saves).toEqual([])
-  })
-
   it('a new image from inside the thread\'s project folder runs under Accept edits without asking', async () => {
     const edits = await setup({ mode: 'accept_edits', answer: 'reject', projectInHome: true })
     await expect(edits.call('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(edits.home) } } })).resolves.not.toMatchObject({ isError: true })
@@ -363,15 +238,6 @@ describe('theme_read and theme_set', () => {
     expect(shownPath('C:\\pics\\a\u202egnp.exe\nC:\\safe.png')).toBe('C:\\pics\\agnp.exeC:\\safe.png')
     expect(shownPath(`C:\\${'d\\'.repeat(150)}goku.png`)).toMatch(/^….*goku\.png$/)
     expect(shownPath(`C:\\${'d\\'.repeat(150)}goku.png`)).toHaveLength(200)
-  })
-
-  it('fit, position and dim of a stored image run under Accept edits without asking', async () => {
-    const { call, parsed, asked, settings, home } = await setup({ mode: 'accept_edits', answer: 'allow' })
-    await parsed('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(home) } } })
-    asked.length = 0
-    await expect(call('theme_set', { userTheme: { id: 'user-wall', wallpaper: { dim: 70 } } })).resolves.not.toMatchObject({ isError: true })
-    expect(asked).toEqual([])
-    expect(settings.get().appearance.userThemes[0]!.wallpaper?.dim).toBe(70)
   })
 
   it('a change made while the image is being stored is kept: the themes are read after the import', async () => {

@@ -1,4 +1,3 @@
-import { legacyRemoteError, legacyWireError } from './legacyActionErrors'
 import { botActionRefusal } from '../../../../src/shared/bots/personal/actionRefusal'
 /** Two real daemons with fresh homes; only the bot port is scripted in this transport regression. */
 import { EventEmitter } from 'node:events'
@@ -7,12 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { NetError, newId, type WireMessage } from '../../../../src/shared/net'
-import { validateWireMessage } from '../../../../src/shared/net/schemas'
+import { NetError, newId } from '../../../../src/shared/net'
 import type { BotChatMessage } from '../../../../src/shared/bots/personal/chat'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 
 const BOT = 'bot-0123456789ab'
 const ACTION = 'ba_00000000-0000-0000-0000-000000000000'
@@ -21,7 +18,6 @@ let message: BotChatMessage
 let f: BotFixture
 let realBot: string
 let daemonHomes: string[] = []
-let sent: WireMessage[] = []
 let check = () => {}
 let answer = vi.fn(async () => ({ status: 'declined' }))
 beforeAll(async () => {
@@ -30,12 +26,8 @@ beforeAll(async () => {
     daemonHomes = create.mock.calls.map(([options]) => options!.homeDir!)
     create.mockRestore()
   }
-  const session = t.owner.net.session(t.callerNode) as unknown as { send(header: WireMessage, ...rest: unknown[]): Promise<void> }
-  const send = session.send.bind(session)
-  const spy = vi.spyOn(session, 'send').mockImplementation((header, ...rest) => { sent.push(header); return send(header, ...rest) })
-  cleanups.push(() => spy.mockRestore())
   expect(daemonHomes).toHaveLength(2)
-  for (const home of daemonHomes) expect(home.startsWith(join(tmpdir(), 'bridge-router-'))).toBe(true)
+  for (const home of daemonHomes) expect(home.startsWith(join(tmpdir(), 'engine-check-'))).toBe(true)
   f = botFixture()
   realBot = (await createBot(f, { name: 'Mail', reply: 'Hello' })).botId
   cleanups.push(() => f.close())
@@ -67,7 +59,7 @@ it('keeps a tool error outcome without its answer text when a device receives an
       args: { body: 'x'.repeat(80_000) }, hasHiddenValues: false, hiddenPaths: [], status: 'failed',
       result: { text: 'private tool answer', toolReportedError: true } }
   } as BotChatMessage
-  const page = await t.caller.net.session(t.node).rpc('bots.chat.list', { botId: BOT }, { id: newId('rpc'), deadlineMs: 15_000 }) as { messages: BotChatMessage[] }
+  const page = await t.session().rpc('bots.chat.list', { botId: BOT }, { id: newId('rpc'), deadlineMs: 15_000 }) as { messages: BotChatMessage[] }
   expect(page.messages[0].action).toMatchObject({ status: 'failed', tooLarge: true, result: { toolReportedError: true } })
   expect(page.messages[0].action?.result).not.toHaveProperty('text')
   expect(JSON.stringify(page)).not.toContain('private tool answer')
@@ -91,7 +83,9 @@ const refusals = [
   ['gone', "This can't be sent any more."],
   ['timed_out', "This can't be sent any more."]
 ] as const
-const rpcAnswer = (choice = 'send') => t.caller.net.session(t.node).rpc('bots.actions.answer', {
+/** The refusals of an answer the owner sent, whole, as they crossed. */
+const refusalsSent = () => t.fabric.crossed.filter(({ from, method, header }) => from === t.ownerComputer.endpoint && method === 'bots.actions.answer' && header.t === 'error').map(({ header }) => header)
+const rpcAnswer = (choice = 'send') => t.session().rpc('bots.actions.answer', {
   botId: BOT, actionId: ACTION, digest: 'a'.repeat(64), answer: choice
 }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 15_000 })
 
@@ -110,13 +104,10 @@ it.each(refusals)('reports %s before effects over a real link', async (reason, s
   const input = { botId: realBot, actionId: ACTION, digest: 'a'.repeat(64), answer: 'send' as const }
   check = () => f.bots.service.actionCheck(input)
   answer = vi.fn(() => f.bots.service.answerAction(input))
-  sent = []
   const error = await rpcAnswer().catch(error => error)
   const refusalCode = reason === 'timed_out' ? 'bot_action_gone' : `bot_action_${reason}`
   expect(error).toMatchObject({ code: 'conflict', details: { reason: refusalCode } })
-  const frame = sent.find(header => header.t === 'rpc.result' && 'error' in header)
-  expect(frame).toMatchObject({ error: { code: 'conflict', message: new NetError('conflict').message,
-    cause: [{ code: `application.${refusalCode}`, message: new NetError('conflict').message }] } })
+  expect(refusalsSent().at(-1)).toEqual({ t: 'error', error: { code: 'conflict', reason: refusalCode } })
   expect(botActionRefusal(error, { botName: 'Mail', serverName: message.action!.serverName })?.text).toBe(sentence)
   expect(error.message).not.toBe(sentence)
   expect(answer).not.toHaveBeenCalled()
@@ -134,20 +125,17 @@ it('refuses oversized Send before effects but allows Not now', async () => {
   expect(answer).toHaveBeenCalledTimes(1)
 }, 60_000)
 
-// Bot calls follow the device's bot level, not "Work on threads" (#2093): Off is refused before the bot is asked anything.
-it('keeps bot access Off ahead of preflight for Send and Not now', async () => {
+// Bot calls do not follow "Work on threads" (#2093), only the block: it is refused before the bot is asked anything.
+it('keeps a block ahead of preflight for Send and Not now', async () => {
   let checked = 0
   check = () => { checked++ }
   answer.mockClear()
-  const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
-  const level = policy.get(t.callerNode).bots
-  expect(level).not.toBe('off')
-  await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
+  await t.policy({ blocked: true })
   try {
-    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
+    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'policy_denied' })
     expect(checked).toBe(0)
     expect(answer).not.toHaveBeenCalled()
-  } finally { await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: level }) }
+  } finally { await t.policy({ blocked: false }) }
 }, 60_000)
 
 it('keeps a failure after preflight uncertain', async () => {
@@ -161,39 +149,19 @@ it('keeps a failure after preflight uncertain', async () => {
 it('keeps arbitrary engine error text off the wire', async () => {
   check = () => { throw Object.assign(new Error('private tool answer'), { code: 'bot_action_paused' }) }
   await expect(rpcAnswer()).rejects.toMatchObject({ code: 'conflict', details: { reason: 'bot_action_paused' } })
+  expect(refusalsSent().at(-1)).toEqual({ t: 'error', error: { code: 'conflict', reason: 'bot_action_paused' } })
+  expect(t.session().state()).toBe('open')
 }, 60_000)
 
-it('new computer refusals remain a generic conflict for the older device decoder', async () => {
-  sent = []
-  check = () => { throw Object.assign(new Error('DO NOT SEND THIS NAME'), { code: 'bot_action_paused' }) }
-  await expect(rpcAnswer()).rejects.toMatchObject({ code: 'conflict', details: { reason: 'bot_action_paused' } })
-  const response = sent.find(header => header.t === 'rpc.result' && 'error' in header)
-  expect(response).toBeTruthy()
-  expect(validateWireMessage(response)).toBe(true)
-  if (response?.t !== 'rpc.result' || !('error' in response)) throw new Error('Missing refusal')
-  // Execute the frozen prior decoder against the actual new computer response.
-  const olderDevice = legacyRemoteError(response.error)
-  expect(olderDevice.code).toBe('conflict')
-  expect(olderDevice.message).toBe(new NetError('conflict').message)
-  expect(response.error.message).toBe(new NetError('conflict').message)
-  expect(response.error.cause).toEqual([{ code: 'application.bot_action_paused', message: new NetError('conflict').message }])
-  expect(JSON.stringify(response)).not.toContain('DO NOT SEND THIS NAME')
-  expect(JSON.stringify(response)).not.toContain('Mail')
-  expect(t.caller.net.session(t.node).state()).toBe('open')
-}, 60_000)
-
-it('an older computer preflight conflict remains definite on a newer device', async () => {
-  sent = []
-  const legacyError = new NetError('conflict')
-  check = () => { throw legacyError }
+it('a preflight conflict with no reason remains definite', async () => {
+  check = () => { throw new NetError('conflict') }
   answer.mockClear()
   const error = await rpcAnswer().catch(error => error)
   expect(error).toMatchObject({ code: 'conflict' })
-  const response = sent.find(header => header.t === 'rpc.result' && 'error' in header)
-  expect(response).toMatchObject({ error: legacyWireError(legacyError) })
+  expect(refusalsSent().at(-1)).toEqual({ t: 'error', error: { code: 'conflict' } })
   expect(botActionRefusal(error)?.text).toBe('This could not be sent from here. Open it on the computer to see what happened.')
   expect(answer).not.toHaveBeenCalled()
-  expect(t.caller.net.session(t.node).state()).toBe('open')
+  expect(t.session().state()).toBe('open')
 }, 60_000)
 
 it.each(['ready', 'unreachable', 'changed'] as const)('cold admission over the bridge remains definite: %s', async state => {
@@ -218,7 +186,7 @@ it.each(['ready', 'unreachable', 'changed'] as const)('cold admission over the b
   const input = { actionId: ACTION, digest: a.args_digest, answer: 'send' as const }
   check = () => actions.check(input)
   answer = vi.fn(() => actions.answer(input))
-  const tap = () => t.caller.net.session(t.node).rpc('bots.actions.answer', { botId: BOT, ...input }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 15_000 })
+  const tap = () => t.session().rpc('bots.actions.answer', { botId: BOT, ...input }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 15_000 })
   cold = true
   const first = await tap().catch(error => error)
   expect(first).toMatchObject({ code: 'conflict', details: { reason: 'bot_action_unreachable' } })

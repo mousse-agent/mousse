@@ -1,5 +1,5 @@
 import type { PermissionLimits } from '../permissionMode'
-import type { HarnessCaps, HarnessDriverKind, InstanceModel, ProviderScope } from './types'
+import type { HarnessCaps, HarnessDriverKind, InstanceModel, ProviderOperationKind, ProviderScope } from './types'
 
 /**
  * Status of one provider instance as the daemon last checked it. Install, runs and auth are
@@ -34,8 +34,7 @@ export const INSTALL_OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
 }
 
 /** Why the binary does not run. `override_not_found` never falls back to PATH. */
-/** `replaced`: Mousse no longer runs this kind of entry (`HarnessDriver.replacedBy`); it stays off. */
-export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed' | 'replaced'
+export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed'
 
 export interface InstanceBinary {
   /** Resolved executable; absent when nothing was found. */
@@ -98,17 +97,12 @@ export type NextStepAction =
   | 'recheck'
   | 'sign_in'
   | 'update'
-  /** A Mousse update retired the entry's route: move to the agent that replaces it. */
-  | 'move'
 
 export interface NextStep {
   action: NextStepAction
   label: string
   /** A command the user can copy (advisory update, terminal sign-in). */
   command?: string
-  /** The headline and the explanation of a persistent prompt (`move`). */
-  title?: string
-  detail?: string
 }
 
 export interface InstanceEnabled {
@@ -141,8 +135,6 @@ export interface InstanceConfigView {
   source?: { kind: 'registry'; agentId: string; version: string; distribution: 'binary' | 'npx' }
   /** Codex: Mousse's own download and sign-in, or the user's Codex CLI. */
   setup?: 'managed' | 'existing'
-  /** `locked`: the entry runs personal bots only (the locked Claude Code profile); no thread picker offers it. */
-  profile?: 'locked'
 }
 
 /**
@@ -206,12 +198,6 @@ export interface InstanceSnapshot {
   instanceId: string
   driver: HarnessDriverKind
   displayName: string
-  /**
-   * An incognito chat may run on this entry: its agent keeps the chat's session out of its own storage, or Mousse removes
-   * what it keeps with the chat. False for an agent with history of its own Mousse cannot delete (OpenCode, Grok Build,
-   * ACP agents, Antigravity): the service refuses an incognito chat on it. Absent on older services.
-   */
-  incognito?: boolean
   /** The instance on the user's own setup (`claude`, `codex`, `antigravity`, `pi:<id>`); removable like any other. */
   builtIn: boolean
   scope: ProviderScope
@@ -220,7 +206,9 @@ export interface InstanceSnapshot {
     state: InstallState
     /** Set while an install or update runs (it outlives the page that started it). */
     operationId?: string
-    progress?: { message: string; fraction?: number; receivedBytes?: number; totalBytes?: number }
+    /** What that operation is. */
+    operationKind?: ProviderOperationKind
+    progress?: { message: string; fraction?: number; receivedBytes?: number; totalBytes?: number; waiting?: true }
     /** Mousse can install this driver itself. */
     canInstall: boolean
     /** Files Mousse downloaded for this entry ("Delete downloaded files"). */
@@ -250,18 +238,11 @@ export interface InstanceSnapshot {
     /** What the instance runs on once signed in; absent when the driver cannot tell without another check. */
     credential?: CredentialKind
   }
-  /**
-   * Always `{ state: 'tested' }`: sent only for apps from before Mousse stopped checking agent versions, whose status
-   * line reads it. Nothing in this app reads it.
-   */
-  compatibility?: { state: 'tested' }
   update?: UpdateAffordance
   /** The last version that worked on this executable, while the installed one differs; absent otherwise. */
   rollback?: RollbackOffer
   binary?: InstanceBinary
   caps: HarnessCaps
-  /** Why the entry controls fewer tools than its agent can, when it does (a launch not yet proven for its version). */
-  toolControlReason?: string
   /**
    * What limits the permission modes the instance can enforce right now (Claude: the user's
    * settings forbid bypassing permissions). Read on every snapshot; absent when nothing does.
@@ -301,13 +282,6 @@ export interface InstanceSnapshot {
    * uses it when it names the same action the status calls for.
    */
   nextStep?: NextStep
-  /**
-   * An older Mousse version changed this provider's settings in its own settings file, found when
-   * Mousse started: `older_applied` took them over (shown until the next start or a change);
-   * `older_conflict` kept this version's and offers "Use the older settings"
-   * (`configure({ useOlderSettings: true })`) until the user picks or saves.
-   */
-  settingsNotice?: { kind: 'older_applied' | 'older_conflict'; message: string }
   /** The entry's agent telemetry; absent on older daemons. */
   telemetry?: InstanceTelemetry
   /**
@@ -355,8 +329,7 @@ const DEFAULT_STEPS: Record<NextStepAction, string> = {
   fix_override: 'Change path',
   recheck: 'Check again',
   sign_in: 'Sign in',
-  update: 'Update',
-  move: 'Move'
+  update: 'Update'
 }
 
 function step(snapshot: InstanceSnapshot, action: NextStepAction, label = DEFAULT_STEPS[action]): NextStep {
@@ -364,9 +337,8 @@ function step(snapshot: InstanceSnapshot, action: NextStepAction, label = DEFAUL
   return hint?.action === action ? hint : { action, label }
 }
 
-/** A retired entry has no sign-in to offer: signed out, its step stays Move. */
 function signInStep(snapshot: InstanceSnapshot, label?: string): NextStep {
-  return snapshot.nextStep?.action === 'move' ? snapshot.nextStep : step(snapshot, 'sign_in', label)
+  return step(snapshot, 'sign_in', label)
 }
 
 function updateStep(snapshot: InstanceSnapshot): NextStep | null {
@@ -396,21 +368,6 @@ const STALE_DETAIL = 'The last check did not finish. Showing the last good statu
  */
 export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
   const { enabled, install, runs, auth } = snapshot
-
-  // Retired by a Mousse update: nothing runs on it, on or off, and Move is the one step.
-  if (runs.state === 'no' && snapshot.nextStep?.action === 'move') {
-    return {
-      headline: snapshot.nextStep.title ?? 'Retired',
-      detail: snapshot.nextStep.detail ?? runs.message ?? null,
-      tone: 'warning',
-      nextStep: snapshot.nextStep
-    }
-  }
-
-  // A kind Mousse no longer runs: off for good, with where to go instead and nothing to turn on.
-  if (runs.state === 'no' && runs.failure === 'replaced') {
-    return { headline: 'Disabled', detail: runs.message ?? null, tone: 'disabled', nextStep: null }
-  }
 
   if (!enabled.effective) {
     return {

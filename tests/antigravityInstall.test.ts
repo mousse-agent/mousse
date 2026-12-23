@@ -6,9 +6,9 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { installNativeAntigravity, type NativeInstallOptions } from '../src/mms/harness/acp/presets/antigravity/nativeInstall'
+import { installNativeAntigravity } from '../src/mms/harness/acp/presets/antigravity/nativeInstall'
 
-const fake = vi.hoisted(() => ({ spawnLine: undefined as string | undefined, stdouts: [] as Array<{ write(line: string): void }> }))
+const fake = vi.hoisted(() => ({ spawnLine: undefined as string | undefined, stderrs: [] as Array<{ write(line: string): void }> }))
 
 // The download and check of Google's release are stood in for; the service's install runs as shipped.
 vi.mock('../src/mms/harness/acp/presets/antigravity/nativeInstall', async (importOriginal) => ({
@@ -26,9 +26,9 @@ vi.mock('node:child_process', async (importOriginal) => {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
         exitCode: null, signalCode: null, kill: vi.fn()
       })
-      fake.stdouts.push(child.stdout)
+      fake.stderrs.push(child.stderr)
       const line = fake.spawnLine
-      if (line) setTimeout(() => child.stdout.write(line), 0)
+      if (line) setTimeout(() => child.stderr.write(line), 0)
       return child
     }),
     spawnSync: vi.fn((_file: string, args: string[]) => ({
@@ -48,7 +48,7 @@ const feed = vi.fn(async () => Response.json({
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
 
-beforeEach(() => { fake.spawnLine = undefined; fake.stdouts.length = 0 })
+beforeEach(() => { fake.spawnLine = undefined; fake.stderrs.length = 0 })
 afterEach(() => {
   for (const service of services.splice(0)) service.stop()
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
@@ -83,41 +83,6 @@ function pendingInstall() {
 }
 
 describe('Antigravity install', () => {
-  it('installs, streams progress, replaces a manual path and leaves sign-in alone', async () => {
-    const { home, service, saved, saveLaunch } = setup({ signedIn: true, models: [{ id: 'm', label: 'M' }] }, { binaryPath: join('manual', 'agy_acp_server') })
-    installMock.mockImplementation(async (_home, { progress }: NativeInstallOptions) => {
-      progress?.('Downloading Google Antigravity…')
-      progress?.('Checking Antigravity…')
-      return installed(home)
-    })
-    const messages: string[] = []
-    const changed = vi.fn()
-    service.hooks.changed = changed
-    const generation = (service as unknown as { launchGeneration: number }).launchGeneration
-    const config = await service.install((message) => messages.push(message))
-    // The release the feed names now is what installs.
-    expect(installMock).toHaveBeenCalledWith(home, expect.objectContaining({ release: expect.objectContaining({ version: '1.5.13' }), signal: expect.any(AbortSignal) }))
-    expect(messages).toEqual(['Downloading Google Antigravity…', 'Checking Antigravity…'])
-    // Clients hear of it: when it starts (every profile sees it) and once this profile's settings changed.
-    expect(changed).toHaveBeenCalled()
-    expect(config).toMatchObject({ instanceId: 'antigravity', args: [], env: {} })
-    // The manual path leaves the instance config through the gateway (which also mirrors it).
-    expect(saveLaunch).toHaveBeenCalledWith({ binaryPath: null })
-    expect(config.binaryPath).toBeUndefined()
-    expect(saved().binaryPath).toBeUndefined()
-    expect(saved()).toMatchObject({ signedIn: true, models: [{ id: 'm', label: 'M' }] })
-    expect((service as unknown as { launchGeneration: number }).launchGeneration).toBe(generation + 1)
-  })
-
-  it('does not start a sign-in after installing', async () => {
-    const { service } = setup()
-    installMock.mockResolvedValue(installed('x'))
-    const login = vi.spyOn(service, 'login')
-    await service.install()
-    expect(login).not.toHaveBeenCalled()
-    expect(service.configured()).toBe(false)
-  })
-
   it('surfaces a failed download without clearing the manual path', async () => {
     const { service, saveLaunch, launch } = setup({}, { binaryPath: 'kept' })
     installMock.mockRejectedValue(new Error('Google download failed (503)'))
@@ -127,23 +92,11 @@ describe('Antigravity install', () => {
   })
 
   it('leaves the settings alone when a cancel lands after the download finished', async () => {
-    const { service, saved, saveLaunch } = setup({ binaryPath: 'kept', signedIn: true }, { binaryPath: 'kept' })
+    const { service, saved, saveLaunch } = setup({ binaryPath: 'kept', nativeSignedIn: true }, { binaryPath: 'kept' })
     installMock.mockImplementation(async () => { service.stop(); return installed('x') })
     await expect(service.install()).rejects.toThrow('Antigravity install cancelled')
     expect(saveLaunch).not.toHaveBeenCalled()
-    expect(saved()).toEqual({ binaryPath: 'kept', signedIn: true })
-  })
-
-  it('rejects a duplicate on the same service without orphaning the running install', async () => {
-    const { service } = setup()
-    pendingInstall()
-    const running = service.install()
-    const rejected = expect(running).rejects.toThrow('cancelled')
-    await vi.waitFor(() => expect(installMock).toHaveBeenCalledTimes(1))
-    await expect(service.install()).rejects.toThrow('already being installed')
-    expect(installMock).toHaveBeenCalledTimes(1)
-    service.stop() // still reaches the first install
-    await rejected
+    expect(saved()).toEqual({ binaryPath: 'kept', nativeSignedIn: true })
   })
 
   it('aborts a running install when the provider stops', async () => {
@@ -158,62 +111,26 @@ describe('Antigravity install', () => {
 })
 
 describe('Antigravity sign-in state', () => {
-  const signedIn = { signedIn: true, models: [{ id: 'm', label: 'M' }] }
+  const signedIn = { nativeSignedIn: true, models: [{ id: 'm', label: 'M' }] }
 
   function installedService(settings: Record<string, unknown> = signedIn) {
     const context = setup(settings)
-    // The 1.1.1 server from a manual path: it prints its sign-in link on stdout.
-    vi.spyOn(context.service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ kind: 'legacy', binary: join(context.home, 'agy_acp_server'), source: 'manual' })
+    vi.spyOn(context.service as unknown as { runtime: () => unknown }, 'runtime').mockReturnValue({ binary: join(context.home, 'agy'), source: 'manual' })
     const changed = vi.fn()
     context.service.hooks.changed = changed
     return { ...context, changed }
   }
-  const askForSignIn = () => { fake.spawnLine = `Open the following link to authenticate the ACP server: ${authUrl}\n` }
-
-  it('marks the provider signed out, tells clients and keeps the chat error when a chat is asked to sign in', async () => {
-    const { service, home, saved, changed } = installedService()
-    expect(service.configured()).toBe(true)
-    askForSignIn()
-    await expect(service.chat({ threadId: 't', cwd: home, model: 'm', prompt: 'hi', onText: () => undefined }))
-      .rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ signedIn: false, models: [] })
-    expect(service.configured()).toBe(false)
-    expect(service.llmProvider()).toBeUndefined()
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
-  it('marks the provider signed out and tells clients when a model refresh hits the sign-in request', async () => {
-    const { service, home, saved, changed } = installedService()
-    askForSignIn()
-    await expect(service.refreshModels(home)).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    expect(saved()).toMatchObject({ signedIn: false, models: [] })
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
 
   it('ignores a late sign-in request from a process that started before the latest sign-in', async () => {
     const { service, home, saved, changed } = installedService()
     const chat = service.chat({ threadId: 't', cwd: home, model: 'm', prompt: 'hi', onText: () => undefined })
     const rejected = expect(chat).rejects.toThrow('Sign in to Antigravity in Settings before chatting')
-    await vi.waitFor(() => expect(fake.stdouts).toHaveLength(1))
+    await vi.waitFor(() => expect(fake.stderrs).toHaveLength(1))
     ;(service as unknown as { signInGeneration: number }).signInGeneration += 1 // a login finished meanwhile
-    fake.stdouts[0].write(`Open the following link to authenticate the ACP server: ${authUrl}\n`)
+    fake.stderrs[0].write(`Open this link in a browser to log in with Google: ${authUrl}\n`)
     await rejected
     expect(saved()).toMatchObject(signedIn)
     expect(service.configured()).toBe(true)
     expect(changed).not.toHaveBeenCalled()
-  })
-
-  it('signs out locally and tells clients even when Google has already revoked the session', async () => {
-    const { service, saved, changed } = installedService()
-    askForSignIn() // the agent answers the logout launch by asking to sign in again
-    await expect(service.logout()).resolves.toBeUndefined()
-    expect(saved()).toMatchObject({ signedIn: false, models: [], sessions: {} })
-    expect(service.configured()).toBe(false)
-    expect(changed).toHaveBeenCalled()
-  })
-
-  it('reports its own sign-in state in the config, independent of the provider being switched on', async () => {
-    expect(await installedService().service.cliConfig()).toMatchObject({ signedIn: true })
-    expect(await installedService({}).service.cliConfig()).toMatchObject({ signedIn: false })
   })
 })

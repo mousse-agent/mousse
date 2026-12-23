@@ -18,26 +18,14 @@ export function forkStrategy(caps: ProviderCapabilities): ForkStrategy {
 }
 
 /**
- * How Undo and code revert restore files (SPEC §16.3). Both restore automatically, and only in a
- * worktree the thread owns. Strong containment (Mousse ran every tool) restores everything the turn
+ * How Undo and code revert restore files (SPEC §16.3), only in a worktree the thread owns. Strong containment (Mousse ran every tool) restores everything the turn
  * did; weak containment restores the worktree's files, which snapshots record whoever wrote them, but
- * not what the agent's own tools did outside it (`workspace_only`). `review_diff` is for capabilities
- * Mousse does not know: the diff is reviewed first.
+ * not what the agent's own tools did outside it (`workspace_only`, also when its capabilities are unknown).
  */
-export type RestoreMode = 'auto' | 'workspace_only' | 'review_diff'
+export type RestoreMode = 'auto' | 'workspace_only'
 
-export function restoreMode(caps: ProviderCapabilities): RestoreMode {
-  return caps.containment === 'strong' ? 'auto' : 'workspace_only'
-}
-
-/**
- * Phase 6 handoff between providers. `native_history`: prior turns go in as the provider's own
- * message history; `prompt_preamble`: they are serialised into the first prompt.
- */
-export type HandoffDelivery = 'native_history' | 'prompt_preamble'
-
-export function handoffDelivery(caps: ProviderCapabilities): HandoffDelivery {
-  return caps.historyInjection === 'native' ? 'native_history' : 'prompt_preamble'
+export function restoreMode(caps: ProviderCapabilities | null): RestoreMode {
+  return caps !== null && caps.containment === 'strong' ? 'auto' : 'workspace_only'
 }
 
 /** Phase 5: the Mousse MCP server can be attached to the provider's runtime. */
@@ -51,7 +39,7 @@ export interface SubagentRefusal {
    * `shared_unsupported_for_provider`: the target cannot run a read-only child (leave `readOnly` out).
    * `read_only_caller_requires_shared`: the caller is itself read-only, so its children must be too.
    */
-  code: 'shared_unsupported_for_provider' | 'read_only_caller_requires_shared' | 'incognito_agent_unsupported'
+  code: 'shared_unsupported_for_provider' | 'read_only_caller_requires_shared'
   message: string
 }
 

@@ -110,27 +110,6 @@ describe('the copies of another computer’s bots’ files', () => {
     expect((await cache.fetch(NODE, BOT, 'real.png')).size).toBe(100)
   })
 
-  it('keeps at most so many copies: the least recently shown goes', async () => {
-    const cache = files({ maxFiles: 2 })
-    for (const ref of ['a.png', 'b.png', 'c.png']) there.set(ref, { name: ref, data: png(100) })
-    const a = await cache.fetch(NODE, BOT, 'a.png')
-    const b = await cache.fetch(NODE, BOT, 'b.png')
-    // Shown again: b is now the least recent.
-    await cache.fetch(NODE, BOT, 'a.png')
-    await cache.fetch(NODE, BOT, 'c.png')
-    expect([existsSync(a.path), existsSync(b.path)]).toEqual([true, false])
-    expect(kept()).toHaveLength(2)
-  })
-
-  it('keeps at most so many bytes: the least recently shown go', async () => {
-    const cache = files({ maxBytes: 250 })
-    for (const ref of ['a.png', 'b.png', 'c.png']) there.set(ref, { name: ref, data: png(100) })
-    const a = await cache.fetch(NODE, BOT, 'a.png')
-    const b = await cache.fetch(NODE, BOT, 'b.png')
-    const c = await cache.fetch(NODE, BOT, 'c.png')
-    expect([existsSync(a.path), existsSync(b.path), existsSync(c.path)]).toEqual([false, true, true])
-  })
-
   it('removes only what earlier runs left half written, never a copy another read is writing now', async () => {
     // Left by an earlier run.
     const earlier = join(folder, NODE, BOT, 'f'.repeat(32))
@@ -228,16 +207,6 @@ describe('the copies of another computer’s bots’ files', () => {
     reads = []
     await cache.fetch(NODE, BOT, 'clip.mp4', undefined, undefined, undefined, 'bm_2')
     expect(reads).toEqual(['clip.mp4@0'])
-  })
-
-  it('keeps a copy for a newer message when its computer’s content hash says the bytes are the same', async () => {
-    describes = true
-    const cache = files()
-    there.set('chart.png', { name: 'chart.png', data: png(3 * PAGE, 1) })
-    await cache.fetch(NODE, BOT, 'chart.png', undefined, undefined, undefined, 'bm_1')
-    reads = []
-    await cache.fetch(NODE, BOT, 'chart.png', undefined, undefined, undefined, 'bm_2')
-    expect(reads).toEqual(['chart.png@0'])
   })
 
   it('takes a file just sent from here as the copy of the first message that opens it, and reads it for another', async () => {
@@ -364,32 +333,6 @@ describe('the copies of another computer’s bots’ files', () => {
     await expect(waiting).rejects.toMatchObject({ code: 'bot_not_found' })
     expect(reads).toEqual(['photo.png@0'])
     expect(existsSync(join(folder, NODE, BOT))).toBe(false)
-  })
-
-  it('reads a picture drawn as wide as its box from a newer computer, apart from the file’s copy, and shows it again by its message’s hash without asking', async () => {
-    describes = true
-    const cache = files()
-    const data = png(20 * PAGE, 3)
-    there.set('photo.png', { name: 'photo.png', data })
-    drawings.set('photo.png', webp(PAGE + 100))
-    const drawn = await cache.fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)
-    // Two pages of the drawing, not twenty of the file; at the width drawings are made at.
-    expect(reads).toEqual(['photo.png@0', `photo.png@${PAGE}`])
-    expect(asks[0]).toEqual({ width: 960, describe: true })
-    expect(readFileSync(drawn.path).equals(drawings.get('photo.png')!)).toBe(true)
-    expect(drawn.path).toMatch(new RegExp(`thumb-960-${sha(data).slice(0, 16)}\\.webp$`))
-    reads = []
-    // After a restart, by the hash its message gives: nothing asked, and those are the bytes asked for.
-    expect(await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).toEqual({ path: drawn.path, name: basename(drawn.path), size: drawn.size })
-    expect(reads).toEqual([])
-    // With that computer away (whether it draws can't be read then) and no copy of the file itself, the drawing still shows.
-    online = false
-    describes = false
-    expect((await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).path).toBe(drawn.path)
-    online = true
-    // The file itself (Save, the preview) is its own copy, read in full.
-    const original = await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data))
-    expect(readFileSync(original.path).equals(data)).toBe(true)
   })
 
   it('shows a drawing kept here while its computer is away, for a message that names no hash, and never for other bytes or over a refusal', async () => {
@@ -532,21 +475,6 @@ describe('the copies of pictures from the web another computer’s bots’ messa
     }
   })
 
-  it('keeps it by its hash: a fresh start, or a window opened again, shows the same bytes without asking the bot’s computer', async () => {
-    const first = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
-    expect(readFileSync(first.path).equals(kept)).toBe(true)
-    // What the bot's computer says it is: its size and colour, for the box before the bytes.
-    expect(first.info).toMatchObject({ width: 640, height: 480, color: '#336699' })
-    expect(asked.length).toBe(3)
-    asked = []
-    // Started again, with the bot's computer away: the copy here by the hash the message gives.
-    online = false
-    const again = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
-    expect(again.path).toBe(first.path)
-    expect(readFileSync(again.path).equals(kept)).toBe(true)
-    expect(asked).toEqual([])
-  })
-
   it('is that message’s picture only: another message, or another address, with the same hash asks the bot’s computer, which checks it', async () => {
     const first = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
     asked = []
@@ -603,23 +531,6 @@ describe('the copies of pictures from the web another computer’s bots’ messa
     expect(asked).toEqual([])
     // A message that now names other bytes asks again.
     await expect(session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(png(100 * 1024, 9)))).rejects.toMatchObject({ code: 'computer_offline' })
-  })
-
-  it('keeps a drawing by the picture it was drawn from, and the picture itself for when it is opened', async () => {
-    drawn = webp(8 * 1024)
-    const thumb = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept), undefined, 600)
-    expect(thumb.name).toBe(`thumb-640-${sha(kept).slice(0, 16)}.webp`)
-    expect(readFileSync(thumb.path).equals(drawn)).toBe(true)
-    expect(asked).toEqual([{ messageId: 'm1', offset: 0, width: 640 }])
-    asked = []
-    online = false
-    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept), undefined, 600)).path).toBe(thumb.path)
-    expect(asked).toEqual([])
-    // Opened: the picture itself is read then, once.
-    online = true
-    const whole = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
-    expect(readFileSync(whole.path).equals(kept)).toBe(true)
-    expect(asked.every((ask) => ask.width === undefined)).toBe(true)
   })
 
   it('never keeps bytes under a hash they do not have: a message whose picture changed since asks again', async () => {

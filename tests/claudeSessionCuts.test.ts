@@ -5,12 +5,12 @@
  */
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { cutBefore, sessionEnd } from '../src/mms/harness/vendors/claude/sessionCuts'
-import { ClaudeSubscriptionAdapter, CLAUDE_SUBSCRIPTION_CAPABILITIES, type ClaudeSubscriptionClient } from '../src/mms/harness/drivers/claudeCode/adapter'
+import { savedClaudeSession } from './support/claudeSessions'
 import { FakeClaudeCli, type FakeClaudeProcess, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
 
 const dirs: string[] = []
@@ -76,7 +76,11 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
     ...extra
   })
   const chat = (extra: Partial<ClaudeSubscriptionChatInput> = {}) =>
-    service.chat({ threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), ...extra })
+    service.chat({
+      threadId: 'thread', cwd: home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(),
+      ...(extra.headEntryId === undefined ? { headEntryId: extra.history ? extra.history : null } : {}),
+      ...extra
+    })
   /** Every prompt Mousse pushed, across processes, in order. */
   const prompts = () => cli.processes.flatMap((process) => process.inputs.map((message) => String(message.uuid)))
   /** A finished turn that starts from `before` and leaves `after`, committed as the adapter commits it. */
@@ -86,7 +90,7 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
     return text
   }
   const saved = (threadId = 'thread') =>
-    (JSON.parse(readFileSync(settingsPath, 'utf8')) as { sessions: Record<string, { sessionId: string; turns?: Array<{ prompt?: string; key?: string }>; fork?: { from: string; at: string } }> }).sessions[threadId]
+    savedClaudeSession(dirname(settingsPath), threadId) as { sessionId: string; turns?: Array<{ prompt?: string; headEntryId?: string | null }>; fork?: { from: string; at: string } } | undefined
   return { home, cli, service, chat, turn, prompts, saved }
 }
 
@@ -133,9 +137,9 @@ describe('an undo or an edit on a Claude thread', () => {
     const f = fixture()
     const turns = await threeTurns(f)
     expect(f.saved().turns).toEqual([
-      { prompt: turns.p1, key: expect.any(String) },
-      { prompt: turns.p2, key: expect.any(String) },
-      { prompt: turns.p3, key: expect.any(String) }
+      { prompt: turns.p1, headEntryId: 'h1' },
+      { prompt: turns.p2, headEntryId: 'h2' },
+      { prompt: turns.p3, headEntryId: 'h3' }
     ])
     await f.turn(history, 'after')
     expect(f.cli.processes).toHaveLength(2)
@@ -176,35 +180,6 @@ describe('an undo or an edit on a Claude thread', () => {
     // Stop leaves the process open; an undo of the stopped message cuts the session before it.
     await f.turn('h1', 'h1+again')
     expect(f.cli.last.options).toMatchObject({ resume: SESSION, resumeSessionAt: end1, forkSession: true })
-  })
-
-  it('a thread with no remembered turns, or whose session file is gone, gets the history as text', async () => {
-    const f = fixture()
-    await threeTurns(f)
-    rmSync(join(claudeHome, 'projects'), { recursive: true })
-    await f.turn('h1', 'after')
-    expect(f.cli.last.options.resume).toBeUndefined()
-    expect(f.cli.last.options.resumeSessionAt).toBeUndefined()
-    expect(f.cli.last.text(0)).toContain('Previous conversation (context only; do not repeat earlier actions):\\nh1')
-
-    // A session saved before turns were remembered.
-    const older = fixture()
-    await older.turn('', 'h1')
-    await older.turn('h1', 'h2')
-    const settingsPath = join(older.home, 'providers', 'claude-subscription', 'settings.json')
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
-    delete settings.sessions.thread.turns
-    writeFileSync(settingsPath, JSON.stringify(settings))
-    const reloaded = fixture()
-    const service = new ClaudeSubscriptionProviderService(older.home, new UserQuestionService(), {
-      launchConfig: () => ({ binaryPath: join(older.home, 'claude') }),
-      query: reloaded.cli.query,
-      live: false,
-      runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
-    })
-    await service.chat({ threadId: 'thread', cwd: older.home, model: 'sonnet', prompt: 'hello', permissionMode: 'full', onText: vi.fn(), history: 'h1' })
-    expect(reloaded.cli.last.options.resumeSessionAt).toBeUndefined()
-    expect(reloaded.cli.last.text(0)).toContain('Previous conversation')
   })
 
   it('a session file Mousse cannot read gives the history as text, and the thread can send again', async () => {
@@ -293,6 +268,31 @@ describe('a fork of a Claude thread', () => {
     expect(f.cli.processes[0].closed).toBe(false)
   })
 
+  // Every fork holds the turns before its cut too, and which file is read first is by chance: one id on each side.
+  it.each([
+    ['fork 20', 'runs a turn'],
+    ['fork 3', 'runs a turn'],
+    ['fork 20', 'has no session file']
+  ])('forks the thread again when an earlier fork of it (%s) %s', async (earlier, state) => {
+    const f = fixture()
+    const turns = await threeTurns(f)
+    const branch = f.service.forkConversation({ prompt: turns.p2 }, earlier)!
+    await f.turn('parent history', 'fork h1', { threadId: earlier })
+    let running: Promise<unknown> | undefined
+    if (state === 'runs a turn') {
+      const end1 = writeTurn(claudeHome, branch, turns.p1, null)
+      writeTurn(claudeHome, branch, f.prompts().at(-1)!, writeTurn(claudeHome, branch, turns.p2, end1))
+      const sent = f.prompts().length
+      f.cli.last.onInput = null
+      running = f.chat({ threadId: earlier, history: 'fork h1', prompt: 'wait here' })
+      await vi.waitFor(() => expect(f.prompts()).toHaveLength(sent + 1))
+    }
+    expect(f.service.forkConversation({ prompt: turns.p2 }, 'again')).toEqual(expect.any(String))
+    expect(f.saved('again').fork).toEqual({ from: SESSION, at: turns.end2 })
+    if (running) measuredAnswer(f.cli.last, f.prompts().at(-1)!)
+    await running
+  })
+
   it('a fork of the latest turn keeps the session as it is now, so later turns of the source stay out', async () => {
     const f = fixture()
     const turns = await threeTurns(f)
@@ -320,21 +320,5 @@ describe('a fork of a Claude thread', () => {
     f.cli.reply = (message, process) => process.emit(resultFrame({ error: `No conversation found with session ID: ${SESSION}` }))
     await expect(f.chat({ threadId: 'fork', history: '' })).rejects.toMatchObject({ code: 'binding_stale' })
     expect(f.saved('fork')).toBeUndefined()
-  })
-})
-
-describe('the Claude adapter', () => {
-  it('forks natively, by the turn\'s prompt', async () => {
-    expect(CLAUDE_SUBSCRIPTION_CAPABILITIES.fork).toBe('native')
-    const forkConversation = vi.fn(() => 'branch')
-    const service = { forkConversation } as unknown as ClaudeSubscriptionClient
-    const adapter = new ClaudeSubscriptionAdapter(() => service)
-    const ref = { provider: 'claude-subscription', instanceId: 'claude', model: 'sonnet', sessionId: 'source', nativeTurnId: 'prompt-2' }
-    expect(await adapter.forkSession(ref, 2, { threadId: 'fork' })).toEqual({ provider: 'claude-subscription', instanceId: 'claude', model: 'sonnet', sessionId: 'branch' })
-    expect(forkConversation).toHaveBeenCalledWith({ prompt: 'prompt-2', instanceId: 'claude' }, 'fork')
-    // A turn Claude started, one recorded before, or no thread to bind the branch to: a portable handoff.
-    expect(await adapter.forkSession({ ...ref, nativeTurnId: undefined }, 2, { threadId: 'fork' })).toBeNull()
-    expect(await adapter.forkSession(ref, 2)).toBeNull()
-    expect(await new ClaudeSubscriptionAdapter(() => service, () => null, { admit: async () => ({ ok: true, sandboxEvidence: false }) }).forkSession(ref, 2, { threadId: 'fork' })).toBeNull()
   })
 })

@@ -13,7 +13,8 @@ import {
   CLAUDE_RELAY_TOOL_PREFIX,
   MOUSSE_MCP_SERVER_NAME,
   MOUSSE_RELAY_SERVER_NAME,
-  mousseServerToolOf
+  mousseServerToolOf,
+  type AcpMcpServerNames
 } from '../../../shared/harness/mcpNames'
 export { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../shared/harness/mcpNames'
 /** Environment variable that carries the bearer token to the stdio bridge (never argv). */
@@ -161,7 +162,7 @@ export function cursorMcpServers(attachment: McpAttachment | null | undefined): 
 }
 
 // The name rules live in shared code, so the renderer reads a call's name the same way.
-export { ANTIGRAVITY_MOUSSE_TOOL_PREFIX, ANTIGRAVITY_RELAY_TOOL_PREFIX, CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX, mousseServerToolOf }
+export { CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX, mousseServerToolOf }
 
 /**
  * While the thread has a question pending, whether a call named `toolName` may be the one asking it: a relayed tool
@@ -198,7 +199,7 @@ export function isMousseServerTool(toolName: string): boolean {
  * Runtimes that decide per tool name use it; the server refuses the rest in any case (and `thread_create`'s kind
  * `thread`, which a read-only child lacks: its kind `subagent` is a reader's too).
  */
-export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'question_ask', 'question_withdraw', 'thread_create', 'continue_subagent', 'recall_subagent', 'request_answer', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations', 'message_parent', 'computer_list', 'model_list', 'skill_list', 'skill_load', 'web_search', 'web_fetch', 'git_status', 'git_diff', 'theme_read', 'voice_settings_read', 'terminal_read', 'read_applet', 'running_list', 'tool_catalogue', 'secret_list', 'view_chat_attachment', 'extension_panel_list', 'extension_panel_open', ...PROFILER_TOOL_NAMES])
+export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'question_ask', 'question_withdraw', 'thread_create', 'continue_subagent', 'request_answer', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations', 'message_parent', 'computer_list', 'model_list', 'skill_list', 'skill_load', 'web_search', 'web_fetch', 'browser_tabs', 'browser_observe', 'git_status', 'git_diff', 'theme_read', 'settings_read', 'voice_settings_read', 'terminal_read', 'read_applet', 'running_list', 'tool_catalogue', 'secret_list', 'view_chat_attachment', 'extension_panel_list', 'extension_panel_open', ...PROFILER_TOOL_NAMES])
 
 export type AcpMcpServer =
   | { name: string; type: 'http'; url: string; headers: Array<{ name: string; value: string }> }
@@ -211,18 +212,20 @@ export type AcpMcpServer =
  */
 export function acpMcpServers(
   attachment: McpAttachment | null | undefined,
-  options: { http: boolean; cli?: CliCommand }
+  options: { http: boolean; cli?: CliCommand; names?: AcpMcpServerNames }
 ): AcpMcpServer[] {
   if (!attachment) return []
+  const mousseName = options.names?.mousse ?? MOUSSE_MCP_SERVER_NAME
+  const relayName = options.names?.relay ?? MOUSSE_RELAY_SERVER_NAME
   const relay = attachment.relay ? { ...attachment, url: attachment.relay.url } : null
   if (options.http) {
-    const servers: AcpMcpServer[] = [{ name: MOUSSE_MCP_SERVER_NAME, type: 'http', url: attachment.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] }]
-    if (relay) servers.push({ name: MOUSSE_RELAY_SERVER_NAME, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] })
+    const servers: AcpMcpServer[] = [{ name: mousseName, type: 'http', url: attachment.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] }]
+    if (relay) servers.push({ name: relayName, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: bearerHeader(attachment) }] })
     return servers
   }
-  const servers = [acpStdioServer(MOUSSE_MCP_SERVER_NAME, attachment, options.cli)]
+  const servers = [acpStdioServer(mousseName, attachment, options.cli)]
   // The relay runs a second stdio bridge, pointed at the relay's path on the same listener.
-  if (relay) servers.push(acpStdioServer(MOUSSE_RELAY_SERVER_NAME, relay, options.cli))
+  if (relay) servers.push(acpStdioServer(relayName, relay, options.cli))
   return servers
 }
 

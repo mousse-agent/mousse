@@ -10,6 +10,7 @@
  * a worktree removed and added again at the same path is another checkout (`readLinkedCheckout`'s identity).
  */
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -258,15 +259,19 @@ describe('HEAD read from Git\'s files', () => {
   })
 
   it.each([
-    ['invalid core.filemode', (repo: string) => git(repo, 'config', 'core.filemode', 'invalid'), false],
-    ['a valid shared config edit', (repo: string) => git(repo, 'config', 'core.autocrlf', 'true'), true],
-    ['a repack', (repo: string) => git(repo, 'repack', '-ad'), true],
+    // Written by every push and new branch, by fetches and by Git's own upkeep: no checkout's files change.
+    ['a branch with an upstream is added', (repo: string) => { git(repo, 'config', 'branch.other.remote', 'origin'); git(repo, 'config', 'branch.other.merge', 'refs/heads/other') }, 'still recorded'],
+    ['a repack', (repo: string) => git(repo, 'repack', '-ad'), 'still recorded'],
+    ['a branch section Git cannot read', (repo: string) => appendFileSync(join(repo, '.git', 'config'), '[branch "other"]\n\tremote = "origin\n'), 'invalid'],
+    ['a setting written after a branch section', (repo: string) => appendFileSync(join(repo, '.git', 'config'), '[branch "other"]\n\tremote = origin\n[core]\n\tautocrlf = true\n'), 'revalidated'],
+    ['invalid core.filemode', (repo: string) => git(repo, 'config', 'core.filemode', 'invalid'), 'invalid'],
+    ['a valid shared config edit', (repo: string) => git(repo, 'config', 'core.autocrlf', 'true'), 'revalidated'],
     ['a replaced object directory', (repo: string) => {
       const objects = join(repo, '.git', 'objects')
       renameSync(objects, join(repo, '.git', 'original-objects'))
       mkdirSync(objects)
-    }, false]
-  ] as const)('requires Git to revalidate after %s', async (_name, change, valid) => {
+    }, 'invalid']
+  ] as const)('after %s, the recorded checkout is as expected', async (_name, change, outcome) => {
     const repo = repository()
     const worktree = join(repo, '..', 'wt'); git(repo, 'worktree', 'add', '-q', '--detach', worktree)
     const thread = join(repo, '..', 'thread')
@@ -280,10 +285,11 @@ describe('HEAD read from Git\'s files', () => {
     await recordCheckoutIdentity(thread, worktree)
     expect(await hasRecordedCheckout()).toBe(true)
     change(repo)
-    expect(tryGit(worktree, 'rev-parse', '--verify', `${pin}^{commit}`)).toBe(valid ? sha : undefined)
-    expect(await hasRecordedCheckout()).toBe(false)
+    expect(tryGit(worktree, 'rev-parse', '--verify', `${pin}^{commit}`)).toBe(outcome === 'invalid' ? undefined : sha)
+    expect(await hasRecordedCheckout()).toBe(outcome === 'still recorded')
+    expect(await hasLocalWorktreeCommits(join(repo, '.git'), sha)).toBe(_name !== 'a replaced object directory')
     await recordCheckoutIdentity(thread, worktree)
-    expect(await hasRecordedCheckout()).toBe(valid)
+    expect(await hasRecordedCheckout()).toBe(outcome !== 'invalid')
   })
 
   it('names the physical checkout: a worktree removed and added again at the same path is another one', async () => {
@@ -341,6 +347,24 @@ describe('commit objects read from Git files', () => {
     const index = join(packDir, readdirSync(packDir).find((name) => name.endsWith('.idx'))!)
     expect(await hasLocalWorktreeCommits(common, head)).toBe(true)
     change(index, index.slice(0, -4) + '.pack')
+    expect(await hasLocalWorktreeCommits(common, head)).toBe(false)
+  })
+
+  it('leaves a packed commit whose root tree was in a pack that is gone to Git', async () => {
+    const repo = repository()
+    const common = join(repo, '.git')
+    const packDir = join(common, 'objects', 'pack')
+    // A message longer than the part of a packed commit that is read, and that does not compress.
+    git(repo, 'commit', '-q', '--amend', '-m', Array.from({ length: 200 }, () => randomBytes(20).toString('hex')).join('\n'))
+    const head = git(repo, 'rev-parse', 'HEAD')
+    const pack = (...oids: string[]) => execFileSync('git', ['pack-objects', '-q', join(packDir, 'pack')], { cwd: repo, input: oids.join('\n') + '\n', encoding: 'utf8' }).trim()
+    pack(head)
+    const trees = pack(git(repo, 'rev-parse', 'HEAD^{tree}'), git(repo, 'rev-parse', 'HEAD:a.txt'))
+    git(repo, 'prune-packed', '-q')
+    expect(await hasLocalWorktreeCommits(common, head)).toBe(true)
+    for (const kind of ['idx', 'pack']) renameSync(join(packDir, `pack-${trees}.${kind}`), join(repo, `moved.${kind}`))
+    expect(tryGit(repo, 'rev-parse', '--verify', 'HEAD^{commit}')).toBe(head)
+    expect(tryGit(repo, 'ls-tree', 'HEAD')).toBeUndefined()
     expect(await hasLocalWorktreeCommits(common, head)).toBe(false)
   })
 

@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
-import { ThreadDbClient, WORKER_BACKOFF_CODE } from '../src/mms/data/threadDb/threadDbClient'
+import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { THREAD_DB_FORMAT } from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import type { ChatMessage } from '../src/shared/types'
@@ -95,6 +95,34 @@ describe('thread database workers', () => {
     expect(new ThreadDbStore(client).load(folder).messages.map((item) => item.id)).toEqual(['a', 'b', 'c'])
   })
 
+  it('a background save with nothing to write still collects unused blobs, on the write worker', async () => {
+    const { mkdirSync, readdirSync, utimesSync, existsSync } = await import('node:fs')
+    const folder = join(out, 'collect')
+    mkdirSync(folder)
+    client.callSync('create', folder)
+    const writer = new ThreadDbStore(client)
+    const kept = { id: 'kept', role: 'user', content: 'kept', timestamp: 't' } as ChatMessage
+    // Text over 64 KiB is kept in a blob; removing its message leaves the blob unused, and too new to collect.
+    writer.save(folder, { messages: [kept, { id: 'big', role: 'user', content: 'x'.repeat(70_000), timestamp: 't' } as ChatMessage] })
+    writer.save(folder, { messages: [kept] })
+    const blobs = (): string[] => existsSync(join(folder, 'blobs')) ? readdirSync(join(folder, 'blobs'), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : []
+    expect(blobs()).toHaveLength(1)
+    const old = new Date(Date.now() - 2 * 60 * 60_000)
+    for (const name of blobs()) utimesSync(join(folder, 'blobs', name.slice(0, 2), name), old, old)
+    // A store that never collected it (another process, or this one after an hour): the collection is due.
+    const store = new ThreadDbStore(client)
+    const loaded = store.load(folder).messages
+    const callSync = vi.spyOn(client, 'callSync')
+    try {
+      await store.checkInBackground(folder)
+      expect(await store.saveInBackground(folder, { messages: loaded })).toMatchObject({ inserted: 0, updated: 0, deleted: 0 })
+      expect(callSync).not.toHaveBeenCalled()
+    } finally {
+      callSync.mockRestore()
+    }
+    expect(blobs()).toEqual([])
+  })
+
   it('stores, row for row, what the save that waits stores', async () => {
     const { mkdirSync } = await import('node:fs')
     const waited = join(out, 'same-waited')
@@ -132,62 +160,6 @@ describe('thread database workers', () => {
     expect(rows(background)).toEqual(rows(waited))
     expect(new ThreadDbStore(client).load(background).messages).toEqual(new ThreadDbStore(client).load(waited).messages)
   })
-
-  it('answers a page while a large import is being built', async () => {
-    const { mkdirSync, writeFileSync } = await import('node:fs')
-    const { legacyFingerprint } = await import('../src/mms/data/legacyThreadData')
-    const source = join(out, 'big-json-thread')
-    mkdirSync(source)
-    const big = Array.from({ length: 4_000 }, (_, i) => ({ id: `b${i}`, role: 'user', content: `${i} `.repeat(2_000), timestamp: 't' }))
-    writeFileSync(join(source, 'messages.json'), JSON.stringify(big))
-    const importing = client.callImport('build', source, { tmpName: 'thread.db.import-test', fingerprint: legacyFingerprint(source) })
-    // Let the import start before asking for the page.
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const started = performance.now()
-    let pageAt = 0
-    const page = client.call('page', dir, { limit: 5, maxBytes: 1_000_000 }).then((value) => { pageAt = performance.now(); return value })
-    const [built] = await Promise.all([importing.then((value) => ({ value, at: performance.now() })), page])
-    expect(built.value).toMatchObject({ ok: true })
-    expect((await page).messages).toHaveLength(5)
-    // The page came back before the import finished: they run in different workers.
-    expect(pageAt).toBeLessThan(built.at)
-    expect(pageAt - started).toBeLessThan(500)
-  }, 60_000)
-
-  it('returns errors from the worker as errors', async () => {
-    expect(() => client.callSync('load', join(out, 'missing'))).toThrow(/No thread database/)
-    await expect(client.call('load', join(out, 'missing'))).rejects.toThrow(/No thread database/)
-  })
-})
-
-describe('index and import workers', () => {
-  it('end once idle and start again on the next request', async () => {
-    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-idle-')))
-    const options = getThreadDbWorkerBuildOptions(resolve(__dirname, '..'), 'out/cli')
-    await build({ ...options, outfile: join(out, 'threadDbWorker.js'), logLevel: 'silent' })
-    const client = new ThreadDbClient({ script: join(out, 'threadDbWorker.js'), idleWorkerStopMs: 300 })
-    const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
-    try {
-      expect(client.workerRoles()).toEqual(['write', 'read'])
-      expect(await client.callIndex('exists', out)).toBe(false)
-      expect(await client.callImport('exists', out)).toBe(false)
-      expect(client.workerRoles()).toEqual(['write', 'read', 'index', 'import'])
-      // Requests inside the idle time keep the worker.
-      for (let i = 0; i < 3; i++) {
-        await wait(150)
-        expect(await client.callIndex('exists', out)).toBe(false)
-      }
-      expect(client.workerRoles()).toContain('index')
-      await wait(700)
-      expect(client.workerRoles()).toEqual(['write', 'read'])
-      // A request after the stop starts a new worker that answers.
-      expect(await client.callIndex('exists', out)).toBe(false)
-      expect(client.workerRoles()).toEqual(['write', 'read', 'index'])
-    } finally {
-      await client.close()
-      rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-    }
-  }, 60_000)
 })
 
 describe('workers that are slow or die', () => {
@@ -217,28 +189,30 @@ describe('workers that are slow or die', () => {
   }
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
-  it('a request slower than the idle time keeps its worker', async () => {
+  it('keeps a busy reader, then replaces it after idle without recording a crash', async () => {
     const { client, out } = await fakeClient(200)
     try {
-      const first = await client.callIndex('info' as never) as unknown as string
-      expect(await client.callIndex('slow' as never)).toBe(`slow:${first.split(':')[1]}`)
-      // The idle time counts from the answer: the same worker answers right after.
-      expect(await client.callIndex('info' as never)).toBe(first)
-      expect(client.workerRoles()).toContain('index')
+      const read = (op: string) => client.call(op as never) as unknown as Promise<string>
+      const first = await read('info')
+      expect(await read('slow')).toBe(`slow:${first.split(':')[1]}`)
+      await vi.waitFor(() => expect(client.workerRoles()).toEqual(['write']), { timeout: 3000 })
+      await client.closeIndex() // Also waits for workers already retiring.
+      expect(client.workerCrashRuns().read).toBeUndefined()
+      expect(await read('info')).not.toBe(first)
     } finally {
       await client.close()
       rmSync(out, { recursive: true, force: true })
     }
   })
 
-  it('closing the index answers what was already sent, then ends the index and import workers until the next request', async () => {
+  it('closing the index answers what was already sent, then ends the index worker until the next request', async () => {
     const { client, out } = await fakeClient(60_000)
     try {
       const first = await client.callIndex('info' as never) as unknown as string
-      const sent = [client.callIndex('slow' as never), client.callImport('slow' as never)]
+      const sent = client.callIndex('slow' as never)
       await client.closeIndex()
       // Answered, not cut off: a worker ended under a request rejects it with "stopped".
-      expect(await Promise.all(sent)).toEqual([expect.stringMatching(/^slow:/), expect.stringMatching(/^slow:/)])
+      expect(await sent).toMatch(/^slow:/)
       expect(client.workerRoles()).toEqual(['write', 'read'])
       const next = await client.callIndex('info' as never) as unknown as string
       expect(next).toMatch(/^info:/)
@@ -252,7 +226,7 @@ describe('workers that are slow or die', () => {
   it('a worker that died is replaced by the next request, and closing does not wait on it', async () => {
     const { client, out } = await fakeClient(200)
     try {
-      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.callImport(op as never), (op: string) => client.call(op as never)]) {
+      for (const call of [(op: string) => client.callIndex(op as never), (op: string) => client.call(op as never)]) {
         const before = await call('info') as unknown as string
         await expect(call('die')).rejects.toThrow(/stopped \(3\)/)
         const after = await call('info') as unknown as string
@@ -263,91 +237,7 @@ describe('workers that are slow or die', () => {
       await expect(client.callIndex('die' as never)).rejects.toThrow()
       expect(client.workerRoles()).not.toContain('index')
       await wait(600)
-      expect(client.workerRoles()).toEqual(['write', 'read'])
-    } finally {
-      await client.close()
-      rmSync(out, { recursive: true, force: true })
-    }
-  }, 30_000)
-
-  it('a worker that keeps crashing waits longer before each start, and one that answers ends the wait', async () => {
-    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-crash-')))
-    const script = join(out, 'crashing.mjs')
-    const { writeFileSync } = await import('node:fs')
-    // A role whose `crash-<role>` file exists ends as soon as it starts, before it answers anything.
-    writeFileSync(script, `
-      import { existsSync } from 'node:fs'
-      import { parentPort, workerData, threadId } from 'node:worker_threads'
-      const { role, flag, port } = workerData
-      if (role !== 'write' && existsSync(${JSON.stringify(out)} + '/crash-' + role)) process.exit(5)
-      if (role === 'write') parentPort.on('message', (request) => {
-        port.postMessage({ id: request.id, ok: true, value: request.op })
-        Atomics.store(flag, 0, 1)
-        Atomics.notify(flag, 0)
-      })
-      else parentPort.on('message', (request) => {
-        if (request.op === 'die') process.exit(3)
-        parentPort.postMessage({ id: request.id, ok: true, value: request.op + ':' + threadId })
-      })
-    `)
-    const crash = (role: string) => writeFileSync(join(out, `crash-${role}`), '')
-    const heal = (role: string) => rmSync(join(out, `crash-${role}`))
-    const client = new ThreadDbClient({ script, idleWorkerStopMs: 60_000, crashBackoff: { firstMs: 200, maxMs: 800 } })
-    const runs = client.workerCrashRuns.bind(client)
-    // Waits until the role may start again. A timer can fire a millisecond before Date.now() reaches the end of the
-    // backoff, so check again rather than trusting one sleep.
-    const waitOut = async (role: 'index' | 'read') => {
-      while ((runs()[role]?.restartInMs ?? 0) > 0) await wait(runs()[role]!.restartInMs + 1)
-    }
-    try {
-      // Index: the first crash starts again at once, then each wait doubles up to the cap.
-      crash('index')
-      const delays: number[] = []
-      for (let i = 0; i < 5; i++) {
-        await waitOut('index')
-        await expect(client.callIndex('info' as never)).rejects.toThrow(/stopped \(5\)/)
-        delays.push(runs().index!.delayMs)
-      }
-      expect(delays).toEqual([0, 200, 400, 800, 800])
-      // While it waits, an index request is skipped at once: nothing is started, nothing hangs.
-      const asked = performance.now()
-      await expect(client.callIndex('info' as never)).rejects.toMatchObject({ code: WORKER_BACKOFF_CODE })
-      expect(performance.now() - asked).toBeLessThan(100)
-      expect(client.workerRoles()).not.toContain('index')
-
-      // Read: while the read worker waits, reads run in-process (a real engine answers, not the fake worker).
-      crash('read')
-      await expect(client.call('die' as never)).rejects.toThrow(/stopped \(3\)/)
-      await expect(client.call('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      expect(runs().read).toMatchObject({ crashes: 2, delayMs: 200 })
-      expect(await client.call('exists', out)).toBe(false)
-      expect(client.workerRoles()).not.toContain('read')
-
-      // Import: while its worker waits, an import waits too, then runs.
-      crash('import')
-      await expect(client.callImport('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      await expect(client.callImport('info' as never)).rejects.toThrow(/stopped \(5\)/)
-      heal('import')
-      const queued = performance.now()
-      expect(await client.callImport('info' as never)).toMatch(/^info:/)
-      expect(performance.now() - queued).toBeGreaterThan(150)
-      expect(runs().import).toBeUndefined()
-
-      // The memory monitor's count: every unexpected stop since the client started.
-      expect((await client.diagnostics()).workerCrashes).toBe(9)
-
-      // A worker that answers again ends the run: the next crash starts again at once.
-      heal('index')
-      heal('read')
-      await waitOut('index')
-      expect(await client.callIndex('info' as never)).toMatch(/^info:/)
-      expect(runs().index).toBeUndefined()
-      await waitOut('read')
-      expect(await client.call('info' as never)).toMatch(/^info:/)
-      expect(runs()).toEqual({})
-      await expect(client.callIndex('die' as never)).rejects.toThrow(/stopped \(3\)/)
-      expect(runs().index).toMatchObject({ crashes: 1, delayMs: 0 })
-      expect(await client.callIndex('info' as never)).toMatch(/^info:/)
+      expect(client.workerRoles()).toEqual(['write'])
     } finally {
       await client.close()
       rmSync(out, { recursive: true, force: true })

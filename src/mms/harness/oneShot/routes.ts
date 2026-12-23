@@ -50,13 +50,6 @@ export function claudeFacts(managed: boolean): RouteFacts {
 export const CODEX_DIRECT_FACTS: RouteFacts = Object.freeze({ tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'in_process', audience: 'any' })
 
 /**
- * Codex on any other provider (a managed entry's, `codex:app_server`): a turn on the entry's app-server with every
- * feature, web search and MCP server off. Codex still declares tools no setting removes (`apply_patch` on some models,
- * `request_user_input`; F8, Codex 0.172), and retries as its provider config says. Best-effort.
- */
-export const CODEX_APP_SERVER_FACTS: RouteFacts = Object.freeze({ tools: 'detected_on_report', attempts: 'unenforced', isolation: 'env_only', launch: 'sealed_child', audience: 'any' })
-
-/**
  * OpenCode (`opencode:sealed`): a server of its own in the request's place, its config folders in the place and the
  * folders above it skipped (`OPENCODE_DISABLE_PROJECT_CONFIG`), a session that denies every tool, and one `generate` on
  * it, which runs no session runner and so never retries (counted at a stub on 429 and 503; effects shown in

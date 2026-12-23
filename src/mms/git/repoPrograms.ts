@@ -1,13 +1,12 @@
 import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { gitDirectoryEnv, gitDirectoryEnvAsync, mousseGitEnv, scopedGitConfig } from './gitEnv'
 import { assertGitAllowed, assertGitAllowedAsync, untilAborted, type UserAction } from './gitPolicy'
 import { NO_HOOKS_PATH } from './gitNullDevice'
 import { NOT_A_GIT_REPOSITORY } from './gitMarkers'
 import { activeHiddenStore, checkStoreCommandAsync, hiddenStoreEnv } from './hiddenStore'
-import { isTrustedRepoEntry, readRepoTrust, readRepoTrustAt, readRepoTrustAtAsync, repoTrustPath, repoTrustPathAsync, TRUSTED_FILTER_KEY, writeRepoTrust, type RepoTrustRecord } from './repoTrust'
+import { isTrustedRepoEntry, readRepoTrustAt, readRepoTrustAtAsync, repoTrustPath, repoTrustPathAsync, TRUSTED_FILTER_KEY, writeRepoTrust, type RepoTrustRecord } from './repoTrust'
 import { waitForFolderAccess } from '../files/folderAccess'
 import { timeGitChild, timeGitSync } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from './gitExecutable'
@@ -624,25 +623,6 @@ export function trustRepositoryPrograms(path: string): RepoTrustRecord | null {
   const record = writeRepoTrust(commonDir, filters)
   cache.clear()
   return record
-}
-
-/**
- * For projects added before trust was recorded: records each project's repository once, the first
- * time this profile starts with this version. A repository already recorded is left as it is.
- */
-export function trustExistingProjectsOnce(profileHome: string, projectPaths: readonly string[]): void {
-  const marker = join(profileHome, 'git-trust-recorded')
-  if (existsSync(marker)) return
-  for (const path of projectPaths) {
-    try {
-      const where = bareGit(resolve(path), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-      if (where.ok && where.stdout.trim() && !readRepoTrust(where.stdout.trim())) trustRepositoryPrograms(path)
-    } catch {
-      /* a project folder that is gone or unreadable is recorded when the user trusts it */
-    }
-  }
-  mkdirSync(profileHome, { recursive: true })
-  writeFileSync(marker, `${new Date().toISOString()}\n`)
 }
 
 /**

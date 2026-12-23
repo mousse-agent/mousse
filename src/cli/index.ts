@@ -1,10 +1,13 @@
 import { exitWithError } from './output'
+import { guardCliProcess } from './cliProcessGuard'
 import { isElectronMainProcess, stripCliModeArgs } from './cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from './electronContext'
 import { isChatgptTokenArgv } from './fastpath/chatgptToken'
 import { isSshProxyArgv } from './fastpath/sshProxy'
 
 async function main(): Promise<void> {
+  // A command ends quietly when its output closes, and an uncaught error never opens Electron's error dialog.
+  guardCliProcess((code) => process.exit(code))
   const argv = stripCliModeArgs(process.argv.slice(2))
   // Codex runs the token command for every token it needs: it loads nothing else.
   if (isChatgptTokenArgv(argv)) {

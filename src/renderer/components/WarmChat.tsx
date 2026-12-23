@@ -12,7 +12,6 @@ import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
 import { SecretRequestRow } from './secrets/SecretRequestRow'
 import { RefreshCw } from '../lib/icons'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
-import { localProjectsOf } from '../hooks/useLocalProjects'
 import { emptyThreadHeadline } from '../utils/emptyThreadHeadline'
 import { noteWarmEmptyView, noteWarmScroll, readWarmScroll } from '../lib/warmHandover'
 import { noteConnectingHandover } from '../lib/serviceConnection'
@@ -59,7 +58,6 @@ export function WarmChat({ error, onRetry }: { error?: string | null; onRetry?: 
   const threadKey = threadId ?? '__blank__'
   const newChat = messages.length === 0 && isNewEmptyThread(threadId, activeThread, 0)
   const workspace = composerWorkspaceFor(workspaceDraft, activeThread, projects)
-  const toolbarProjects = useMemo(() => localProjectsOf(projects), [projects])
   const headline = useMemo(() => emptyThreadHeadline(new Date(), threadKey), [threadKey])
   // When this empty chat's glow started: the real chat's glow carries on from it.
   const [glowSince] = useState(() => (newChat ? noteWarmEmptyView(threadKey) : undefined))
@@ -110,7 +108,7 @@ export function WarmChat({ error, onRetry }: { error?: string | null; onRetry?: 
             {newChat && <EmptyThreadHeading headline={headline} animate={newChatAnimations} />}
             {/* Shown as the real chat shows them, not usable until connected; their Git and computer reads wait for it. */}
             {newChat && <div inert style={{ display: 'contents' }}>
-              <ComposerProjectPicker projects={toolbarProjects} workspace={workspace} disabled={false} onChange={noop} onOpenProject={noopAsync} onError={noop} />
+              <ComposerProjectPicker projects={projects} workspace={workspace} disabled={false} onPick={noop} onOpenProject={noopAsync} onError={noop} />
             </div>}
             <ChatComposer
               input={input}
@@ -131,7 +129,7 @@ export function WarmChat({ error, onRetry }: { error?: string | null; onRetry?: 
             />
             {newChat && <div inert style={{ display: 'contents' }}>
               <ComposerThreadSettings workspace={workspace} disabled={false} readsGit={false} onChange={noop} onPrivateChange={noop} onExpiryChange={noop} />
-              {offersAddProject(projects.length) &&<EmptyThreadAddProject onAdd={noop} />}
+              {offersAddProject(projects.length) && <EmptyThreadAddProject onOpenFolder={noop} onCloneRepo={noop} />}
             </div>}
           </div>
         )}

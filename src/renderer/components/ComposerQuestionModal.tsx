@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react'
-import { Check, IconMessageCircleQuestion } from '../lib/icons'
+import { Check, Globe, IconMessageCircleQuestion } from '../lib/icons'
 import { ALWAYS_OPTION_NOTE } from '../../shared/permissionKeys'
 import { ReadAloudButton } from '../readAloud/ReadAloudButton'
 import type {
@@ -17,6 +17,8 @@ interface ComposerQuestionModalProps {
   /** `attachments`: the images sent from the composer with the answers, by question id. */
   onSubmit: (answers: UserQuestionAnswers, attachments: UserQuestionAttachments) => void
   onDismiss: () => void
+  /** Shows the browser tab a request for a step there is about (`UserQuestion.browser`). */
+  onOpenTab?: (tabId: string) => void
   /** Skips the questions and sends the composer's message to the thread as usual; shown when the composer has one. */
   onSkipAndSend?: () => void
   /** Filled with the handle the composer uses to answer the shown question. */
@@ -69,8 +71,8 @@ export function resolveQuestionAnswers(
   return resolved
 }
 
-/** The composer's hint while an approval request waits: a message is also an answer. */
-export const APPROVAL_COMPOSER_PLACEHOLDER = 'Type to deny and redirect'
+/** The composer's hint while an approval request waits: a message never answers it, and waits for the answer. */
+export const APPROVAL_COMPOSER_PLACEHOLDER = 'A message waits until you answer'
 
 /** The composer's hint while the agent's questions are open above it. */
 export const QUESTION_COMPOSER_PLACEHOLDER = 'Or reply in your own words'
@@ -99,7 +101,7 @@ function typedFor(customs: Record<string, string>, questionId: string): string {
 /** The card's button that skips the questions and sends the composer's message as usual. */
 export const SKIP_QUESTIONS_AND_SEND_LABEL = 'Skip questions and send'
 
-/** The same button under a question asked without waiting: the message goes as usual, and the question stays open. */
+/** The same button under a question asked without waiting. */
 export const SEND_AS_MESSAGE_LABEL = 'Send as a message'
 
 /** Under a question the agent asked without waiting: answering is not urgent, and the agent is not stuck. */
@@ -181,7 +183,7 @@ export function approvalNotes(approval: PendingApprovalInfo): string[] {
       ? `The agent's process ended; ${tools} may already have run. Approve or deny to continue the thread.`
       : "The agent's process ended. Approve or deny to continue the thread.")
     if (approval.total && approval.total > 1) notes.push(`${approval.answered ?? 0} of ${approval.total} answered. The thread continues once all are.`)
-    notes.push('Sending a message denies the pending approvals with your message as the reason.')
+    notes.push('A message you send waits until these are answered.')
   }
   return notes
 }
@@ -203,6 +205,9 @@ export function questionSpeechText(question: UserQuestion): string {
 export function questionDialogLabel(total: number): string {
   return total > 1 ? `${total} questions` : 'Question'
 }
+
+/** The label of a request for a step in the browser. */
+export const BROWSER_STEP_LABEL = 'Your turn in the browser'
 
 /**
  * Where to go after a question is answered: the next unanswered one after `from`, else the first
@@ -345,7 +350,7 @@ function QuestionIndicator({ kind, checked }: { kind: 'radio' | 'checkbox'; chec
   )
 }
 
-export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndSend, handleRef, onComposerSubmitsChange, sending = false, error = null }: ComposerQuestionModalProps) {
+export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onOpenTab, onSkipAndSend, handleRef, onComposerSubmitsChange, sending = false, error = null }: ComposerQuestionModalProps) {
   const total = pending.questions.length
   const [step, setStep] = useState(0)
   // Which way the current question slid in: 1 from the right, -1 from the left, 0 not at all.
@@ -493,7 +498,9 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
 
   const value = answers[active.id]
   const activeImages = imagesFor(attachments, active.id)
-  const label = questionDialogLabel(total)
+  // A step in the browser: done there, then said here with one press. A message answers it in the person's own words.
+  const tab = active.browser
+  const label = tab ? BROWSER_STEP_LABEL : questionDialogLabel(total)
   const otherUsed = otherOpen[active.id] === true && typedFor(customs, active.id).trim().length > 0
   // A single choice moves on by itself; several choices, a typed answer or attached images need Next.
   const showNext = !isLast && answered(active) && (Boolean(active.allowMultiple) || otherUsed || activeImages.length > 0)
@@ -511,7 +518,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
     <div ref={rootRef} className="composer-question-modal" role="dialog" aria-label={label} onKeyDown={onKeyDown} data-quote-source>
       <div className="composer-question-modal-header">
         <h3 className="composer-question-modal-title">
-          <IconMessageCircleQuestion size={15} aria-hidden="true" />
+          {tab ? <Globe size={15} aria-hidden="true" /> : <IconMessageCircleQuestion size={15} aria-hidden="true" />}
           {label}
         </h3>
         {total > 1 && (
@@ -558,14 +565,14 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
           aria-label={total > 1 ? `Question ${clampedStep + 1} of ${total}` : undefined}
         >
           <p className={`composer-question-prompt${pending.approval ? ' composer-question-prompt--approval' : ''}`}>{active.prompt}</p>
-          {pending.wait === false && <p className="composer-question-reason">{KEEPS_WORKING_NOTE}</p>}
+          {pending.wait === false && !tab && <p className="composer-question-reason">{KEEPS_WORKING_NOTE}</p>}
           {pending.approval && approvalNotes(pending.approval).map((note) => (
             <p key={note} className="composer-question-reason">{note}</p>
           ))}
           {pending.approval && active.options.some((option) => option.scope === 'always') && (
             <p className="composer-question-reason">{ALWAYS_OPTION_NOTE}</p>
           )}
-          <QuestionOptionList
+          {!tab && <QuestionOptionList
             options={active.options}
             value={value}
             allowMultiple={active.allowMultiple}
@@ -579,7 +586,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
               onChange: (text) => setCustoms((current) => ({ ...current, [active.id]: text })),
               onEnter: advance
             }}
-          />
+          />}
           {activeImages.length > 0 && (
             <p className="composer-question-attached">
               <span>{activeImages.length === 1 ? 'Image attached' : `${activeImages.length} images attached`}</span>
@@ -623,7 +630,17 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
               Next
             </button>
           )}
-          {isLast && (
+          {tab && onOpenTab && (
+            <button type="button" className="composer-question-btn" onClick={() => onOpenTab(tab.tabId)}>
+              Open tab
+            </button>
+          )}
+          {tab ? (
+            <button type="button" className="composer-question-btn is-primary" disabled={sending}
+              onClick={() => onSubmit({ [active.id]: active.options[0]?.id ?? '' }, {})}>
+              {sending ? 'Sending…' : active.options[0]?.label}
+            </button>
+          ) : isLast && (
             <button type="button" className="composer-question-btn is-primary" disabled={!allAnswered || sending} onClick={submit}>
               {sending ? 'Sending…' : 'Submit'}
             </button>

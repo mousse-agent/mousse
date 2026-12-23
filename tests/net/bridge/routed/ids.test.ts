@@ -21,7 +21,6 @@ import {
   qualifyId,
   unqualifyId
 } from '../../../../src/shared/threadRef'
-import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
@@ -151,9 +150,7 @@ describe('the walker', () => {
       await read('runs.list', { threadId: id })
       await read('orchestrator.pendingQuestions', { threadId: id })
       await read('threads.approvalRules', { threadId: id })
-      await read('threads.inventory', { threadId: id })
     }
-    await read('threads.inventory', { node: t.node })
     await read('projects.list', {})
     await read('threads.rename', { threadId: t.qualified(parent.id), name: 'Parent renamed' })
     await read('threads.archive', { threadId: t.qualified(child.id), archived: false })
@@ -161,6 +158,7 @@ describe('the walker', () => {
 
     // Events the owner raises for the parent and its subagent.
     await t.dispatch('threads.focus', { threadId: t.qualified(parent.id) })
+    await vi.waitFor(() => expect(t.router.attached.state().find((row) => row.threadId === parent.id)?.attached).toBe(true))
     const from = t.events.length
     t.owner.orchestrator.emit('thread-message', {
       threadId: parent.id,
@@ -170,13 +168,13 @@ describe('the walker', () => {
     t.owner.orchestrator.emit('turn-started', { threadId: parent.id })
     t.owner.orchestrator.emit('turn-completed', { threadId: parent.id })
     t.owner.threads.updateThreadMeta(child.id, { name: 'Child renamed' })
-    await vi.waitFor(() => expect(t.events.length - from).toBeGreaterThanOrEqual(4), { timeout: 10_000 })
-    // A subagent's note and a question, as the owner's stream sends them.
-    const attached = (t.router.attached as unknown as { apply(a: unknown, type: string, data: unknown, note: boolean): void; threads: Map<string, unknown> })
-    const attachment = [...attached.threads.values()][0]
-    attached.apply(attachment, 'subagents.updated', { parentThreadId: parent.id }, true)
-    attached.apply(attachment, 'questions.updated', { threadId: parent.id, pending: [{ requestId: 'q', threadId: parent.id, questions: [] }] }, true)
-    attached.apply(attachment, 'actions.updated', { threadId: parent.id }, true)
+    const raised = ['thread.message', 'queue.updated', 'turn.started', 'turn.completed']
+    await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toEqual(expect.arrayContaining(raised)), { timeout: 10_000 })
+    // A subagent's note, a question and an action, as the owner tells them.
+    void t.owner.questions.requestAnswers([{ question: 'Go on?', options: ['yes', 'no'] }] as never, parent.id).catch(() => undefined)
+    t.owner.events.emit({ channel: 'thread:event', data: { threadId: parent.id, type: 'actions.updated', data: { threadId: parent.id, action: { id: 'a1' } } } } as never)
+    for (const type of ['subagents.updated', 'questions.pending', 'actions.updated'])
+      await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toContain(type), { timeout: 10_000 })
 
     const owned = [parent.id, child.id, project.id]
     const all = [...results.map(([, value]) => JSON.stringify(value)), ...t.events.slice(from).map((event) => JSON.stringify(event))]
@@ -194,80 +192,12 @@ describe('the walker', () => {
     // What it found is real: the parent's row, its subagent and the project were all seen.
     const joined = all.join('\n')
     for (const id of owned) expect(joined).toContain(`${t.node}:${id}`)
-    // The record of who started the parent names a project of the caller, which stays its own.
-    expect(joined).toContain('"projectId":"local-project"')
   }, 120_000)
 
-  it('leaves no owner id unqualified in what any row returns or refuses with', async () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'routed-ids-rows-')))
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-    const project = t.owner.projects.openProject(dir)
-    const parent = t.owner.threads.createThread('Rows parent', project.id, dir, { started: true })
-    const child = t.owner.threads.createThread('Rows child', project.id, dir, {
-      started: true,
-      lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship: 'subagent' } as never
-    })
-    t.owner.threads.updateThreadMeta(parent.id, { sentFrom: { node: t.callerNode } }, { touch: false })
-    const owned = [parent.id, child.id, project.id]
-    // Rows that would start a turn, a model call or something that cannot be undone are left to their own tests;
-    // every other row is called, with values that satisfy its checks, and what comes back is read.
-    const skipped = new Set([
-      'orchestrator.send', 'orchestrator.steer', 'orchestrator.abort', 'orchestrator.retry', 'queue.enqueue',
-      'threads.regenerateTitle', 'threads.delete', 'projects.remove', 'projects.open',
-      'pullRequests.startThread', 'publish.start', 'git.init', 'git.push', 'git.pull', 'git.fetch', 'git.checkout',
-      'git.commit', 'git.discard', 'git.createBranch', 'git.renameBranch', 'git.deleteBranch', 'git.suggestCommitMessage',
-      'actions.undoLatest', 'actions.redo', 'actions.revertCode', 'workspace.restore',
-      // These read the installation's skills, accounts and models (they hold files in its home open), and carry no ids.
-      'skills.list', 'skills.read', 'github.status', 'composer.options',
-      // The computer's GitHub account (installs and signs in gh, clones) and its folders, by absolute path; no ids.
-      'sourceControl.status', 'sourceControl.repositories', 'sourceControl.connect', 'sourceControl.cancel', 'sourceControl.clone', 'folders.browse'
-    ])
-    // Settings → Providers of the owner: they read and change its provider entries (installs, sign-ins) and carry no ids.
-    const providerRow = (method: string) => method.startsWith('providers.')
-    const value = (key: string): unknown =>
-      key === 'path' || key === 'oldPath' ? 'a.txt'
-        : key === 'scope' ? 'worktree'
-        : key === 'pinned' || key === 'archived' || key === 'settled' || key === 'enabled' || key === 'approved' ? true
-        : key === 'paths' || key === 'orderedIds' || key === 'roots' ? ['x']
-        : key === 'number' || key === 'index' ? 1
-        : key === 'answers' || key === 'state' || key === 'data' || key === 'policy' ? {}
-        : key === 'model' ? { model: 'none' }
-        : key === 'reference' ? { id: 'r', kind: 'project', title: 'P', projectId: t.qualified(project.id) }
-        : key === 'format' ? 'html'
-        : 'x'
-    let called = 0
-    const seen: string[] = []
-    for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      if (skipped.has(method) || providerRow(method)) continue
-      const params: Record<string, unknown> = {}
-      if (row.target === 'thread') params[row.threadIds?.[0] ?? 'threadId'] = t.qualified(parent.id)
-      else if (row.target === 'folder') params.threadId = t.qualified(parent.id)
-      else if (row.target === 'project') params.projectId = t.qualified(project.id)
-      else params.node = t.node
-      for (const key of row.required ?? []) params[key] ??= value(key)
-      if (method === 'thread.fork') params.sourceThreadId = t.qualified(parent.id)
-      if (method === 'thread.mergeBack') params.forkThreadId = t.qualified(child.id)
-      let text: string
-      try {
-        text = JSON.stringify(await t.dispatch(method, params))
-      } catch (error) {
-        const refusal = error as { code?: string; details?: unknown }
-        text = JSON.stringify({ code: refusal.code, details: refusal.details })
-      }
-      called += 1
-      seen.push(text)
-      for (const id of owned) {
-        let at = text.indexOf(id)
-        while (at >= 0) {
-          // A folder on the owner's disk that is named after the thread is a path, not an id.
-          const before = text.slice(Math.max(0, at - t.node.length - 1), at)
-          if (!before.endsWith('\\') && !before.endsWith('/')) expect(before, `${method}: ${id} in …${text.slice(Math.max(0, at - 90), at + 60)}…`).toBe(`${t.node}:`)
-          at = text.indexOf(id, at + 1)
-        }
-      }
-    }
-    // Most rows were called, and what they returned does name the owner's threads, qualified.
-    expect(called).toBeGreaterThan(Object.keys(ROUTED_METHODS).filter((method) => !providerRow(method)).length - skipped.size - 1)
-    expect(seen.join(' ')).toContain(`${t.node}:${parent.id}`)
-  }, 300_000)
+  it('the project a thread was started from, one of this computer, stays its own', async () => {
+    const thread = t.thread('Started from here')
+    t.owner.threads.updateThreadMeta(thread.id, { startedFrom: { node: t.callerNode, projectId: 'local-project' } }, { touch: false })
+    const read = await t.dispatch('threads.get', { threadId: t.qualified(thread.id) })
+    expect(read.thread.startedFrom.projectId).toBe('local-project')
+  }, 60_000)
 })

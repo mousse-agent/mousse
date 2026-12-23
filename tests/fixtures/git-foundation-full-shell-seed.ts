@@ -13,7 +13,7 @@ const main = await MousseMainService.create({ homeDir: fixture.home, headless: t
 try {
   await main.start()
   const provider = main.providerAuth.models.getProviders().find((item) => main.providerAuth.models.getModels(item.id).length > 0)!
-  main.settings.set({ provider: { llmProvider: provider.id, model: main.providerAuth.models.getModels(provider.id)[0].id } })
+  main.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: main.providerAuth.models.getModels(provider.id)[0].id } })
   const project = main.projects.openProject(fixture.repo)
   const thread = main.threads.createThread('Full application Git smoke', project.id)
   const directory = main.threads.getThreadDir(thread.id)

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { diagnosticsSection, finalDraft, type BugReportDiagnostics, type BugReportDraft, type BugReportOutcome } from '../../../shared/bugReports'
 import { bugReportsClient } from '../../services/bugReportsClient'
 import { useBugReportStore, watchPendingBugReports, type OpenBugReport } from '../../stores/bugReportStore'
@@ -22,13 +23,13 @@ export function BugReportDialogHost() {
   // window asks only once it is bound to one.
   useEffect(() => (profileReady ? watchPendingBugReports() : undefined), [profileReady])
   if (!open) return null
-  return <BugReportDialog key={open.kind === 'agent' ? open.pending.id : open.key} open={open} />
+  // On the window itself: Settings, which has reports of its own, hides the app it stands over.
+  return createPortal(<BugReportDialog key={open.kind === 'agent' ? open.pending.id : open.key} open={open} />, document.body)
 }
 
 function BugReportDialog({ open }: { open: OpenBugReport }) {
-  // The `anonymous` setting's account (a Mousse relay) is not running yet, so with it on the report opens on GitHub
-  // for the person to submit from their own account.
-  const byBrowser = useBugReportStore((state) => state.settings.anonymous)
+  // Anonymous (the default): Mousse files it without the person's name. Off: their own gh sign-in.
+  const anonymous = useBugReportStore((state) => state.settings.anonymous)
   const [phase, setPhase] = useState<Phase>(() => open.kind === 'agent'
     ? { at: 'editing', draft: open.pending.draft, diagnostics: open.pending.diagnostics }
     : { at: 'loading' })
@@ -106,14 +107,14 @@ function BugReportDialog({ open }: { open: OpenBugReport }) {
   return (
     <Modal open title={heading} onClose={close} closeDisabled={phase.at === 'sending'} className="bug-report-overlay"
       footer={<>
-        <span className="bug-report-who" title={byBrowser
-          ? 'Opens a prefilled issue on GitHub. You submit it there from your GitHub account, and anyone can see it. Change in Settings → General.'
+        <span className="bug-report-who" title={anonymous
+          ? 'Mousse files it as a public GitHub issue, without your name. Change in Settings → General.'
           : 'Filed straight away from your GitHub account with gh, and anyone can see it. Change in Settings → General.'}>
-          {byBrowser ? 'Opens GitHub · filed from your account (public)' : 'Filed from your GitHub account (public)'}
+          {anonymous ? 'Sent anonymously through Mousse. You see it first.' : 'Filed from your GitHub account (public)'}
         </span>
         <button type="button" className="btn btn-ghost" disabled={phase.at === 'sending'} onClick={() => void decline()}>{open.kind === 'agent' ? 'Don’t file' : 'Cancel'}</button>
         <button type="button" className="btn btn-primary" disabled={!editing || phase.at === 'sending' || !title.trim()} onClick={() => void send()}>
-          {phase.at === 'sending' ? 'Sending…' : byBrowser ? 'Open on GitHub' : 'File on GitHub'}
+          {phase.at === 'sending' ? 'Sending…' : 'File on GitHub'}
         </button>
       </>}>
       {phase.at === 'loading' && <p className="bug-report-muted">Preparing the draft…</p>}

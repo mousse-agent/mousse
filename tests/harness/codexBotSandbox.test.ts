@@ -17,10 +17,6 @@ import { CODEX_BOT_PROFILE, codexBotShellEnvironment } from '../../src/mms/harne
 import { codexConfigArgs } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import type { ProbeRun } from '../../src/mms/bots/sandbox/probe'
 import { lockedEnv } from '../../src/mms/harness/env'
-import { codexDriver } from '../../src/mms/harness/drivers/codex'
-import type { DriverContext } from '../../src/mms/harness/driver'
-import type { InstanceEnv } from '../../src/mms/harness/env'
-import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 
 const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, args: [], codexPackage: '/opt/codex' }
 
@@ -135,22 +131,6 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     expect(codexBotSandboxSupport({ platform: 'linux', program }).readsAll).toBeUndefined()
     // Another program or PATH probes again.
     expect(codexBotSandboxSupport({ platform: 'linux', program }).key).not.toBe(codexBotSandboxSupport({ platform: 'linux', program: { ...program, env: { ...program.env, PATH: '/usr/local/bin' } } }).key)
-  })
-})
-
-describe("the Codex driver's sandbox for an entry", () => {
-  it("probes the Codex the entry's runtime would start now; an entry with no runtime has nothing to start", async () => {
-    const service = {
-      vendorMirror: () => ({ fields: [], read: () => 'unreadable', write: () => {}, exists: () => false }),
-      botSandboxProgram: () => program
-    } as unknown as CodexProviderService
-    const driver = codexDriver({ builtIn: () => service, platform: 'linux' })
-    driver.create({ builtIn: true, instanceId: 'codex', config: {} } as unknown as DriverContext)
-    const support = driver.botSandbox!({}, {} as InstanceEnv, 'codex')
-    expect(support.runtime).toBe('codex')
-    expect(support.unsupported!({ kind: 'direct' })).toBeUndefined()
-    expect(support.key).toContain('/opt/codex/bin/codex')
-    expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'direct' })).toMatchObject({ reason: 'start_failed' })
   })
 })
 

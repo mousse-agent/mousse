@@ -74,9 +74,9 @@ export function runningTools(host: AppToolHost): MousseTool[] {
     description:
       'List what runs now for your folder: quick actions and commands in Mousse\'s terminals, background commands left running by ' +
       'this or another thread or by a bot, and other processes listening on a port there. Each has what started it, how long it ' +
-      'has been up and its local address (http://localhost:<port>) when it listens or printed one. Call it before you start a ' +
-      'dev server or another long-running command: reuse a running one instead of starting a second copy, and restart it only ' +
-      'when the user asks or when it has to.',
+      'has been up and its local address (http://localhost:<port>) when it listens or printed one. Check the turn\'s "Running now" note ' +
+      'before starting a dev server or other long-running command, and call running_list to refresh when needed: reuse a running ' +
+      'one instead of starting a second copy, and restart it only when the user asks or when it has to.',
     inputSchema: { type: 'object', properties: {} },
     access: 'actsAsCaller',
     class: 'read',

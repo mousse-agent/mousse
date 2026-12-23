@@ -20,11 +20,15 @@ import "./message-video.css";
 /** A PDF this large or smaller has its first page drawn on its own; a larger one shows its icon. */
 const PDF_PREVIEW_MAX_BYTES = 30 * 1024 * 1024;
 
-export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
+export function MessageFileTile({ name, path, local, size: knownSize, title, onOpen, onDragStart }: {
   name: string;
   path?: string;
   /** Whether the file is on this computer: only then is it read. */
   local: boolean;
+  /** The file's size where it is known without reading it. */
+  size?: number;
+  /** The tooltip, in place of the path. */
+  title?: string;
   onOpen?: () => void;
   onDragStart?: DragEventHandler<HTMLElement>;
 }) {
@@ -33,8 +37,8 @@ export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
   const readable = local && path ? path : "";
   const kind = botFileKind(path || name);
   const stamp = useFileStamp(readable, near && Boolean(readable));
-  const size = typeof stamp === "object" ? stamp.size : undefined;
-  const drawPdf = kind === "pdf" && size !== undefined && size <= PDF_PREVIEW_MAX_BYTES;
+  const size = typeof stamp === "object" ? stamp.size : knownSize;
+  const drawPdf = kind === "pdf" && typeof stamp === "object" && size !== undefined && size <= PDF_PREVIEW_MAX_BYTES;
   const preview = useDrawnPreview("pdf", readable, stamp, near && drawPdf);
   const page = typeof preview === "object" ? preview : undefined;
   const [playing, setPlaying] = useState(false);
@@ -67,7 +71,7 @@ export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
   // A sound that plays: the player's own controls in the tile, which stays put.
   if (sound && playing) {
     return (
-      <div ref={setBox} className="chat-video-tile chat-file-tile rounded-an-message" title={name} {...bind}>
+      <div ref={setBox} className="chat-video-tile chat-file-tile rounded-an-message" title={title ?? name} {...bind}>
         <span className="chat-video-frame chat-file-frame rounded-an-message-inner">
           {stream === null
             ? <span className="chat-file-failed" role="status">Can’t play this here.</span>
@@ -86,7 +90,7 @@ export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
         type="button"
         className="chat-video-tile chat-file-tile rounded-an-message"
         aria-label={sound ? `Play ${name}` : `Open ${name}`}
-        title={path ?? name}
+        title={title ?? path ?? name}
         onClick={sound ? () => setPlaying(true) : onOpen}
         disabled={!sound && !onOpen}
         draggable={Boolean(onDragStart)}

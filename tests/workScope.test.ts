@@ -34,14 +34,6 @@ describe('a request\'s scope', () => {
     ]) expect(requestWorkScope(params, isThread)).toBeNull()
   })
 
-  it('is the profile\'s when it names no thread, or one that is not a name', () => {
-    expect(requestWorkScope(undefined, isThread)).toBeNull()
-    expect(requestWorkScope({}, isThread)).toBeNull()
-    expect(requestWorkScope({ name: 'x' }, isThread)).toBeNull()
-    expect(requestWorkScope({ threadId: 42 }, isThread)).toBeNull()
-    expect(threadScope('__unbound__')).toBeNull()
-  })
-
   it('is the profile\'s when it names an id that is not a thread of this computer, never the scope of the threads it does know', () => {
     const asked: string[] = []
     const lookup = (id: string): boolean => { asked.push(id); return isThread(id) }

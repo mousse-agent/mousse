@@ -1,9 +1,21 @@
 import { createHash } from 'node:crypto'
 import { resolve, join } from 'node:path'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 
 const comparable = (path) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+
+/**
+ * The account's own `~/.mousse` (from the user database), which a changed `HOME` does not move: a run with a scratch
+ * `HOME` and the real home inherited in `MOUSSE_HOME` must not take it for an isolated one.
+ */
+function accountGlobalHome() {
+  try {
+    return resolve(userInfo().homedir, '.mousse')
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Whether development opts into the shared global home. MOUSSE_DEV_USE_GLOBAL=1|0 wins;
@@ -50,7 +62,8 @@ export function developmentRuntime(root, env = process.env) {
     }
   }
   const homeDir = resolve(env.MOUSSE_HOME || join(canonicalRoot, '.mousse-dev', 'runtime'))
-  if (comparable(homeDir) === comparable(globalHome)) {
+  const accountHome = accountGlobalHome()
+  if (comparable(homeDir) === comparable(globalHome) || (accountHome && comparable(homeDir) === comparable(accountHome))) {
     throw new Error('Development cannot share the global Mousse home unless MOUSSE_DEV_USE_GLOBAL=1; use npm start or choose an isolated MOUSSE_HOME')
   }
   return {

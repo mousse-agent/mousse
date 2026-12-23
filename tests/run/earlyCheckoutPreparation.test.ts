@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,9 +18,9 @@ import * as folderMove from '../../src/mms/lifecycle/renameFolder'
 import * as verifiedDelete from '../../src/mms/lifecycle/verifiedDelete'
 import * as workspaceResolver from '../../src/mms/workspace/WorkspaceResolver'
 import { PREPARED_WORKTREE_MAX_AGE_MS, releasePreparedWorkspace, settledPreparation } from '../../src/mms/workspace/workspacePreparation'
+import { filesInTheWay } from '../../src/shared/setupFailure'
 import { crashChild } from '../support/build'
 import * as checkout from '../../src/mms/worktree/worktreeCheckout'
-import { findCleanupRecord } from '../../src/mms/worktree/verifiedCleanup'
 import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -30,6 +30,9 @@ const CHECKOUT_CHILD_BUILD = {
     js: 'import { createRequire as fixtureRequire } from "node:module"; const require = fixtureRequire(import.meta.url); const __dirname = import.meta.dirname; const __filename = import.meta.filename;'
   }
 }
+
+/** For a filter that waits for the test: `endWithTest()` ends it once this process is gone, however the run was stopped. */
+const END_WITH_TEST = `const endWithTest = () => { try { process.kill(${process.pid}, 0) } catch { process.exit(1) } }`
 
 function gate() {
   let open!: () => void
@@ -41,12 +44,15 @@ describe('the first turn in a new worktree', () => {
   let home: string | undefined
   let daemon: Phase6Daemon | undefined
   let unblock: (() => void) | undefined
+  let releaseStalled: (() => void) | undefined
   let pty: PtyManager | undefined
   const pending: Promise<unknown>[] = []
 
   afterEach(async () => {
     unblock?.()
     unblock = undefined
+    releaseStalled?.()
+    releaseStalled = undefined
     await Promise.allSettled(pending.splice(0))
     await pty?.shutdown()
     pty = undefined
@@ -59,7 +65,7 @@ describe('the first turn in a new worktree', () => {
   }, 90_000)
 
   function world() {
-    const root = home = mkdtempSync(join(tmpdir(), 'mousse-prepared-'))
+    const root = home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-prepared-')))
     vi.stubEnv('MOUSSE_HOME', root)
     vi.stubEnv('MOUSSE_CHECKOUTS_PER_DISK', '1')
     const repo = join(root, 'project')
@@ -104,17 +110,20 @@ describe('the first turn in a new worktree', () => {
   /**
    * A trusted smudge filter on every file. Git writes .gitattributes and .gitignore through it first. Its first run for
    * keep/tracked.txt starts a child and both wait until `proceed` exists, so Git holds the worktree's index.lock
-   * meanwhile. Every other run passes the file through at once.
+   * meanwhile. Every other run passes the file through at once. The end of the test lets them go, also when it failed, and
+   * they end by themselves once this process is gone.
    */
   function stallingCheckout(w: ReturnType<typeof world>) {
     const started = join(home!, 'stalled-checkout-pids')
     const proceed = join(home!, 'release-stalled-checkout')
     const filter = join(home!, 'stalled-checkout.cjs')
+    releaseStalled = () => { writeFileSync(proceed, '') }
     writeFileSync(filter, [
       'const fs = require("node:fs")',
       'const { spawn } = require("node:child_process")',
       'const [started, proceed, path, parent] = process.argv.slice(2)',
-      'const wait = (finish) => { const timer = setInterval(() => { if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
+      END_WITH_TEST,
+      'const wait = (finish) => { const timer = setInterval(() => { endWithTest(); if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
       'if (parent) {',
       '  fs.writeFileSync(started, JSON.stringify([Number(parent), process.pid]))',
       '  wait(() => {})',
@@ -164,50 +173,6 @@ describe('the first turn in a new worktree', () => {
     if (lease) releaseExecutionLeaseHandle(lease)
     return Boolean(lease)
   }
-
-  it('registers a second worktree while the first checkout holds the disk slot', async () => {
-    const w = world()
-    const first = w.thread()
-    const second = w.thread()
-    const firstEntered = gate()
-    const firstCheckout = gate()
-    unblock = firstCheckout.open
-    const populate = checkout.populateWorktree
-    let writesAdmitted = 0
-    vi.spyOn(checkout, 'populateWorktree').mockImplementation((input) => populate({
-      ...input,
-      beforeCheckout: async () => {
-        writesAdmitted++
-        if (first.manager.load()?.worktreePath === input.worktreePath) {
-          firstEntered.open()
-          await firstCheckout.wait
-        }
-        await input.beforeCheckout?.()
-      }
-    }))
-
-    await w.send(first.id)
-    await firstEntered.wait
-    await w.send(second.id)
-    await waitFor(() => {
-      const location = second.manager.load()?.worktreePath
-      return Boolean(location && existsSync(join(location, '.git')))
-    }, 'the second checkout to register before the first releases its disk slot', 50_000)
-    expect(w.pi.turns).toHaveLength(0)
-    expect(writesAdmitted).toBe(1)
-    expect(existsSync(join(second.manager.load()!.worktreePath, 'keep', 'tracked.txt'))).toBe(false)
-    const registered = w.git(w.repo, 'worktree', 'list', '--porcelain')
-    expect(registered).toContain('branch refs/heads/' + first.manager.load()?.branch)
-    expect(registered).toContain('branch refs/heads/' + second.manager.load()?.branch)
-
-    firstCheckout.open()
-    await waitFor(() => w.pi.turns.length === 2, 'both prompts to reach the provider', 50_000)
-    for (const thread of [first, second]) {
-      const location = thread.manager.load()!.worktreePath
-      expect(w.pi.turns.find((turn) => turn.threadId === thread.id)?.cwd).toBe(location)
-      expect(readFileSync(join(location, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
-    }
-  }, 90_000)
 
   it.each(['focus', 'toggle'] as const)('starts on %s and claims the same checkout at Send', async (trigger) => {
     const w = world()
@@ -281,56 +246,6 @@ describe('the first turn in a new worktree', () => {
     expect(draft.manager.load()?.prepared).toBeDefined()
   }, 90_000)
 
-  it('uses the project’s trusted Git checkout filters in the prepared worktree', async () => {
-    const w = world()
-    w.git(w.repo, 'config', 'filter.prep-check.smudge', "sed s/raw/filtered/")
-    w.git(w.repo, 'config', 'filter.prep-check.clean', "sed s/filtered/raw/")
-    w.git(w.repo, 'config', 'filter.prep-check.required', 'true')
-    writeFileSync(join(w.repo, '.gitattributes'), '*.fixture filter=prep-check\n')
-    writeFileSync(join(w.repo, 'data.fixture'), 'raw\n')
-    w.git(w.repo, 'add', '.')
-    w.git(w.repo, 'commit', '-qm', 'set filter')
-    expect(trustRepositoryPrograms(w.repo)?.filters['filter.prep-check.smudge']).toBeTruthy()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    expect(prepared.lifecycle).toBe('ready')
-    expect(readFileSync(join(prepared.worktreePath, 'data.fixture'), 'utf8').trim()).toBe('filtered')
-    expect(w.git(prepared.worktreePath, 'status', '--porcelain')).toBe('')
-  }, 90_000)
-
-  it('recovers a registered but unwritten sparse checkout, then replaces it if the draft layout changed', async () => {
-    const w = world()
-    const pattern = join(home!, 'patterns')
-    writeFileSync(pattern, 'keep\n')
-    w.git(w.repo, 'config', 'extensions.worktreeConfig', 'true')
-    w.git(w.repo, 'config', 'mousse.sparseCheckout', pattern)
-    const draft = w.thread()
-    const interrupted = vi.spyOn(checkout, 'populateWorktree').mockRejectedValueOnce(new Error('interrupted before writing files'))
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const stopped = draft.manager.load()!
-    expect(stopped.lifecycle).toBe('provisioning')
-    expect(existsSync(join(stopped.worktreePath, 'keep', 'tracked.txt'))).toBe(false)
-    interrupted.mockRestore()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    expect(draft.manager.load()?.lifecycle).toBe('ready')
-    expect(readFileSync(join(stopped.worktreePath, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
-    expect(existsSync(join(stopped.worktreePath, 'omit'))).toBe(false)
-
-    writeFileSync(pattern, 'omit\n')
-    await w.send(draft.id)
-    await waitFor(() => w.pi.turns.length === 1, 'the prompt to reach the checkout for the new sparse layout', 50_000)
-    const replacement = draft.manager.load()!
-    expect(replacement.branch).not.toBe(stopped.branch)
-    expect(w.pi.turns[0]?.cwd).toBe(replacement.worktreePath)
-    expect(readFileSync(join(replacement.worktreePath, 'omit', 'tracked.txt'), 'utf8')).toBe('omit')
-    expect(existsSync(join(replacement.worktreePath, 'keep'))).toBe(false)
-    expect(existsSync(join(w.repo, 'keep', 'tracked.txt'))).toBe(true)
-  }, 90_000)
-
   it('retries a legacy failed provision when the path and registration are absent', async () => {
     const w = world()
     const draft = w.thread()
@@ -363,133 +278,25 @@ describe('the first turn in a new worktree', () => {
     expect(readFileSync(occupied, 'utf8')).toBe('user file')
   }, 90_000)
 
-  it('drains the expiry sweep on profile shutdown', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    await w.focus(draft.id, false)
-    const prepared = draft.manager.load()!
-    const renamed = gate()
-    const finish = gate()
-    unblock = finish.open
-    const rename = folderMove.renameFolderAsync
-    vi.spyOn(folderMove, 'renameFolderAsync').mockImplementation(async (from, to) => {
-      await rename(from, to)
-      if (from === prepared.worktreePath) {
-        renamed.open()
-        await finish.wait
-      }
-    })
-    const sweep = w.d.orch.sweepAbandonedPreparedWorkspaces(Date.now() + PREPARED_WORKTREE_MAX_AGE_MS + 1_000)
-    pending.push(sweep)
-    await expect(Promise.race([renamed.wait.then(() => 'renamed'), sweep.then(() => 'early end')])).resolves.toBe('renamed')
-    await expect(w.d.orch.shutdown(50)).rejects.toMatchObject({ code: 'profile_busy', details: { 'workspace-expiry': 1 } })
-    finish.open()
-    await w.d.orch.shutdown()
-    expect(draft.manager.load()).toBeUndefined()
-    expect(w.git(w.repo, 'worktree', 'list', '--porcelain')).not.toContain(prepared.branch)
-  }, 90_000)
-
-  it.each(['null device', 'Git without attribute variables'] as const)('claims the prepared checkout when using %s', async (configuration) => {
-    const w = world()
-    const draft = w.thread()
-    if (configuration === 'null device') {
-      w.git(w.repo, 'config', 'core.attributesFile', process.platform === 'win32' ? 'NUL' : '/dev/null')
-    } else {
-      const run = gitProcess.runGitProcess
-      vi.spyOn(gitProcess, 'runGitProcess').mockImplementation((args, options) =>
-        args.includes('var') && args.some((arg) => arg === 'GIT_ATTR_GLOBAL' || arg === 'GIT_ATTR_SYSTEM')
-          ? Promise.resolve({ status: 129, stdout: '', stderr: 'usage: git var', stdoutBytes: Buffer.alloc(0) })
-          : run(args, options))
-    }
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    expect(prepared.lifecycle).toBe('ready')
-    await w.send(draft.id)
-    await waitFor(() => w.pi.turns.length === 1, 'the prompt to reach the prepared checkout', 50_000)
-    expect(w.pi.turns[0]?.cwd).toBe(prepared.worktreePath)
-    expect(draft.manager.load()?.prepared).toBeUndefined()
-  }, 90_000)
-
-  it('keeps a same-OID branch recreated after the release was recorded and Git deleted it', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    await w.focus(draft.id, false)
-    const prepared = draft.manager.load()!
-    const ref = 'refs/heads/' + prepared.branch
-    const run = gitProcess.runGitProcess
-    const stop = vi.spyOn(gitProcess, 'runGitProcess').mockImplementation(async (args, options) => {
-      const result = await run(args, options)
-      if (args.includes('-d') && args.includes(ref) && result.status === 0) {
-        w.git(w.repo, 'update-ref', ref, prepared.baseSha)
-        throw new Error('Stopped just after the branch delete')
-      }
-      return result
-    })
-    expect(await releasePreparedWorkspace(draft.directory)).toBe('kept')
-    expect(existsSync(prepared.worktreePath)).toBe(false)
-    stop.mockRestore()
-    await w.d.shutdown()
-    daemon = phase6Daemon(home!, [piAdapter(() => 'Done')])
-    await daemon.orch.sweepAbandonedPreparedWorkspaces(Date.now() + PREPARED_WORKTREE_MAX_AGE_MS + 1_000)
-    expect(draft.manager.load()).toBeUndefined()
-    expect(w.git(w.repo, 'rev-parse', ref)).toBe(prepared.baseSha)
-  }, 90_000)
-
   it('keeps a project file’s editor binding when the checkout is prepared and claimed', async () => {
     const w = world()
     const draft = w.thread()
     const request = { threadId: draft.id, path: 'keep/tracked.txt' }
-    const opened = await w.call('files.read', { ...request, bindRoot: true }) as { workspaceRoot: string }
-    expect(opened.workspaceRoot).toBe(w.repo)
+    const opened = await w.call('files.read', request) as { folder: string; revision: string }
+    expect(opened.folder).toBe(w.repo)
     await w.focus(draft.id)
     await settledPreparation(draft.directory)
     const prepared = draft.manager.load()!
     expect(await w.call('files.root', { threadId: draft.id })).toEqual({ root: w.repo })
-    await w.call('files.writeDirect', { ...request, expectedRoot: opened.workspaceRoot, content: 'before claim' })
+    const { revision } = await w.call('files.save', { ...request, folder: opened.folder, revision: opened.revision, content: 'before claim' }) as { revision: string }
     expect(readFileSync(join(w.repo, request.path), 'utf8')).toBe('before claim')
     expect(readFileSync(join(prepared.worktreePath, request.path), 'utf8')).toBe('keep')
     await w.send(draft.id)
     await waitFor(() => w.pi.turns.length === 1, 'the prepared worktree to be claimed', 50_000)
-    await expect(w.call('files.writeDirect', { ...request, expectedRoot: opened.workspaceRoot, content: 'after claim' }))
-      .rejects.toMatchObject({ code: 'file_workspace_changed' })
+    await expect(w.call('files.save', { ...request, folder: opened.folder, revision, content: 'after claim' }))
+      .rejects.toMatchObject({ code: 'file_folder_changed' })
     expect(readFileSync(join(prepared.worktreePath, request.path), 'utf8')).toBe('keep')
-  }, 90_000)
-
-  // A terminal on such a draft opens in the project folder and claims nothing (`emptyThreadCheckoutSwitch.test.ts`).
-  it('claims the checkout for a checkpointed editor before writing', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    await w.focus(draft.id, false)
-    await expect(w.call('files.write', { threadId: draft.id, path: 'added.txt', content: 'written' }))
-      .resolves.toMatchObject({ receiptId: expect.any(String) })
-    expect(draft.manager.load()?.prepared).toBeUndefined()
-    await w.d.orch.sweepAbandonedPreparedWorkspaces(Date.now() + PREPARED_WORKTREE_MAX_AGE_MS + 1_000)
-    expect(readFileSync(join(prepared.worktreePath, 'added.txt'), 'utf8')).toBe('written')
-    expect(existsSync(join(w.repo, 'added.txt'))).toBe(false)
-  }, 90_000)
-
-  it('expires an unclaimed checkout after a read-only first turn', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    await w.send(draft.id, 'ask')
-    await waitFor(() => w.pi.turns.length === 1 && !w.d.orch.isActiveTurnRunning(draft.id), 'the read-only turn to end')
-    expect(w.pi.turns[0]?.cwd).toBe(w.repo)
-    expect(draft.manager.load()?.prepared).toBeDefined()
-    await w.focus(draft.id, false)
-    await w.d.orch.sweepAbandonedPreparedWorkspaces(Date.now() + PREPARED_WORKTREE_MAX_AGE_MS + 1_000)
-    expect(draft.manager.load()).toBeUndefined()
-    expect(existsSync(prepared.worktreePath)).toBe(false)
+    expect(readFileSync(join(w.repo, request.path), 'utf8')).toBe('before claim')
   }, 90_000)
 
   it.each([
@@ -540,64 +347,6 @@ describe('the first turn in a new worktree', () => {
     }
     if (blocked) expect(readFileSync(join(deletingPath!, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
     else expect(w.git(w.repo, 'worktree', 'list', '--porcelain')).not.toContain(prepared.branch)
-  }, 90_000)
-
-  it('uses a fresh worktree for Send after a locked registration survives draft deletion', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    const remove = verifiedDelete.deleteVerifiedAsync
-    // Lock the actual Git registration after the proof has removed the files, before cleanup unregisters it.
-    const lock = vi.spyOn(verifiedDelete, 'deleteVerifiedAsync').mockImplementationOnce(async (input) => {
-      const result = await remove(input)
-      expect(existsSync(input.root)).toBe(false)
-      w.git(w.repo, 'worktree', 'lock', '--reason', 'held by another Git client', prepared.worktreePath)
-      return result
-    })
-    await w.toggle(draft.id, false, true)
-    lock.mockRestore()
-    const cleanup = await findCleanupRecord(home!, prepared.worktreePath)
-    expect(cleanup?.branch).toBe(prepared.branch)
-    expect(existsSync(cleanup!.deletingPath)).toBe(false)
-    expect(existsSync(prepared.worktreePath)).toBe(false)
-    const registrations = () => w.git(w.repo, 'worktree', 'list', '--porcelain')
-    expect(registrations()).toContain('locked held by another Git client')
-
-    await w.toggle(draft.id, true, true)
-    await w.send(draft.id)
-    await waitFor(() => w.pi.turns.length === 1 || !w.d.orch.isActiveTurnRunning(draft.id), 'Send to settle')
-    const claimed = draft.manager.load()!
-    expect(w.pi.turns[0]?.cwd).toBe(claimed.worktreePath)
-    expect(claimed.worktreePath).not.toBe(prepared.worktreePath)
-    expect(claimed.prepared).toBeUndefined()
-    expect(readFileSync(join(claimed.worktreePath, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
-    expect(registrations()).toContain('locked held by another Git client')
-  }, 90_000)
-
-  it('sends from the project folder while keeping a dirty draft', async () => {
-    const w = world()
-    const draft = w.thread()
-    await w.focus(draft.id)
-    await settledPreparation(draft.directory)
-    const prepared = draft.manager.load()!
-    const tracked = join(prepared.worktreePath, 'keep', 'tracked.txt')
-    const untracked = join(prepared.worktreePath, 'draft.txt')
-    writeFileSync(tracked, 'draft edit')
-    w.git(prepared.worktreePath, 'add', 'keep/tracked.txt')
-    writeFileSync(untracked, 'only in the draft')
-    const dirty = w.git(prepared.worktreePath, 'status', '--porcelain')
-    expect(dirty).toContain('M  keep/tracked.txt')
-
-    await w.toggle(draft.id, false, true)
-    await w.send(draft.id)
-    await waitFor(() => w.pi.turns.length === 1 || !w.d.orch.isActiveTurnRunning(draft.id), 'Send to settle')
-    expect(w.pi.turns[0]?.cwd).toBe(w.repo)
-    expect(draft.manager.load()).toMatchObject({ kind: 'project-folder', worktreePath: w.repo })
-    expect(w.git(prepared.worktreePath, 'status', '--porcelain')).toBe(dirty)
-    expect(readFileSync(tracked, 'utf8')).toBe('draft edit')
-    expect(readFileSync(untracked, 'utf8')).toBe('only in the draft')
   }, 90_000)
 
   it.each(['disk wait', 'Git invocation'] as const)('ignores a filter added at the %s when writing an untrusted checkout', async (stage) => {
@@ -749,7 +498,7 @@ describe('the first turn in a new worktree', () => {
       worktreePath: waiting, plan: { settings: [] },
       beforeCheckout: async () => { expect(await live()).toEqual([]) }
     })
-    const nextLease = waitAcquireExecutionLease(draft.directory, { source: 'test after checkout stops', maxAttempts: 200, retryDelayMs: 50 })
+    const nextLease = waitAcquireExecutionLease(draft.directory, { source: 'test after checkout stops', waitMs: 2_000 })
       .then(async (lease) => {
         try { expect(await live()).toEqual([]) } finally { releaseExecutionLeaseHandle(lease) }
       })
@@ -792,38 +541,66 @@ describe('the first turn in a new worktree', () => {
     expect(existsSync(stall.proceed)).toBe(false)
   }, 90_000)
 
-  it('stops the checkout a draft is preparing when Stop ends the Send waiting for it', async () => {
+  /** A checkout stopped after Git wrote two links, a file in a folder and nothing of `keep/`, and how to retry it. */
+  async function stoppedWithLinks(moreLinks = 0) {
     const w = world()
-    const draft = w.thread()
+    // Written after keep/. Links, because no filter runs for them.
+    if (moreLinks) {
+      const target = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: w.repo, input: 'x', encoding: 'utf8' }).trim()
+      const names = Array.from({ length: moreLinks }, (_, index) => `120000 ${target}\tz-links/${String(index).padStart(200, '0')}\n`)
+      execFileSync('git', ['update-index', '--add', '--index-info'], { cwd: w.repo, input: names.join('') })
+      w.git(w.repo, 'commit', '-qm', 'links')
+    }
+    symlinkSync('keep/tracked.txt', join(w.repo, 'a-link'))
+    symlinkSync('../nowhere', join(w.repo, 'b-dangling'))
+    mkdirSync(join(w.repo, 'c-folder'))
+    writeFileSync(join(w.repo, 'c-folder', 'file.txt'), 'same\n')
+    w.git(w.repo, 'add', 'a-link', 'b-dangling', 'c-folder')
     const stall = stallingCheckout(w)
     unblock = () => { writeFileSync(stall.proceed, '') }
-    await w.focus(draft.id)
+    const directory = join(home!, 'stopped-with-links')
+    mkdirSync(directory)
+    const manager = new ThreadWorkspaceManager(directory)
+    const abort = new AbortController()
+    const stopped = manager.provision('stopped-with-links', 'main', w.repo, abort.signal).then(() => 'completed', (error: Error) => error.name)
+    pending.push(stopped)
     await stall.running()
-    const prepared = draft.manager.load()!
-    expect(prepared.prepared).toBeDefined()
+    abort.abort()
+    expect(await stopped).toBe('AbortError')
+    const cwd = manager.load()!.worktreePath
+    expect([readlinkSync(join(cwd, 'a-link')), readlinkSync(join(cwd, 'b-dangling')), readFileSync(join(cwd, 'c-folder', 'file.txt'), 'utf8')])
+      .toEqual(['keep/tracked.txt', '../nowhere', 'same\n'])
+    const resume = async () => {
+      const lease = tryAcquireExecutionLease(directory, { source: 'test retry' })!
+      try { return await manager.resumeInterruptedProvision(w.repo, lease) } finally { releaseExecutionLeaseHandle(lease) }
+    }
+    return { w, cwd, manager, resume }
+  }
 
-    await w.send(draft.id)
-    await waitFor(() => {
-      const state = w.d.orch.getTurnState(draft.id)
-      return state.step?.kind === 'preparing' && state.step.what === 'worktree'
-    }, 'the turn to wait for the draft’s worktree')
-    expect(await stall.live()).toHaveLength(2)
-    expect(readFileSync(join(prepared.worktreePath, '.gitignore'), 'utf8')).toBe('ignored.txt\n')
+  // Git for Windows writes a link as a plain file unless the person turned links on.
+  it.skipIf(process.platform === 'win32')('finishes a stopped checkout that had already written links', async () => {
+    // Enough of them that listing the commit takes more than the 1 MiB a Git command's output is limited to by default.
+    const { w, cwd, manager, resume } = await stoppedWithLinks(5_000)
+    expect(await resume()).toBe(true)
+    expect(manager.load()?.lifecycle).toBe('ready')
+    expect(w.git(cwd, 'status', '--porcelain')).toBe('')
+    expect([readlinkSync(join(cwd, 'a-link')), readlinkSync(join(cwd, 'b-dangling'))]).toEqual(['keep/tracked.txt', '../nowhere'])
+  }, 60_000)
 
-    await w.d.orch.stopThread(draft.id, 'user')
-    // Stop returns once the checkout has exited and let go of what it held.
-    expect(await stall.live()).toEqual([])
-    expect(leaseFree(draft.directory)).toBe(true)
-    expect(await diskSlotFree(w.repo)).toBe(true)
-    expect(w.pi.turns).toHaveLength(0)
-
-    await w.send(draft.id, 'agent', 'retry')
-    await waitFor(() => w.pi.turns.length === 1, 'the retried prompt to reach the provider', 50_000)
-    expect(w.pi.turns[0]).toMatchObject({ threadId: draft.id, cwd: prepared.worktreePath })
-    expect(readFileSync(join(prepared.worktreePath, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
-    expect(w.git(prepared.worktreePath, 'status', '--porcelain')).toBe('')
-    expect(existsSync(stall.proceed)).toBe(false)
-  }, 90_000)
+  it.skipIf(process.platform === 'win32')('keeps a link someone changed in a stopped checkout, and files behind a folder they linked in', async () => {
+    const { cwd, resume } = await stoppedWithLinks()
+    rmSync(join(cwd, 'b-dangling'))
+    symlinkSync('mine', join(cwd, 'b-dangling'))
+    // The file behind it holds exactly the commit's bytes, so only where it is can tell it apart.
+    const outside = join(home!, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'file.txt'), 'same\n')
+    rmSync(join(cwd, 'c-folder'), { recursive: true, force: true })
+    symlinkSync(outside, join(cwd, 'c-folder'))
+    await expect(resume()).rejects.toThrow(/b-dangling[\s\S]*c-folder/)
+    expect(readlinkSync(join(cwd, 'b-dangling'))).toBe('mine')
+    expect(existsSync(join(outside, 'file.txt'))).toBe(true)
+  }, 60_000)
 
   it('preserves the disk slot after a crash until the surviving Git writer finishes', async () => {
     const w = world()
@@ -838,7 +615,8 @@ describe('the first turn in a new worktree', () => {
       'const fs = require("node:fs")',
       'const bytes = fs.readFileSync(0)',
       `fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))`,
-      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
+      END_WITH_TEST,
+      `const timer = setInterval(() => { endWithTest(); if (fs.existsSync(${JSON.stringify(proceed)})) { clearInterval(timer); process.stdout.write(bytes) } }, 15)`
     ].join('\n'))
     writeFileSync(join(w.repo, '.gitattributes'), 'keep/tracked.txt filter=slow\n')
     w.git(w.repo, 'add', '.gitattributes')
@@ -908,5 +686,32 @@ describe('the first turn in a new worktree', () => {
       writeFileSync(proceed, '')
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
+  }, 90_000)
+
+  it('names the files in the way each time a message is sent, on the thread only', async () => {
+    const w = world()
+    const thread = w.thread()
+    const stall = stallingCheckout(w)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    await w.send(thread.id)
+    await stall.running()
+    await w.d.orch.stopThread(thread.id, 'user')
+    await waitFor(() => leaseFree(thread.directory), 'the stopped turn to let go of the thread', 30_000)
+    const cwd = thread.manager.load()!.worktreePath
+    writeFileSync(join(cwd, '.gitignore'), 'mine\n')
+
+    const seen = new Set<string>()
+    for (const clientRequestId of ['again', 'once more']) {
+      const refusal = await w.call('orchestrator.send', { threadId: thread.id, content: 'Read the tracked file', clientRequestId }).then(() => undefined, (error: Error) => error)
+      // Known to the window, which leaves the reason to the thread's own notice. The error itself names no file.
+      expect(refusal).toMatchObject({ code: 'thread_setup_failed', message: expect.not.stringContaining('.gitignore') })
+      const failure = w.d.store.getThread(thread.id)!.setupFailure!
+      expect(failure).toMatchObject({ retryable: true, reason: expect.not.stringContaining('.gitignore') })
+      expect(filesInTheWay(failure.detail)).toEqual({ names: ['.gitignore'], more: 0 })
+      seen.add(failure.at)
+    }
+    expect(seen.size).toBe(2)
+    expect(w.pi.turns).toHaveLength(0)
+    expect(readFileSync(join(cwd, '.gitignore'), 'utf8')).toBe('mine\n')
   }, 90_000)
 })

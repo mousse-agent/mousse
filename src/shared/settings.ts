@@ -11,12 +11,14 @@ import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
 import type { ChatMode } from './types'
 import type { ModelOverride } from './providerInstances'
 import { getSkillIdFromMode } from './chatMode'
-import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from './permissionMode'
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionLimits, type PermissionMode } from './permissionMode'
+import type { HarnessCaps } from './harness/types'
 import type { OwnerAddressRecord } from './ownerAddress'
 import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
 import { normalizeUserThemes, type UserTheme } from './themes/userThemes'
+import type { VoiceModel } from './voiceModels'
 
 /** Color themes only — acrylic is a separate appearance toggle. */
 export type ThemeId =
@@ -27,16 +29,6 @@ export type ThemeId =
   | 'solarized-dark'
   | 'github-dark'
   | 'high-contrast'
-
-/** @deprecated Legacy theme ids persisted before acrylic was decoupled. */
-export type LegacyThemeId = 'dark-acrylic' | 'light-acrylic' | 'system-acrylic'
-
-/** Removed themes, mapped to the closest one that remains. */
-export const REMOVED_THEME_IDS: Readonly<Record<string, ThemeId>> = {
-  'dark-modern': 'dark',
-  'one-dark': 'github-dark',
-  monokai: 'dark'
-}
 
 export type ThemeScheme = 'dark' | 'light' | 'system'
 
@@ -61,10 +53,15 @@ export interface AppearanceSettings {
   /** The id of the user theme in use; empty when a built-in theme is. */
   userTheme: string
   accentColor: string
-  /** Windows acrylic / translucent glass over any theme. */
+  /** Window transparency: the desktop shows through the window (Windows acrylic, macOS vibrancy, Linux alpha). */
   acrylic: boolean
-  /** 0–100: how strong the glass effect is (opacity + blur). */
+  /** 0–100: how much the desktop shows through the window while `acrylic` is on. */
   acrylicIntensity: number
+  /** In-app glass: menus, lists and dialogs are frosted over what is behind them in the app, on an opaque or
+   * transparent window alike. Off keeps them solid, as before the setting existed. */
+  appGlass: boolean
+  /** 0–100: how see-through the in-app glass is. Its fill stays dense enough to keep text readable. */
+  appGlassIntensity: number
   /** Show LaTeX in chat replies and Markdown previews as formatted equations. */
   renderMath: boolean
   /** Show a streaming reply a finished paragraph (list item, heading, line of code) at a time, each fading in. */
@@ -211,84 +208,14 @@ export function normalizePermissionSettings(raw?: Partial<PermissionSettings> | 
   return { defaultMode: raw?.defaultMode === undefined ? DEFAULT_PERMISSION_MODE : normalizePermissionMode(raw.defaultMode) }
 }
 
-/** A whole number of tokens from the minimum to the maximum below, or the model's own window. */
-export type ContextCompactionTokens = number | 'model-max'
-
-/** When a thread's prompt cache has expired: suggest compacting before the next send, or say nothing. */
-export type IdleCompactionSetting = 'suggest' | 'off'
-
-export interface ContextSettings {
-  compactionEnabled: boolean
-  compactionTokens: ContextCompactionTokens
-  /** The composer's Full/Compact chip and the context popover's Compact now, once the cache has expired. */
-  idleCompaction: IdleCompactionSetting
-}
-
-export const CONTEXT_COMPACTION_MIN_TOKENS = 32_000
-export const CONTEXT_COMPACTION_MAX_TOKENS = 2_000_000
-
-/** The sizes the compact-context menu offers; any other size in range can be typed. */
-export const CONTEXT_COMPACTION_PRESETS: readonly number[] = [128_000, 256_000, 512_000, 1_000_000]
-
-export function isContextCompactionSize(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) &&
-    value >= CONTEXT_COMPACTION_MIN_TOKENS && value <= CONTEXT_COMPACTION_MAX_TOKENS
-}
-
-/** A size as people write it: `300k`, `1M`, `1.5M`, or the digits when it is not a round number. */
-export function formatContextCompactionSize(tokens: number): string {
-  if (tokens >= 1_000_000 && tokens % 100_000 === 0) return `${tokens / 1_000_000}M`
-  if (tokens % 1000 === 0) return `${tokens / 1000}k`
-  return tokens.toLocaleString('en-US')
-}
-
-/**
- * A typed size: `300k`, `300000`, `300,000`, `0.3m`, `1M`, optionally followed by `tokens`.
- * Undefined when it is not a whole number of tokens in range.
- */
-export function parseContextCompactionSize(text: string): number | undefined {
-  const match = /^(\d+(?:\.\d+)?|\.\d+)([km])?(?:tokens?)?$/.exec(text.toLowerCase().replace(/[\s,_]/g, ''))
-  if (!match) return undefined
-  const exact = Number(match[1]) * (match[2] === 'm' ? 1_000_000 : match[2] === 'k' ? 1000 : 1)
-  const tokens = Math.round(exact)
-  // Whole tokens only; the rounding just absorbs float noise such as 0.3 × 1M.
-  if (Math.abs(exact - tokens) > 1e-6) return undefined
-  return isContextCompactionSize(tokens) ? tokens : undefined
-}
-
-/** Compact near the model's own window, as each provider's CLI does; a fixed size is opt-in. */
-export const DEFAULT_CONTEXT_COMPACTION_TOKENS: ContextCompactionTokens = 'model-max'
-
-/**
- * Marker on the stored context section: the default above has been applied once. Every install wrote
- * the previous default (128k) to disk, so a stored 128k without this marker is that old default.
- */
-export const CONTEXT_COMPACTION_DEFAULT_MARKER = 'modelMaxDefault'
-
-export function normalizeContextSettings(raw?: Partial<ContextSettings> | null): ContextSettings {
-  // A size from an older build or a hand-edited file that is out of range or not whole: the default.
-  const tokens: unknown = raw?.compactionTokens
-  return {
-    compactionEnabled: typeof raw?.compactionEnabled === 'boolean' ? raw.compactionEnabled : true,
-    compactionTokens: tokens === 'model-max' || isContextCompactionSize(tokens) ? tokens : DEFAULT_CONTEXT_COMPACTION_TOKENS,
-    idleCompaction: raw?.idleCompaction === 'off' ? 'off' : 'suggest'
-  }
-}
-
-export function resolveContextCompactionTokens(selected: ContextCompactionTokens, modelMaxContext: number): number {
-  const maximum = Number.isFinite(modelMaxContext) && modelMaxContext > 0 ? modelMaxContext : 128000
-  return selected === 'model-max' ? maximum : Math.min(selected, maximum)
-}
-
 /** Room kept free under a model's window so the summary request itself fits. */
 export const DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384
 /** Without a smaller size, compaction starts at this share of the window. */
 export const EXACT_COMPACTION_USAGE_RATIO = 0.95
 
 /**
- * The active-context size at which a thread compacts, for a model with this window and an optional
- * chosen size. Infinity when the window is unknown. The daemon compacts at this point, and Settings
- * shows it.
+ * The active-context size at which a thread or bot chat folds for a model with this window.
+ * Infinity when the window is unknown.
  */
 export function contextCompactionPoint(
   contextWindow: number,
@@ -303,23 +230,6 @@ export function contextCompactionPoint(
     ? Math.min(configuredThreshold, contextWindow)
     : watermark
   return Math.min(watermark, configured, contextWindow - reserve)
-}
-
-/**
- * Where a thread compacts under the Compact context setting. A size compacts at `contextCompactionPoint`
- * of the model's window when it is known, else of the size itself; Auto (`model-max`) waits for a known
- * window. Undefined when compaction is off or the point is not known yet. The daemon compacts here and
- * the context popover shows it.
- */
-export function settingCompactionPoint(
-  context: Pick<ContextSettings, 'compactionEnabled' | 'compactionTokens'>,
-  knownWindow?: number
-): number | undefined {
-  if (!context.compactionEnabled) return undefined
-  const size = typeof context.compactionTokens === 'number' ? context.compactionTokens : knownWindow
-  if (size === undefined) return undefined
-  const point = contextCompactionPoint(knownWindow ?? size, size)
-  return Number.isFinite(point) ? point : undefined
 }
 
 /**
@@ -379,6 +289,12 @@ export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> 
 export interface RunSettings {
   resumeAfterUsageLimit: boolean
   usageLimitPauseCap: number
+  /**
+   * After an update, a restart or a crash, work the restart cut off carries on by itself (a thread's turn, a subagent's,
+   * the provider's background work); after a person quits Mousse it waits for Continue (SPEC §12.9). Read at boot.
+   * Absent counts as on.
+   */
+  resumeAfterRestart: boolean
   newThreadWorktree: boolean
   /** When a new private thread archives itself (`Thread.expiresAt`); `never`: it does not. Each new chat can change it. */
   privateThreadExpiry: ExpiryPreset | 'never'
@@ -389,34 +305,16 @@ export interface RunSettings {
    * after the last one ends. The screen may still turn off. Absent counts as on.
    */
   keepAwake: boolean
-  /**
-   * How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2). `strict`: on
-   * a provider that reports a tool only when it starts, a steer held for a tool waits for the provider's own turn to
-   * end, or Send now. Absent or `best_effort`: it goes in shortly after the tool. No UI sets it.
-   */
-  steerRelease?: Record<string, SteerRelease>
-  /**
-   * Whether the title bar's New thread asks for the project first, in a grid of projects, instead of opening a blank
-   * thread in the last project at once. A new profile starts with it on; a profile already in use when the picker came
-   * starts with it off (`settleNewThreadPickerDefault`). Absent counts as on.
-   */
-  newThreadPicker?: boolean
 }
-
-export type SteerRelease = 'best_effort' | 'strict'
 
 export const DEFAULT_USAGE_LIMIT_PAUSE_CAP = 3
 export const MAX_USAGE_LIMIT_PAUSE_CAP = 10
 
 export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSettings {
   const cap = raw?.usageLimitPauseCap
-  const release = raw?.steerRelease && typeof raw.steerRelease === 'object'
-    ? Object.entries(raw.steerRelease).filter((entry): entry is [string, SteerRelease] => entry[1] === 'strict' || entry[1] === 'best_effort')
-    : []
   return {
-    ...(release.length ? { steerRelease: Object.fromEntries(release) } : {}),
-    ...(typeof raw?.newThreadPicker === 'boolean' ? { newThreadPicker: raw.newThreadPicker } : {}),
     resumeAfterUsageLimit: raw?.resumeAfterUsageLimit === true,
+    resumeAfterRestart: raw?.resumeAfterRestart !== false,
     usageLimitPauseCap:
       typeof cap === 'number' && Number.isInteger(cap) && cap >= 1 && cap <= MAX_USAGE_LIMIT_PAUSE_CAP
         ? cap
@@ -491,11 +389,6 @@ export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMa
 export interface ExperimentalSettings {
   botAsksFirstOff: boolean
   subagentWorktrees: boolean
-  /**
-   * Performance (Settings → Labs), off unless turned on: moving bot faces are a body picture drawn once per state with
-   * flat 2D eyes animated over it, instead of the whole face drawn in 3D every frame.
-   */
-  hybridBotFaces: boolean
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
@@ -507,7 +400,6 @@ export function normalizeExperimentalSettings(raw?: Partial<ExperimentalSettings
   return {
     botAsksFirstOff: raw?.botAsksFirstOff === true,
     subagentWorktrees: raw?.subagentWorktrees === true,
-    hybridBotFaces: raw?.hybridBotFaces === true,
     sidebarAnimations: raw?.sidebarAnimations !== false,
     newChatAnimations: raw?.newChatAnimations !== false,
     shimmerAnimations: raw?.shimmerAnimations !== false,
@@ -592,7 +484,6 @@ export interface MousseSettings {
   /** Read aloud, shared by every window and the voice settings tools. Absent until set; defaults in DEFAULT_SPEECH_SETTINGS. */
   speech?: SpeechSettings
   permissions: PermissionSettings
-  context: ContextSettings
   agentAccess: AgentAccessSettings
   runs: RunSettings
   /** Settings → Agents → Guardrails. */
@@ -610,11 +501,8 @@ export interface MousseSettings {
     effort?: string
     /** The model's name when it was chosen, for the CLI and devices that have no listing of it. */
     name?: string
-    /**
-     * Provider instance of the default selection. Authoritative when set; a later update that names
-     * only `llmProvider` clears it (see `SettingsStore.set`).
-     */
-    instanceId?: string
+    /** Provider instance of the default model. */
+    instanceId: string
     /** Provider instances (`providers.instances` in the profile config); owned by the daemon. */
     instances?: Record<string, unknown>
   }
@@ -626,8 +514,8 @@ export interface MousseSettings {
     llmProvider: LlmProviderId
     model: string
     effort?: string
-    /** Provider instance of the title model; absent on records from before instances (legacy mapping). */
-    instanceId?: string
+    /** Blank when naming is Automatic or First line only. */
+    instanceId: string
     /** The person's own instructions for the title model (`titleSystemPrompt`); absent or blank for none. */
     prompt?: string
     /**
@@ -643,7 +531,7 @@ export interface MousseSettings {
   botModel: {
     llmProvider: LlmProviderId
     model: string
-    instanceId?: string
+    instanceId: string
   }
   agents: {
     enabled: Record<AgentTypeId, boolean>
@@ -725,6 +613,13 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
+  /**
+   * Which permission modes the agent can run in, for a composer that has this listing but not the instance's snapshot:
+   * a chat on another computer. Absent from a computer on an older version.
+   */
+  caps?: Pick<HarnessCaps, 'toolControl' | 'autoPermissionMode'>
+  /** What limits those modes on its computer now, when something does. */
+  permissionLimits?: PermissionLimits
 }
 
 /**
@@ -781,6 +676,8 @@ export interface SettingsOptions {
   themes: ThemeOption[]
   accentColors: AccentColorOption[]
   llmProviders: LlmProviderOption[]
+  /** The online voice models those providers offer. Absent from a daemon that predates them. */
+  voiceModels?: VoiceModel[]
   agentTypes: AgentTypeOption[]
   /**
    * The bot model choices (`botModel`): the listing narrowed to the ready instances and models that
@@ -837,6 +734,20 @@ export function botPickProviderOptions(providers: readonly LlmProviderOption[], 
 export const ACRYLIC_INTENSITY_MIN = 0
 export const ACRYLIC_INTENSITY_MAX = 100
 export const ACRYLIC_INTENSITY_DEFAULT = 55
+export const APP_GLASS_INTENSITY_DEFAULT = 50
+
+export function clampAppGlassIntensity(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return APP_GLASS_INTENSITY_DEFAULT
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/** The in-app glass dial (0–100) as a fill alpha and a backdrop blur. The fill never drops below 0.66, so text on
+ * menus and dialogs stays readable over busy content. */
+export function appGlassTokens(intensity: number): { alpha: number; blurPx: number } {
+  const t = clampAppGlassIntensity(intensity) / 100
+  return { alpha: Math.round((0.94 - t * 0.28) * 1000) / 1000, blurPx: Math.round(6 + t * 18) }
+}
 
 export type FrostedComposerSlider = 'frostedComposerOpacity' | 'frostedComposerBlur' | 'frostedComposerSaturation'
 
@@ -1042,6 +953,8 @@ export function getDefaultSettings(): MousseSettings {
       accentColor: '#a785c7',
       acrylic: false,
       acrylicIntensity: ACRYLIC_INTENSITY_DEFAULT,
+      appGlass: false,
+      appGlassIntensity: APP_GLASS_INTENSITY_DEFAULT,
       renderMath: true,
       replyPacing: true,
       interfaceFont: { ...DEFAULT_FONT_CHOICE },
@@ -1066,7 +979,6 @@ export function getDefaultSettings(): MousseSettings {
     },
     shortcuts: {},
     permissions: normalizePermissionSettings(),
-    context: normalizeContextSettings(),
     agentAccess: normalizeAgentAccessSettings(),
     runs: normalizeRunSettings(),
     guardrails: normalizeGuardrailSettings(),
@@ -1075,14 +987,17 @@ export function getDefaultSettings(): MousseSettings {
     branches: normalizeBranchNamingSettings(),
     errorReports: normalizeErrorReportSettings(),
     provider: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     title: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
     botModel: {
+      instanceId: '',
       llmProvider: '',
       model: ''
     },
@@ -1133,46 +1048,17 @@ export function getDefaultSettings(): MousseSettings {
   }
 }
 
-/**
- * Normalize appearance from disk / partial updates.
- * Migrates legacy theme ids (`*-acrylic`) into theme + acrylic boolean.
- */
-export function normalizeAppearance(
-  raw: (Omit<Partial<AppearanceSettings>, 'threadProjectColors'> & { threadProjectColors?: ThreadProjectColorStyle | boolean; theme?: string }) | null | undefined
-): AppearanceSettings {
+/** Normalize appearance from disk or partial updates. */
+export function normalizeAppearance(raw?: Partial<AppearanceSettings> | null): AppearanceSettings {
   const defaults = getDefaultSettings().appearance
   if (!raw || typeof raw !== 'object') {
     return { ...defaults }
   }
 
-  let theme: string = typeof raw.theme === 'string' ? raw.theme : defaults.theme
-  let acrylic = typeof raw.acrylic === 'boolean' ? raw.acrylic : undefined
-
-  if (theme === 'dark-acrylic') {
-    theme = 'dark'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'light-acrylic') {
-    theme = 'light'
-    if (acrylic === undefined) acrylic = true
-  } else if (theme === 'system-acrylic') {
-    theme = 'system'
-    if (acrylic === undefined) acrylic = true
-  }
-
-  theme = REMOVED_THEME_IDS[theme] ?? theme
-
-  if (!VALID_THEME_IDS.has(theme)) {
-    theme = defaults.theme
-  }
-
-  if (acrylic === undefined) {
-    acrylic = defaults.acrylic
-  }
-
   // A user theme in use sets the built-in theme to its base, so everything that reads `theme` sees the right one.
   const userThemes = normalizeUserThemes(raw.userThemes)
   const active = typeof raw.userTheme === 'string' ? userThemes.find((entry) => entry.id === raw.userTheme) : undefined
-  if (active) theme = active.base
+  const theme = active?.base ?? (raw.theme && VALID_THEME_IDS.has(raw.theme) ? raw.theme : defaults.theme)
 
   const accentColor =
     typeof raw.accentColor === 'string' && raw.accentColor.trim()
@@ -1180,23 +1066,23 @@ export function normalizeAppearance(
       : defaults.accentColor
 
   return {
-    theme: theme as ThemeId,
+    theme,
     userThemes,
     userTheme: active?.id ?? '',
     accentColor,
-    acrylic,
+    acrylic: typeof raw.acrylic === 'boolean' ? raw.acrylic : defaults.acrylic,
     acrylicIntensity: clampAcrylicIntensity(
       raw.acrylicIntensity !== undefined ? raw.acrylicIntensity : defaults.acrylicIntensity
     ),
+    appGlass: typeof raw.appGlass === 'boolean' ? raw.appGlass : defaults.appGlass,
+    appGlassIntensity: clampAppGlassIntensity(raw.appGlassIntensity !== undefined ? raw.appGlassIntensity : defaults.appGlassIntensity),
     renderMath: typeof raw.renderMath === 'boolean' ? raw.renderMath : defaults.renderMath,
     replyPacing: typeof raw.replyPacing === 'boolean' ? raw.replyPacing : defaults.replyPacing,
     interfaceFont: normalizeFontChoice(raw.interfaceFont),
     codeFont: normalizeFontChoice(raw.codeFont),
     threadProjectColors:
-      raw.threadProjectColors === false ? 'off'
-        : raw.threadProjectColors === true ? 'fill'
-          : raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
-            ? raw.threadProjectColors : defaults.threadProjectColors,
+      raw.threadProjectColors === 'off' || raw.threadProjectColors === 'outline' || raw.threadProjectColors === 'fill' || raw.threadProjectColors === 'gradient'
+        ? raw.threadProjectColors : defaults.threadProjectColors,
     replyPreviews: typeof raw.replyPreviews === 'boolean' ? raw.replyPreviews : defaults.replyPreviews,
     threadPathInTitleBar:
       typeof raw.threadPathInTitleBar === 'boolean' ? raw.threadPathInTitleBar : defaults.threadPathInTitleBar,
@@ -1220,61 +1106,37 @@ export function appearanceUsesAcrylic(appearance: Pick<AppearanceSettings, 'acry
   return Boolean(appearance.acrylic)
 }
 
-/** @deprecated Use appearanceUsesAcrylic — kept for any stray imports during transition. */
-export function themeUsesAcrylic(theme: string): boolean {
-  return theme.endsWith('-acrylic') || theme === 'system-acrylic'
-}
-
 export function resolveSkillModelSettings(
   settings: MousseSettings,
   skillId: string
 ): SkillModelSettings | undefined {
   const skillModel = settings.integrations.skills.model[skillId]
-  if (!skillModel?.llmProvider || !skillModel.model) return undefined
-  // The skill's own instance, so a second account of one provider runs the skill (legacy records
-  // name only `llmProvider` and map to its built-in instance when the turn resolves).
-  const instanceId = skillModel.instanceId?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider: skillModel.llmProvider, model: skillModel.model, ...(skillModel.effort ? { effort: skillModel.effort } : {}) }
+  if (!skillModel?.instanceId?.trim() || !skillModel.model) return undefined
+  return skillModel
 }
 
 /** Last composer/chat model. Used as the default for newly created threads. */
 export function lastUsedChatModel(
   settings: Pick<MousseSettings, 'provider'>
 ): ModelOverride | undefined {
-  const llmProvider = settings.provider.llmProvider?.trim() ?? ''
-  const model = settings.provider.model?.trim() ?? ''
-  if (!llmProvider || !model) return undefined
-  const { instanceId: rawInstance, effort, name } = settings.provider
-  const instanceId = rawInstance?.trim()
-  return { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
+  const { instanceId, llmProvider, model, effort, name } = settings.provider
+  const id = instanceId?.trim()
+  const modelId = model?.trim()
+  if (!id || !modelId) return undefined
+  return { instanceId: id, llmProvider, model: modelId, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
 }
 
 export function resolveModelForMode(
   settings: MousseSettings,
   mode: ChatMode,
-  connectedProviderIds: Set<string> | string[] = []
+  isConfigured: (instanceId: string) => boolean = () => false
 ): ModelOverride {
-  const connected = connectedProviderIds instanceof Set
-    ? connectedProviderIds
-    : new Set(connectedProviderIds)
-
   const skillId = getSkillIdFromMode(mode)
   if (skillId) {
     const skillModel = resolveSkillModelSettings(settings, skillId)
-    if (skillModel && connected.has(skillModel.llmProvider)) {
-      return skillModel
-    }
+    if (skillModel && isConfigured(skillModel.instanceId)) return skillModel
   }
-
-  // The default keeps its provider instance so a turn resolves the instance that was picked.
-  const { llmProvider, model, effort, name } = settings.provider
-  const instanceId = settings.provider.instanceId?.trim()
-  const selection = { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}), ...(name ? { name } : {}) }
-  if (llmProvider && model && connected.has(llmProvider)) {
-    return selection
-  }
-
-  return selection
+  return lastUsedChatModel(settings) ?? { instanceId: '', llmProvider: '', model: '' }
 }
 
 /** A read aloud playback speed. */

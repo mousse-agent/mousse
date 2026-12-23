@@ -41,15 +41,14 @@ export interface EngineLimits {
    */
   uploadIdleMs: number
   /**
-   * How often, in bytes, the computer taking such a value saves how much it holds and says so: what a restart on either
-   * side goes on from. A whole number of 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * Spacing of upload checkpoints on a fast link, in whole 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   * The first part and progress on a slow link are saved sooner.
    */
   uploadSaveBytes: number
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
   resultWaitFloorMs: number
   /**
-   * How long the Hub waits for an engine pairing to open a thread's private stream (`bridge.hub.attach`), and for
-   * each page of a large answer it fetches.
+   * How long the Hub waits for an engine pairing to answer a call, and for each page of a large answer it fetches.
    */
   hubRoutedDeadlineMs: number
   /** How often this profile's own delegation is checked for renewal while the engine is on. */
@@ -107,9 +106,9 @@ export interface EngineLimits {
    */
   botStreamsPerConnection: number
   /**
-   * Control streams (`mousse.hello`: the hello, pairing back and the reverse-access exchange, open as long as the
-   * connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot places, so a
-   * connection's own hello never holds a call's place. At most the helper's own control places (4).
+   * Control streams (`mousse.hello`: the hello, pairing back, and the reverse-access exchange, which alone stays open
+   * as long as the connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot
+   * places, so none of them holds a call's place. At most the helper's own control places (4).
    */
   controlStreamsPerConnection: number
   /**
@@ -168,7 +167,7 @@ export interface EngineLimits {
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
   pairbackDeadlineMs: number
-  /** How long "Use another computer" waits for its check that the computer answers (`join.probe`). */
+  /** How long adding a computer by its link waits for the check that the computer answers (`join.probe`). */
   joinProbeDeadlineMs: number
   /** The wait before a pairing step that failed (a grant not saved, a pairback not answered) is tried again. */
   pairingRetryMs: number
@@ -224,7 +223,7 @@ export interface EngineLimits {
   pairLinkMaxChars: number
   /** How long adding this computer's own relay (pasting its link, `relay.enroll`) may take: the helper resolves and dials it. */
   relayEnrollDeadlineMs: number
-  /** Most relay routes one device's row asks about at once ("<host> can be reached through relay … Allow?"). */
+  /** Most relay routes one device's row asks about at once ("<host> can also be reached through a relay you haven't used before… Allow?"). */
   relayOffersShown: number
   /** How long a burst of relay events is gathered before the relay lists are read again (once each). */
   relayReadDebounceMs: number
@@ -244,33 +243,19 @@ export interface EngineLimits {
   /** How many times the Plus state and the removals are asked for at hello before the app waits for an event. */
   plusReadTries: number
   /**
-   * How long a request to use the other computer of a one-way pairing waits for its owner to press Allow or Not now
-   * ("Use <name> from here…"); past it the row says it expired and the other computer's prompt closes.
+   * How long an ask for more access on another computer waits for its owner to answer: long enough to walk there.
+   * Past it both computers say it expired and the prompt closes.
    */
   accessAskMs: number
-  /** The least time between two such requests from this computer to one other computer. */
-  accessAskGapMs: number
+  /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
+  accessHeardMs: number
+  /** How often a removed device that was offline is tried again, to tell it that it was removed. */
+  tellRemovedMs: number
   /**
-   * The least time between two Allow prompts one other computer can raise here by asking: a request sooner than this
-   * after the last one is dropped without a prompt.
+   * The least time between two prompts one other computer can raise here by asking: an ask sooner than this after
+   * the last prompt is shown when the time is up.
    */
   accessPromptGapMs: number
-  /**
-   * How long a request id another computer sent is remembered, so a repeat of it never prompts again. Far longer
-   * than a request lives (`accessAskMs`); a request is never repeated after it ends.
-   */
-  accessSeenMs: number
-  /**
-   * The most request ids remembered per other computer within `accessSeenMs`: while that many are held, a new
-   * request is dropped without a prompt, so none is forgotten early. Above what one computer asking no sooner than
-   * `accessAskGapMs` can send in that time.
-   */
-  accessSeenIds: number
-  /**
-   * How long after a grant's role could not be made to follow its device's level (`grant.set_role` failed) it is
-   * tried again, while the row says the change is not applied.
-   */
-  roleRetryMs: number
   /** Most `grant.set_role` tries in one go when the grant changed in between (`revision_conflict`). */
   roleEditTries: number
 }
@@ -303,7 +288,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobDeadlineMs: 120_000,
   appendDeadlineMs: 60_000,
   uploadIdleMs: 60_000,
-  uploadSaveBytes: 256 * 1024,
+  uploadSaveBytes: 2 * 1024 * 1024,
   resultWaitFloorMs: 15_000,
   hubRoutedDeadlineMs: 30_000,
   renewIntervalMs: 60 * 60_000,
@@ -372,12 +357,10 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   relayReadTries: 5,
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
-  accessAskMs: 2 * 60_000,
-  accessAskGapMs: 30_000,
+  accessAskMs: 10 * 60_000,
+  accessHeardMs: 1_000,
+  tellRemovedMs: 60_000,
   accessPromptGapMs: 20_000,
-  accessSeenMs: 60 * 60_000,
-  accessSeenIds: 256,
-  roleRetryMs: 15_000,
   roleEditTries: 3
 })
 
@@ -465,11 +448,9 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
-  accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
+  accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
+  tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
-  accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',
-  accessSeenIds: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS',
-  roleRetryMs: 'MOUSSE_NET_ENGINE_ROLE_RETRY_MS',
   roleEditTries: 'MOUSSE_NET_ENGINE_ROLE_EDIT_TRIES'
 })
 
@@ -579,57 +560,6 @@ export function engineLimitProblems(): readonly string[] {
   return loaded!.problems
 }
 
-/**
- * The deliberate defects the owner checks switch on (`MOUSSE_NET_ENGINE_CONTROL`), each proving its check fails
- * when the thing it guards is broken. Read only by an unpackaged build: an installed app never breaks itself.
- */
-export const ENGINE_CONTROLS = [
-  // phase1a.picker-v1-off
-  'roster-only-directory',
-  'no-renewal',
-  // phase1a.private-streams
-  'second-reader',
-  // phase1a.once-or-unknown
-  'no-host-dedupe',
-  // phase1a.pair-both-ways
-  'no-consent-journal',
-  // phase1a.removal
-  'keep-engine-work',
-  'teardown-on-event-only',
-  // phase1a.path-switch
-  'abort-on-path-replaced',
-  // phase1b.link-app
-  'link-pinned-journal',
-  'already-grants-back',
-  'pin-promotes-kind2',
-  'link-approvals-lost',
-  'link-scheme-registered',
-  // phase1b.routes-app (and phase1b.ssh-add-app)
-  'plus-probe',
-  'egress-probe',
-  'lan-only-candidates',
-  'route-leak',
-  // phase1b.ssh-add-app
-  'refuse-if-paired',
-  'ssh-row-pairback',
-  'profile-before-journal',
-  'grant-id-not-checked',
-  'retry-after-connected',
-  'overwrite-1a-row',
-  'own-row-not-resumed',
-  'existing-reply-not-kept',
-  'removal-skips-unsaved-grant',
-  'ssh-row-not-converted',
-  'remote-autostart',
-  // phase1b.editor-app, phase1b.no-rpc-without-grant: the engine editor refusal skips the editor switch
-  'tunnel-ignores-editor',
-  // phase1b.editor-app: engine rights changes do not run reconcile
-  'no-reconcile'
-] as const
-export type EngineControl = (typeof ENGINE_CONTROLS)[number]
-
-const CONTROL_VARIABLE = 'MOUSSE_NET_ENGINE_CONTROL'
-
 /** Whether this code runs from an installed app (inside its `app.asar`). */
 export function packagedBuild(): boolean {
   try {
@@ -637,33 +567,4 @@ export function packagedBuild(): boolean {
   } catch {
     return true
   }
-}
-
-/** Reads the control from `env`; a name that is not a known control, or any control in an installed app, is reported. */
-export function readEngineControl(
-  env: NodeJS.ProcessEnv,
-  packaged = packagedBuild()
-): { control?: EngineControl; problems: string[] } {
-  const raw = env[CONTROL_VARIABLE]?.trim()
-  if (!raw) return { problems: [] }
-  if (packaged) return { problems: [`${CONTROL_VARIABLE} is ignored by an installed app`] }
-  if (!(ENGINE_CONTROLS as readonly string[]).includes(raw))
-    return {
-      problems: [`${CONTROL_VARIABLE}=${JSON.stringify(raw)} is not a known control; none is on`]
-    }
-  return { control: raw as EngineControl, problems: [] }
-}
-
-let control: { control?: EngineControl; problems: string[] } | undefined
-
-/** Whether the owner check's control `name` is on in this process (read once). */
-export function engineControl(name: EngineControl): boolean {
-  control ??= readEngineControl(process.env)
-  return control.control === name
-}
-
-/** What was wrong with the control variable, reported with the limits. */
-export function engineControlProblems(): readonly string[] {
-  control ??= readEngineControl(process.env)
-  return control.problems
 }

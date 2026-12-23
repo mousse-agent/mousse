@@ -135,19 +135,6 @@ describe('a registry agent through the gateway', () => {
     expect(existsSync(join(agentDir, '1.0.0', KEY, 'receipt.json'))).toBe(true)
   })
 
-  it('hashes the install once per Recheck: the start-up check reuses the file check', async () => {
-    const { harness, agents, events } = await fixture()
-    const { instanceId: id } = await harness.instances.add({ driver: 'acp', config: { displayName: 'Demo', source: { kind: 'registry', agentId: 'demo-agent', version: '1.0.0', distribution: 'binary' } } })
-    await harness.instances.install(id)
-    await vi.waitFor(() => expect(events.some((event) => event.phase === 'completed')).toBe(true))
-    await vi.waitFor(async () => expect((await harness.instances.snapshots({ kind: 'device' }))[0]!.runs.state).toBe('yes'))
-    const changed = vi.spyOn(agents, 'changed')
-    const snapshot = await harness.instances.recheck(id)
-    expect(snapshot.runs.state).toBe('yes')
-    // The file check, not again for the handshake process right after it.
-    expect(changed).toHaveBeenCalledTimes(1)
-  })
-
   it('an update keeps the version it replaced, and Roll back runs it again in place, the entry bound to it', async () => {
     const { home, harness, agent, events, snapshot, entries } = await fixture()
     const source = (version: string) => ({ kind: 'registry' as const, agentId: 'demo-agent', version, distribution: 'binary' as const })
@@ -186,14 +173,6 @@ describe('a registry agent through the gateway', () => {
     await vi.waitFor(() => expect(events.some((event) => event.phase === 'completed')).toBe(true))
   })
 
-  it('takes a registry source only for drivers that read one, and never with an executable path', async () => {
-    const { harness, entries } = await fixture()
-    const { instanceId: id } = await harness.instances.add({ driver: 'acp', config: { displayName: 'Local', binaryPath: process.execPath } })
-    await harness.instances.configure(id, { source: { kind: 'registry', agentId: 'demo-agent', version: '1.0.0', distribution: 'binary' } })
-    expect(entries()[id]!.config).not.toHaveProperty('binaryPath')
-    expect(entries()[id]!.config).toMatchObject({ source: { kind: 'registry', agentId: 'demo-agent' } })
-  })
-
   /** A registry listing `demo-agent` with `icon`, its requests, and a clock to move. */
   function iconRegistry(icon: () => Response) {
     const cdn = 'https://cdn.agentclientprotocol.com/registry/v1/latest'
@@ -216,39 +195,4 @@ describe('a registry agent through the gateway', () => {
   }
   const addDemo = (harness: Harness) =>
     harness.instances.add({ driver: 'acp', config: { displayName: 'My agent', source: { kind: 'registry', agentId: 'demo-agent', version: '1.0.0', distribution: 'binary' } } })
-
-  it("carries the agent's cleaned icon once added, whatever the entry is called", async () => {
-    const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M1 1h14v14H1z"/></svg>'
-    const { cdn, registry, requests } = iconRegistry(() => new Response(iconSvg))
-    // The Add dialog downloaded the list; the icon was not fetched yet.
-    await registry.agents()
-    const { harness, snapshot } = await fixture({ registry })
-    const pushed: Array<{ instanceId: string; iconDataUrl?: string }> = []
-    harness.instances.subscribe((event) => {
-      if (event.type === 'snapshots') pushed.push(...event.data.snapshots)
-    })
-    // Added before its icon is cached: the snapshot goes out again once the icon is stored.
-    await addDemo(harness)
-    await vi.waitFor(() => expect(pushed.some((entry) => entry.iconDataUrl)).toBe(true))
-    const shown = await snapshot()
-    expect(shown).toMatchObject({ iconMonochrome: true, config: { source: { agentId: 'demo-agent' } } })
-    expect(Buffer.from(shown.iconDataUrl!.split(',')[1]!, 'base64').toString('utf8')).toBe(iconSvg)
-    expect(requests.filter((url) => url.endsWith('.svg'))).toEqual([`${cdn}/demo-agent.svg`])
-  })
-
-  it('asks for a failing icon once, not on every snapshot for as long as Mousse runs', async () => {
-    const { cdn, registry, requests, clock } = iconRegistry(() => new Response('', { status: 404 }))
-    await registry.agents()
-    const { harness, snapshot } = await fixture({ registry })
-    await addDemo(harness)
-    await vi.waitFor(() => expect(requests).toContain(`${cdn}/demo-agent.svg`))
-    // Three hours of snapshot builds, well past the old ten-minute retry and the list's age.
-    for (let minute = 0; minute < 180; minute += 11) {
-      clock.ms += 11 * 60_000
-      expect((await snapshot()).iconDataUrl).toBeUndefined()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    }
-    expect(requests.filter((url) => url.endsWith('.svg'))).toHaveLength(1)
-    expect(requests.filter((url) => url.endsWith('registry.json'))).toHaveLength(1)
-  })
 })

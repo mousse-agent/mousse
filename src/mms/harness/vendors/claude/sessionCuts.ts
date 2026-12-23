@@ -13,8 +13,8 @@ import { join } from 'node:path'
  * home of its own.
  */
 
-/** One turn in a saved session's conversation: the prompt Mousse pushed (absent on a turn Claude started) and the history fingerprint it left. */
-export type SessionTurn = { prompt?: string; key?: string }
+/** One turn in a saved session's conversation: the prompt Mousse pushed (absent on a turn Claude started) and the immutable head entry ID it left. */
+export type SessionTurn = { prompt?: string; headEntryId?: string | null }
 
 /** How many turns a saved session remembers; an undo or a fork further back replays the history as text. */
 export const KEPT_TURNS = 64

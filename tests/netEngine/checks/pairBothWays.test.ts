@@ -5,9 +5,7 @@
  * computer starts again and the pairing finishes both ways from its journal, and meanwhile nothing removes the half
  * that is done.
  *
- * Its control (`MOUSSE_NET_ENGINE_CONTROL=no-consent-journal`) writes nothing before `join`, so a crash after the
- * host said yes loses the joiner's half: it fails with `one_way_stuck`. `scripts/net-engine-check.mjs
- * phase1a.pair-both-ways` runs it and prints the marker.
+ * `scripts/net-engine-check.mjs phase1a.pair-both-ways` runs it and prints the marker.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import type { PairingStep } from '../../../src/mms/netEngine/pairing'
@@ -16,12 +14,14 @@ import {
   connectedBothWays,
   connectedWhole,
   deviceState,
+  eventually,
   Fabric,
   CHECK_ROUTE,
   ONE_WAY,
   REAL_HELPER,
   rowFor,
   step,
+  inviteWay,
   type Computer
 } from './harness'
 
@@ -93,11 +93,12 @@ describe('phase1a.pair-both-ways', () => {
       caller = await fabric.computer('caller-again')
     const first = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
-    // The caller keeps its row of the first pairing; joining again replays its grant and its pairback on it.
+    // Joining again is a real ceremony on both sides. The owner's row is new, as its owner removed the caller; the caller
+    // heard of the removal, so the new pairing takes up the row it kept (its access, its nickname).
     const again = await step('one_way_stuck', () => fabric.pair(owner, caller))
     expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
-    // Over Add over SSH the new add's row takes the place of the one the owner removed.
-    if (!ONE_WAY) expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
+    expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
+    expect(rowFor(caller, owner)?.localId).toBe(again.ownerOnCaller)
     await bothGrants(owner, caller)
   }, 180_000)
 
@@ -125,7 +126,7 @@ describe('phase1a.pair-both-ways', () => {
           hit = true
           return true
         }
-        const invite = await owner.dispatch('netEngine.invite', {}, true)
+        const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
         const stopApproving = approveAll(owner)
         try {
           // The join itself may end with the stop.

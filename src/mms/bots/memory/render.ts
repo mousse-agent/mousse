@@ -4,7 +4,9 @@ import {
   estimateTokens,
   memoryGauge,
   memoryRef,
-  type BotMemoryEntry
+  type BotMemoryCapacity,
+  type BotMemoryEntry,
+  type BotMemoryKindCapacity
 } from '../../../shared/bots/personal/memory'
 
 /**
@@ -130,17 +132,44 @@ export function dayTimeLabel(at: number | string, timeZone?: string): string {
 
 /**
  * `[m12 · 3 Nov 2026, 14:05] text (until 12 Nov 2026)`: when it was learned, to the minute, on the owner's clock; an
- * entry given a day it became true (`validFrom`) shows that day only.
+ * entry given a day it became true (`validFrom`) shows that day only. A password kept with it is only named.
  */
-export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text' | 'since' | 'until' | 'learnedAt'>, timeZone?: string): string {
+export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text' | 'secret' | 'since' | 'until' | 'learnedAt'>, timeZone?: string): string {
   const until = entry.until ? ` (until ${dayLabel(entry.until, timeZone)})` : ''
   const when = entry.since === entry.learnedAt ? dayTimeLabel(entry.since, timeZone) : dayLabel(entry.since, timeZone)
-  return `[${memoryRef(entry.id, entry.version)} · ${when}] ${entry.text ?? ''}${until}`
+  return `[${memoryRef(entry.id, entry.version)} · ${when}] ${memoryEntryText(entry)}${until}`
+}
+
+/** What stands for a password memory keeps, wherever it is not asked for: how to look it up. */
+export function memorySecretMark(id: string): string {
+  return `[hidden: memory_read ${id} shows it]`
+}
+
+/** An entry's text as the bot sees it unasked. */
+export function memoryEntryText(entry: Pick<BotMemoryEntry, 'id' | 'text' | 'secret'>): string {
+  return `${entry.text ?? ''}${entry.secret ? ` ${memorySecretMark(entry.id)}` : ''}`
 }
 
 /** Estimated tokens a kind's active entries use against its cap. */
 export function usedTokens(entries: readonly Pick<BotMemoryEntry, 'text'>[]): number {
   return entries.reduce((sum, entry) => sum + estimateTokens(entry.text ?? ''), 0)
+}
+
+function kindCapacity(used: number, cap: number): BotMemoryKindCapacity {
+  return { used, cap, remaining: Math.max(0, cap - used) }
+}
+
+/** Numeric used/cap/remaining estimated tokens per kind, from the same token accounting as the gauges. */
+export function memoryCapacity(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): BotMemoryCapacity {
+  const ownerUsed = usedTokens(active.filter((entry) => entry.kind === 'owner'))
+  const noteUsed = usedTokens(active.filter((entry) => entry.kind === 'note'))
+  const runNoteUsed = usedTokens(active.filter((entry) => entry.kind === 'run_note'))
+  return {
+    owner: kindCapacity(ownerUsed, BOT_MEMORY_CAPS.owner),
+    note: kindCapacity(noteUsed, BOT_MEMORY_CAPS.note),
+    run_note: kindCapacity(runNoteUsed, BOT_MEMORY_CAPS.run_note),
+    core: kindCapacity(ownerUsed + noteUsed, BOT_CORE_MEMORY_TOKENS)
+  }
 }
 
 /** "core 1,241/2,000 (owner 597/600)": owner entries have their own cap inside core, so the bot sees when it is near full. */

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
-import { getLegacyStopRequestPath, getMmsStopRequestPath } from './mmsRuntime'
+import { getMmsStopRequestPath } from './mmsRuntime'
 
 /**
  * The daemon's exit deadline on its own thread. A stop promises the process ends within
@@ -29,14 +29,13 @@ export interface DaemonExitWatchdogOptions {
 }
 
 /**
- * Plain JavaScript run with `eval`, so it needs no bundle entry of its own. It only reads two small
- * files and keeps one timer, so a blocked main thread cannot hold it up.
+ * The watchdog reads the fenced stop request and keeps its timer off the main thread.
  */
 const WATCHDOG_SOURCE = String.raw`
 const { workerData, parentPort } = require('node:worker_threads')
-const { readFileSync, statSync } = require('node:fs')
+const { readFileSync } = require('node:fs')
 const { spawnSync } = require('node:child_process')
-const { paths, token, ms, pollMs, pid } = workerData
+const { path, token, ms, pollMs, pid } = workerData
 let deadline = null
 const end = () => {
   try { process.stderr.write('\nMMS did not exit within ' + Math.round(ms / 1000) + 's of the stop while its work held the main thread; ending it now\n') } catch {}
@@ -50,21 +49,12 @@ const arm = () => {
   if (deadline) return
   deadline = setTimeout(end, ms)
 }
-// A file already read for another daemon is read again only once it has been replaced.
-const seen = new Map()
 const requested = () => {
-  for (const path of paths) {
-    try {
-      const stat = statSync(path, { throwIfNoEntry: false })
-      if (!stat) { seen.delete(path); continue }
-      const version = stat.ino + ':' + stat.size + ':' + stat.mtimeMs
-      if (seen.get(path) === version) continue
-      const other = JSON.parse(readFileSync(path, 'utf8')).token
-      if (other === token) return true
-      if (typeof other === 'string' && other) seen.set(path, version)
-    } catch {}
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')).token === token
+  } catch {
+    return false
   }
-  return false
 }
 const poll = setInterval(() => { if (!deadline && requested()) { clearInterval(poll); arm() } }, pollMs)
 parentPort.on('message', (message) => {
@@ -77,7 +67,7 @@ export function startDaemonExitWatchdog(opts: DaemonExitWatchdogOptions): Daemon
   const worker = new Worker(WATCHDOG_SOURCE, {
     eval: true,
     workerData: {
-      paths: [getMmsStopRequestPath(opts.homeDir, opts.ownerToken), getLegacyStopRequestPath(opts.homeDir)],
+      path: getMmsStopRequestPath(opts.homeDir, opts.ownerToken),
       token: opts.ownerToken,
       ms: opts.ms,
       pollMs: opts.pollMs ?? 500,

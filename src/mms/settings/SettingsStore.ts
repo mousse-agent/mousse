@@ -1,13 +1,12 @@
 import { normalizeErrorReportSettings } from '../../shared/bugReports'
-import type { ContextSettings, MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
+import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSafety'
-import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
+import { getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
 import { parsePillSettings } from '../../shared/pill'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { TITLE_PROMPT_MAX } from '../../shared/threadTitleText'
 
 function deepMerge<T extends Record<string, unknown>>(base: T, partial: Partial<T>): T {
@@ -36,17 +35,14 @@ function deepMerge<T extends Record<string, unknown>>(base: T, partial: Partial<
 }
 
 /**
- * A stored selection with its instance id, reasoning level and name kept only when set (a blank one
- * is how a deeply merged section clears it), and a level packed into the model (written before
- * #490) moved into its own field.
+ * Trim selection fields and keep a blank instance id for unselected models.
  */
 function withInstance<T extends { instanceId?: unknown; model?: unknown; effort?: unknown; name?: unknown }>(selection: T): T {
   if (!selection || typeof selection !== 'object') return selection
   const { instanceId, effort, name, ...rest } = selection
   const kept = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
   const id = kept(instanceId)
-  const stored = { ...rest, ...(id ? { instanceId: id } : {}), ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) }
-  return (typeof rest.model === 'string' ? upgradeSelection(stored as typeof stored & { model: string }) : stored) as T
+  return { ...rest, instanceId: id, ...(kept(effort) ? { effort: kept(effort) } : {}), ...(kept(name) ? { name: kept(name) } : {}) } as T
 }
 
 /** The title settings with their prompt trimmed and capped; a blank or non-text prompt is dropped. */
@@ -62,13 +58,13 @@ function withTitlePrompt(title: MousseSettings['title']): MousseSettings['title'
  */
 function withTitleMode(title: MousseSettings['title']): MousseSettings['title'] {
   const { mode, ...rest } = title
-  const chosen = Boolean(rest.llmProvider?.trim() && rest.model?.trim())
+  const chosen = Boolean(rest.instanceId?.trim() && rest.model?.trim())
   return mode === 'off' && !chosen ? { ...rest, mode: 'off' } : rest
 }
 
 /** An update that changes how threads are named: their model, or First line only. */
-function changesTitleNaming(update: { llmProvider?: unknown; model?: unknown; mode?: unknown } | undefined): boolean {
-  return Boolean(update) && (update!.llmProvider !== undefined || update!.model !== undefined || update!.mode !== undefined)
+function changesTitleNaming(update: { instanceId?: unknown; model?: unknown; mode?: unknown } | undefined): boolean {
+  return Boolean(update) && (update!.instanceId !== undefined || update!.model !== undefined || update!.mode !== undefined)
 }
 
 /** A selection without a reasoning level or name. */
@@ -83,15 +79,8 @@ function namesModel(selection: { model?: unknown } | undefined): boolean {
   return selection?.model !== undefined
 }
 
-/** An update that picks a model by provider name alone (no instance, or one cleared to blank). */
-function namesProviderOnly(selection: { llmProvider?: unknown; instanceId?: unknown } | undefined): boolean {
-  return Boolean(selection) && selection!.llmProvider !== undefined && (selection!.instanceId === undefined || selection!.instanceId === '')
-}
-
 function normalizeSettings(settings: MousseSettings): MousseSettings {
   const defaults = getDefaultSettings()
-  // Bot quiet hours were removed: a value an older version stored, or an older window sends, is ignored.
-  if (settings.notifications) delete (settings.notifications as { quietHours?: unknown }).quietHours
   const integrations = settings.integrations as MousseSettings['integrations'] & {
     tools?: { enabled?: unknown; enabledTools?: unknown; knownTools?: unknown }
   }
@@ -113,18 +102,15 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const enabledSet = new Set([...storedTools, ...newlyAvailable])
   const enabledTools = MOUSSE_BUILTIN_TOOL_IDS.filter((id) => enabledSet.has(id))
   const skills = settings.integrations?.skills
-  const { pill: rawPill, ...otherSettings } = settings
+  const { pill: rawPill, context: _retiredContext, ...otherSettings } = settings as MousseSettings & { context?: unknown }
   const pill = parsePillSettings(rawPill, process.platform)
-  // The old random `username` stays in the file for older builds, and is read only by the one-time migration
-  // (`OwnerAddress`): no reader of settings sees it.
-  const { username: _legacyUsername, ...profile } = (settings.profile ?? {}) as MousseSettings['profile'] & { username?: unknown }
+  const profile = { ownerAddress: settings.profile?.ownerAddress ?? { name: null, invitation: null } }
   return {
     ...otherSettings,
     profile,
     ...(pill ? { pill } : {}),
     ...(settings.speech ? { speech: normalizeSpeechSettings(settings.speech) } : {}),
     appearance: normalizeAppearance(settings.appearance),
-    context: normalizeContextSettings(settings.context),
     // The daemon and the desktop run on one machine, so its platform resolves the defaults.
     shortcuts: normalizeShortcuts(settings.shortcuts, process.platform),
     permissions: normalizePermissionSettings(settings.permissions),
@@ -135,7 +121,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
     storage: normalizeStorageSettings(settings.storage),
     branches: normalizeBranchNamingSettings(settings.branches),
     errorReports: normalizeErrorReportSettings(settings.errorReports),
-    ...(typeof settings.provider?.model === 'string' ? { provider: upgradeSelection(settings.provider) } : {}),
+    ...(typeof settings.provider?.model === 'string' ? { provider: withInstance(settings.provider) } : {}),
     ...(settings.title ? { title: withTitleMode(withTitlePrompt(withInstance(settings.title))) } : {}),
     // The bot's depth sets the level, so a bot model keeps none.
     ...(settings.botModel ? { botModel: withoutLevel(withInstance(settings.botModel)) } : {}),
@@ -165,38 +151,7 @@ export function onSettingsSaved(listener: () => void): () => void {
 }
 
 export class SettingsStore {
-  private shouldPersist = false
-
-  constructor(private readonly config: MousseConfigStore) {
-    const settings = this.config.assembleSettings()
-    // Migrate legacy acrylic theme ids into theme + acrylic fields.
-    const normalized = normalizeSettings(this.config.assembleSettings())
-    const rawTheme = settings.appearance?.theme as string | undefined
-    const needsAppearanceMigrate =
-      rawTheme === 'dark-acrylic' ||
-      rawTheme === 'light-acrylic' ||
-      rawTheme === 'system-acrylic' ||
-      (rawTheme !== undefined && rawTheme in REMOVED_THEME_IDS) ||
-      typeof settings.appearance?.acrylic !== 'boolean' ||
-      typeof settings.appearance?.acrylicIntensity !== 'number' ||
-      typeof settings.appearance?.renderMath !== 'boolean' ||
-      settings.appearance?.threadProjectColors !== normalized.appearance.threadProjectColors
-    if (needsAppearanceMigrate) {
-      this.config.applySettingsPatch({ appearance: normalized.appearance })
-      this.shouldPersist = true
-    }
-    // Once: the stored 128k every install wrote as the old default becomes the model's maximum.
-    const storedContext = settings.context as (ContextSettings & Record<string, unknown>) | undefined
-    if (storedContext?.[CONTEXT_COMPACTION_DEFAULT_MARKER] !== true) {
-      const context = { ...normalized.context, [CONTEXT_COMPACTION_DEFAULT_MARKER]: true }
-      if (storedContext?.compactionTokens === 128000) context.compactionTokens = DEFAULT_CONTEXT_COMPACTION_TOKENS
-      this.config.applySettingsPatch({ context })
-      this.shouldPersist = true
-    }
-    if (this.shouldPersist) {
-      this.config.persist()
-    }
-  }
+  constructor(private readonly config: MousseConfigStore) {}
 
   getDefaults(): MousseSettings {
     return getDefaultSettings()
@@ -210,7 +165,7 @@ export class SettingsStore {
     // `bots` (the removed "What bots may do here" switches) is ignored when an older window or script still sends it.
     // So is `profile`: what bots call the owner has one writer (`OwnerAddress`), and the old random username none, so
     // `settings.set`, `mousse config set` and a whole settings object sent back by an older window can't change either.
-    const { bots: _retired, profile: _profile, ...partial } = update as MousseSettingsUpdate & { bots?: unknown; profile?: unknown }
+    const { bots: _retired, profile: _profile, context: _context, ...partial } = update as MousseSettingsUpdate & { bots?: unknown; profile?: unknown; context?: unknown }
     // A theme's CSS over the limit is refused, never cut, and nothing in the update is saved.
     const themes = (partial.appearance as { userThemes?: unknown } | undefined)?.userThemes
     if (Array.isArray(themes)) {
@@ -225,10 +180,20 @@ export class SettingsStore {
     // Choosing a built-in theme without naming a user theme turns the user theme off (the CLI's `appearance.theme`).
     if (partial.appearance && Object.hasOwn(partial.appearance, 'theme') && !Object.hasOwn(partial.appearance, 'userTheme'))
       merged.appearance = { ...merged.appearance, userTheme: '' }
-    // A default chosen by provider name alone must not keep the instance of an earlier choice.
-    if (partial.provider?.llmProvider !== undefined && partial.provider.instanceId === undefined)
-      merged.provider = { ...merged.provider, instanceId: undefined }
-    // Nor the reasoning level or name of an earlier model.
+    const skillModels = Object.entries(partial.integrations?.skills?.model ?? {})
+    for (const [selection, previous] of [
+      [partial.provider, current.provider],
+      [partial.title, current.title],
+      [partial.botModel, current.botModel],
+      ...skillModels.map(([id, selection]) => [selection, current.integrations.skills.model[id]] as const)
+    ] as const) {
+      if (!selection) continue
+      const unselected = selection.model === ''
+      const id = selection.instanceId ?? previous?.instanceId
+      if (!unselected && (selection.llmProvider !== undefined && selection.instanceId === undefined || selection.model?.trim() && !id?.trim()))
+        throw new Error('Choose a provider instance for this model.')
+    }
+    // A new model starts with its own level and name.
     if (namesModel(partial.provider))
       merged.provider = { ...merged.provider, effort: partial.provider!.effort || undefined, name: partial.provider!.name || undefined }
     const normalized = normalizeSettings(merged)
@@ -236,10 +201,9 @@ export class SettingsStore {
     // an absent key, so it must be there to overwrite the stored one.
     if (namesModel(partial.provider)) normalized.provider = { ...normalized.provider, effort: normalized.provider.effort, name: normalized.provider.name }
     // The same for the title model and each skill's model. Their section is merged deeply on
-    // disk, so the instance, level and name are cleared by writing them blank; reading drops them.
-    const cleared = <T extends { instanceId?: string; effort?: string }>(selection: T, update: { llmProvider?: unknown; instanceId?: unknown; model?: unknown; effort?: string }): T => ({
+    // disk, so a cleared level is written blank.
+    const cleared = <T extends { effort?: string }>(selection: T, update: { model?: unknown; effort?: string }): T => ({
       ...selection,
-      ...(namesProviderOnly(update) ? { instanceId: '' } : {}),
       ...(namesModel(update) && !update.effort ? { effort: '' } : {})
     })
     if (partial.title) normalized.title = cleared(normalized.title, partial.title)
@@ -248,9 +212,6 @@ export class SettingsStore {
     // And the mode: a model chosen, or Automatic again, writes it blank over a stored First line only.
     // (Blank is only ever on disk: reading drops it.)
     if (changesTitleNaming(partial.title)) normalized.title = { ...normalized.title, mode: (normalized.title.mode ?? '') as MousseSettings['title']['mode'] }
-    // The bot model keeps no level, so only its instance is cleared.
-    if (partial.botModel && namesProviderOnly(partial.botModel)) normalized.botModel = { ...normalized.botModel, instanceId: '' }
-    const skillModels = Object.entries(partial.integrations?.skills?.model ?? {})
     if (skillModels.length) {
       const model = { ...normalized.integrations.skills.model }
       for (const [skillId, update] of skillModels) if (model[skillId] && update) model[skillId] = cleared(model[skillId]!, update)

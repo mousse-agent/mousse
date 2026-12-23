@@ -10,7 +10,7 @@ import { activeAccountsLabel } from '../UsageAccountsView'
  * are used; no ring never stands for 100%. A bot of another computer is told by its computer (`remoteUsageReading`).
  */
 
-export { CLAUDE_USAGE_ID, limitApplies, nextReading, usageLimits, type BotUsageLimit } from '../../../shared/bots/personal/talkUsage'
+export { CLAUDE_USAGE_ID, nextReading } from '../../../shared/bots/personal/talkUsage'
 
 /** When a limit resets, in words: the time today ("3:40 PM"), else the day ("Mon"). */
 export function resetWords(resetsAt: string, now: number): string | undefined {
@@ -97,15 +97,17 @@ export function remoteUsageReading(usage: BotTalkUsage | null | undefined, now: 
   if (usage.state !== 'shown') return { tooltip: NO_USAGE_INFO }
   const note = staleNote(usage.readAt, now)
   const dated = (reading: BotUsageReading): BotUsageReading => (note ? { ...reading, tooltip: `${reading.tooltip}\n${note}` } : reading)
-  const limits = (usage.limits ?? []).map((limit): BotUsageLimit => {
+  const limits = (usage.limits ?? []).flatMap((limit): BotUsageLimit[] => {
     // A pooled limit follows its sign-ins' resets one by one, as that computer worked them out.
     if (limit.steps) {
       const step = limit.steps.filter((each) => Date.parse(each.at) <= now).at(-1)
       const current = step ?? limit
-      return { label: limit.label, left: current.left, ...(current.resetsAt ? { resetsAt: current.resetsAt } : {}) }
+      return [{ label: limit.label, left: current.left, ...(current.resetsAt ? { resetsAt: current.resetsAt } : {}) }]
     }
-    // A limit's own window starts over when it resets.
-    return { label: limit.label, left: remainingNow({ remainingPercent: limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }, now) ?? limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }
+    // Drop a limit whose reset passed without a fresh reading instead of showing its pre-reset number.
+    const left = remainingNow({ remainingPercent: limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }, now)
+    if (left === undefined) return []
+    return [{ label: limit.label, left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }]
   })
   if (limits.length) {
     const pooled = usage.accounts ? `\n${usage.accounts.active} of ${usage.accounts.total} accounts active` : ''

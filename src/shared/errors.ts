@@ -54,6 +54,13 @@ const commonErrors = createErrorProvider({
 
 /** A call to Mousse's background service whose connection dropped before it answered. */
 export const SERVICE_STOPPED_ANSWERING = 'Mousse’s background service stopped answering. Try again.'
+/**
+ * A call this app never wrote: its connection to the background service was down or being opened again
+ * (`service_reconnecting`). Nothing reached the service, so sending it again is safe.
+ */
+export const SERVICE_RECONNECTING = 'Mousse is reconnecting to its background service. Try again in a moment.'
+/** The code of that failure, which a window may send again once its connection is open. */
+export const SERVICE_RECONNECTING_CODE = 'service_reconnecting'
 /** A call to Mousse's background service that got no answer in time; the work may still have happened. */
 export const SERVICE_ANSWERED_LATE = 'Mousse’s background service didn’t answer in time. Try again.'
 
@@ -143,15 +150,21 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   'problem', 'host', 'cause',
   // Which threads a device's agents may change on the computer that refused (`agent_reach`): none, launched or all.
   'reach',
+  // The access level that computer keeps for the device (`agent_reach`): view, work, full or custom.
+  'level',
   // How many retries a provider's failed request had (`ProviderRetries`): `{ attempt, max }`.
   'retries', 'max',
   // A harness `rate_limited` error's reset (ISO), and whether it holds the whole entry or one model (`HarnessError.scope`).
   'resetAt', 'scope',
   // What the person's Archive would stop (`thread_busy`): each one's kind and words, a wake-up's time, a queue's count.
   'blockers', 'at',
+  // Which threads of a device still run (`work_running`), as the answer names them.
+  'runs',
   // The computer a call to another computer failed on (`mms/bridge/routed/computerErrors.ts`): its node and name, when
   // it was last seen, which side needs a Mousse update, and the action it did not have.
   'node', 'name', 'lastSeen', 'needsUpdate', 'method',
+  // The last lines Git printed when a clone failed (`cloneHere`), redacted.
+  'gitOutput',
   // A thread not found because its delete is still under way and may yet put it back (`threads.get`), also when the
   // computer that has it answers another computer's read.
   'deleting'])

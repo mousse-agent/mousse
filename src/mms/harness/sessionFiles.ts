@@ -60,7 +60,8 @@ export async function removeClaudeSessions(home: string, sessionIds: readonly st
     for (const project of projects) {
       const folder = join(home, 'projects', project)
       if (!(await present(join(folder, `${id}.jsonl`)))) continue
-      paths.push(join(folder, `${id}.jsonl`), join(folder, id))
+      // The transcript last: a next try finds the folder by it.
+      paths.push(join(folder, id), join(folder, `${id}.jsonl`))
       break
     }
     paths.push(join(home, 'session-env', id), join(home, 'file-history', id))

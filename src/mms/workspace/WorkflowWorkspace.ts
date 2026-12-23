@@ -14,11 +14,7 @@ import { gitAsync } from '../actions/git'
 import { cancelPendingIntegrations, cancelledIntegrationsNotice } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReportAsync } from '../agents/subagentResultReport'
 import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import {
-  isWorkflowWorkingDirectory,
-  type WorkflowWorkingDirectory,
-  type WorkspaceExecutionRoot
-} from '../../shared/workflows'
+import { type WorkflowWorkingDirectory, type WorkspaceExecutionRoot } from '../../shared/workflows'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import type { ProjectManager } from '../data/ProjectManager'
 import type { ThreadDataStore } from '../data/ThreadDataStore'
@@ -29,7 +25,6 @@ import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { assertOwnedPath } from '../profiles/pathSafety'
 import {
-  heartbeatExecutionLease,
   releaseExecutionLeaseHandle,
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
@@ -41,11 +36,16 @@ import { PROJECT_FOLDER_WORKFLOW_REASON, threadPlacement } from './threadPlaceme
 import { repoProgramEnv, withoutRepoPrograms, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { addWorktree, worktreeCheckoutPlan } from '../worktree/worktreeCheckout'
+import { recordWorktreeMade, worktreeListFor } from '../worktree/WorktreeList'
+import { bringBackSavedAsync } from '../worktree/worktreeSave'
 import { isIdNamedMousseBranch, isMousseBranchName } from '../../shared/mousseBranches'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
 import { gitCommonDirAsync } from '../lifecycle/canonicalPath'
 import { findListedWorktreeAsync } from '../lifecycle/worktreeRegistry'
+
+/** How long a workflow waits for the thread it works in. */
+const WORKFLOW_WAIT_MS = 30 * 60_000
 
 export interface WorkflowWorkspaceOwner {
   profileId: string
@@ -271,10 +271,10 @@ export async function resolveOwnedThreadWorkspace(
     await validateThreadWorkspaceMetadata(manager, existing, repository, context.threadId)
     // `recovery_required` is admitted too: a thread an older version left waiting recovers on its own instead of staying locked.
     const pending = [...manager.journal.latestByOperation().values()].some((entry) =>
-      ['action-checkpoint', 'change-checkpoint', 'child-integration', 'change-integration', 'publish', 'change-publish', 'code-revert', 'change-revert'].includes(entry.operationType)
+      ['action-checkpoint', 'child-integration', 'change-integration', 'publish', 'code-revert'].includes(entry.operationType)
       && ['running', 'prepared', 'git_applied', 'recovery_required'].includes(entry.state))
     if (pending) {
-      const lease = await waitAcquireExecutionLease(threadDirectory, { source: 'workflow-workspace-recovery', signal, maxAttempts: 36_000 })
+      const lease = await waitAcquireExecutionLease(threadDirectory, { source: 'workflow-workspace-recovery', signal, waitMs: WORKFLOW_WAIT_MS })
       try {
         // A merge of a subagent's result an older version left unfinished is recorded as cancelled, never run again.
         const notice = cancelledIntegrationsNotice(await cancelPendingIntegrations(threadDirectory, existing.worktreePath))
@@ -285,6 +285,8 @@ export async function resolveOwnedThreadWorkspace(
         existing = manager.load()!
       } finally { releaseExecutionLeaseHandle(lease) }
     }
+    // Saved, being saved or lost on the worktree list: brought back through the thread's own restore first.
+    if (await manager.comesBackOnUse(existing)) existing = await manager.restore(projectPath, signal)
     const verified = await manager.verify(existing)
     if (verified.lifecycle !== 'ready') {
       throw new DomainRpcError('thread_unavailable', `Thread workspace is stale (${verified.lifecycle})`)
@@ -483,38 +485,28 @@ export async function acquireWorkspaceMutationLease(
   context: Pick<ExecutionContext, 'profileId' | 'threadId' | 'projectId'> & Partial<Pick<ExecutionContext, 'runId' | 'turnId'>>,
   workspace: OwnedThreadWorkspace,
   signal: AbortSignal
-): Promise<{ complete(state: 'completed' | 'failed' | 'stopped'): Promise<ExecutionWorkspaceRevision>; release(): boolean }> {
+): Promise<{ complete(state: 'completed' | 'failed' | 'stopped'): Promise<ExecutionWorkspaceRevision>; release(): void }> {
   let threadLease: ThreadLeaseHandle | undefined
   try {
     threadLease = await waitAcquireExecutionLease(workspace.threadDirectory, {
-      source: 'workflow-script-workspace', signal, maxAttempts: 36_000
+      source: 'workflow-script-workspace', signal, waitMs: WORKFLOW_WAIT_MS
     })
     await verifyWorkspaceWriterAdmission(owner, context, workspace)
     // The thread lease covers the writer lifetime. Repository leases are taken
     // only by checkpoint/integration operations, never across model or process work.
     const conversationBranchId = new ThreadWorkspaceManager(workspace.threadDirectory).load()?.conversationBranchId ?? 'main'
-    // Files changed outside Mousse since the last action are recorded first; the workflow starts from the snapshot.
-    const startSha = (await new ThreadActionService(workspace.threadDirectory).recordOutsideChanges({
-      threadId: context.threadId, conversationBranchId, workspacePath: workspace.workspacePath, heldThreadLease: threadLease,
-      presentationMessageStart: 0, nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' }
-    })).startSha
-    const turnId = `${context.turnId ?? context.runId ?? 'workflow'}:${crypto.randomUUID()}`
     const actions = new ThreadActionService(workspace.threadDirectory)
-    // Checked without blocking, right after the snapshot it checks; `beginTurn` then runs no Git.
-    const startCheck = await actions.checkTurnStart(workspace.workspacePath, startSha)
+    const start = await actions.snapshotStart({ threadId: context.threadId, workspacePath: workspace.workspacePath, heldThreadLease: threadLease })
+    const startSha = start.startSha
+    const turnId = `${context.turnId ?? context.runId ?? 'workflow'}:${crypto.randomUUID()}`
     actions.beginTurn({
       threadId: context.threadId, turnId, conversationBranchId, workspacePath: workspace.workspacePath,
       presentationMessageStart: 0, presentationMessageEnd: 0,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' },
+      conversationBoundary: { headEntryId: null },
       actor: { kind: 'workflow', id: context.runId }, runId: context.runId, heldThreadLease: threadLease
-    }, startSha, startCheck)
+    }, startSha, start)
     let revision: ExecutionWorkspaceRevision | undefined
-    let healthy = true
     let released = false
-    const heartbeat = setInterval(() => {
-      healthy = heartbeatExecutionLease(threadLease!) && healthy
-    }, 10_000)
-    heartbeat.unref()
     return {
       complete: async (state) => {
         if (released) throw new Error('Workspace writer lease was released before checkpoint')
@@ -523,7 +515,7 @@ export async function acquireWorkspaceMutationLease(
           threadId: context.threadId, turnId, conversationBranchId,
           workspacePath: workspace.workspacePath,
           presentationMessageStart: 0, presentationMessageEnd: 0,
-          nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' },
+          conversationBoundary: { headEntryId: null },
           actor: { kind: 'workflow', id: context.runId }, runId: context.runId,
           heldThreadLease: threadLease,
           externalEffects: [{ kind: 'unknown', description: 'Workflow execution may include process or external effects; code undo does not reverse them.', reversible: false }]
@@ -534,11 +526,8 @@ export async function acquireWorkspaceMutationLease(
         return revision
       },
       release: () => {
-        if (released) return healthy
         released = true
-        clearInterval(heartbeat)
-        const threadReleased = releaseExecutionLeaseHandle(threadLease!)
-        return healthy && threadReleased
+        releaseExecutionLeaseHandle(threadLease!)
       }
     }
   } catch (error) {
@@ -682,6 +671,7 @@ export async function provisionOwnedAgentWorkspace(input: {
       branch: thread.branch, recordPath, parent: thread }
   }
   if (existing?.kind === 'git-worktree') {
+    await bringBackSavedAgentWorktree(existing.worktreePath, thread, input.signal)
     const reused = await reuseAgentWorktree(existing, thread, input.owner, input.context, input.idempotencyKey)
     if (reused) return { ...reused, recordPath, parent: thread, baseSha: existing.baseSha, baseSnapshot: existing.baseSnapshot, retainedRef: existing.retainedRef }
   } else if (existing) {
@@ -719,6 +709,28 @@ function readAgentRecord(
     throw new DomainRpcError('profile_mismatch', 'Workflow agent workspace identity does not match this invocation')
   }
   return record
+}
+
+/**
+ * A workflow agent's worktree that storage cleanup saved and deleted (`worktreeSave.ts`) comes back at its path before it
+ * is reused, under the thread's lease and the repository's, as a thread's does.
+ */
+async function bringBackSavedAgentWorktree(path: string, thread: OwnedThreadWorkspace, signal?: AbortSignal): Promise<void> {
+  const list = worktreeListFor(getMousseHomeDir())
+  const record = await list.atPath(path)
+  if (!record || (record.state.kind !== 'saved' && record.state.kind !== 'sweeping')) return
+  const threadLease = await waitAcquireExecutionLease(thread.threadDirectory, { source: 'workflow-agent-worktree', signal })
+  let repositoryLease: RepositoryLeaseHandle | undefined
+  try {
+    repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(thread.gitTopLevel, { requireMutationCapability: true }), { signal })
+    const current = await list.get(record.id)
+    if (!current || (current.state.kind !== 'saved' && current.state.kind !== 'sweeping')) return
+    const plan = await worktreeCheckoutPlan(thread.gitTopLevel)
+    await bringBackSavedAsync({ list, record: current, add: (target) => addWorktree({ cwd: thread.workspacePath, worktreePath: path, add: target, plan }) })
+  } finally {
+    repositoryLease?.release()
+    releaseExecutionLeaseHandle(threadLease)
+  }
 }
 
 async function reuseAgentWorktree(
@@ -807,7 +819,14 @@ async function createAgentWorktree(input: {
     if (branchExists) {
       throw new DomainRpcError('unknown_effect', 'Workflow agent branch exists without its owned record')
     } else {
-      await addWorktree({ cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel) })
+      await addWorktree({
+        cwd: input.thread.workspacePath, worktreePath: identity.path, add: ['-b', identity.branch, identity.path, baseSha], plan: await worktreeCheckoutPlan(input.thread.gitTopLevel),
+        // In the worktree list as soon as Git has added it.
+        afterAdd: () => recordWorktreeMade(getMousseHomeDir(), {
+          path: identity.path, repositoryId: input.thread.repositoryId, branch: identity.branch,
+          owner: { kind: 'workflow', profileId: input.context.profileId, threadId: input.context.threadId, agentId }
+        })
+      })
       // A fresh checkout holds Git's form of every file, so nothing is kept here unless something wrote into it meanwhile.
       const moved = await moveFilesToSnapshotAsync(identity.path, await git(identity.path, ['rev-parse', 'HEAD^{tree}']), threadFiles.sha, { owner: input.thread.threadDirectory, action: 'Starting the agent worktree' })
       const notice = movedFilesNotice(moved)
@@ -853,11 +872,4 @@ async function projectCwd(worktreePath: string, subdirectory: string): Promise<s
 
 function writeAgentRecord(path: string, record: AgentWorkspaceRecord): void {
   atomicWriteJsonSync(path, record)
-}
-
-export function assertWorkflowWorkingDirectory(value: unknown): WorkflowWorkingDirectory {
-  if (!isWorkflowWorkingDirectory(value)) {
-    throw new DomainRpcError('invalid_input', 'script.workingDirectory must be thread-workspace, run-staging, or profile-sandbox')
-  }
-  return value
 }

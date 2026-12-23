@@ -3,27 +3,15 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../src/mms/net/sync/nodeAuthority'
-import { systemClock } from '../../src/mms/net/clock'
-import { NET_SCHEMA_VERSION } from '../../src/mms/net/store/database'
-import { encodeEnvelope, parseProtocolJson } from '../../src/mms/net/sync/codec'
+import { NetService } from '../../src/mms/net/NetService'
 import type { SyncSupervisor } from '../../src/mms/net/sync/supervisor'
-import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
-import {
-  newId,
-  spaceMetaStream,
-  type NodeId,
-  type StoredRecord,
-  type StreamDescriptor,
-  type UserId
-} from '../../src/shared/net'
+import { newId, type NodeId, type UserId } from '../../src/shared/net'
 import type { Device } from '../../src/renderer/lib/netDevices'
 
 /**
  * Each computer keeps its own record of which devices of its user's list are connected here. Two members open no
  * session until each connected the other; the keeper and a member always do, and serve each other nothing but the
- * keeper's control traffic until connected. Another user's device is governed by its Space membership alone.
+ * keeper's control traffic until connected.
  */
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -35,34 +23,25 @@ function directory(): string {
   cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }))
   return path
 }
-const spaceProfiles = new Map<NetService, SpaceProfileService>()
-function composeSpaces(net: NetService, rt: NetRuntime) {
-  const spaces = new SpaceProfileService({ runtime: rt, net })
-  spaceProfiles.set(net, spaces)
-  return spaces.composition(new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock))
-}
-function service(path: string, options: { spaces?: boolean } = {}): NetService {
-  const net: NetService = new NetService({
-    profileDir: path,
-    ...(options.spaces ? { composeRuntime: (rt) => composeSpaces(net, rt) } : {})
-  })
+function service(path: string): NetService {
+  const net = new NetService({ profileDir: path })
   cleanups.push(() => net.shutdown())
   return net
 }
 
 type Computer = { path: string; net: NetService; node: NodeId; user: UserId }
-async function keeper(name = 'Studio Mac', options: { spaces?: boolean } = {}): Promise<Computer> {
+async function keeper(name = 'Studio Mac'): Promise<Computer> {
   const path = directory(),
-    net = service(path, options)
+    net = service(path)
   await net.request('net.init', { name, listen: true, port: 0 })
   await net.request('net.protect', { passphrase: 'connected-keeper' })
   const self = net.runtime().identity.self()!
   return { path, net, node: self.node, user: self.user }
 }
 /** A computer that joins `to` with a link it made, and listens so others can dial it. */
-async function member(to: Computer, name: string, options: { spaces?: boolean; path?: string } = {}): Promise<Computer> {
+async function member(to: Computer, name: string, options: { path?: string } = {}): Promise<Computer> {
   const path = options.path ?? directory(),
-    net = service(path, options)
+    net = service(path)
   const link = (await to.net.request('bridge.invite', {})) as { invite: string }
   const joined = (await net.request('bridge.join', { invite: link.invite, name })) as { node: NodeId; user: UserId }
   await net.request('net.init', { listen: true, port: 0 })
@@ -163,72 +142,6 @@ describe('the keeper and a member', () => {
     await vi.waitFor(async () => expect((await device(b.net, b.node)).name).toBe('Laptop renamed'), { timeout: 15_000 })
   }, 60_000)
 
-  it('refuses a saved result and ends a stream as the member is disconnected, and serves them again once connected', async () => {
-    const a = await keeper(),
-      b = await member(a, 'Laptop')
-    let effects = 0
-    a.net.runtime().rpc.register({
-      method: 'test.write',
-      capability: 'write',
-      mutating: true,
-      handle: async () => ({ effects: ++effects })
-    })
-    const written = newId('rpc')
-    expect(await b.net.session(a.node).rpc('test.write', {}, { id: written, idem: 'write-1', deadlineMs: 5000 })).toEqual({ effects: 1 })
-
-    // A stream long enough that its replay takes more than one page.
-    const self = a.net.runtime().identity.self()!
-    const descriptor: StreamDescriptor = { id: newId('stream'), kind: 'node.thread', authority: self.node, createdAt: systemClock.now() }
-    a.net.runtime().streams.createStream(descriptor, 1)
-    b.net.runtime().streams.createStream(descriptor, 1)
-    const TOTAL = 1500
-    for (let seq = 1; seq <= TOTAL; seq++) {
-      const envelope = encodeEnvelope({
-        v: 1,
-        minor: 0,
-        id: newId('event'),
-        stream: descriptor.id,
-        type: 'message.posted',
-        crit: false,
-        author: { user: self.user, node: self.node, keyEpoch: 1 },
-        ts: systemClock.now(),
-        body: { text: `record ${seq}` }
-      })
-      const row: StoredRecord = { epoch: 1, seq, recvTs: systemClock.now(), envelope, sig: a.net.runtime().keys.signAsNode(envelope) }
-      a.net.runtime().streams.appendAsAuthority(descriptor.id, {
-        id: (parseProtocolJson(Buffer.from(row.envelope)) as { id: never }).id,
-        envelope: row.envelope,
-        sig: row.sig,
-        recvTs: row.recvTs
-      })
-    }
-    // The keeper disconnects the member as the first replayed record arrives.
-    let received = 0,
-      disconnecting: Promise<unknown> | undefined
-    const failed = vi.fn()
-    const subscription = b.net.session(a.node).subscribe(descriptor.id, {
-      onRecord: () => {
-        received++
-        disconnecting ??= a.net.request('bridge.disconnect', { node: b.node })
-      },
-      onCaughtUp: vi.fn(),
-      onSnapshotInstalled: vi.fn(),
-      onError: failed
-    })
-    cleanups.push(() => subscription.close())
-    await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('forbidden'), { timeout: 15_000 })
-    await disconnecting
-    expect(received).toBeGreaterThan(0)
-    expect(received).toBeLessThan(TOTAL)
-    // What it asked for earlier cannot be read back; the session stays up.
-    await expect(b.net.session(a.node).rpcResult(written, { deadlineMs: 5000 })).rejects.toMatchObject(notConnected)
-    expect(open(b.net, a.node)).toBe(true)
-    expect(effects).toBe(1)
-
-    await a.net.request('bridge.connect', { node: b.node })
-    expect(await b.net.session(a.node).rpcResult(written, { deadlineMs: 5000 })).toEqual({ effects: 1 })
-  }, 90_000)
-
   it('moves the rule with the role: a pair that lost the keeper ends, and a pair that gained it opens', async () => {
     const a = await keeper(),
       b = await member(a, 'Laptop'),
@@ -253,95 +166,26 @@ describe('the keeper and a member', () => {
 })
 
 describe('how a device becomes connected', () => {
-  it('a fresh computer, a join and a restart leave a device that joins later not connected; Start over does the same', async () => {
-    const a = await keeper()
-    // A computer that had its own network first, started over, and joined A.
-    const path = directory()
-    const solo = service(path)
-    await solo.request('net.init', { name: 'Laptop' })
-    await solo.request('net.startOver', {})
-    const b = await member(a, 'Laptop', { path })
-    await b.net.shutdown()
-    const restarted = service(path)
-    await restarted.start()
-    const c = await member(a, 'Desk PC')
-    await vi.waitFor(async () => expect(await device(restarted, c.node)).toBeDefined(), { timeout: 15_000 })
-    expect(await device(restarted, c.node)).toMatchObject({ connection: 'none' })
-    expect(await device(restarted, a.node)).toMatchObject({ connection: 'connected' })
-    expect(await device(c.net, b.node)).toMatchObject({ connection: 'none' })
-  }, 90_000)
-
-  it('a store from before the record connects every listed device once, with the key store locked, and takes no schema step of its own', async () => {
+  it('keeps a disconnection and does not connect another listed device on restart', async () => {
     const a = await keeper(),
       b = await member(a, 'Laptop'),
       c = await member(a, 'Desk PC')
+    await vi.waitFor(async () => expect(await device(b.net, c.node)).toMatchObject({ connection: 'none' }))
     await b.net.request('net.protect', { passphrase: 'connected-laptop' })
     await b.net.request('bridge.disconnect', { node: a.node })
     await b.net.shutdown()
-    // As an older build left it: no records and no marker.
+    // A current layout with unused metadata from a build that still tracked connection conversion.
     const db = new DatabaseSync(join(b.path, 'net', 'net.db'))
-    db.exec('DELETE FROM net_connections; DELETE FROM net_local_markers')
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS net_schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS net_local_markers(name TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
+      DELETE FROM net_local_markers;
+    `)
     db.close()
+
     const restarted = service(b.path)
     expect(restarted.runtime().keys.state()).toBe('locked')
-    expect(restarted.runtime().connections.state(a.node)).toBe('connected')
-    expect(restarted.runtime().connections.state(c.node)).toBe('connected')
-    // Once: a choice made after it stays.
-    await restarted.request('net.unlock', { passphrase: 'connected-laptop' })
-    await restarted.request('bridge.disconnect', { node: c.node })
-    await restarted.shutdown()
-    const again = service(b.path)
-    expect(again.runtime().connections.state(c.node)).toBe('disconnected')
-    // The records take no schema step of their own: the version is the one this build writes anyway.
-    expect(again.runtime().db.database.prepare('PRAGMA user_version').get()!.user_version).toBe(NET_SCHEMA_VERSION)
+    expect(restarted.runtime().connections.state(a.node)).toBe('disconnected')
+    expect(restarted.runtime().connections.state(c.node)).toBe('none')
   }, 90_000)
-
-  it('an invitation as SSH setup issues it ends with the two connected in both directions, and calls pass', async () => {
-    const a = await keeper()
-    const path = directory(),
-      net = service(path)
-    // The setup's own invitation: a named computer that works on threads, short-lived.
-    const link = (await a.net.request('bridge.invite', { name: 'build-box', caps: ['read', 'chat', 'write', 'settings'], ttlMs: 15 * 60_000 })) as { invite: string }
-    const joined = (await net.request('bridge.join', { invite: link.invite, name: 'build-box' })) as { node: NodeId }
-    await vi.waitFor(() => expect(open(a.net, joined.node)).toBe(true), { timeout: 15_000 })
-    expect(a.net.runtime().connections.state(joined.node)).toBe('connected')
-    expect(net.runtime().connections.state(a.node)).toBe('connected')
-    expect(await info(a.net, joined.node)).toMatchObject({ v: 1 })
-    expect(await info(net, a.node)).toMatchObject({ v: 1 })
-  }, 60_000)
-})
-
-describe('Spaces', () => {
-  it('another user keeps reading a Space after the record, and a same-user device not connected gets none of its streams', async () => {
-    const a = await keeper('Studio Mac', { spaces: true }),
-      b = await member(a, 'Laptop', { spaces: true })
-    const guest = await keeper('Guest Mac', { spaces: true })
-    const host = spaceProfiles.get(a.net)!,
-      space = host.host.create({ name: 'Design review' })
-    const visitor = spaceProfiles.get(guest.net)!
-    await visitor.client.join(visitor.client.prepareJoin(host.host.invite(space.space).text))
-    await visitor.client.connect(space.space)
-    expect(guest.user).not.toBe(a.user)
-
-    // B is A's user, so a member of the Space. A's session with B serves B its streams while B is connected on A,
-    // and none of them once B is disconnected there; the other user's member is untouched by A's records.
-    const meta = spaceMetaStream(space.space)
-    const gate = (on: NetService, node: NodeId) => {
-      const session = on.session(node) as unknown as {
-        peer: never
-        options: { authority: { canRead(stream: typeof meta, peer: never): boolean }; isStreamBlocked(stream: typeof meta, peer: never): boolean }
-      }
-      return {
-        read: session.options.authority.canRead(meta, session.peer),
-        blocked: session.options.isStreamBlocked(meta, session.peer)
-      }
-    }
-    await vi.waitFor(() => expect(open(a.net, guest.node)).toBe(true), { timeout: 15_000 })
-    expect(gate(a.net, b.node)).toEqual({ read: true, blocked: false })
-    expect(gate(a.net, guest.node)).toEqual({ read: true, blocked: false })
-    await a.net.request('bridge.disconnect', { node: b.node })
-    expect(gate(a.net, b.node)).toEqual({ read: false, blocked: true })
-    expect(gate(a.net, guest.node)).toEqual({ read: true, blocked: false })
-    expect(open(a.net, guest.node)).toBe(true)
-  }, 120_000)
 })

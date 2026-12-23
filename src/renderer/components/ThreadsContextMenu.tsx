@@ -30,6 +30,7 @@ import {
   Play
 } from '../lib/icons'
 import { EXPIRY_PRESETS } from '../../shared/threadExpiry'
+import { HIDE_DURATION_PRESETS, hideUntilAfter, isThreadHiddenAny, type ThreadHide } from '../../shared/threadHide'
 import { FloatingPortal, FLOATING_LAYER_Z_INDEX } from '../lib/floatingLayer'
 
 export interface ThreadsContextMenuTarget {
@@ -52,6 +53,14 @@ export interface ThreadsContextMenuTarget {
   canExpire?: boolean
   /** Threads only: at expiry a running turn is stopped (`Thread.expiryStopsRun`); kept when the time changes. */
   expiryStopsRun?: boolean
+  /** Threads only: notifications muted (`Thread.muted`). */
+  muted?: boolean
+  /** Threads only: user-controlled hide (`Thread.hide`). */
+  hide?: ThreadHide
+  /** Threads only: bot/agent-controlled hide (`Thread.hidden`). */
+  hidden?: boolean
+  /** Threads only: can be hidden independently (not a subagent). */
+  canHide?: boolean
 }
 
 /** An app the project's folder opens in: its menu label ("Open in Cursor", "Show in Finder") and how to open it. */
@@ -93,8 +102,10 @@ interface ThreadsContextMenuProps {
   onDeleteAllArchived?: () => void
   /** Projects with bot threads in the sidebar: hide them all (`Thread.hidden`). */
   onHideBotThreads?: () => void
-  /** Threads a bot started: hide this one from the sidebar (`Thread.hidden`). */
-  onHideThread?: () => void
+  /** Threads only: toggle notifications mute (`Thread.muted`). */
+  onMute?: () => void
+  /** Threads only: hide with a duration/mode, or null to unhide (clears both `hide` and bot `hidden`). */
+  onHide?: (hide: ThreadHide | null) => void
 }
 
 const Separator = () => <div className="threads-context-menu-separator" role="separator" />
@@ -197,7 +208,8 @@ export function ThreadsContextMenu({
   onSetExpiry,
   onDeleteAllArchived,
   onHideBotThreads,
-  onHideThread
+  onMute,
+  onHide
 }: ThreadsContextMenuProps) {
   return (
     <MenuFrame x={x} y={y} label={target.type === 'project' ? `Project ${target.name}` : `Thread ${target.name}`} onClose={onClose}>
@@ -239,10 +251,38 @@ export function ThreadsContextMenu({
           <span>{target.archived ? 'Unarchive' : 'Archive'}</span>
         </button>
       )}
-      {target.type === 'thread' && onHideThread && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" title={BOT_THREADS_HIDE_HINT} onClick={onHideThread}>
-          <EyeOff />
-          <span>Hide</span>
+      {target.type === 'thread' && !target.archived && onMute && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onMute}>
+          {target.muted ? <Bell /> : <BellOff />}
+          <span>{target.muted ? 'Unmute' : 'Mute'}</span>
+        </button>
+      )}
+      {target.type === 'thread' && !target.archived && target.canHide && onHide && (
+        <Submenu icon={<EyeOff />} label="Hide">
+          {HIDE_DURATION_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="threads-context-menu-item"
+              role="menuitem"
+              onClick={() => onHide(hideUntilAfter(preset.ms))}
+            >
+              <span>{preset.label}</span>
+            </button>
+          ))}
+          <Separator />
+          <button type="button" className="threads-context-menu-item" role="menuitem" onClick={() => onHide({ mode: 'until_reply' })}>
+            <span>Until reply</span>
+          </button>
+          <button type="button" className="threads-context-menu-item" role="menuitem" onClick={() => onHide({ mode: 'forever' })}>
+            <span>Forever</span>
+          </button>
+        </Submenu>
+      )}
+      {target.type === 'thread' && !target.archived && onHide && isThreadHiddenAny(target) && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={() => onHide(null)}>
+          <Eye />
+          <span>Unhide</span>
         </button>
       )}
       {target.type === 'thread' && (

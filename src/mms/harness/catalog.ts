@@ -1,7 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { CustomModel, InstanceModel, ModelCapabilities, ModelPrefs, ModelPrefsPatch } from '../../shared/harness/types'
+import { MODEL_PREFS_MAX_IDS, type CustomModel, type InstanceModel, type ModelCapabilities, type ModelPrefs, type ModelPrefsPatch } from '../../shared/harness/types'
 import { canonicalModelName } from '../../shared/modelNames'
-import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 
 /**
@@ -18,7 +17,8 @@ export interface ModelPrefsStore {
   write(prefs: Record<string, ModelPrefs>): void
 }
 
-const MAX_IDS = 512
+// As many as a patch may send (the protocol's limit), so nothing a save sent is dropped here.
+const MAX_IDS = MODEL_PREFS_MAX_IDS
 const MAX_ID = 512
 
 function ids(value: unknown): string[] {
@@ -57,11 +57,17 @@ export function decodeModelPrefs(raw: unknown): ModelPrefs {
   return { hidden: ids(value.hidden), order: ids(value.order), favorites: ids(value.favorites), custom: customModels(value.custom) }
 }
 
-/** Adds and removes ids on a list, against the stored list rather than the caller's copy. */
+/**
+ * Adds and removes ids on a list, against the stored list rather than the caller's copy. The ids
+ * added go last, so a list at its limit drops its oldest ids (often models no longer listed), never
+ * the ones this edit adds.
+ */
 function edited(list: string[], add: string[] | undefined, remove: string[] | undefined): string[] {
   if (!add?.length && !remove?.length) return list
   const removed = new Set(remove)
-  return ids([...list.filter((id) => !removed.has(id)), ...(add ?? []).filter((id) => !removed.has(id))])
+  const added = ids(add).filter((id) => !removed.has(id))
+  const adding = new Set(added)
+  return [...list.filter((id) => !removed.has(id) && !adding.has(id)), ...added].slice(-MAX_IDS)
 }
 
 export function applyPrefsPatch(prefs: ModelPrefs, patch: ModelPrefsPatch): ModelPrefs {
@@ -154,14 +160,9 @@ export class ModelNamesService {
   }
 }
 
-/**
- * Whether prefs hide the model a selection names. A selection carries its effort in the id
- * (`opus:high` is `opus` at high effort), so the canonical model behind it counts, not the string.
- */
+/** Whether the model ID is hidden on this instance. */
 export function hidesModel(prefs: ModelPrefs, model: string): boolean {
-  if (prefs.hidden.includes(model)) return true
-  const { baseId } = parseThinkingSuffixFromModelId(model)
-  return baseId !== model && prefs.hidden.includes(baseId)
+  return prefs.hidden.includes(model)
 }
 
 /**

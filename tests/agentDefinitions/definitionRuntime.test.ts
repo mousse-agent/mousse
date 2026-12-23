@@ -52,20 +52,19 @@ describe('definitionRuntime', () => {
     expect(p.checks.map((check) => check.ref.modelId)).toEqual(['primary'])
   })
 
-  it('a primary that cannot be reached (its provider turned off) moves to a fallback, as a failed attempt does', async () => {
+  it('a literal local fallback model ID survives the checked definition and execution', async () => {
+    const local = { providerId: 'ollama', modelId: 'qwen3:medium', instanceId: 'pi:ollama' }
+    const resolved = definition([local])
+    resolved.settings.fallbacks.allowHigherCost = false
     const p = port({
-      refuse: (check) => check.ref.modelId === 'primary' ? { code: 'instance_disabled', message: 'Provider instance "pi:p" is turned off for this project.' } : undefined,
-      turn: async (request) => ok(`ran ${request.ref.modelId}`)
+      turn: async (request) => {
+        if (request.ref.modelId === 'primary') throw new Error('provider unavailable')
+        return ok(`ran ${request.ref.modelId}`)
+      }
     })
-    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }))
-    expect(result).toMatchObject({ status: 'completed', text: 'ran second' })
-    expect(result.trace?.some((entry) => entry.includes('turned off'))).toBe(true)
-    // Without fallbacks the run fails with that reason.
-    const alone = port({ refuse: () => ({ code: 'instance_disabled', message: 'Provider instance "pi:p" is turned off for this project.' }), turn: async () => ok('x') })
-    const failed = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(alone.value) }), definition([]))
-    expect(failed).toMatchObject({ status: 'failed', error: { code: 'SETTINGS_UNSUPPORTED' } })
-    expect(failed.error!.message).toContain('turned off')
-    expect(alone.turns).toEqual([])
+    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
+    expect(result).toMatchObject({ status: 'completed', text: 'ran qwen3:medium' })
+    expect(p.turns.map((turn) => turn.ref)).toEqual([primary, local])
   })
 
   it('a record whose runtime used up the turn limit on the shared counters (Pi’s agent) is not followed by another: the fallback never starts', async () => {
@@ -103,29 +102,6 @@ describe('definitionRuntime', () => {
     expect(result.usage.costUsd).toBeCloseTo(0.03)
     // The fallback ran with the turns the primary left.
     expect(p.turns[1]!.remaining.maxTurns).toBe(31)
-  })
-
-  it('a limit the earlier records used up ends the run with their usage reported', async () => {
-    const resolved = definition([second])
-    resolved.settings.limits.maxTurns = 1
-    const p = port({
-      turn: async (request) => {
-        request.effects.attemptUsage = { inputTokens: 40, outputTokens: 5, costUsd: 0, turns: 1, toolCalls: 0 }
-        throw new Error('provider unavailable')
-      }
-    })
-    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
-    expect(result).toMatchObject({ status: 'failed', error: { code: 'BUDGET_EXCEEDED', details: { limit: { kind: 'turns', limit: 1 } } } })
-    expect(result.usage).toMatchObject({ inputTokens: 40, outputTokens: 5 })
-    expect(p.turns).toHaveLength(1)
-  })
-
-  it('maps count and spend gaps to the limits they concern', async () => {
-    const p = port({ refuse: () => ({ code: 'policy_unenforceable', message: 'no', missing: ['budgets', 'spendLimits'] }), turn: async () => ok('x') })
-    const resolved = definition([])
-    resolved.settings.limits.maxCostUsd = 1
-    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
-    expect(result.error!.details!.pointers).toEqual(['/settings/limits/maxTurns', '/settings/limits/maxToolCalls', '/settings/limits/maxCostUsd'])
   })
 
   it('skips a refused fallback with a trace entry and runs the next one', async () => {
@@ -167,51 +143,11 @@ describe('definitionRuntime', () => {
     expect(p.turns.map((turn) => turn.ref.modelId)).toEqual(['primary', 'second'])
   })
 
-  it('does not retry a rate limit, timeout or unavailable failure on the same candidate either', async () => {
-    for (const message of ['429 too many requests', 'request timed out', 'service unavailable']) {
-      const p = port({ turn: async () => { throw new Error(message) } })
-      await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), definition([], 2))
-      expect(p.turns).toHaveLength(1)
-    }
-  })
-
-  it('retries the same candidate only for a category the runtime does not retry', async () => {
-    const resolved = definition([], 2)
-    resolved.settings.fallbacks.retryOn = ['content_filter']
-    let calls = 0
-    const p = port({ turn: async () => { calls += 1; if (calls < 3) throw new Error('content filter refused'); return ok('third time') } })
-    const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
-    expect(result).toMatchObject({ status: 'completed', text: 'third time' })
-    expect(p.turns.map((turn) => turn.attempt)).toEqual([1, 2, 3])
-  })
-
   it('ends with the limit a count or spend refusal reports, not an error', async () => {
     const p = port({ turn: async () => { throw harnessAppError({ code: 'budget_exhausted', message: 'mousse_budget_exhausted', limit: { kind: 'tool_calls', limit: 64, actual: 64 } }) } })
     const result = await run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), definition([second]))
     expect(result).toMatchObject({ status: 'failed', error: { code: 'BUDGET_EXCEEDED', details: { limit: { kind: 'tool_calls', limit: 64 } } } })
     expect(p.turns).toHaveLength(1)
-  })
-
-  it('the time budget aborts the turn and ends with elapsed_ms, not a cancellation', async () => {
-    vi.useFakeTimers()
-    try {
-      let seen: AbortSignal | undefined
-      const p = port({
-        turn: (request) => new Promise((_resolve, reject) => {
-          seen = request.signal
-          request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
-        })
-      })
-      const resolved = definition([])
-      resolved.settings.limits.maxElapsedMs = 1_000
-      const pending = run(new AgentExecutionService({ runtime: createDefinitionRuntime(p.value) }), resolved)
-      await vi.advanceTimersByTimeAsync(1_001)
-      const result = await pending
-      expect(seen?.aborted).toBe(true)
-      expect(result).toMatchObject({ status: 'failed', error: { code: 'BUDGET_EXCEEDED', details: { limit: { kind: 'elapsed_ms', limit: 1_000 } } } })
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it("a caller's cancel is a cancellation", async () => {

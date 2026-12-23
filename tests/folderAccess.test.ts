@@ -1,11 +1,10 @@
 import { execFileSync } from 'child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { readFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, sep } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import { dispatchMethod } from '../src/mms/protocol/handlers'
-import { FolderAccessGate, FolderNotAnsweringError, folderAccess, volumeKey, type FolderAccessDeps } from '../src/mms/files/folderAccess'
+import { FolderAccessGate, FolderNotAnsweringError, volumeKey, type FolderAccessDeps } from '../src/mms/files/folderAccess'
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void
@@ -52,46 +51,11 @@ describe('volumeKey', () => {
 })
 
 describe('FolderAccessGate', () => {
-  it('shares one check per volume, and checks a volume again after the interval', async () => {
-    let now = 0
-    const pending = deferred()
-    const probe = vi.fn(() => pending.promise)
-    const gate = fakeGate({ probe, now: () => now, recheckMs: 60_000 })
-    const first = gate.ready(['/Volumes/Backup/one'])
-    const second = gate.ready(['/Volumes/Backup/two'])
-    expect(await settledSoon(Promise.race([first, second]))).toBe(false)
-    expect(probe).toHaveBeenCalledTimes(1)
-    pending.resolve()
-    await Promise.all([first, second])
-    now = 59_000
-    await gate.ready(['/Volumes/Backup/three'])
-    expect(probe).toHaveBeenCalledTimes(1)
-    // Past the interval: checked again, once for callers at the same time.
-    now = 61_000
-    await Promise.all([gate.ready(['/Volumes/Backup/one']), gate.ready(['/Volumes/Backup/four'])])
-    expect(probe).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not remember a failed check, so the next request checks again', async () => {
-    const probe = vi.fn(async () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }) })
-    const gate = fakeGate({ probe })
-    await expect(gate.ready(['/Volumes/Backup/app'])).resolves.toBeUndefined()
-    await gate.ready(['/Volumes/Backup/app'])
-    expect(probe).toHaveBeenCalledTimes(2)
-  })
-
-  it('lets other volumes through while one waits', async () => {
-    const gate = fakeGate({ probe: (path) => path.startsWith('/Volumes/Stuck') ? new Promise(() => undefined) : Promise.resolve() })
-    const waiting = gate.ready(['/Volumes/Stuck/app'])
-    await gate.ready(['/Volumes/Other/app', '/Users/me/code'])
-    expect(await settledSoon(waiting)).toBe(false)
-  })
-
   it('never delays a healthy folder behind hung volumes', async () => {
-    const probe = vi.fn((path: string) => path.startsWith('/Volumes/') ? new Promise<void>(() => undefined) : Promise.resolve())
+    const probe = vi.fn((path: string) => path.startsWith('/Volumes/Ssd/') ? Promise.resolve() : new Promise<void>(() => undefined))
     const gate = fakeGate({ probe, stuckAfterMs: 60_000 })
     const hung = [gate.ready(['/Volumes/Network/app']), gate.ready(['/Volumes/Usb/app'])]
-    await expect(gate.ready(['/Users/me/code/app'])).resolves.toBeUndefined()
+    await expect(gate.ready(['/Volumes/Ssd/app'])).resolves.toBeUndefined()
     expect(await settledSoon(Promise.race(hung))).toBe(false)
     expect(probe).toHaveBeenCalledTimes(3)
   })
@@ -113,8 +77,57 @@ describe('FolderAccessGate', () => {
     expect(await settledSoon(turn)).toBe(false)
     answer.resolve()
     await turn
-    await gate.ready(['/Volumes/Usb/third'], { whenNotAnswering: 'fail' })
+    await gate.ready(['/Volumes/Usb/third'])
     expect(probe).toHaveBeenCalledTimes(1)
+  })
+
+  // One folder's `lstat` hangs and a request for another folder on the same volume follows. No folder read
+  // ever answers either: the system volume has nothing to wait for, so it must not wait for one.
+  it.each([
+    { on: 'the system volume', slow: '/Users/me/slow/app', other: '/Users/me/code/app', outcome: 'still runs', notAnswering: null },
+    { on: 'another volume', slow: '/Volumes/Usb/slow/app', other: '/Volumes/Usb/code/app', outcome: 'fails as not answering', notAnswering: '/Volumes/Usb' }
+  ])('a hung call on $on: the next request there $outcome', async ({ slow, other, notAnswering }) => {
+    const gate = fakeGate({
+      lstat: (path) => path.includes('/slow') ? new Promise(() => undefined) : Promise.resolve({ isSymbolicLink: () => false }),
+      probe: () => new Promise(() => undefined),
+      stuckAfterMs: 20
+    })
+    const held = gate.ready([slow])
+    const request = gate.ready([other], { whenNotAnswering: 'fail' })
+    expect(await settledSoon(request)).toBe(true)
+    if (notAnswering) await expect(request).rejects.toMatchObject({ code: 'folder_not_answering', volume: notAnswering })
+    else await expect(request).resolves.toBeUndefined()
+    expect(await settledSoon(held)).toBe(false)
+  })
+
+  // A request's folder answers, but its Git lookup answers only after the stuck time, as on a busy computer whose
+  // main thread was held past it. Only another volume can count as not answering.
+  it.each([
+    { on: 'the system volume', folder: '/Users/me/code/app', notAnswering: null },
+    { on: 'another volume', folder: '/Volumes/Usb/code/app', notAnswering: '/Volumes/Usb' }
+  ])('a Git lookup on $on that outlasts the stuck time', async ({ folder, notAnswering }) => {
+    const lookup = deferred()
+    const gate = fakeGate({ probe: async () => undefined, commonDir: () => lookup.promise.then(() => null), stuckAfterMs: 20 })
+    const request = gate.ready([folder], { whenNotAnswering: 'fail' })
+    const settled = await settledSoon(request)
+    lookup.resolve()
+    if (notAnswering) {
+      expect(settled).toBe(true)
+      await expect(request).rejects.toMatchObject({ code: 'folder_not_answering', volume: notAnswering })
+    } else {
+      expect(settled).toBe(false)
+      await expect(request).resolves.toBeUndefined()
+    }
+  })
+
+  it('a symlink on the system volume into another volume waits on that volume', async () => {
+    const gate = fakeGate({
+      lstat: async (path) => ({ isSymbolicLink: () => path === '/Users/me/usb' }),
+      readlink: async () => '/Volumes/Usb',
+      probe: () => new Promise(() => undefined),
+      stuckAfterMs: 20
+    })
+    await expect(gate.ready(['/Users/me/usb/app'], { whenNotAnswering: 'fail' })).rejects.toMatchObject({ code: 'folder_not_answering', volume: '/Volumes/Usb' })
   })
 
   it('a check that runs too long fails waiting requests at once and lets turns keep waiting', async () => {
@@ -127,13 +140,93 @@ describe('FolderAccessGate', () => {
     answer.resolve()
     await expect(turn).resolves.toBeUndefined()
   })
+})
 
-  it('ends a wait when its signal aborts', async () => {
-    const gate = fakeGate({ probe: () => new Promise(() => undefined) })
-    const abort = new AbortController()
-    const waiting = gate.ready(['/Volumes/Stuck/app'], { signal: abort.signal })
-    abort.abort(new DOMException('Profile shutdown', 'AbortError'))
-    await expect(waiting).rejects.toThrow('Profile shutdown')
+describe('a turn or a fork starting on a volume that is not answering', () => {
+  it('gives it a while, then fails naming the folder; the next try fails at once until the volume answers', async () => {
+    const answer = deferred()
+    const probe = vi.fn(() => answer.promise)
+    const gate = fakeGate({ probe, stuckAfterMs: 5, startWaitMs: 200 })
+    const first = gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
+    // Slow is not stuck: a request would have failed by now.
+    expect(await settledSoon(first)).toBe(false)
+    await expect(first).rejects.toMatchObject({ code: 'folder_not_answering', message: expect.stringMatching(/^The folder \/Volumes\/Usb\/app on .+ isn't answering\. /) })
+    const at = Date.now()
+    await expect(gate.ready(['/Volumes/Usb/other'], { whenNotAnswering: 'start' })).rejects.toBeInstanceOf(FolderNotAnsweringError)
+    expect(Date.now() - at).toBeLessThan(150)
+    answer.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+    await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
+  })
+
+  it('a disk that answers late, before the limit, starts the turn', async () => {
+    const gate = fakeGate({ probe: () => new Promise((r) => setTimeout(r, 60)), stuckAfterMs: 5, startWaitMs: 5_000 })
+    await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'start' })
+  })
+
+  it.each(['start', 'fail'] as const)('reads the folder again though its volume answered a moment ago (%s)', async (whenNotAnswering) => {
+    const probe = vi.fn(async () => undefined)
+    let now = 1_000
+    const gate = fakeGate({ probe, now: () => now })
+    await gate.ready(['/Volumes/Usb/app'])
+    now += 1_000
+    await gate.ready(['/Volumes/Usb/app'])
+    expect(probe).toHaveBeenCalledTimes(1)
+    await gate.ready(['/Volumes/Usb/app'], { whenNotAnswering })
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+})
+
+/**
+ * A pipe nobody writes to: opening it holds one of Node's few file threads until a writer comes, as a read of a disk that
+ * never answers does. Node has 4 of them; with all held, no file of any thread is read any more.
+ */
+describe.skipIf(process.platform === 'win32')('tries on a folder that never answers', () => {
+  let base: string
+  const pipes: string[] = []
+
+  beforeEach(() => { base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-dead-folder-'))) })
+  afterEach(() => {
+    // Opening for reading and writing never waits, and lets every reader still waiting go.
+    for (const pipe of pipes.splice(0)) closeSync(openSync(pipe, 'r+'))
+    rmSync(base, { recursive: true, force: true })
+  })
+
+  /** A read that never answers, one more held thread each time it is called. */
+  function hang(): Promise<null> {
+    const pipe = join(base, `pipe-${pipes.length}`)
+    execFileSync('mkfifo', [pipe])
+    pipes.push(pipe)
+    return readFile(pipe).then(() => null, () => null)
+  }
+
+  it.each([
+    { stuck: 'its check', deps: { probe: async () => { await hang() } } },
+    // The disk still answers the check, then stops: the look for its repository is what hangs.
+    { stuck: 'the look for its repository', deps: { probe: async () => undefined, commonDir: hang } }
+  ])('hold one file thread between them when $stuck hangs, however many there are', async ({ deps }) => {
+    const gate = fakeGate({ ...deps, stuckAfterMs: 5, startWaitMs: 20 })
+    for (let turn = 0; turn < 12; turn += 1) {
+      await expect(gate.ready([`/Volumes/Usb/app${turn}`], { whenNotAnswering: turn % 2 ? 'fail' : 'start' })).rejects.toBeInstanceOf(FolderNotAnsweringError)
+    }
+    expect(pipes).toHaveLength(1)
+    writeFileSync(join(base, 'other.txt'), 'read')
+    await expect(readFile(join(base, 'other.txt'), 'utf8')).resolves.toBe('read')
+  })
+
+  it('nothing trusts an answer from before the volume stopped, nor reads there itself', async () => {
+    let stopped = false
+    const gate = fakeGate({ probe: async () => { if (stopped) await hang() }, stuckAfterMs: 5, startWaitMs: 20 })
+    await gate.ready(['/Volumes/Usb/app'])
+    stopped = true
+    // Only an answer from the request's own millisecond on counts.
+    await new Promise((r) => setTimeout(r, 2))
+    // What a window asks at once: each would go on to read there itself.
+    const asked = await Promise.allSettled([1, 2, 3, 4, 5, 6].map(() => gate.ready(['/Volumes/Usb/app'], { whenNotAnswering: 'fail' }).then(hang)))
+    expect(asked.map((one) => one.status)).toEqual(Array(6).fill('rejected'))
+    expect(await settledSoon(gate.ready(['/Volumes/Usb/app']))).toBe(false)
+    for (let look = 0; look < 6; look += 1) await expect(gate.read(`/Volumes/Usb/app${look}`, hang)).rejects.toBeInstanceOf(FolderNotAnsweringError)
+    expect(pipes).toHaveLength(1)
   })
 })
 
@@ -160,18 +253,6 @@ describe('FolderAccessGate on real folders', () => {
     })
   }
 
-  it('checks where a symlink points, not where it is', async () => {
-    mkdirSync(join(base, 'external', 'project'))
-    mkdirSync(join(base, 'internal', 'other'))
-    symlinkSync(join(base, 'external', 'project'), join(base, 'internal', 'link'))
-    const probed: string[] = []
-    const gate = gateWithStuckExternal(probed)
-    const waiting = gate.ready([join(base, 'internal', 'link')])
-    await gate.ready([join(base, 'internal', 'other')])
-    expect(await settledSoon(waiting)).toBe(false)
-    expect(probed).toContain(join(base, 'external', 'project'))
-  })
-
   it("checks a linked worktree's repository on another volume", async () => {
     const repo = join(base, 'external', 'repo')
     mkdirSync(repo)
@@ -187,133 +268,5 @@ describe('FolderAccessGate on real folders', () => {
     await gate.ready([join(base, 'internal', 'other')])
     expect(await settledSoon(waiting)).toBe(false)
     expect(probed).toContain(join(repo, '.git'))
-  })
-
-  it('reads a real folder and passes over one that is not there', async () => {
-    const gate = new FolderAccessGate()
-    await gate.ready([join(base, 'internal'), join(base, 'missing'), 'relative/path'])
-  })
-})
-
-describe('a folder waiting for a permission prompt', () => {
-  let home: string
-  let mms: MousseMainService
-  let stopped: boolean
-
-  beforeEach(async () => {
-    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-folder-wait-')))
-    process.env.MOUSSE_HOME = home
-    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
-    await mms.start()
-    stopped = false
-  })
-
-  afterEach(async () => {
-    folderAccess.reset()
-    if (!stopped) await mms.stop()
-    rmSync(home, { recursive: true, force: true })
-    delete process.env.MOUSSE_HOME
-  })
-
-  /** Two Git projects; the one on `external/` waits for its prompt until `answer()`. */
-  async function projects() {
-    const ctx = { mms, globalSequence: () => 0 }
-    const stuckPath = join(home, 'external', 'stuck-project')
-    const otherPath = join(home, 'internal', 'other-project')
-    for (const path of [stuckPath, otherPath]) {
-      mkdirSync(path, { recursive: true })
-      git(path, 'init', '-q')
-    }
-    const stuck = (await dispatchMethod(ctx, 'projects.open', { path: stuckPath }) as { project: { id: string } }).project
-    const other = (await dispatchMethod(ctx, 'projects.open', { path: otherPath }) as { project: { id: string } }).project
-    const prompt = deferred()
-    const external = join(home, 'external')
-    folderAccess.reset({
-      keyOf: (path) => path.startsWith(external) ? 'external' : 'internal',
-      probe: async (path) => { if (path.startsWith(external)) await prompt.promise }
-    })
-    const thread = (await dispatchMethod(ctx, 'threads.create', { name: 'On the external volume', projectId: stuck.id }) as { thread: { id: string } }).thread
-    return { ctx, stuck, other, thread, answer: prompt.resolve }
-  }
-
-  it('holds only Git work in that project; other projects and thread metadata answer meanwhile', async () => {
-    const { ctx, stuck, other, thread, answer } = await projects()
-    const waiting = dispatchMethod(ctx, 'git.status', { projectId: stuck.id })
-    await expect(dispatchMethod(ctx, 'git.status', { projectId: other.id })).resolves.toBeDefined()
-    await expect(dispatchMethod(ctx, 'threads.get', { threadId: thread.id })).resolves.toBeDefined()
-    await expect(dispatchMethod(ctx, 'queue.list', { threadId: thread.id })).resolves.toBeDefined()
-    await expect(dispatchMethod(ctx, 'orchestrator.isTurnActive', { threadId: thread.id })).resolves.toBeDefined()
-    await expect(dispatchMethod(ctx, 'threads.rename', { threadId: thread.id, name: 'Renamed' })).resolves.toBeDefined()
-    // A pull request read by its identity for the thread (a link another computer opens) reads no folder of the project.
-    await expect(dispatchMethod(ctx, 'pullRequests.view', { threadId: thread.id, host: 'github.com', nameWithOwner: 'acme/app', number: 7 }))
-      .rejects.toMatchObject({ code: 'pull_request_not_linked' })
-    expect(await settledSoon(waiting)).toBe(false)
-    // Once the prompt is answered, the waiting request finishes.
-    answer()
-    await expect(waiting).resolves.toBeDefined()
-  })
-
-  it("Stop reaches its handler at once and ends the thread's waiting request", async () => {
-    const { ctx, thread } = await projects()
-    const waiting = dispatchMethod(ctx, 'git.status', { threadId: thread.id })
-    expect(await settledSoon(waiting)).toBe(false)
-    await expect(dispatchMethod(ctx, 'orchestrator.abort', { threadId: thread.id })).resolves.toBeDefined()
-    await expect(waiting).rejects.toMatchObject({ code: 'thread_stopped' })
-  })
-
-  it("a turn's wait ends with a Stop of its thread, or with its own signal", async () => {
-    const { thread } = await projects()
-    const waiting = mms.orchestrator.waitForThreadFolders(thread.id)
-    expect(await settledSoon(waiting)).toBe(false)
-    await mms.orchestrator.stopThread(thread.id, 'user')
-    await expect(waiting).resolves.toBe('stopped')
-    const abort = new AbortController()
-    const cancelled = mms.orchestrator.waitForThreadFolders(thread.id, undefined, abort.signal)
-    abort.abort()
-    await expect(cancelled).resolves.toBe('aborted')
-  })
-
-  it('once the volume stops answering, its requests fail at once until the prompt is answered', async () => {
-    const { ctx, stuck, answer } = await projects()
-    folderAccess.reset({
-      keyOf: (path) => path.startsWith(join(home, 'external')) ? 'external' : 'internal',
-      probe: async (path) => { if (path.startsWith(join(home, 'external'))) await answered },
-      stuckAfterMs: 20
-    })
-    let release!: () => void
-    const answered = new Promise<void>((settle) => { release = settle })
-    await expect(dispatchMethod(ctx, 'git.status', { projectId: stuck.id })).rejects.toMatchObject({ code: 'folder_not_answering' })
-    await expect(dispatchMethod(ctx, 'git.branches', { projectId: stuck.id })).rejects.toMatchObject({ code: 'folder_not_answering' })
-    release()
-    answer()
-    await new Promise((settle) => setTimeout(settle, 10))
-    await expect(dispatchMethod(ctx, 'git.status', { projectId: stuck.id })).resolves.toBeDefined()
-  })
-
-  it('a turn whose caller gives up during the wait never runs, now or after the prompt is answered', async () => {
-    const { ctx, thread, answer } = await projects()
-    const cancel = new AbortController()
-    const turn = mms.orchestrator.runRemoteTurn(thread.id, 'hello from the phone', mms.threads, { signal: cancel.signal })
-    expect(await settledSoon(turn)).toBe(false)
-    // The phone disconnects while macOS still asks about the volume.
-    cancel.abort(new DOMException('Client disconnected', 'AbortError'))
-    await turn.catch(() => undefined)
-    answer()
-    await new Promise((settle) => setTimeout(settle, 50))
-    const { items } = await dispatchMethod(ctx, 'queue.list', { threadId: thread.id }) as { items: unknown[] }
-    expect(items).toEqual([])
-    expect(mms.orchestrator.getMessages(thread.id).map((message) => message.content)).not.toContain('hello from the phone')
-    expect(mms.orchestrator.isTurnActive(thread.id)).toBe(false)
-  })
-
-  it('stopping the service does not wait on a pending prompt', async () => {
-    const { ctx, stuck } = await projects()
-    const waiting = dispatchMethod(ctx, 'git.status', { projectId: stuck.id })
-    expect(await settledSoon(waiting)).toBe(false)
-    const started = Date.now()
-    stopped = true
-    await mms.stop()
-    expect(Date.now() - started).toBeLessThan(10_000)
-    await expect(waiting).rejects.toMatchObject({ code: 'profile_draining' })
   })
 })

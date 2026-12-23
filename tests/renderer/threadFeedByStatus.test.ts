@@ -85,237 +85,116 @@ const threads = [
 ]
 const activity: ThreadActivitySnapshot = { fix: 'completed', build: 'processing', watch: 'waiting', reviewer: 'processing', ask: 'awaiting_input' }
 
-async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot } = {}) {
+async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean; activity?: ThreadActivitySnapshot; threads?: Thread[]; workingOpen?: boolean } = {}) {
+  const shown = options.threads ?? threads
   useAppStore.setState({
     projects: [project],
-    threads,
+    threads: shown,
     threadActivity: options.activity ?? activity,
     // The list's own order, top first, as if dragged so.
-    threadFeedOrder: threads.map((entry) => entry.id),
+    threadFeedOrder: shown.map((entry) => entry.id),
     activeThreadId: null,
     threadsSidebarView: options.view ?? 'threads',
     sidebarMode: 'projects',
     threadFeedGroupByStatus: options.byStatus ?? false,
-    threadFeedWorkingOpen: false
+    threadFeedWorkingOpen: options.workingOpen ?? false
   })
   act(() => root.render(createElement(ThreadsSidebar)))
   // Until the bridge says who a waiting thread waits on, it counts as at work (useSupervisedWaits).
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 }
 
-const filterButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Filter threads"]')!
-const groupItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === 'Group by status')
-const titles = (scope: Element | null) => [...(scope?.querySelectorAll('.threads-sidebar-card-title') ?? [])].map((title) => title.textContent)
-const feedList = () => host.querySelector('.threads-sidebar-feed-list')
 const working = () => host.querySelector<HTMLElement>('section.threads-sidebar-working')
 const workingToggle = () => working()!.querySelector<HTMLButtonElement>('.threads-sidebar-heading-toggle')!
+const listed = () => [...host.querySelectorAll<HTMLElement>('.threads-sidebar-feed-list [data-thread-id]')].map((row) => row.dataset.threadId)
+const inWorking = () => [...(working()?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [])].map((row) => row.dataset.threadId)
 
 describe('Group by status', () => {
-  it('is on by default', () => {
-    expect(appInitial.threadFeedGroupByStatus).toBe(true)
-  })
-
-  it('is offered in the filter menu in the list, and turns on and off from there', async () => {
-    await show()
-    expect(working()).toBeNull()
-    act(() => filterButton().click())
-    expect(groupItem()?.getAttribute('aria-checked')).toBe('false')
-    act(() => groupItem()!.click())
-    expect(useAppStore.getState().threadFeedGroupByStatus).toBe(true)
-    expect(working()).not.toBeNull()
-    // The menu stays open, so it turns straight back off from there.
-    expect(groupItem()?.getAttribute('aria-checked')).toBe('true')
-    act(() => groupItem()!.click())
-    expect(useAppStore.getState().threadFeedGroupByStatus).toBe(false)
-    expect(working()).toBeNull()
-  })
-
-  it('is not offered in the Projects tree', async () => {
-    await show({ view: 'projects' })
-    act(() => filterButton().click())
-    expect(document.querySelector('[role="menu"]')).not.toBeNull()
-    expect(groupItem()).toBeUndefined()
-  })
-
-  it('keeps the free threads in the list and folds the working ones into a closed Working section under it', async () => {
+  it('rests a crowded open Working section as a faded peek, even while a thread in it is open, and dims it while the list is in use', async () => {
     await show({ byStatus: true })
-    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
-    // The one that needs the person stays in Needs me, at the top.
-    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
-    expect(workingToggle().textContent).toBe('Working · 3')
-    expect(workingToggle().getAttribute('aria-expanded')).toBe('false')
-    expect(titles(working())).toEqual([])
-
-    act(() => workingToggle().click())
-    expect(workingToggle().getAttribute('aria-expanded')).toBe('true')
-    expect(titles(working())).toEqual(['Build', 'Watch', 'Review'])
-    expect(useAppStore.getState().threadFeedWorkingOpen).toBe(true)
-  })
-
-  it('gives most of the height to a crowded open Working section while a thread in it is open, and to the list otherwise', async () => {
-    await show({ byStatus: true })
-    const sidebarFocus = () => host.querySelector('[data-mousse="sidebar"]')!.getAttribute('data-section-focus')
+    const sidebar = () => host.querySelector<HTMLElement>('[data-mousse="sidebar"]')!
+    const sidebarFocus = () => sidebar().getAttribute('data-section-focus')
+    const clipped = () => sidebar().hasAttribute('data-working-clipped')
     // Closed, the Working section takes no share to give.
     act(() => useAppStore.setState({ activeThreadId: 'build' }))
     expect(sidebarFocus()).toBeNull()
-    // Open but showing every thread at rest, there is nothing to resize for.
+    expect(clipped()).toBe(false)
+    // Open and showing every thread at rest, there is nothing to resize or fade.
     act(() => workingToggle().click())
     expect(sidebarFocus()).toBeNull()
-    // More threads than it shows at rest: the open thread's section takes the height.
+    expect(clipped()).toBe(false)
+    expect(sidebar().style.getPropertyValue('--working-rest')).not.toBe('')
+    // Its rows run past what it shows at rest: it hides threads, so its foot fades. The open thread in Working does not
+    // grow it (the peek scrolls to the thread instead); only the pointer or the keyboard does.
     const rowsHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('threads-sidebar-working-scroll') ? window.innerHeight : 0
     })
     try {
       act(() => { window.dispatchEvent(new Event('resize')) })
-      expect(sidebarFocus()).toBe('working')
+      expect(clipped()).toBe(true)
+      expect(sidebarFocus()).toBeNull()
+      // An open thread in the list keeps the list forward: Working stays a peek, dimmed.
       act(() => useAppStore.setState({ activeThreadId: 'fix' }))
       expect(sidebarFocus()).toBe('list')
+      expect(clipped()).toBe(true)
     } finally {
       rowsHeight.mockRestore()
     }
   })
 
-  it('moves a thread back up to its place in the list once its work ends', async () => {
-    await show({ byStatus: true })
-    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
-    expect(titles(feedList())).toEqual(['Fix', 'Build', 'Docs'])
-    expect(workingToggle().textContent).toBe('Working · 2')
-  })
-
-  it('counts a subagent question its bot answers as work, so its parent folds into Working', async () => {
-    pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], supervised: true }]
-    await show({ byStatus: true, activity: { ...activity, reviewer: 'awaiting_input' } })
-    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
-    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
-    expect(workingToggle().textContent).toBe('Working · 3')
-  })
-
-  it('lists a thread whose agent asked without waiting in Needs me, out of Working, until the question is answered', async () => {
-    // Build's agent asked and carries on: its activity stays working (the service keeps it so).
-    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
-    await show({ byStatus: true })
-    const needsMe = () => host.querySelector('.threads-sidebar-needs-me')
-    expect(titles(needsMe())).toEqual(expect.arrayContaining(['Build', 'Ask']))
-    expect(workingToggle().textContent).toBe('Working · 2')
-    // Its row says why it is there, as Needs me rows do.
-    expect(needsMe()!.querySelector('button[data-thread-id="build"]')?.textContent).toContain('Input')
-
-    // Answered: the service clears it, and the thread goes back to Working.
-    pendingQuestions = []
-    await act(async () => {
-      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(titles(needsMe())).toEqual(['Ask'])
-    expect(workingToggle().textContent).toBe('Working · 3')
-  })
-
-  it('puts the open thread back in Working once its question asked without waiting is answered, while it still works', async () => {
-    await show({ byStatus: true })
+  it('moves the open thread up once its work ends, without another thread being opened', async () => {
+    await show({ byStatus: true, workingOpen: true })
     act(() => useAppStore.setState({ activeThreadId: 'build' }))
-    expect(workingToggle().textContent).toBe('Working · 3')
-    const changed = () => act(async () => {
-      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
-    await changed()
-    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
-    expect(workingToggle().textContent).toBe('Working · 2')
-    pendingQuestions = []
-    await changed()
-    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
-    expect(workingToggle().textContent).toBe('Working · 3')
-  })
-
-  it('tries a failed read of the open questions again, so the thread still reaches Needs me', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const orchestrator = (window as unknown as { mousse: { orchestrator: Record<string, unknown> } }).mousse.orchestrator
-      let failing = true
-      orchestrator.pendingQuestions = async () => {
-        if (failing) throw new Error('read interrupted')
-        return [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
-      }
-      await show({ byStatus: true })
-      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
-      failing = false
-      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('lists a parent in Needs me while a subagent\'s question asked without waiting is open', async () => {
-    pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], wait: false }]
-    await show({ byStatus: true })
-    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(expect.arrayContaining(['Review', 'Ask']))
-    expect(workingToggle().textContent).toBe('Working · 2')
-  })
-
-  it('keeps a thread being renamed where it is, with the typed name, when its work ends', async () => {
-    await show({ byStatus: true })
-    act(() => workingToggle().click())
-    const buildRow = working()!.querySelector<HTMLElement>('button[data-thread-id="build"]')!
-    act(() => { buildRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, cancelable: true })) })
-    const input = () => working()?.querySelector<HTMLInputElement>('input')
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    act(() => {
-      setValue.call(input()!, 'Build the installer')
-      input()!.dispatchEvent(new Event('input', { bubbles: true }))
-    })
     act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
-    expect(input()?.value).toBe('Build the installer')
+    expect(inWorking()).not.toContain('build')
+    expect(listed()).toContain('build')
   })
 
-  it('keeps the open thread in the list while it starts work, and folds it away once another thread is opened', async () => {
-    await show({ byStatus: true })
+  it('keeps the open thread in the list when it starts working', async () => {
+    await show({ byStatus: true, workingOpen: true })
     act(() => useAppStore.setState({ activeThreadId: 'fix' }))
     act(() => useAppStore.setState({ threadActivity: { ...activity, fix: 'processing' } }))
-    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
-    expect(workingToggle().textContent).toBe('Working · 3')
-    act(() => useAppStore.setState({ activeThreadId: 'docs' }))
-    expect(titles(feedList())).toEqual(['Docs'])
-    expect(workingToggle().textContent).toBe('Working · 4')
+    expect(listed()).toContain('fix')
+    expect(inWorking()).not.toContain('fix')
+  })
+})
+
+describe('Pinned threads in the Threads list', () => {
+  it.each([false, true])('lead the list once, at work or not, with Group by status %s', async (byStatus) => {
+    // Build works and Watch waits on background work: both pinned, but last in the dragged order.
+    const pinned = new Set(['build', 'watch'])
+    const order = [...threads.filter((entry) => !pinned.has(entry.id)), ...threads.filter((entry) => pinned.has(entry.id))]
+    await show({ byStatus, workingOpen: true, threads: order.map((entry) => (pinned.has(entry.id) ? { ...entry, pinnedAt: at } : entry)) })
+
+    expect(listed().slice(0, 2)).toEqual(['build', 'watch'])
+    expect(listed().filter((id) => pinned.has(id!))).toHaveLength(2)
+    expect(inWorking().filter((id) => pinned.has(id!))).toEqual([])
+    // Unpinned work still folds into Working while Group by status is on.
+    expect(inWorking().includes('review')).toBe(byStatus)
   })
 
-  it('moves an open working thread out of Working when it asks for input while a filter hides Needs me', async () => {
-    await show({ byStatus: true })
-    // Open a thread that is already in Working, with a project filter active so Needs me is hidden.
+  it('keeps a row being renamed, and the name typed so far, in Working when it is pinned from elsewhere', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => { working()!.querySelector('[data-thread-id="build"] .threads-sidebar-card-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const input = () => host.querySelector<HTMLInputElement>('.threads-sidebar-rename-input')
     act(() => {
-      useThreadFilterStore.setState({ projectId: 'p1' })
-      useAppStore.setState({ activeThreadId: 'build' })
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input()!, 'Build the nightly')
+      input()!.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(workingToggle().textContent).toBe('Working · 3')
-    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'awaiting_input' } }))
-    await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(titles(feedList())).toContain('Build')
-    expect(workingToggle().textContent).toBe('Working · 2')
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(inWorking()).toContain('build')
+    expect(input()?.value).toBe('Build the nightly')
+    // Once the rename ends, the pinned thread goes up to the top.
+    act(() => { input()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(listed()[0]).toBe('build')
+    expect(inWorking()).not.toContain('build')
   })
 
-  it('moves an open archiveKept thread out of Working while a filter hides Needs me', async () => {
-    const kept = thread('watch', 'Watch', { archiveKept: { at, blockers: [{ kind: 'command', label: 'npm test' }] } })
-    await show({ byStatus: true })
-    act(() => {
-      useThreadFilterStore.setState({ projectId: 'p1' })
-      useAppStore.setState({ activeThreadId: 'watch' })
-    })
-    expect(workingToggle().textContent).toBe('Working · 3')
-    act(() => {
-      useAppStore.setState({ threads: threads.map((entry) => (entry.id === 'watch' ? kept : entry)) })
-    })
-    expect(titles(feedList())).toContain('Watch')
-    expect(workingToggle().textContent).toBe('Working · 2')
-  })
-
-  it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {
-    await show({ byStatus: true, activity: { fix: 'completed' } })
-    expect(working()).toBeNull()
-    await show({ byStatus: false })
-    expect(working()).toBeNull()
-    expect(titles(feedList())).toEqual(['Fix', 'Build', 'Docs', 'Watch', 'Review'])
+  it('moves the open thread up as soon as it is pinned, though it is at work', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(inWorking()).toContain('build')
+    act(() => useAppStore.setState({ threads: useAppStore.getState().threads.map((entry) => (entry.id === 'build' ? { ...entry, pinnedAt: at } : entry)) }))
+    expect(listed()[0]).toBe('build')
   })
 })

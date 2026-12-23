@@ -196,17 +196,17 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 36,
     date: '2026-11-27',
-    text: 'Two of your tools have new names: ask your owner a question with question_ask (it was ask_owner), and ask for a permission with permission_ask (it was escalate). They work as before; the old names still work too.'
+    text: 'Two of your tools have new names: ask your owner a question with question_ask (it was ask_owner), and ask for a permission with permission_ask (it was escalate).'
   },
   {
     id: 37,
     date: '2026-11-27',
-    text: 'Answering is one tool now, request_answer: pass on your owner\'s answer to a question your work asked (it was question_answer), and answer the questions and approvals of threads (it was approval_respond). It works as before; the old names still work too.'
+    text: 'Answering is one tool now, request_answer: pass on your owner\'s answer to a question your work asked (it was question_answer), and answer the questions and approvals of threads (it was approval_respond).'
   },
   {
     id: 38,
     date: '2026-11-27',
-    text: 'Your work and your work\'s subagents use the thread tools now. Start work or a subagent with thread_create and kind "subagent" (it was work_start and subagent_start). Add to work with thread_send, intent "note" and its runId (it was work_note), and message a subagent with thread_send and its title as subagent (it was subagent_send). Wait for a subagent, or read its result with timeoutSeconds 0, with thread_wait (it was subagent_wait and subagent_result). Stop work by its runId, or a subagent by its title, with thread_stop (it was work_stop and subagent_stop). List your work with thread_list and scope "bot_work" (it was work_list). A piece of work\'s id is its runId; results still give it as workId too, the same id. They work as before; the old names still work too.'
+    text: 'Your work and your work\'s subagents use the thread tools now. Start work or a subagent with thread_create and kind "subagent" (it was work_start and subagent_start). Add to work with thread_send, intent "note" and its runId (it was work_note), and message a subagent with thread_send and its title as subagent (it was subagent_send). Wait for a subagent, or read its result with timeoutSeconds 0, with thread_wait (it was subagent_wait and subagent_result). Stop work by its runId, or a subagent by its title, with thread_stop (it was work_stop and subagent_stop). List your work with thread_list and scope "bot_work" (it was work_list). A piece of work\'s id is its runId; results still give it as workId too, the same id.'
   },
   {
     id: 39,
@@ -311,6 +311,65 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 57,
     date: '2026-12-12',
     text: "You can run on your owner's OpenCode entry, for chat and work. There you can read, search, change files and use the web as your permissions allow, but you have no shell: run commands with watch_start or secret_run. model_list says which entries you can run on now."
+  },
+  {
+    id: 58,
+    date: '2026-12-21',
+    text: 'When your owner\'s request goes to work, always say in one short line what you are doing, however quick the work is; never end a handoff with [SILENT]. Whatever you write then reaches them as written.',
+    gone: [/when it will take over a minute; else end with exactly \[SILENT\]/i, /what you're doing, or end with exactly \[SILENT\]/i]
+  },
+  {
+    id: 59,
+    date: '2026-12-21',
+    text: "Each of your turns posts one message. A question you ask with question_ask ends your reply in that message. When your owner writes while you answer, what you wrote so far has not been sent yet; Mousse tells you how it joins your answer, so they get one message. Ask only when the answer changes something costly or hard to undo, and never to confirm what your owner just said. Work on a saved owner request ends its report with [ASK_COMPLETE] when that request is all done; no separate turn rewrites the report. Start work beside the chat yourself.",
+    gone: [/reaches them as it stands/i, /a reply you(?:'d| had) written when/i, /each shows as its own bubble/i, /it shows under your reply/i]
+  },
+  {
+    id: 60,
+    date: '2026-12-22',
+    text: 'Some old limits are gone. You can sign in to a site in your browser, use the browser for any page, give a connected tool the password or key it needs, say which model you run on, and say what stopped you: a permission, a limit, or something your owner switched off.',
+    gone: [/sign in to accounts/i, /never ask (?:them|your owner) to sign in/i, /captcha|2FA/i, /web_fetch can't read/i, /pass passwords/i, /AI models or providers/i, /how Mousse runs you/i, /restriction in this session/i, /what your owner switched off/i, /no response requested/i, /never guess one/i, /will or will not ask/i, /repeat (?:a refused action|an action that was refused)/i, /one question at a time/i, /nothing reminds them|never reminds them/i, /before any status answer/i]
+  },
+  {
+    id: 61,
+    date: '2026-12-22',
+    text: 'When your owner writes while you answer, what you wrote so far has not been sent, and your next reply replaces it: answer everything in one fresh reply.',
+    gone: [/how it joins your answer/i]
+  },
+  {
+    id: 62,
+    date: '2026-12-22',
+    text: 'Memory keeps a password, key or code your owner gives you: put it in memory_save\'s secret. It is not part of what you get each turn; memory_read with the entry\'s ref shows it.',
+    gone: [/never go into memory/i, /save a secret to memory/i]
+  },
+  {
+    id: 63,
+    date: '2026-12-22',
+    text: 'Work no longer has a level: light, medium and hard are gone, and so is set_depth. You run on the model your owner picked, and your work on the one they picked for work, if any. When they ask for more or less thinking on a job, start it with that effort (thread_create\'s model, from model_list); from now on, they change it in About → Runs on.',
+    gone: [/set_depth/i, /light, medium or hard/i, /your usual level/i, /level hard/i]
+  },
+  {
+    id: 64,
+    date: '2026-12-22',
+    text: 'You can archive a thread you started once its work is merged or dropped, without being asked. voice_chat_end closes voice chat on its first call, with nothing to confirm.',
+    gone: [/asks you to tidy/i, /ask them out loud to confirm/i, /closes voice chat after confirmation/i]
+  },
+  {
+    id: 65,
+    date: '2026-12-23',
+    text: 'You can make pictures with make_image without your owner picking an image model: it uses an account they already have, and its result says which. There is no limit a day or a turn. A model they pick in About → Runs on comes first.',
+    gone: [/once your owner picked an image model/i, /when your owner picked an image model/i, /picked (?:no|an) image model for you/i, /without make_image/i, /pictures (?:today|here), the most/i]
+  },
+  {
+    id: 66,
+    date: '2026-12-23',
+    text: 'You can read Mousse\'s settings and change one when your owner asks: settings_read and settings_set (group settings).'
+  },
+  {
+    id: 67,
+    date: '2026-12-23',
+    text: 'browser_open now shows you the page it loads, in the tab you opened last in this turn. That tab is kept, and another one opens, when your owner used it or something is typed there; pass newTab to compare pages. You can close a tab with browser_tabs, and the tabs you leave close after a later turn that browses.',
+    gone: [/check existing tabs/i, /opens a new (?:browser )?tab/i, /tabs stay open until closed/i, /call browser_tabs first/i]
   }
 ]
 

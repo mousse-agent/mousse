@@ -53,7 +53,7 @@ try {
   evidence.deepSeekModels = available.filter((item) => /deepseek/i.test(item.id)).map((item) => ({ id: item.id, name: item.name }))
   if (!available.some((item) => item.id === modelId)) throw new Error('Requested live model not available in Mousse catalog')
   const settings = main.settings.get()
-  main.settings.set({ provider: { llmProvider: providerId, model: modelId }, integrations: {
+  main.settings.set({ provider: { instanceId: `pi:${providerId}`, llmProvider: providerId, model: modelId }, integrations: {
     ...settings.integrations, tools: { enabled: true, enabledTools: ['read', 'write'] },
     skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
   } })
@@ -75,7 +75,8 @@ try {
   // Undo the edit while it is the latest turn. A subsequent read-only turn has
   // its own context boundary, so undoing that turn would correctly retain code.
   const status = await client.request<{ journalGeneration: number }>('actions.list', { threadId })
-  await client.request('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration })
+  const review = await client.request<{ diffSha: string }>('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration })
+  await client.request('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration, reviewedDiffSha: review.diffSha })
   if (f.read(workspace) !== 'base\n') throw new Error('Live action undo did not restore base')
   const undone = await client.request<{ journalGeneration: number }>('actions.list', { threadId })
   await client.request('actions.redo', { threadId, expectedJournalGeneration: undone.journalGeneration })

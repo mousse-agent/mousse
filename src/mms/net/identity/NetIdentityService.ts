@@ -912,6 +912,14 @@ export class NetIdentityService implements IdentityService {
    * Whether this profile keeps its own network: it holds the root and node keys of its current roster, however
    * long its own delegation has lapsed. A profile that joined another computer's network does not.
    */
+  /**
+   * Whether this profile joined another computer's network (it holds a place in a list another computer keeps).
+   * Read without the keys, so a locked keyring does not hide it.
+   */
+  joinedAnother(): boolean {
+    const state = this.load()
+    return !!state.self && state.writer === 'follower'
+  }
   isKeeper(): boolean {
     const self = this.load().self
     return !!self && this.authorityKeysHeld(self, 'any')
@@ -1433,12 +1441,10 @@ export class NetIdentityService implements IdentityService {
   ): boolean {
     if (this.keys.state() !== 'unlocked') return false
     try {
-      return (
-        Buffer.compare(
-          canonicalJson(this.liveNode(roster, node, true, allowLapsed).keys),
-          canonicalJson(this.keys.nodeKeys())
-        ) === 0
-      )
+      // Before every call and every batch of a live view, so the keys are compared as they are, not written out first.
+      const listed = Object.entries(this.liveNode(roster, node, true, allowLapsed).keys)
+      const held = this.keys.nodeKeys() as unknown as Record<string, unknown>
+      return listed.length === Object.keys(held).length && listed.every(([name, key]) => held[name] === key)
     } catch (cause) {
       if (cause instanceof NetError) return false
       throw cause

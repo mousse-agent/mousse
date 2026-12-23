@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from '../src/mms/harness/acp/presets/antigravity/usage'
+import { AgyUsageTurnError, parseAgyUsage, runAgy, type AgyRunner } from '../src/mms/harness/acp/presets/antigravity/usage'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { CliVersionCache } from '../src/mms/harness/cliConfig'
 import type { DriverContext } from '../src/mms/harness/driver'
@@ -77,41 +77,18 @@ describe('reading the reply', () => {
   ])('refuses %s', (_case, reply) => {
     expect(() => parseAgyUsage(reply)).toThrow('Antigravity did not answer with its limits.')
   })
-
-  it('says so when the account has no limits', () => {
-    expect(parseAgyUsage(JSON.stringify({ ...JSON.parse(RECORDED), command: { name: 'usage', data: { groups: [] } } }))).toMatchObject({ status: 'unavailable', windows: [] })
-  })
-
-})
-
-describe('which agy versions are asked', () => {
-  it.each([
-    ['1.1.10', /cannot report its limits/],
-    ['1.0.4', /cannot report its limits/],
-    [undefined, /could not read the Antigravity version/],
-    ['1.1.11', undefined],
-    ['1.5.13', undefined]
-  ])('%s', (version, refusal) => {
-    const reason = agyUsageRefusal(version)
-    if (refusal) expect(reason).toMatch(refusal)
-    else expect(reason).toBeUndefined()
-  })
 })
 
 describe('the read Mousse runs', () => {
-  function setup(options: { version?: string; legacy?: boolean; reply?: string } = {}) {
+  function setup(options: { version?: string; reply?: string } = {}) {
     const home = newHome()
     const own = join(home, 'own')
     mkdirSync(own, { recursive: true })
     const agy = join(own, 'agy.exe')
     writeFileSync(agy, 'agy')
-    const legacyAgent = join(own, process.platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par')
-    writeFileSync(legacyAgent, 'legacy')
-    writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper')
     let reply = options.reply ?? RECORDED
     const run = vi.fn<AgyRunner>(async () => reply)
     const service = new AntigravityProviderService(home, home, new UserQuestionService(), new CliVersionCache(async () => options.version ?? '1.5.13'), {
-      ...(options.legacy ? { launch: () => ({ binaryPath: legacyAgent }) } : {}),
       findUserAgy: () => agy,
       runAgy: run
     })
@@ -169,10 +146,6 @@ describe('the read Mousse runs', () => {
     expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
   })
 
-  it('is read only when asked, never by the background limit reads', () => {
-    expect(setup().runtime.usageOnRequest).toBe(true)
-  })
-
   it('never asks an agy older than 1.1.11, where /usage would run a turn', async () => {
     const { runtime, run } = setup({ version: '1.1.10' })
     await expect(runtime.usage!(signal())).rejects.toThrow(/cannot report its limits/)
@@ -190,17 +163,36 @@ describe('the read Mousse runs', () => {
     expect(saved.usageStopped?.version).toBe('1.5.13')
   })
 
-  it('shares one run between reads that arrive together', async () => {
-    const { runtime, run } = setup()
-    await Promise.all([runtime.usage!(signal()), runtime.usage!(signal())])
+  it('retries failed version lookups after backoff and isolates caller aborts on shared usage reads', async () => {
+    let now = 0
+    const dir = newHome()
+    const bin = join(dir, 'agy')
+    writeFileSync(bin, 'agy')
+    let calls = 0
+    const versions = new CliVersionCache(async () => (++calls === 1 ? '' : '1.5.13'), () => now)
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBeUndefined()
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBeUndefined()
+    expect(calls).toBe(1)
+    now = 10_000
+    expect(await versions.version({ command: bin, path: bin, args: [] }, {})).toBe('1.5.13')
+    expect(calls).toBe(2)
+
+    let release!: (value: string) => void
+    const run = vi.fn<AgyRunner>(() => new Promise((resolve) => { release = resolve }))
+    const service = new AntigravityProviderService(dir, dir, new UserQuestionService(), new CliVersionCache(async () => '1.5.13'), { findUserAgy: () => bin, runAgy: run })
+    services.push(service)
+    const firstAbort = new AbortController()
+    const secondAbort = new AbortController()
+    const first = service.usage(firstAbort.signal)
+    const second = service.usage(secondAbort.signal)
+    firstAbort.abort(new Error('caller gave up'))
+    await expect(first).rejects.toThrow('caller gave up')
+    release(RECORDED)
+    expect((await second).status).toBe('available')
     expect(run).toHaveBeenCalledTimes(1)
   })
 
-  it('reports no limits for the 1.1.1 server, without running anything', async () => {
-    const { runtime, run } = setup({ legacy: true })
-    expect(await runtime.usage!(signal())).toMatchObject({ status: 'unavailable' })
-    expect(run).not.toHaveBeenCalled()
-  })
+
 })
 
 describe('the process', () => {

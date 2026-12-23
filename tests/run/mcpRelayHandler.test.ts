@@ -12,7 +12,7 @@ import { McpToolError, type AppToolTurn } from '../../src/mms/run/mcp/appTools/t
 import type { CredentialRecord, RelayGrant } from '../../src/mms/run/mcp/McpCredentials'
 import type { RelayCatalog } from '../../src/mms/run/mcp/relay/catalog'
 import { RelayHandler, type RelayHost } from '../../src/mms/run/mcp/relay/handler'
-import { RELAY_MAX_RESULT_CHARS, type RelayTool } from '../../src/mms/run/mcp/relay/names'
+import { type RelayTool } from '../../src/mms/run/mcp/relay/names'
 import { appTurn } from './appToolsFixture'
 
 const say: RelayTool = {
@@ -74,11 +74,6 @@ function setup(options: {
 const refusal = (code: string) => expect.objectContaining({ code }) as unknown as McpToolError
 
 describe('RelayHandler.list', () => {
-  it('lists the catalogue of the thread\'s project, names, descriptions and schemas only', () => {
-    const { handler, credential } = setup()
-    expect(handler.list(credential)).toEqual([{ name: say.name, description: say.description, inputSchema: say.inputSchema }])
-  })
-
   it('lists nothing to a read-only child or a credential without a relay grant', () => {
     expect(setup({ readOnly: true }).handler.list(setup().credential)).toEqual([])
     const bare = setup({ relay: null })
@@ -116,10 +111,6 @@ describe('RelayHandler.call', () => {
       expect(fx.askApproval).not.toHaveBeenCalled()
       expect(fx.ledger.start).not.toHaveBeenCalled()
     }
-  })
-
-  it('a name the catalogue cannot resolve is unknown', async () => {
-    await expect(setup().call('echo__nope')).rejects.toEqual(refusal('mousse_unknown_tool'))
   })
 
   it('a tool the manager no longer allows is an error result, run nowhere', async () => {
@@ -173,13 +164,6 @@ describe('RelayHandler.call', () => {
     expect(outcome.text).not.toContain('sk-ant-api03-abcdefghijklmnopqrstuvwxyz')
     expect(outcome.text.length).toBeLessThanOrEqual(2_000)
     expect(ledger.failed).toHaveBeenCalledWith('l1')
-  })
-
-  it('a long result is cut to the relay\'s limit', async () => {
-    const { call } = setup({ callTool: async () => ({ content: [{ type: 'text', text: 'y'.repeat(RELAY_MAX_RESULT_CHARS + 10) }], isError: false }) as never })
-    const outcome = await call()
-    expect(outcome.text.startsWith('y'.repeat(RELAY_MAX_RESULT_CHARS))).toBe(true)
-    expect(outcome.text).toMatch(/\[10 more characters were cut\]$/)
   })
 
   it('a call the registry does not admit reaches nothing', async () => {

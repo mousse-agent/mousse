@@ -1,14 +1,15 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { LoadFailed, lazyNamed, preloadWhenIdle, type LoadFailedProps } from './lazyComponent'
+import { LoadFailed, lazyNamed, type LoadFailedProps } from './lazyComponent'
 import { Modal } from '../components/ui/Modal'
 import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
+import type { RailPage } from './railPages'
 
 /*
  * Pages and panels the main window does not draw on its first paint (rail pages, settings, the panel area's
- * surfaces, Chats). Each loads as its own chunk when first shown; `preloadSplitSurfaces` fetches them all once
- * the workspace has painted, so opening one later does not wait. A chunk that fails to load shows a
+ * surfaces, Chats). Each loads as its own chunk when first needed, or ahead of click when the person hovers or
+ * focuses its trigger (`preloadRailPage`, `preloadSurface`). A chunk that fails to load shows a
  * "Couldn't load. Retry" state where the page or panel would be.
  */
 
@@ -40,18 +41,17 @@ export const NewBotDialogHost = lazyNamed(() => import('../components/bots/NewBo
 
 export const FilesPanel = lazyNamed(() => import('../components/FilesPanel'), 'FilesPanel')
 export const ProjectTerminalPanel = lazyNamed(() => import('../components/ProjectTerminalPanel'), 'ProjectTerminalPanel')
-export const BrowserPanel = lazyNamed(() => import('../components/BrowserPanel'), 'BrowserPanel')
 export const ChangesPanel = lazyNamed(() => import('../components/changes/ChangesPanel'), 'ChangesPanel')
 export const PullRequestPanel = lazyNamed(() => import('../components/PullRequestPanel'), 'PullRequestPanel')
 export const DocumentPanel = lazyNamed(() => import('../components/DocumentPanel'), 'DocumentPanel')
 export const SideChatsPanel = lazyNamed(() => import('../components/sideChats/SideChatsPanel'), 'SideChatsPanel')
 export const SubagentSidePanel = lazyNamed(() => import('../components/sideChats/SubagentSidePanel'), 'SubagentSidePanel')
 
-/** The panel area's tabs that stay mounted once mounted (their editors, PTYs and browser guests live there). */
-export type KeptPanel = 'files' | 'terminal' | 'browser'
+/** The panel area's tabs that stay mounted once mounted (their editors and PTYs live there). */
+export type KeptPanel = 'files' | 'terminal'
 
-/** Which kept panels have mounted. A panel mounts the first time it is needed or the idle warm-up reaches it. */
-export const useKeptPanels = create<Record<KeptPanel, boolean>>(() => ({ files: false, terminal: false, browser: false }))
+/** Which kept panels have mounted. A panel mounts the first time it is needed (opened, restored, or requested). */
+export const useKeptPanels = create<Record<KeptPanel, boolean>>(() => ({ files: false, terminal: false }))
 
 export function mountKeptPanel(panel: KeptPanel): void {
   if (!useKeptPanels.getState()[panel]) useKeptPanels.setState({ [panel]: true })
@@ -66,34 +66,31 @@ export function useKeptPanel(panel: KeptPanel, needed: boolean): boolean {
   return mounted || needed
 }
 
-/** Loads a kept panel's chunk, then mounts it hidden, so the tab opens at once later. */
-const warmKeptPanel = (panel: KeptPanel, preload: () => Promise<unknown>) => () =>
-  preload().then(() => mountKeptPanel(panel))
+/** Starts loading a chunk on user intent without mounting it; failures stay quiet for the real render to retry. */
+function warmChunk(preload: () => Promise<unknown>): void {
+  void preload().catch(() => undefined)
+}
 
-let preloaded = false
+/** Preloads a rail page's chunk on hover or focus so clicking it opens at once. */
+export function preloadRailPage(page: RailPage): void {
+  switch (page) {
+    case 'automations': warmChunk(AutomationsPage.preload); return
+    case 'usage': warmChunk(SubscriptionUsagePage.preload); return
+    case 'settings': warmChunk(SettingsPage.preload); return
+    default: return
+  }
+}
 
-/** Once per window, after the workspace's first paint: most likely to open first, first. */
-export function preloadSplitSurfaces(): void {
-  if (preloaded) return
-  preloaded = true
-  void preloadWhenIdle([
-    warmKeptPanel('terminal', ProjectTerminalPanel.preload),
-    warmKeptPanel('files', FilesPanel.preload),
-    warmKeptPanel('browser', BrowserPanel.preload),
-    ChangesPanel.preload,
-    // The edit row's diff and the Markdown preview's highlighter (each module loads its own part on demand).
-    () => import('../chat/components/agent-elements/tools/edit-tool').then((module) => module.preloadEditDiff()),
-    () => import('../components/editors/MarkdownPreview').then((module) => module.preloadMarkdownHighlight()),
-    PullRequestPanel.preload,
-    SideChatsPanel.preload,
-    SubagentSidePanel.preload,
-    DocumentPanel.preload,
-    SettingsPage.preload,
-    AutomationsPage.preload,
-    SubscriptionUsagePage.preload,
-    ChatWorkspace.preload,
-    ChatDialogsHost.preload,
-    BotThreadHeader.preload,
-    NewBotDialogHost.preload
-  ])
+/** Preloads a panel surface's chunk on hover or focus without mounting hidden panels. */
+export function preloadSurface(view: string): void {
+  switch (view) {
+    case 'files': warmChunk(FilesPanel.preload); return
+    case 'terminal': warmChunk(ProjectTerminalPanel.preload); return
+    case 'git': warmChunk(ChangesPanel.preload); return
+    case 'pullRequest': warmChunk(PullRequestPanel.preload); return
+    case 'sideChats': warmChunk(SideChatsPanel.preload); return
+    case 'documents': warmChunk(DocumentPanel.preload); return
+    case 'subagent': warmChunk(SubagentSidePanel.preload); return
+    default: return
+  }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { guardMemoryText, guardPackText, relativeDateRefusal } from '../../../src/mms/bots/memory/guard'
+import { guardMemoryText, guardPackText, isOwnRefusal } from '../../../src/mms/bots/memory/guard'
 
 /** The memory guard (bot-context.md §9): heuristics on every save and on journal text entering a pack. */
 
@@ -140,19 +140,9 @@ describe('guardPackText', () => {
   })
 })
 
-describe('relativeDateRefusal', () => {
-  const now = Date.parse('2026-11-07T10:00:00.000Z')
-  it('refuses unresolved relative dates and says the absolute form', () => {
-    expect(relativeDateRefusal('Dentist tomorrow', now, 'Europe/London')).toBe('"tomorrow" will not make sense later: write "8 Nov 2026" instead.')
-    expect(relativeDateRefusal('Back from leave the day after tomorrow', now)).toContain('9 Nov 2026')
-    expect(relativeDateRefusal('Started yesterday', now)).toContain('6 Nov 2026')
-    expect(relativeDateRefusal('Call me tonight', now)).toContain('7 Nov 2026')
-    for (const text of ['Due next week', 'Moved last month', 'Meeting this Friday', 'in 3 days', 'two weeks ago', 'next Tuesday'])
-      expect(relativeDateRefusal(text, now)).toContain('today is 7 Nov 2026')
-  })
-
-  it('allows absolute dates and words that only look relative', () => {
-    for (const text of ['Dentist on 8 Nov 2026', 'The last book they read', 'Weekly review every Monday'])
-      expect(relativeDateRefusal(text, now)).toBeUndefined()
-  })
+it('tells what the bot itself declines from a fact that mentions a limit', () => {
+  for (const text of ["I won't crack bank statement passwords; only try the bank's formats.", 'Asked for keys. I can’t help with that.', "I'm not able to share keys.", 'I will never send money.', '• I won’t open statements.', 'Limits: - I cannot pay bills.', 'Money\n- I won\'t pay bills.', 'Limits:\n- **I can\'t sign in to sites.**', '+ **I can\'t sign in.**'])
+    expect(isOwnRefusal(text), text).toBe(true)
+  for (const text of ["The page needs a login, so I can't see it.", "The owner can't eat nuts.", "The owner won't be home on Mondays.", 'Never send money without asking the owner.'])
+    expect(isOwnRefusal(text), text).toBe(false)
 })

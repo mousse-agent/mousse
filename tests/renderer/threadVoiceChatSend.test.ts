@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Voice chat in a thread sends what was said through the thread's own Send (pill plan rule 6): the words go to the
- * service as an ordinary message, the composer stays empty, and a refused message rejects so voice chat can say so,
- * without the words coming back into the composer.
+ * service as an ordinary message, the composer stays empty, and a refused message rejects so voice chat can say so, with
+ * the words waiting in the composer. An open question or approval is answered on screen, never by what is said.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -32,20 +32,24 @@ vi.mock('../../src/renderer/voice/VoiceSession', () => ({
 let root: Root
 let host: HTMLElement
 let orchestrator: Record<string, unknown>
+let listeners: Record<string, Array<(payload: unknown) => void>>
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
-  const section = (overrides: Record<string, unknown>): unknown =>
+  const section = (overrides: Record<string, unknown>, name?: string): unknown =>
     new Proxy(overrides, {
       get: (target, key) => {
         if (typeof key !== 'string') return undefined
         if (key in target) return target[key]
-        if (key.startsWith('on')) return () => () => undefined
+        if (key.startsWith('on')) return (listener: (payload: unknown) => void) => {
+          (listeners[`${name}.${key}`] ??= []).push(listener)
+          return () => undefined
+        }
         return () => pending()
       }
     })
   const sections: Record<string, unknown> = {
-    orchestrator: section(orchestrator),
+    orchestrator: section(orchestrator, 'orchestrator'),
     skills: section({ list: () => Promise.resolve({ skills: [] }) }),
     settings: section({ get: async () => ({}) }),
     queue: section({ list: async () => [] })
@@ -68,13 +72,14 @@ const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[a
 
 beforeEach(async () => {
   fake.options = null
+  listeners = {}
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   orchestrator = { isTurnActive: vi.fn(async () => false) }
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread that already had a turn, idle now.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {},
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     composerDrafts: {},
@@ -160,13 +165,50 @@ describe('a spoken turn in a thread', () => {
     expect(useAppStore.getState().composerDrafts['thread-a']).toBe('Chart: weekly signups')
   })
 
-  it('rejects when the message is refused, and the words do not come back into the composer', async () => {
+  it('rejects when the message is refused, and the words wait in the composer, once', async () => {
     orchestrator.sendToThread = vi.fn(async () => { throw new Error('The thread was deleted') })
     const target = await startVoiceChat()
     let refusal: unknown
     await act(async () => { await target.send('turn on the hall lights').catch((error: unknown) => { refusal = error }) })
     await settle()
     expect(refusal).toBeInstanceOf(Error)
-    expect(composer().value).toBe('')
+    expect(composer().value).toBe('turn on the hall lights')
+  })
+
+  it.each([
+    ['a question', undefined], ['an approval', true]
+  ] as const)('words said over %s leave the card as it is: they are saved once, for the running turn', async (_card, approval) => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    Object.assign(orchestrator, {
+      sendToThread: vi.fn(async () => ({ message: '', actions: [], queued: true })),
+      answerQuestionsDetailed: vi.fn(async () => ({ ok: true })),
+      dismissQuestions: vi.fn(async () => undefined)
+    })
+    const target = await startVoiceChat()
+    await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'awaiting_input', turnId: 'run-2' } } as never }) })
+    const asked = {
+      requestId: 'ask-1', threadId: 'thread-a', ...(approval ? { approval } : {}),
+      questions: [{ id: 'screen', prompt: 'Which screen do you mean?', options: [{ id: 'home', label: 'Home' }, { id: 'settings', label: 'Settings' }] }]
+    }
+    await act(async () => { for (const listener of listeners['orchestrator.onQuestionsPending'] ?? []) listener(asked) })
+    await settle()
+    expect(host.textContent).toContain('Which screen do you mean?')
+
+    // The very words of an option choose nothing.
+    await act(async () => { await target.send('Home', { spoken: true, requestId: 'said-1' }) })
+    await settle()
+    expect(orchestrator.answerQuestionsDetailed).not.toHaveBeenCalled()
+    expect(orchestrator.dismissQuestions).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Which screen do you mean?')
+    expect(orchestrator.sendToThread).toHaveBeenCalledExactlyOnceWith('thread-a', expect.objectContaining({ content: 'Home', steer: true, spoken: true, requestId: 'said-1' }))
+  })
+
+  it('the last words, still on their way when another thread is opened, go to the thread they were said in', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [] }))
+    const target = await startVoiceChat()
+    await act(async () => { useAppStore.setState({ activeThreadId: 'thread-b', messages: [] }) })
+    await act(async () => { await target.send('turn on the hall lights', { spoken: true, requestId: 'said-1' }) })
+    expect(orchestrator.sendToThread).toHaveBeenCalledExactlyOnceWith('thread-a', expect.objectContaining({ content: 'turn on the hall lights', requestId: 'said-1' }))
   })
 })

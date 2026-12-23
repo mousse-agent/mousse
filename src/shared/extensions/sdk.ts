@@ -7,9 +7,6 @@
  */
 import type { ExtensionMediaAssetRef, ExtensionPanelOwnerKind, ExtensionPanelScope } from './types'
 
-/** The global the guest preload defines. */
-export const MOUSSE_EXTENSION_GLOBAL = 'mousseExtension'
-
 /** Version of this contract; the guest can feature-check against it. */
 export const MOUSSE_EXTENSION_SDK_VERSION = 1
 

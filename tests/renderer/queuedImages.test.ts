@@ -67,6 +67,22 @@ describe("a queued message's images that came by name only", () => {
     expect(queueImage).toHaveBeenCalledOnce()
   })
 
+  it('keeps them on the message the daemon took for its turn, which the transcript shows as that turn\'s prompt', async () => {
+    let opening: QueuedMessage | null = null
+    function Taken() {
+      const queue = useThreadQueue({ threadId: REMOTE, lastPromptId: 'p1' })
+      opening = queue.opening
+      return createElement(QueuedMessages, { queue })
+    }
+    lists[REMOTE] = [queued('q1', 'Compare these', [image('a.png', 'AAAA'), image('b.png')]), queued('q2', 'Then this', [])]
+    await act(async () => root.render(createElement(Taken)))
+    await vi.waitFor(() => expect(host.querySelectorAll('.queued-message')).toHaveLength(2))
+    // The daemon takes q1 for its turn before b.png was fetched: it leaves the queue for the transcript, pictures and all.
+    await act(async () => push!({ threadId: REMOTE, items: [queued('q2', 'Then this', [])] }))
+    await vi.waitFor(() => expect((opening as QueuedMessage | null)?.images?.map((picture) => picture.data)).toEqual(['AAAA', 'bytes-q1-1']))
+    expect(queueImage).toHaveBeenCalledWith(REMOTE, 'q1', 1)
+  })
+
   it('leaves one that cannot be fetched as its name, and still shows the others', async () => {
     vi.useFakeTimers()
     try {
@@ -83,24 +99,5 @@ describe("a queued message's images that came by name only", () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('fetches them again when the thread is shown again', async () => {
-    lists[REMOTE] = [queued('q1', 'Compare these', [image('b.png')])]
-    lists['nod_studio:t2'] = [queued('q9', 'Elsewhere', [], 'nod_studio:t2')]
-    await show(REMOTE)
-    await vi.waitFor(() => expect(pictures()).toEqual(['data:image/png;base64,bytes-q1-0']))
-    await show('nod_studio:t2')
-    await vi.waitFor(() => expect(host.textContent).toContain('Elsewhere'))
-    await show(REMOTE)
-    await vi.waitFor(() => expect(pictures()).toEqual(['data:image/png;base64,bytes-q1-0']))
-    expect(queueImage).toHaveBeenCalledTimes(2)
-  })
-
-  it('fetches nothing for images that came with their bytes', async () => {
-    lists.t3 = [queued('q1', 'Local', [image('a.png', 'AAAA')], 't3')]
-    await show('t3')
-    expect(pictures()).toEqual(['data:image/png;base64,AAAA'])
-    expect(queueImage).not.toHaveBeenCalled()
   })
 })

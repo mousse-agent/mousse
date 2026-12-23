@@ -16,6 +16,7 @@ describe('ThreadDataStore atomic metadata', () => {
   })
 
   afterEach(() => {
+    store.closeThreadStorage()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
@@ -60,7 +61,7 @@ describe('ThreadDataStore atomic metadata', () => {
     // Corrupt meta left intact (not overwritten by reconstructed fallback).
     expect(readFileSync(metaPath, 'utf-8')).toBe('{broken')
     // Messages still persisted.
-    const messages = JSON.parse(readFileSync(join(dir, 'messages.json'), 'utf-8')) as unknown[]
+    const messages = store.loadThreadData(thread.id).messages
     expect(messages).toHaveLength(1)
   })
 })

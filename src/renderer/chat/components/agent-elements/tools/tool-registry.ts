@@ -12,6 +12,7 @@ import {
   ThinkingIcon,
   IconSparkles as Sparkles,
   Wrench,
+  Workflow,
 } from "../../../../lib/icons";
 import {
   isRefusedSubagentResult,
@@ -111,7 +112,6 @@ const SUBAGENT_TOOL_TITLES: Record<SubagentToolName, readonly [pending: string, 
   task_status: ["Checking subagent", "Checked subagent", "Couldn't check subagent"],
   task_cancel: ["Stopping subagent", "Stopped subagent", "Couldn't stop subagent"],
   list_subagents: ["Listing subagents", "Listed subagents", "Couldn't list subagents"],
-  integrate_delegation: ["Getting subagent result", "Got subagent result", "Couldn't get subagent result"],
 };
 
 function isSubagentCallFailed(part: any): boolean {
@@ -169,6 +169,13 @@ export const toolRegistry: Record<string, ToolMeta> = {
       const desc = part.input?.description || "";
       return desc.length > 50 ? desc.slice(0, 47) + "..." : desc;
     },
+    variant: "simple",
+  },
+  // A runtime workflow's launch (Claude Code's `Workflow`); the transcript draws it as its own card (WorkflowTool).
+  "tool-Workflow": {
+    icon: Workflow,
+    title: () => "Workflow",
+    subtitle: (part) => (typeof part.input?.name === "string" ? part.input.name : ""),
     variant: "simple",
   },
   "tool-Skill": {

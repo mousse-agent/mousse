@@ -2,26 +2,18 @@ import { getDefaultSettings } from '../../src/shared/settings'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { actionContinuation } from '../../src/mms/bots/actions/BotActions'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import golden from './fixtures/continuationMaster.json'
 import { botFixture, createBot, start, finish, flush, type BotFixture } from './botFixture'
-import { CELLS, REASONS, UPDATES, ROW, NOTE, ANSWER, REPLAY, matrixInput, eventsOf } from './fixtures/continuationMatrix'
+import { REASONS, UPDATES, ROW, NOTE, ANSWER, REPLAY, matrixInput, eventsOf } from './fixtures/continuationMatrix'
 
-let f: BotFixture
-beforeEach(() => { f = botFixture() })
-afterEach(() => f.close())
+// The prompt tables only read: `continuationPrompt` for a run-lane row with no stored activation, subagents or unknown
+// calls writes nothing, so their 435 rows share one fixture. Each schedule case changes settings, MCP and the
+// databases, so it makes its own.
+let shared: BotFixture
+beforeAll(() => { shared = botFixture() })
+afterAll(() => shared.close())
 const reference = golden.prompts as Record<string, string>
-
-it.each(CELLS)('$reason / $update / waited=$hasWaited equals the captured master prompt', ({ reason, update, hasWaited, key }) => {
-  if (hasWaited) {
-    f.store.insertReminder({ id: 'past-wait', botId: ROW.botId, workId: ROW.id, text: 'Past wait', work: null, replyTo: null, dueAt: f.store.now(), createdAt: f.store.now(), wake: true })
-    f.store.settleReminder('past-wait', 'cancelled')
-  }
-  const input = matrixInput(reason, update, hasWaited)
-  const prompt = (f.bots as any).continuationPrompt(ROW, input, reason === 'replay' ? REPLAY : undefined)
-  expect(prompt).toBe(reference[key])
-  expect(prompt).not.toContain('Your wait is over.')
-})
 
 const liveWaitCells = REASONS.flatMap(reason => UPDATES.map(update => ({ reason, update })))
 it.each(liveWaitCells)('$reason / $update with a live wait keeps the master reason before the wait and remaining updates', ({ reason, update }) => {
@@ -32,7 +24,7 @@ it.each(liveWaitCells)('$reason / $update with a live wait keeps the master reas
   input.waited = true
   // These reasons originate in an answered wall; its answer is the cause, not an incidental update.
   input.answerCaused = ['wall Allow', 'wall Not now', 'question re-asked', 'owner words'].includes(reason)
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input, reason === 'replay' ? REPLAY : undefined)
+  const prompt: string = (shared.bots as any).continuationPrompt(ROW, input, reason === 'replay' ? REPLAY : undefined)
   const opening = reference[`${reason} / note`]!.split('\n\n')[0]
   if (reason === 'permission allowed since refused' || reason === 'owner words') {
     // Guard the existing builder too, including the branches absent from the original capture.
@@ -47,7 +39,7 @@ it.each(liveWaitCells)('$reason / $update with a live wait keeps the master reas
   } else expect(prompt).not.toContain(NOTE)
   if (input.answered) expect(prompt.split(ANSWER)).toHaveLength(2)
   for (const answer of input.answers) {
-    const line = answer.status === 'denied' ? input.ownerText ? 'The owner wrote instead of answering, so the answer is not now: run commands.' : 'The owner said not now: run commands.' : 'The owner allowed: run commands.'
+    const line = answer.status === 'denied' ? 'The owner said not now: run commands.' : 'The owner allowed: run commands.'
     expect(prompt.split(line)).toHaveLength(2)
   }
   if (reason === 'replay') expect(prompt).toContain(REPLAY)
@@ -81,47 +73,20 @@ it.each(actionCells)('action $status / waited=$hasWaited / cause=$cause / $reaso
     input.waited = true
     input.workEvents.unshift({ at: '2026-11-07T09:00:00Z', text: 'Earlier timed update' })
   }
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input)
+  const prompt: string = (shared.bots as any).continuationPrompt(ROW, input)
   expect(prompt.split(actionText)).toHaveLength(2)
   if (input.notes) expect(prompt.split(NOTE)).toHaveLength(2)
   if (input.answered) expect(prompt.split(ANSWER)).toHaveLength(2)
-  for (const answer of input.answers) expect(prompt.split(answer.status === 'denied' ? 'The owner wrote instead of answering' : 'The owner allowed: run commands.')).toHaveLength(2)
+  for (const answer of input.answers) expect(prompt.split(answer.status === 'denied' ? 'The owner said not now: run commands.' : 'The owner allowed: run commands.')).toHaveLength(2)
   if (cause) expect(prompt.startsWith(`[Mousse] ${status === 'declined' ? 'Your owner chose Not now; nothing was sent. Carry on without it and say what you skipped.' : line}`)).toBe(true)
   else if (input.notes) expect(prompt.indexOf(NOTE)).toBeLessThan(prompt.indexOf(actionText))
   expect(prompt).not.toContain('Continue where you left off. Continue.')
 })
 
-it.each(['question answer', 'note and answer'] as const)('N3 a live wait plus a newly allowed permission carries %s once for all work', update => {
-  const input = matrixInput('permission allowed since refused', update, true)
-  input.waited = true
-  input.workEvents.unshift({ at: '2026-11-07T09:00:00Z', text: 'A timed work wait is due.' })
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input)
-  expect(prompt.split(ANSWER)).toHaveLength(2)
-  expect(prompt.split('Your wait is over.')).toHaveLength(2)
-  expect(prompt).toContain('The owner allowed you to read pages')
-})
-
-
-it.each([false, true].flatMap(hasWaited => [
-  'Not sent: three requests for this tool already wait for your owner. Say in your report what you would have sent; do not ask again until one is answered.',
-  'Your owner chose Not now for this same request. Do not ask again unless they write; carry on without it and say in your report what you skipped.',
-  'Your owner did not send this exact request. Do not ask again unless they write. Carry on without it.',
-  'Your owner declined exactly this, or it expired. Do not ask again unless they write. Carry on without it.',
-  'An identical call is already waiting for your owner on an earlier card. If your owner sends that card, the call goes out once. Say that in your report; do not say it was not sent. Do not ask again.',
-  'Your owner removed this request. Do not ask for it again unless they write.',
-  'Three requests for this tool are waiting or were not sent. Say what you need in your report and wait for your owner.'
-].map(refusal => ({ hasWaited, refusal }))))('refusal joins ordered updates with wait history=$hasWaited: $refusal', ({ hasWaited, refusal }) => {
-  const input = matrixInput('turn cap', 'note and answer', hasWaited)
-  f.clock.now = Date.parse('2026-11-07T09:04:00Z')
-  f.store.recordWorkRefusal(ROW.id, ROW.botId, 'matrix-refusal', refusal)
-  input.workEvents = [...eventsOf(input), ...(f.bots as any).workRefusalUpdates(ROW.id)]
-  const prompt: string = (f.bots as any).continuationPrompt(ROW, input)
-  expect(prompt.split(refusal)).toHaveLength(2)
-  expect(prompt.indexOf(NOTE)).toBeLessThan(prompt.indexOf(refusal))
-})
-
 // Real schedule activations and stored action outcomes drive the ordered continuation path.
 it.each(actionLines)('schedule stored outcome %s shares the ordered continuation', async (status, line) => {
+  const f = botFixture()
+  onTestFinished(() => f.close())
   const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
   f.host.settings = { get: () => settings } as never
   const mcp = new BotMcp({ enabled: () => true, catalog: {

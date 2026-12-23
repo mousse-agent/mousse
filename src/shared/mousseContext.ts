@@ -24,10 +24,10 @@ export type MousseNoticeKind =
   | 'work_note'
   | 'thread_message'
   | 'bot_message'
+  | 'group_mention'
   | 'owner_bot_message'
   | 'bot_news'
   | 'bot_subagent'
-  | 'bot_action'
   | 'question_answered'
   | 'question_dismissed'
   | 'agent_note'
@@ -99,15 +99,16 @@ export function message(head: { from: string; reply?: MousseReply }, text: strin
   return `<mousse_message from="${attr(head.from) || 'someone'}"${head.reply ? ` reply="${head.reply}"` : ''}>\n${defuse(text)}\n</mousse_message>`
 }
 
-/** The bracket forms Mousse wrote before these tags; stored transcripts still hold them. */
-const LEGACY = /^\[Mousse(?:\]| )/
-const CURRENT = /^<mousse_(?:notice|message)(?![\w-])/
+const CONTEXT_TAG = /^<mousse_(?:notice|message)(?![\w-])/
+const CONTEXT_LINE = /^\[Mousse(?:\]| workflow admission\]| references data=")/
+// Exclude retired system headers when compacting stored history so their text cannot become a user directive.
+const RETIRED_SYSTEM_LINE = /^\[Mousse (?:notice(?=[\s,\]]|$)|recall notice:|readiness correction\]|task progress protocol\]|agent [^\]\r\n]+\])/
 
 /**
- * Whether `text` is something Mousse put into the context rather than a person's words: one of these blocks, or a
- * legacy bracket form (`[Mousse notice…`, `[Mousse] …`, `[Mousse workflow admission]`).
+ * Whether `text` starts with a context block or a reserved system header. Used only to exclude such text from
+ * owner memory and user directives.
  */
 export function isMousseContext(text: string): boolean {
   const start = text.trimStart()
-  return CURRENT.test(start) || LEGACY.test(start)
+  return CONTEXT_TAG.test(start) || CONTEXT_LINE.test(start) || RETIRED_SYSTEM_LINE.test(start)
 }

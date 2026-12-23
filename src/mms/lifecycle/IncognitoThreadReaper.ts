@@ -79,12 +79,10 @@ export const INCOGNITO_CHECK_MS = 30_000
 export const INCOGNITO_RESCAN_MS = 10 * 60_000
 
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
-/** Why an incognito chat does not run on an agent that keeps its own history (`HarnessDriver.incognito`). */
-export const INCOGNITO_AGENT_REFUSAL = "This agent keeps its own history, so it can't run incognito chats."
-/** The error code of that refusal, for a window to tell it apart. */
-export const INCOGNITO_AGENT_CODE = 'incognito_agent_unsupported'
-
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
+
+/** Why an incognito chat starts no forked subagent: the fork would keep a copy of its conversation (issue #3456). */
+export const INCOGNITO_FORK_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so its conversation is not copied into a forked subagent. Start a subagent without fork, or fork from a regular chat.'
 /** What an agent in an incognito chat is told when it asks for a scheduled job or an automation. */
 export const INCOGNITO_AUTOMATION_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot create or change scheduled jobs or automations.'
 /** What an agent in an incognito chat is told when it asks to message a bot or a thread outside its own chat. */
@@ -105,9 +103,8 @@ export class IncognitoThreadReaper {
   /** The delete running or waiting its turn for a chat, at most one. `stop` waits for them, so none outlives the profile's storage. */
   private readonly active = new Map<string, Promise<void>>()
   /**
-   * The last delete asked for: each waits for the one before it. Two chats' moves through the trash at once refuse each
-   * other's purge (the files a purge froze change, a peer's folder cannot be proven), as the expiry pass's one at a time
-   * avoids.
+   * The last delete asked for: each waits for the one before it, so two chats' moves into the trash never refuse each
+   * other as busy.
    */
   private turn: Promise<void> = Promise.resolve()
   /** Chats whose last refusal was logged, so a delete refused every minute is logged once. */

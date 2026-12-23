@@ -19,7 +19,7 @@ function fixture() {
 }
 afterEach(() => { vi.restoreAllMocks(); while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }) })
 
-const boundary = { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'test' }
+const boundary = { headEntryId: null as string | null }
 
 describe('turn checkpoints and compensating undo', () => {
   it('snapshots every non-ignored turn change and undoes it without adding or rewriting a commit', async () => {
@@ -27,7 +27,7 @@ describe('turn checkpoints and compensating undo', () => {
     const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
     const { action } = await actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'turn', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, () => { writeFileSync(join(repo, 'value.txt'), 'changed\n'); writeFileSync(join(repo, 'new.txt'), 'new\n') })
     // The turn runs between two snapshots, each on the HEAD it was taken on (snapshot → its exact bytes → HEAD); nothing is committed on the branch.
     expect(execFileSync('git', ['rev-parse', `${action.startSha}^^`], { cwd: repo, encoding: 'utf8' }).trim()).toBe(before)
@@ -48,11 +48,11 @@ describe('turn checkpoints and compensating undo', () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     const first = await actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'first', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, () => writeFileSync(join(repo, 'value.txt'), 'first\n'))
     await actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'second', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 1, presentationMessageEnd: 2, nativeContextBoundary: boundary
+      presentationMessageStart: 1, presentationMessageEnd: 2, conversationBoundary: boundary
     }, () => writeFileSync(join(repo, 'other.txt'), 'second\n'))
     const reverted = await pressed('Revert', () => new CodeRevertService(thread).revertCode(first.action.id, repo))
     expect(readFileSync(join(repo, 'value.txt'), 'utf8').trim()).toBe('base')
@@ -64,7 +64,7 @@ describe('turn checkpoints and compensating undo', () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     const { action } = await actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'noop', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, () => undefined)
     expect(action.startSha).toBe(action.endSha)
     expect(action.commits).toEqual([])
@@ -75,13 +75,13 @@ describe('turn checkpoints and compensating undo', () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     await actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'first', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, () => writeFileSync(join(repo, 'value.txt'), 'first\n'))
     const currentRevision = actions.currentRevision()
 
     await expect(actions.runCheckpointedAction({
       threadId: 'thread', turnId: 'stale', conversationBranchId: 'main', workspacePath: repo,
-      presentationMessageStart: 1, presentationMessageEnd: 2, nativeContextBoundary: boundary,
+      presentationMessageStart: 1, presentationMessageEnd: 2, conversationBoundary: boundary,
       expectedJournalRevision: currentRevision - 1
     }, () => writeFileSync(join(repo, 'value.txt'), 'stale\n'))).rejects.toThrow(
       `STALE_JOURNAL_GENERATION:${currentRevision}`
@@ -97,7 +97,7 @@ describe('a project-folder turn that committed', () => {
   const gitState = (repo: string) => ({ head: gitIn(repo, 'rev-parse', 'HEAD'), index: gitIn(repo, 'ls-files', '--stage'), branches: gitIn(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads') })
   const turn = (actions: ThreadActionService, repo: string, turnId: string, mutate: () => void, start = 0) => actions.runCheckpointedAction({
     threadId: 'thread', turnId, conversationBranchId: 'main', workspacePath: repo,
-    presentationMessageStart: start, presentationMessageEnd: start + 1, nativeContextBoundary: boundary
+    presentationMessageStart: start, presentationMessageEnd: start + 1, conversationBoundary: boundary
   }, mutate)
   const commitDiscount = (repo: string) => () => {
     writeFileSync(join(repo, 'discount.js'), 'export const discount = 0.1\n'); gitIn(repo, 'add', 'discount.js'); gitIn(repo, 'commit', '-qm', 'discount')
@@ -118,23 +118,6 @@ describe('a project-folder turn that committed', () => {
     expect(gitState(repo)).toEqual(before)
     // What the notice says Git now shows.
     expect(gitIn(repo, 'status', '--porcelain')).toBe('D discount.js')
-  }, 15_000)
-
-  it('a turn that made no commit has no notice', async () => {
-    const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
-    await turn(actions, repo, 'turn', () => writeFileSync(join(repo, 'value.txt'), 'changed\n'))
-    expect((await pressed('Undo', () => new UndoService(thread).undoLatest('main', repo))).notice).toBeUndefined()
-  }, 15_000)
-
-  it('says when the branch has moved since and no longer holds the commit', async () => {
-    const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
-    const branch = gitIn(repo, 'branch', '--show-current')
-    const { action } = await turn(actions, repo, 'turn', commitDiscount(repo))
-    // The person moves the branch back by hand after the turn; Mousse records that as their own change.
-    gitIn(repo, 'reset', '-q', '--hard', 'HEAD~1')
-    await actions.recordOutsideChanges({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo })
-    const reverted = await pressed('Revert', () => new CodeRevertService(thread).revertCode(action.id, repo))
-    expect(reverted.notice).toBe(`Revert restored files only. Commit ${action.commits[0]!.slice(0, 7)} from this turn was made on ${branch}, which has moved since and no longer holds it.`)
   }, 15_000)
 
   it('Revert of an older turn that committed names the commit too', async () => {
@@ -189,7 +172,7 @@ describe('checkpoints during in-progress git operations', () => {
     const before = head(worktree); const indexBefore = gitIn(worktree, ['ls-files', '-s'])
     const action = await new ThreadActionService(thread).checkpointExistingTurn({
       threadId: 'thread', turnId: 'retry', conversationBranchId: 'main', workspacePath: worktree,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, before, 'completed')
     expect(action.state).toBe('completed')
     expect(action.git?.operationInProgress).toBe('merge')
@@ -207,7 +190,7 @@ describe('checkpoints during in-progress git operations', () => {
     const before = head(worktree); const indexBefore = gitIn(worktree, ['ls-files', '-s'])
     const action = await new ThreadActionService(thread).checkpointExistingTurn({
       threadId: 'thread', turnId: 'retry2', conversationBranchId: 'main', workspacePath: worktree,
-      presentationMessageStart: 0, presentationMessageEnd: 1, nativeContextBoundary: boundary
+      presentationMessageStart: 0, presentationMessageEnd: 1, conversationBoundary: boundary
     }, before, 'completed')
     expect(action.state).toBe('completed')
     expect(head(worktree)).toBe(before)

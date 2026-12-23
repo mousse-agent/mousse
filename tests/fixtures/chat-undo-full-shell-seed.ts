@@ -5,7 +5,6 @@ import { vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../../src/mms/protocol/server'
 import { LocalMmsClient } from '../../src/mms/protocol/client'
-import { migrateLegacyContext } from '../../src/mms/orchestrator/nativeContext'
 import type { ChatMessage } from '../../src/shared/types'
 import type { WorkspaceExecutionContext } from '../../src/shared/workspace'
 import { testHarness } from '../../src/mms/run/testkit/harness'
@@ -25,7 +24,7 @@ export async function seedChatUndoFullShell(toolsEnabled = false) {
     vi.spyOn(main.providerAuth, 'has').mockReturnValue(true)
     vi.spyOn(main.providerAuth.models, 'getAuth').mockResolvedValue({ apiKey: 'synthetic' } as never)
     const settings = main.settings.get()
-    main.settings.set({ provider: { llmProvider: provider.id, model: model.id }, integrations: {
+    main.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: model.id }, integrations: {
       ...settings.integrations, tools: { enabled: toolsEnabled, enabledTools: toolsEnabled ? settings.integrations.tools.enabledTools : [] },
       skills: { ...settings.integrations.skills, enabled: false }, mcp: { ...settings.integrations.mcp, enabled: false }
     } })
@@ -45,14 +44,15 @@ export async function seedChatUndoFullShell(toolsEnabled = false) {
     const workspace = await client.request<{ metadata?: unknown; execution: WorkspaceExecutionContext }>('workspace.getStatus', { threadId: thread.id })
     if (workspace.metadata || workspace.execution.workspacePath || workspace.execution.projectPath || workspace.execution.lifecycle !== 'unprovisioned' || workspace.execution.capability.checkpointable || workspace.execution.capability.gitBacked) throw new Error(`Chat fixture unexpectedly owns a workspace: ${JSON.stringify(workspace)}`)
     await client.request('orchestrator.send', { threadId: thread.id, content: prompts[0], mode: 'agent' })
-    const firstNativeMessages = structuredClone(main.orchestrator.getNativeContext(thread.id).messages)
+    const visible = () => main.orchestrator.getMessages(thread.id).map(({ id, role, content }) => ({ id, role, content }))
+    const firstNativeMessages = visible()
     await client.request('orchestrator.send', { threadId: thread.id, content: prompts[1], mode: 'agent' })
-    const fullNativeMessages = structuredClone(main.orchestrator.getNativeContext(thread.id).messages)
+    const fullNativeMessages = visible()
     const messages = main.orchestrator.getMessages(thread.id)
     if (messages.filter(message => message.role === 'user').length !== 2 || !messages.some(message => message.content.includes(replies[1]))) throw new Error('Synthetic provider did not complete two real chat turns')
     const legacy = main.threads.createThread('Legacy chat without boundaries')
     const legacyMessages: ChatMessage[] = [{ id: 'legacy-prompt', role: 'user', content: 'Legacy ordinary prompt.', timestamp: new Date().toISOString() }]
-    main.orchestrator.replaceConversationState(legacy.id, legacyMessages, migrateLegacyContext(legacyMessages))
+    main.threads.mutateThreadData(legacy.id, () => ({ messages: legacyMessages }))
     return { root, home, sentinel, threadId: thread.id, legacyThreadId: legacy.id,
       threadDirectory: main.threads.getThreadDir(thread.id), firstNativeMessages, fullNativeMessages, prompts, replies,
       dispose: () => {

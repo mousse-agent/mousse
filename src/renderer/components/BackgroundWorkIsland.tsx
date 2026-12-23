@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Pause, Repeat, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Pause, Repeat, Stop, Terminal, Workflow, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
+import { reportPillRoom, usePillRoom } from '../chat/components/agent-elements/composer-pill-room'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
 import { BackgroundCommandBlock } from './BackgroundCommand'
 import type { IslandNotice } from '../stores/islandNoticeStore'
@@ -17,7 +18,7 @@ export const ISLAND_TURN_MS = 4000
  * What a line's ring is coloured by: a subagent (or one that needs you), a command, a monitor or hold, a wake-up, a
  * scheduled job.
  */
-export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake' | 'schedule'
+export type RingTone = 'agent' | 'attention' | 'command' | 'monitor' | 'wake' | 'schedule' | 'workflow'
 
 /**
  * How a line's ring draws: an arc going round while it works, the share of a timed wake-up's wait still to go, or a
@@ -32,6 +33,8 @@ export function lineRing(line: BackgroundLine, now: number): { tone: RingTone; s
     return { tone: 'wake', spin: false, left: Math.min(1, Math.max(0, left)) }
   }
   if (mark.kind === 'schedule') return { tone: 'schedule', spin: false }
+  // A workflow never says how many agents it will run: its ring turns while it runs, with no share to fill.
+  if (mark.kind === 'workflow') return { tone: 'workflow', spin: !line.finished }
   // Nothing of it runs any more: a still, full ring.
   if (line.finished) return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: false }
   return { tone: mark.kind === 'command' ? 'command' : 'monitor', spin: true }
@@ -58,7 +61,7 @@ export function lineTime(line: BackgroundLine, now: number | undefined): string 
  * finished, else its kind.
  */
 export function islandNote(line: BackgroundLine): string {
-  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.finished) && line.note ? line.note : line.kind
+  return (line.mark.kind === 'avatar' || line.mark.kind === 'wake' || line.mark.kind === 'schedule' || line.mark.kind === 'workflow' || line.finished) && line.note ? line.note : line.kind
 }
 
 /**
@@ -125,7 +128,33 @@ const KIND_ICONS: Record<BackgroundMarkKind, ComponentType<{ size?: number; 'ari
   monitor: Activity,
   waiting: Clock,
   wake: Bell,
-  schedule: Repeat
+  schedule: Repeat,
+  workflow: Workflow
+}
+
+/**
+ * A runtime workflow's phases under its line in the open list: a ring per phase (a check once it is done, empty while
+ * it waits) and what it has done. The journal never says how many agents a phase will run, so no share is drawn.
+ */
+function WorkflowPhases({ phases }: { phases: NonNullable<BackgroundLine['phases']> }) {
+  return (
+    <ul className="bgi-phases" aria-label="Phases">
+      {phases.map((phase) => {
+        const words = phase.state === 'waiting'
+          ? 'Waiting'
+          : [phase.running ? `${phase.running} running` : '', `${phase.done} done`, phase.failed ? `${phase.failed} failed` : '', phase.stopped ? `${phase.stopped} stopped` : ''].filter(Boolean).join(' · ')
+        return (
+          <li key={phase.name} className="bgi-phase" data-state={phase.state}>
+            <span className="bgi-phase-mark" aria-hidden="true">
+              {phase.state === 'done' ? <Check size={11} strokeWidth={2.4} /> : null}
+            </span>
+            <span className="bgi-phase-title">{phase.name}</span>
+            <span className="bgi-phase-note">{words}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
 }
 
 /**
@@ -276,6 +305,7 @@ function IslandLine({ line, now, expanded, onExpand }: { line: BackgroundLine; n
           </span>
         )}
       </div>
+      {line.phases && line.phases.length > 0 && <WorkflowPhases phases={line.phases} />}
       {/* Kept in place while folded, so it grows open and folds shut rather than appearing at once. */}
       {expands && (
         <div className="bgi-line-full" id={commandId} data-open={expanded || undefined}>
@@ -323,6 +353,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const islandRef = useRef<HTMLDivElement>(null)
   const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
   const resize = useRef<Animation | null>(null)
+  const pillRoom = usePillRoom()
   const [turn, setTurn] = useState(0)
   const [held, setHeld] = useState(false)
   const [allAgents, setAllAgents] = useState(false)
@@ -369,6 +400,8 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     resize.current = null
     const next = { open, width: island.offsetWidth, height: island.offsetHeight }
     size.current = next
+    // At its settled size, before it animates there: the transcript's end makes room for it once.
+    reportPillRoom(pillRoom, island)
     if (!from || !changed || !moving || typeof island.animate !== 'function') return
 
     const nextAnimation = island.animate(
@@ -380,12 +413,30 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
       if (resize.current !== nextAnimation) return
       resize.current = null
       size.current = { open, width: island.offsetWidth, height: island.offsetHeight }
+      reportPillRoom(pillRoom, island)
     }
     if (open && !resizing) island.firstElementChild?.animate(
       [{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }],
       { duration: scaleMotionMs(300), delay: scaleMotionMs(90), easing: 'ease-out', fill: 'backwards' }
     )
   })
+
+  // The open list wraps again as the pane changes width, and what stands above or below the pill in the composer's stack
+  // (a notice, a card) comes and goes without a render here.
+  useEffect(() => {
+    const island = islandRef.current
+    const stack = island?.closest('.chat-composer-stack')
+    if (!pillRoom || !island || !stack || typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(() => {
+      if (!resize.current) reportPillRoom(pillRoom, island)
+    })
+    observer.observe(island)
+    observer.observe(stack)
+    return () => {
+      observer.disconnect()
+      pillRoom.set(0)
+    }
+  }, [pillRoom])
 
   // Focus follows the swap of bar and list. Opening removes the bar focus was on, so it moves to Hide details in the
   // list (and Escape still closes it); closing with Hide or Escape moves it back to what opens the list. A click outside

@@ -1,3 +1,4 @@
+import { splitMcpName } from '../../../shared/harness/mcpNames'
 import { v4 as uuidv4 } from 'uuid'
 import {
   ACTIVITY_CHECKPOINT_MS,
@@ -18,6 +19,7 @@ import { subagentToolName } from '../../../shared/subagentTools'
 import { parseProviderToolCall } from '../../../shared/toolCallDisplay'
 import type { ChatMessage, TurnPhase } from '../../../shared/types'
 import { mousseServerToolOf } from '../mcp/attachment'
+import { stopCost, WAIT_TOOL_NAMES } from '../tools/idempotency'
 import type {
   StreamingLlmTextEvent,
   StreamingLlmThinkingEvent,
@@ -65,15 +67,6 @@ export interface TranscriptHooks {
   setPhase(phase: TurnPhase, patch?: { activeMessageId?: string; blockedOnWait?: boolean }): void
 }
 
-/**
- * Tools that only block until other work finishes or time passes. While every running call of a
- * turn is one of these, the thread shows Waiting instead of Working. Mousse's own delegation
- * tools return at once and wake the parent later, so they are not here.
- * - `TaskOutput`: Claude Code waiting for a background shell or subagent (older Claude Code).
- * - `thread_wait`: Mousse's tool that waits for another thread's run (`mcp__mousse__thread_wait` over MCP).
- */
-export const WAIT_TOOL_NAMES: ReadonlySet<string> = new Set(['TaskOutput', 'thread_wait'])
-
 /** A wait tool (`WAIT_TOOL_NAMES`), by its own name or as the Mousse MCP server's tool. */
 function isWaitTool(name: string): boolean {
   const served = mousseServerToolOf(name)
@@ -88,6 +81,14 @@ export interface ForegroundTool {
   toolName: string
   /** The first line of what it runs or touches (a command, a path), when known. */
   detail?: string
+  /** It only reads or only waits (`stopCost`): a person's steer may stop it to go in now. */
+  safeToStop?: true
+}
+
+/** How the cut note names a call: its tool, and what it runs or touches when known (`Bash (npm test)`). */
+export function steerCallLabel(call: Pick<ForegroundTool, 'toolName' | 'detail'>): string {
+  const detail = call.detail?.trim()
+  return detail ? `${call.toolName} (${detail.length > 80 ? `${detail.slice(0, 77)}...` : detail})` : call.toolName
 }
 
 function toolNameOf(message: ChatMessage): string {
@@ -120,8 +121,8 @@ function shownToolName(message: ChatMessage): string {
       return 'subagent'
   }
   const raw = toolNameOf(message)
-  const mcp = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? raw.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  if (mcp) return mcpDisplayName(mcp[2]!)
+  const mcp = splitMcpName(raw)
+  if (mcp) return mcpDisplayName(mcp.tool)
   // A provider that names the server apart (Codex): `server` with the tool's own name.
   if (activity?.kind === 'generic' && activity.server) return mcpDisplayName(raw)
   if (!raw) return 'tool'
@@ -130,12 +131,29 @@ function shownToolName(message: ChatMessage): string {
   return name === 'Generic' || name === 'Mcp' ? 'tool' : name
 }
 
+/** The call only reads or only waits (`stopCost`): stopping it leaves nothing half-done. */
+function safeToStop(message: ChatMessage): boolean {
+  const activity = message.activity
+  const input = message.toolCall?.input ?? (activity?.kind === 'generic' ? activity.input : undefined)
+  return stopCost({
+    toolName: toolNameOf(message),
+    ...(activity ? { kind: activity.kind } : {}),
+    ...(activity?.kind === 'command' ? { command: activity.command } : {}),
+    ...(activity?.kind === 'generic' && activity.server ? { server: activity.server } : {}),
+    ...(input !== undefined ? { input } : {})
+  }) !== 'acts'
+}
+
 /** A subagent call (Claude's Task or Agent, Mousse's subagent tools) or a call that runs in the background. */
 function isBackgroundOrSubagent(message: ChatMessage): boolean {
+  return isNativeSubagentOrBackground(message) || subagentToolName(toolNameOf(message), message.toolCall?.input) !== null
+}
+
+/** A runtime's own subagent (Claude Code's `Agent`, a Codex helper) or a background call; not Mousse's subagent tools. */
+function isNativeSubagentOrBackground(message: ChatMessage): boolean {
   const activity = message.activity
   if (activity?.kind === 'subagent') return true
-  if (activity && 'background' in activity && activity.background === true) return true
-  return subagentToolName(toolNameOf(message), message.toolCall?.input) !== null
+  return Boolean(activity && 'background' in activity && activity.background === true)
 }
 
 /**
@@ -228,13 +246,13 @@ function withoutOutcome(patch: ActivityPatch): ActivityPatch {
 }
 
 /**
- * An item whose call ended without a result. A settled turn's backgrounded subagent and open plan
- * (`no_result` only) are done: the first handed its work off, the second has no completion event.
+ * An item whose call ended without a result. A settled turn's backgrounded subagent or launched workflow and open
+ * plan (`no_result` only) are done: the first two handed their work off, the last has no completion event.
  * Stop and a restart always win, so they stay interrupted and a restart note can still name them.
  */
 function settleInterrupted(item: AgentActivityItem, by: ActivityInterruptedBy, summary: string, endedAt: string): AgentActivityItem {
   const { interruptedBy: _by, ...rest } = item
-  if (by === 'no_result' && item.kind === 'subagent' && item.background) {
+  if (by === 'no_result' && ((item.kind === 'subagent' && item.background) || (item.kind === 'agent_workflow' && item.dir))) {
     return { ...rest, status: 'done', summary: BACKGROUND_SUMMARY, endedAt } as AgentActivityItem
   }
   if (by === 'no_result' && item.kind === 'plan') return { ...rest, status: 'done', endedAt } as AgentActivityItem
@@ -279,6 +297,8 @@ export class TranscriptAssembler {
   private blockedOnWait = false
   /** Reply rows a `complete` text event closed this turn, oldest first. Cleared on `reset()`. */
   private readonly closedReplyIds: string[] = []
+  /** A call started after the last reply row closed: that row was a note before the call. */
+  private callAfterReply = false
   private readonly callToMessage: Map<string, string>
   private readonly streams = new Map<string, ItemStream>()
   private readonly textStreams = new Map<string, TextStream>()
@@ -301,6 +321,7 @@ export class TranscriptAssembler {
     this.closeOpenTools('stop')
     this.callToMessage.clear()
     this.closedReplyIds.length = 0
+    this.callAfterReply = false
     this.state.activeToolCallMessageIds.clear()
     this.blockedOnWait = false
     this.state.activeThinkingMessageId = null
@@ -336,6 +357,7 @@ export class TranscriptAssembler {
     this.state.lastCompletedAssistantContent = event.content
     this.state.activeAssistantMessageId = null
     if (this.closedReplyIds.at(-1) !== messageId) this.closedReplyIds.push(messageId)
+    this.callAfterReply = false
   }
 
   /** The reply rows a `complete` closed this turn, oldest first (a row since removed is left out). */
@@ -344,6 +366,14 @@ export class TranscriptAssembler {
       const message = this.hooks.getMessage(id)
       return message ? [message] : []
     })
+  }
+
+  /**
+   * The reply the turn had written when it read a steer (the steer's read closes the open row first): the last row
+   * closed, unless a call started after it, which makes that row a note before the call.
+   */
+  replyBeforeSteer(): ChatMessage | undefined {
+    return this.callAfterReply ? undefined : this.closedReplies().at(-1)
   }
 
   thinking(event: StreamingLlmThinkingEvent): void {
@@ -390,6 +420,7 @@ export class TranscriptAssembler {
       }
       const parsed = parseProviderToolCall(event)
       const message = this.addTimeline(kind, this.startToolCall(event, parsed), (id) => this.startItem(id, event, parsed))
+      this.callAfterReply = true
       this.state.activeToolCallMessageIds.set(event.callId, message.id)
       this.callToMessage.set(event.callId, message.id)
       this.streams.set(message.id, { lastEmit: Date.now(), lastCheckpoint: Date.now() })
@@ -764,7 +795,8 @@ export class TranscriptAssembler {
    *
    * `asksPerson`: while the thread has a question pending that no provider call reported (`waitingOnPerson` only knows
    * the provider's own approvals and questions), the calls that may be the one asking it: Mousse's own tools that ask
-   * the person (`question_ask`, an approval). The steer answers such a question, as it answers the provider's.
+   * the person (`question_ask`, an approval). Such a call is left out: the steer waits for the person's answer instead
+   * (`SteerHold` `asking`), as for the provider's own questions.
    */
   foregroundTools(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
     const tools: ForegroundTool[] = []
@@ -775,7 +807,7 @@ export class TranscriptAssembler {
       const toolName = toolNameOf(message)
       if (asksPerson?.(toolName)) continue
       const detail = activityDetail(message.activity)
-      tools.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}) })
+      tools.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}), ...(safeToStop(message) ? { safeToStop: true as const } : {}) })
     }
     return tools
   }
@@ -805,10 +837,40 @@ export class TranscriptAssembler {
     return !message || this.ownsForeground(message)
   }
 
-  /** The call is the turn's own foreground call: not excluded itself, and no subagent or background call above it. */
-  private ownsForeground(message: ChatMessage): boolean {
-    if (isBackgroundOrSubagent(message) && !message.activity?.notMovable) return false
-    if (isWaitTool(toolNameOf(message))) return false
+  /**
+   * The turn's own open calls a cut would end, by name: its foreground calls and the waits (`thread_wait`) that do not
+   * hold a steer. A steer that cuts in names them to the model, so a call ended by the cut never reads as declined.
+   */
+  openCalls(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
+    const calls: ForegroundTool[] = []
+    for (const [callId, messageId] of this.state.activeToolCallMessageIds) {
+      // A call a person is asked about is answered by the steer: it is not stopped by it.
+      if (waitingOnPerson.has(callId)) continue
+      const message = this.hooks.getMessage(messageId)
+      if (!message || !this.ownsForeground(message, { waits: true })) continue
+      if (asksPerson?.(toolNameOf(message))) continue
+      const detail = activityDetail(message.activity)
+      calls.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}) })
+    }
+    return calls
+  }
+
+  /** A call of the turn, open or ended, as the cut note names it (`steerCutNote`); undefined for an unknown call. */
+  callLabel(callId: string): string | undefined {
+    const messageId = this.state.activeToolCallMessageIds.get(callId) ?? this.callToMessage.get(callId)
+    const message = messageId ? this.hooks.getMessage(messageId) : undefined
+    return message ? steerCallLabel({ toolName: shownToolName(message), detail: activityDetail(message.activity) }) : undefined
+  }
+
+  /**
+   * The call is the turn's own foreground call: not excluded itself, and no subagent or background call above it.
+   * Mousse's own subagent tools (`thread_create` with `kind: subagent`, `delegate_task`) are calls like any other: they
+   * return at once, and the runtime cancels one a steer cuts into. Only a native subagent (Claude Code's `Agent`, a
+   * Codex helper) or a background call is left out: it is moved to the background, or keeps running, when a steer goes in.
+   */
+  private ownsForeground(message: ChatMessage, opts: { waits?: boolean } = {}): boolean {
+    if (isNativeSubagentOrBackground(message) && !message.activity?.notMovable) return false
+    if (!opts.waits && isWaitTool(toolNameOf(message))) return false
     // A plan row (Codex's `turn/plan/updated`) stays open for the whole provider turn, and nothing runs in it.
     if (message.activity?.kind === 'plan') return false
     const seen = new Set<string>([message.id])

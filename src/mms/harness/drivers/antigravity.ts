@@ -3,12 +3,11 @@ import type { InstallOwner } from '../../../shared/harness/status'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import { antigravityProviderDir, AntigravityProviderService, type AntigravityEntry } from '../acp/presets/antigravity/AntigravityProviderService'
 import { threadWorkspaceFolder } from '../threadWorkspace'
-import { manualAntigravityRuntime } from '../acp/presets/antigravity/installation'
+import { manualAntigravityBinary } from '../acp/presets/antigravity/installation'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/antigravity'
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver } from '../driver'
 import { cliNames } from '../env'
-import { LAUNCH_MIRROR_FIELDS } from '../vendorMirror'
 import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
 import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
@@ -31,6 +30,7 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   contextUsage: 'window',
   // The agent asks Mousse for every tool permission and file write.
   toolControl: 'approval_only',
+  botControl: 'approvals',
   autoPermissionMode: false,
   budgets: 'unsupported',
   spendLimits: 'unsupported'
@@ -111,15 +111,15 @@ export function antigravityDriver(options: {
     // ACP updates do not name the MCP server: the bearer is kept only after a turn whose tool calls all completed.
     mcpTurnBinding: 'drained_turn',
     userMcp: 'native',
+    // Verified via agy 1.6.1 ACP stdio MCP probe: gemini-helium read a synthetic PNG code verbatim with no text answer.
+    mcpImageResults: (modelId) => modelId === 'gemini-helium',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
-    mirrorsVendorFile: true,
     // Sign-in and sign-out run in Mousse, whichever executable runs.
     ownsSignIn: true,
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
-    botApprovals: () => true,
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
@@ -140,17 +140,11 @@ export function antigravityDriver(options: {
       service.useAgyFinder(() => context.findBinary())
       return {
         adapter: antigravityAdapter(() => service),
-        // Only this entry's native agy launch can switch off its customizations on a bot turn.
-        botAuthority: () => service.supportsBotTurns(),
-        supportsTelemetry: (binaryPath) => service.supportsTelemetry(binaryPath),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),
         models: () => service.models(),
         modelsRefreshedAt: () => service.modelsRefreshedAt(),
-        // Launch settings only: Antigravity's `signedIn` is its real sign-in, not a Mousse sign-out. An older Mousse
-        // knows only the first entry, so an added one keeps no copy.
-        ...(own ? {} : { vendorMirror: service.vendorMirror(LAUNCH_MIRROR_FIELDS) }),
         validateLaunch: (patch) => service.validateLaunch(patch),
         launchChanged: () => service.launchChanged(),
         // The sign-in the profile recorded. An explicit check (Add, Check again, after install) also
@@ -198,7 +192,7 @@ export function antigravityDriver(options: {
         holdExecutable: (held) => service.holdExecutable(held),
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
-        validateOverride: (path) => void manualAntigravityRuntime(path),
+        validateOverride: (path) => void manualAntigravityBinary(path),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),

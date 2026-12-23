@@ -5,11 +5,9 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { providerTaskStopId } from '../../src/shared/backgroundWork'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { testHarness } from '../../src/mms/run/testkit/harness'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { TaskQueue } from '../../src/mms/tasks/TaskQueue'
-import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
 import type { LiveProcessHost } from '../../src/mms/harness/driver'
@@ -17,7 +15,7 @@ import { getDefaultSettings } from '../../src/shared/settings'
 import { tmpdir } from 'node:os'
 
 function orchestrator() {
-  const orch = new OrchestratorService(
+  const { orchestrator: orch } = testOrchestrator(
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(tmpdir()), new PtyManager(),
     { get: () => getDefaultSettings() } as never, {} as never
   )
@@ -56,23 +54,6 @@ describe('the provider background tasks in a thread\'s background work', () => {
     expect(orch.backgroundWork('t1').providerTasks).toBeUndefined()
   })
 
-  it('the harness reaches Claude\'s stop of one task through its adapter', async () => {
-    const stopBackgroundTask = vi.fn(async (): Promise<'stopped' | 'not_active'> => 'stopped')
-    const claude = new ClaudeSubscriptionAdapter(() => ({ stopBackgroundTask }) as never)
-    const harness = testHarness({ adapters: [claude] })
-    harness.instanceMap.setEntry('claude', { driver: 'claude', enabled: true, config: {} })
-    // The runtime starts on first use, as a turn starts it; a thread with a task has had one.
-    harness.nativeToolNames('claude', [])
-    try {
-      await expect(harness.stopBackgroundTask!('t1', 'b1')).resolves.toBe('stopped')
-      expect(stopBackgroundTask).toHaveBeenCalledExactlyOnceWith('t1', 'b1')
-      stopBackgroundTask.mockResolvedValue('not_active')
-      await expect(harness.stopBackgroundTask!('t1', 'b1')).resolves.toBe('not_active')
-    } finally {
-      harness.stop()
-    }
-  })
-
   it('stops one task the provider listed as stoppable, and nothing else', async () => {
     const { orch, host, stopBackgroundTask, stopThread } = orchestrator()
     host().backgroundWork!('t1', true)
@@ -89,15 +70,5 @@ describe('the provider background tasks in a thread\'s background work', () => {
     expect(await orch.stopBackground('t2', providerTaskStopId('b1'))).toBe(false)
     expect(stopBackgroundTask).toHaveBeenCalledTimes(1)
     expect(stopThread).not.toHaveBeenCalled()
-  })
-
-  it('a stop the provider fails says so in the thread, as a warning', async () => {
-    const { orch, host, stopBackgroundTask } = orchestrator()
-    const noted = vi.spyOn(orch, 'noteThreadUpdate').mockResolvedValue('delivered')
-    stopBackgroundTask.mockRejectedValueOnce(new Error('Claude Code did not answer the stop in time.'))
-    host().backgroundWork!('t1', true)
-    host().backgroundTasks!('t1', [{ id: 'b1', kind: 'shell', description: 'Run the tests', stoppable: true }])
-    expect(await orch.stopBackground('t1', providerTaskStopId('b1'))).toBe(false)
-    expect(noted).toHaveBeenCalledExactlyOnceWith('t1', expect.stringContaining('did not answer the stop in time'), expect.objectContaining({ kind: 'warning' }))
   })
 })

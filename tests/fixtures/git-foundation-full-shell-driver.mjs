@@ -39,6 +39,9 @@ async function check() {
   for (let cycle = 1; cycle <= 2; cycle += 1) {
   await until(() => evaluate(`document.querySelectorAll('button[aria-label="Undo"]:not(:disabled)').length`), count => count === 1, `Undo cycle ${cycle} toolbar control unavailable`)
   await evaluate(`document.querySelector('button[aria-label="Undo"]:not(:disabled)').click()`)
+  // Undo first shows the files it will change, and asks.
+  await until(() => evaluate('document.querySelector(".undo-confirm-files")?.innerText ?? ""'), (files) => files.includes('value.txt'), `Undo cycle ${cycle} did not list the file it changes`)
+  await click('Undo')
   await until(() => evaluate(`(async()=>({text:document.body.innerText,messages:await window.mousse.orchestrator.getMessages(${JSON.stringify(config.threadId)})}))()`),
     (state) => state.text.includes('Turn undone') && !state.text.includes('Task value changed to full application bytes.') && !state.text.includes('Seeded task change for full application undo qualification.') && state.messages.length === 0,
     `Undo cycle ${cycle} did not refresh the production transcript`)

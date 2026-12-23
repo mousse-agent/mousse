@@ -2,16 +2,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
-import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { BOTS_DB_VERSION } from '../../src/mms/bots/store/BotStore'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 const HOUR = 60 * 60_000
 let f: BotFixture
 afterEach(() => f?.close())
-async function held(on = true) {
+async function held() {
   f = botFixture()
   const settings = getDefaultSettings()
-  settings.experimental.botAsksFirstOff = !on
+  settings.experimental.botAsksFirstOff = false
   f.host.settings = { get: () => settings, set: () => undefined } as never
   const descriptor = { configRevision: 'revision-1', toolName: 'send', providerName: 'mail_send', inputSchema: { type: 'object', properties: {} }, installationId: 'mail', serverId: 'mail', serverName: 'Mail' }
   const server = { installationId: 'mail', serverName: 'Mail', configDigest: 'config-1', failing: false, tools: [descriptor] }
@@ -21,7 +21,7 @@ async function held(on = true) {
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
   const grant = f.store.activeGrant(botId)!
-  const manifest = { ...grant.manifest, mcp: [{ serverId: 'mail', tool: 'send', ...(on ? { level: 'asks_first' as const } : {}) }] }
+  const manifest = { ...grant.manifest, mcp: [{ serverId: 'mail', tool: 'send', level: 'asks_first' as const }] }
   f.store.approve(botId, botManifestDigest(manifest), manifest)
   await f.bots.service.chatSend({ botId, text: 'Send the email', clientRequestId: 'owner' })
   const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
@@ -32,182 +32,41 @@ async function held(on = true) {
   f.bots.markRead(botId, f.bots.service.chatList(botId).messages.at(-1)!.seq)
   await callForBot({ bot: work.prepared.authority, mcp, name: 'Mail__send', args: { to: 'private@example.test', body: 'Private body' }, toolCallId: 'send-call', signal: new AbortController().signal })
   await finish(f, work.payload)
-  const action = f.bots.actions.forWork(workId)
-  const nudges = () => f.store.all("SELECT * FROM bot_messages WHERE id IN (?, ?) ORDER BY seq", `bm_${action?.id}_n1`, `bm_${action?.id}_n2`)
-  return { botId, workId, action: action!, nudges, calls }
+  return { botId, action: f.bots.actions.forWork(workId)! }
 }
-async function tellOriginal() { f.bots.setTellingWindows(1); await f.bots.deliverDueReminders() }
 
-it('starts at the original told time, follows up twice through upkeep, and survives restart', async () => {
+// The needs-you slot shows a held action until the owner answers it (docs/plans/bot-one-person.md): nothing posts a
+// reminder of it ("Wants to send…", `bm_<action>_n1`), however long it waits.
+it('never posts a reminder for a held action that waits', async () => {
   const t = await held()
-  f.clock.now += 3 * HOUR
+  f.bots.setTellingWindows(1)
   await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(0)
-  await tellOriginal()
-  const told = f.store.message(t.action.message_id)!.toldAt!
-  expect(f.bots.nextDueAt(t.botId)).toBe(new Date(Date.parse(told) + HOUR).toISOString())
-  f.clock.now += HOUR - 1
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(0)
-  f.clock.now++
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  expect(t.nudges()[0]).toMatchObject({ id: `bm_${t.action.id}_n1`, reply_to: t.action.message_id })
-  expect(f.store.all('SELECT * FROM bot_questions')).toEqual([])
-  f.bots.close(); f.bots = new BotEngine(f.host)
-  await f.bots.reconcileOnStartup(); f.bots.setTellingWindows(1)
-  f.clock.now += 24 * HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(2)
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(2)
-  expect(t.calls).not.toHaveBeenCalled()
-})
-
-// The same stored card is the only authority: acceptance, settlement, withdrawal and Forget all stop follow-up.
-it.each(['approved', 'running', 'done', 'failed', 'uncertain', 'declined', 'expired', 'withdrawn', 'forgotten'] as const)('does not nudge %s cards', async status => {
-  const t = await held()
-  await tellOriginal()
-  if (status === 'forgotten') f.bots.actions.forgetText(t.botId, t.action.id)
-  else f.store.run('UPDATE bot_actions SET exec_args = NULL, status = ? WHERE id = ?', status, t.action.id)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(0)
-})
-
-it('adds no rows, source, state writes or immediate timer when the switch is off and no action exists', async () => {
-  const t = await held(false)
-  await tellOriginal()
-  const state = f.store.all('SELECT * FROM bot_memory_state ORDER BY bot_id, key')
-  f.clock.now += HOUR
-  const timers = f.timers.length
-  await f.bots.deliverDueReminders()
-  expect(f.store.all('SELECT * FROM bot_actions')).toEqual([])
-  expect(f.store.all('SELECT * FROM bot_memory_state ORDER BY bot_id, key')).toEqual(state)
-  expect(f.bots.nextDueAt(t.botId)).toBeUndefined()
-  expect(f.timers.slice(timers).some(timer => timer.ms === 0)).toBe(false)
-})
-
-
-it('follows the question pause convention without a due-time spin or extra timer', async () => {
-  const t = await held()
-  await tellOriginal()
-  await f.bots.service.pause(t.botId)
-  // Parked work is busy even while the owner has paused schedules, as with a work question.
-  expect(f.bots.isIdle(t.botId, { within: HOUR - 1 })).toBe(false)
-  expect(f.bots.isIdle(t.botId, { within: HOUR })).toBe(false)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  expect(Date.parse(f.bots.nextDueAt(t.botId)!)).toBeGreaterThan(f.clock.now)
-  const timers = f.timers.length
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  expect(f.timers.slice(timers).some(timer => timer.ms === 0)).toBe(false)
-})
-
-it('shares nudge spacing with questions in both directions', async () => {
-  const t = await held()
-  await tellOriginal()
-  function ask(id: string, afterMs: number) {
-    f.store.insertQuestion({ id, botId: t.botId, activationId: t.workId, dispatchN: 1, lane: 'run', spec: { question: 'Which?', choices: ['A', 'B'] }, createdAt: f.store.now(), follow: { kind: 'nudge', afterMs } })
-    f.bots.chat.post({ botId: t.botId, author: 'bot', kind: 'notice', text: 'Which?', questionId: id })
+  const rows = chatOf(f, t.botId).length
+  for (const hours of [1, 25, 49]) {
+    f.clock.now += hours * HOUR
+    await f.bots.deliverDueReminders()
   }
-  ask('q-first', HOUR)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(f.store.question('q-first')!.nudges).toBe(1)
-  expect(t.nudges()).toHaveLength(0)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  ask('q-second', HOUR / 2)
-  f.clock.now += HOUR / 2
-  await f.bots.deliverDueReminders()
-  expect(f.store.question('q-second')!.nudges).toBe(0)
-  expect(f.store.question('q-second')!.nextAt).toBe(new Date(f.clock.now + HOUR / 2).toISOString())
+  expect(f.bots.actions.get(t.action.id)?.status).toBe('open')
+  expect(f.store.all("SELECT id FROM bot_messages WHERE id LIKE ?", `bm_${t.action.id}_n%`)).toEqual([])
+  expect(chatOf(f, t.botId)).toHaveLength(rows)
 })
 
-it('uses legacy telling receipts and never schedules a second nudge before the first is told', async () => {
+// Builds before the needs-you slot posted a copy of a held action's card to remind the owner (`bm_<action>_n1`), which
+// showed the same open action a second time. Opening a bots.db they left removes those rows once.
+it('a held action an older build reminded of shows once after the upgrade: one open card, one item in the slot', async () => {
   const t = await held()
-  const cardBefore = t.action.card_json
-  f.clock.now += 5 * 60_000
-  f.bots.noteLegacyTelling({ botId: t.botId, message: f.bots.service.actionMessage(t.botId, t.action.id) })
-  expect(f.bots.nextDueAt(t.botId)).toBe(new Date(f.clock.now + HOUR).toISOString())
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  expect(f.bots.nextDueAt(t.botId)).toBeUndefined()
-  f.clock.now += 5 * 60_000
-  const nudge = f.bots.chat.toMessage(f.store.message(`bm_${t.action.id}_n1`)!)
-  f.bots.noteLegacyTelling({ botId: t.botId, message: nudge })
-  expect(f.bots.nextDueAt(t.botId)).toBe(new Date(f.clock.now + 24 * HOUR).toISOString())
-  expect(f.bots.actions.get(t.action.id)!.card_json).toBe(cardBefore)
-})
-
-it('republishes existing nudge rows when the card changes and suppresses an untold settled nudge', async () => {
-  const t = await held()
-  await tellOriginal()
-  f.bots.markRead(t.botId, f.store.message(t.action.message_id)!.seq)
-  f.bots.setTellingWindows(0)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  const messages: string[] = []
-  const tells: any[] = []
-  f.bots.events.on('message', event => messages.push(event.message.id))
-  f.bots.events.on('tell', event => { if (event.rows.length) tells.push(event) })
-  f.bots.actions.transition(t.action.id, 'open', 'declined')
-  expect(messages).toContain(`bm_${t.action.id}_n1`)
-  f.bots.setTellingWindows(1)
-  await f.bots.deliverDueReminders()
-  expect(tells).toHaveLength(0)
-})
-
-it('tells a nudge as an action name only, and backs off a failed write without spinning', async () => {
-  const t = await held()
-  await tellOriginal()
-  const events: any[] = []
-  f.bots.events.on('tell', event => events.push(event))
-  f.clock.now += HOUR
-  const post = vi.spyOn(f.bots.chat, 'post').mockImplementationOnce(() => { throw new Error('disk busy') })
-  const timers = f.timers.length
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(0)
-  expect(f.timers.slice(timers).at(-1)?.ms).toBe(60_000)
-  post.mockRestore()
-  f.clock.now += 60_000
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  expect(events.at(-1)).toMatchObject({ body: 'Wants to send', kind: 'question' })
-  expect(JSON.stringify(events)).not.toContain('private@example.test')
-  expect(JSON.stringify(events)).not.toContain('Private body')
-})
-
-it('suppresses an untold settled nudge even after asks first is switched off', async () => {
-  const t = await held()
-  await tellOriginal()
-  f.bots.markRead(t.botId, f.store.message(t.action.message_id)!.seq)
-  f.bots.setTellingWindows(0)
-  f.clock.now += HOUR
-  await f.bots.deliverDueReminders()
-  expect(t.nudges()).toHaveLength(1)
-  f.host.settings!.get().experimental.botAsksFirstOff = true
-  f.bots.actions.transition(t.action.id, 'open', 'declined')
-  const events: any[] = []
-  f.bots.events.on('tell', event => { if (event.rows.length) events.push(event) })
-  f.bots.setTellingWindows(1)
-  await f.bots.deliverDueReminders()
-  expect(events).toHaveLength(0)
-})
-
-it('processes a due nudge when the wall clock advances after upkeep captured its time', async () => {
-  const t = await held()
-  await tellOriginal()
-  const due = f.clock.now + HOUR
-  f.clock.now = due + 5
-  await f.bots.deliverDueReminders(new Date(due))
-  expect(t.nudges()).toHaveLength(1)
-  await f.bots.deliverDueReminders()
-  expect(Date.parse(f.bots.nextDueAt(t.botId)!)).toBeGreaterThan(f.clock.now)
+  const original = t.action.message_id
+  // As such a build left it: the reminder row, the action's count, and bots.db at v24.
+  f.store.run("INSERT INTO bot_messages(id, bot_id, at, author, kind, text, activation_id, reply_to) VALUES(?, ?, ?, 'bot', 'notice', 'Wants to send', ?, ?)",
+    `${original}_n1`, t.botId, f.store.now(), t.action.activation_id, original)
+  f.store.run('UPDATE bot_actions SET nudges = 1 WHERE id = ?', t.action.id)
+  f.store.db.database.exec('DROP INDEX bot_messages_held; ALTER TABLE bot_messages DROP COLUMN held; ALTER TABLE bot_memories DROP COLUMN secret; ALTER TABLE bot_reminders DROP COLUMN owner_began; ALTER TABLE bot_reminders DROP COLUMN webhook_rooted; ALTER TABLE bot_activations DROP COLUMN read_outside; DELETE FROM run_schema_migrations WHERE version > 24; PRAGMA user_version = 24')
+  await f.restart()
+  expect(f.store.db.userVersion()).toBe(BOTS_DB_VERSION)
+  const chat = f.bots.service.chatList(t.botId)
+  // One card in the chat, and one item for the slot, which draws from `open`.
+  expect(chat.messages.filter((message) => message.action?.actionId === t.action.id).map((message) => [message.id, message.action!.status])).toEqual([[original, 'open']])
+  expect(chat.open?.map((message) => message.id)).toEqual([original])
+  expect(f.store.message(`${original}_n1`)).toBeUndefined()
+  expect(f.store.get('SELECT nudges FROM bot_actions WHERE id = ?', t.action.id)).toEqual({ nudges: 0 })
 })

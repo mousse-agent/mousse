@@ -1,14 +1,14 @@
 import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
+import { useProfileGroups } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
-import { scheduleHighlighterWarmup } from './chat/components/agent-elements/code-highlighter'
 
 import { MainViewTabs } from './components/MainViewTabs'
 
 import { MainViewPanel } from './components/MainViewPanel'
-import { BrowserPanelDock } from './components/BrowserDock'
+import { NativeBrowserPip } from './components/NativeBrowserPip'
 import { KeepMounted } from './components/KeepMounted'
 
 import { ThreadsSidebar } from './components/ThreadsSidebar'
@@ -44,9 +44,11 @@ import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
 import { openSurface } from './lib/surfaces'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKeys'
+import { skipTurnsOutOfSight } from './lib/resizeDrag'
 import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
+import { useBotPanelTarget, useBotPanelWidth } from './stores/panelTargetStore'
 import { isSessionClosing } from './lib/errorText'
 import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
 import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
@@ -62,7 +64,7 @@ import { isOlderThreadList, threadRowAction, type ThreadListVersion, type Thread
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
 // Rail pages, Chats and New bot load as their own chunks; see lib/lazySurfaces.
-import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
+import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage } from './lib/lazySurfaces'
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
@@ -86,7 +88,7 @@ export function conversationRow(sidebar: HTMLElement | null) {
   const main = sidebar?.parentElement?.querySelector<HTMLElement>(':scope > .main-area')
   if (!sidebar || !main) return null
   const { right, width: mainWidth } = main.getBoundingClientRect()
-  // In Chats, a bot's browser panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
+  // In Chats, a bot's panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
   const asideWidth = sidebar.getBoundingClientRect().width
   const chats = asideWidth > 0 ? null : sidebar.parentElement?.querySelector<HTMLElement>(':scope > .keep-mounted-pane:not([hidden])')
   const width = (chats ? chats.getBoundingClientRect().width : asideWidth) + mainWidth
@@ -96,9 +98,6 @@ export function conversationRow(sidebar: HTMLElement | null) {
 // The thread list arrives as `threads.updated` pushes (and again after a reconnect or an event gap). It is read
 // again when the window comes back and, for a push lost anyway, once a minute while the window shows.
 const THREAD_LIST_FALLBACK_MS = 60_000
-// Chats are read again when the service says one changed (`chats.changed`). Agents' availability, computers
-// going on or off line and a published Group's posts have no push, so they are read every 30 seconds too.
-const CHATS_FALLBACK_MS = 30_000
 
 
 
@@ -123,7 +122,6 @@ export default function App() {
     window.addEventListener('mousse:open-usage', openUsage)
     return () => window.removeEventListener('mousse:open-usage', openUsage)
   }, [setUsageOpen])
-  const mainAreaWidth = useAppStore((s) => s.mainAreaWidth)
   const profileId = useAppStore((s) => s.profileId)
   const profileReady = useAppStore((s) => s.profileReady)
   const overlayOpen = useAppStore((s) => s.settingsOpen)
@@ -143,19 +141,10 @@ export default function App() {
   const newBotOpen = useBotsStore((s) => s.newBotOpen)
   const newChatOpen = useChatsStore((s) => s.newChatOpen)
   const botDialogOpen = useBotsStore((s) => s.dialog !== null)
-  // The Automations page's (hidden) shell is there from the profile binding; the page itself, and its first inbox
-  // read, mount once the workspace has painted (or when it is opened first) and then stay mounted.
+  // The Automations page's (hidden) shell is there from the profile binding; the page itself mounts when
+  // opened (including before the workspace is ready) and then stays mounted so its state survives.
   const [automationsMounted, setAutomationsMounted] = useState(false)
-  if (!automationsMounted && profileReady && (workspaceReady || automationsOpen)) setAutomationsMounted(true)
-  // With the workspace on screen, fetch the split-out pages and panels while idle, so opening one is instant.
-  useEffect(() => {
-    if (workspaceReady) preloadSplitSurfaces()
-  }, [workspaceReady])
-  // The code highlighter loads once the window is idle after startup, so the first code block of a session is
-  // coloured as it streams. It does not wait for a thread to load: a window that opens on a new thread has none.
-  useEffect(() => {
-    if (profileReady) scheduleHighlighterWarmup()
-  }, [profileReady])
+  if (!automationsMounted && profileReady && automationsOpen) setAutomationsMounted(true)
   const sidebarMode = useAppStore((s) => s.sidebarMode)
   // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
   const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
@@ -173,18 +162,10 @@ export default function App() {
   useEffect(() => {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
-    void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && !chatsListShown) return
-    return followPushedList({
-      refresh: () => { void useChatsStore.getState().refresh() },
-      onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
-      fallbackMs: CHATS_FALLBACK_MS,
-      window,
-      document
-    })
-  }, [profileId, profileReady, sidebarMode, chatsListShown])
+  }, [profileId, profileReady])
+  useProfileGroups(profileReady ? profileId : null, sidebarMode === 'chats' || chatsListShown)
 
-  const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
+  const setThreadPanelWidth = useAppStore((s) => s.setMainAreaWidth)
 
   const applyThreadMessages = useAppStore((s) => s.applyThreadMessages)
 
@@ -201,11 +182,22 @@ export default function App() {
   const mainView = useAppStore((s) => s.mainView)
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
+  const threadPanelWidth = useAppStore((s) => s.mainAreaWidth)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
-  const panelOpen = mainAreaOpen && panelAvailable
+  // A bot's chat on screen in Chats makes the bot the panel's target: the panel opens and closes with the bot's own
+  // tabs, keeps the bot's width, and the thread's panel state stays as it was.
+  const botTarget = useBotPanelTarget()
+  const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(botTarget?.botId ?? null)
+  const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
+  const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
+  // Each target keeps its own width: the divider and its keys move the one on screen.
+  const mainAreaWidth = botTarget ? botPanelWidth : threadPanelWidth
+  const setMainAreaWidth = botTarget ? setBotPanelWidth : setThreadPanelWidth
+  const setMainAreaWidthRef = useRef(setMainAreaWidth)
+  setMainAreaWidthRef.current = setMainAreaWidth
 
   const setMainAreaOpen = useAppStore((s) => s.setMainAreaOpen)
 
@@ -242,7 +234,9 @@ export default function App() {
     pointerId: number | null
     clientX: number | null
     frame: number | null
-  }>({ kind: null, pointerId: null, clientX: null, frame: null })
+    /** Lays out the turns skipped during the drag. */
+    showTurns: (() => void) | null
+  }>({ kind: null, pointerId: null, clientX: null, frame: null, showTurns: null })
   const sidebarRef = useRef<HTMLElement>(null)
   const threadsPaneRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -536,10 +530,12 @@ export default function App() {
         setTurnSnapshot(snapshot)
       })),
       window.mousse.app.onNavigateMainView((view) => {
-        if (view === 'terminal' || view === 'browser' || view === 'files' || view === 'git' || view === 'pullRequest') {
+        if (view === 'browser' || view === 'terminal' || view === 'files' || view === 'git' || view === 'pullRequest') {
           openSurface(view)
           return
         }
+        // The app menu asks for a view of the thread's panel: the thread's workspace shows it.
+        useAppStore.getState().setSidebarMode('projects')
         setMainView(view)
         setMainAreaOpen(true)
       }),
@@ -610,9 +606,9 @@ export default function App() {
     }
     if (kind === 'main') {
       const row = conversationRow(sidebarRef.current)
-      if (row) setMainAreaWidth(mainAreaWidthAtPointer(clientX, row))
+      if (row) setMainAreaWidthRef.current(mainAreaWidthAtPointer(clientX, row))
     }
-  }, [setMainAreaWidth, setThreadsSidebarWidth])
+  }, [setThreadsSidebarWidth])
 
   // Both dividers are keyboard separators: Left/Right move 16px, Home/End go to the bounds.
   const onThreadsResizerKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -655,6 +651,8 @@ export default function App() {
   const endResize = useCallback((pointerId?: number) => {
     if (!resizeRef.current.kind || (pointerId !== undefined && resizeRef.current.pointerId !== pointerId)) return
     flushResize()
+    resizeRef.current.showTurns?.()
+    resizeRef.current.showTurns = null
     resizeRef.current.kind = null
     resizeRef.current.pointerId = null
     document.body.style.cursor = ''
@@ -665,6 +663,8 @@ export default function App() {
   const startResize = useCallback((kind: 'main' | 'threads', event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
+    resizeRef.current.showTurns?.()
+    resizeRef.current.showTurns = skipTurnsOutOfSight()
     resizeRef.current.kind = kind
     resizeRef.current.pointerId = event.pointerId
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -794,13 +794,14 @@ export default function App() {
 
         {/* The conversation pane is hidden here, so a failed workspace load shows in this pane's place. */}
         {layoutMode === 'chats' && !profileReady && <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
-        {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread} className="keep-mounted-pane">
+        {/* A bot's panel full screen takes the chat's place: the chat stays mounted behind it. */}
+        {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread && !botFullScreen} className="keep-mounted-pane">
           {bootstrapError
             ? <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />
             : <Suspense fallback={null}><ChatWorkspace key={profileId} /></Suspense>}
         </KeepMounted>}
 
-        {panelShown && (
+        {panelShown && !botFullScreen && (
           <div
             className={`resizer ${resizing === 'main' ? 'active' : ''}`}
             onPointerDown={(event) => startResize('main', event)}
@@ -815,17 +816,14 @@ export default function App() {
           />
         )}
 
-        {/* Keep terminal PTYs and browser guests mounted when the pane is collapsed. */}
-        <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}`}
+        {/* Keep terminal PTYs mounted when the pane is collapsed. */}
+        <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}${botFullScreen ? ' is-fullscreen' : ''}`}
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
-          {profileReady && <MainViewTabs />}
-          {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} />}
+          {profileReady && <MainViewTabs botTarget={botTarget?.botId ?? null} />}
+          {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} botTarget={botTarget?.botId ?? null} />}
         </KeepMounted>
-        {/* The one Browser panel: never moved or unmounted, it is laid over the place that shows it (the Browser tab
-            above, a bot's side panel), and keeps every page running while none does. */}
-        {profileReady && <BrowserPanelDock />}
         </>}
         </div>
 
@@ -842,6 +840,15 @@ export default function App() {
 
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}
+      {profileReady && (
+        <NativeBrowserPip
+          panelOpen={panelOpen}
+          panelClosing={panelClosing}
+          blocked={overlayOpen || usageOpen || extensionsOpen || (automationsOpen && !inboxThread)}
+          threadAvailable={layoutMode === 'projects' || botThread !== null}
+          botTarget={botTarget}
+        />
+      )}
       <ToastHost />
       <RemoteUpdateToast />
       <WhatsNewModal />

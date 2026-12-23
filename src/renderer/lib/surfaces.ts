@@ -1,10 +1,12 @@
 import type { CommandId } from '../../shared/commands'
-import type { MainView } from '../../shared/types'
-import type { BrowserTabState, ProjectTerminalTab } from '../../shared/types'
+import type { MainView, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
-import { isPrivateBrowserTab } from './localTabs'
+import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
+import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
+import { showToast } from '../components/ui/Toast'
+import { openThread } from './openThread'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -28,12 +30,12 @@ export interface SurfaceTabItem {
   label: string
   resourceId?: string
   closable: boolean
-  /** A browser tab kept in every thread rather than owned by one. */
-  everyThread?: boolean
   /** Where the tab works, in short words beside the label: a terminal's folder. */
   detail?: string
   /** The tab's tooltip: the label and the full folder (and computer) it works in. */
   title?: string
+  /** The site's icon, for a browser tab that has one. */
+  image?: string
   /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
   back?: boolean
 }
@@ -53,13 +55,12 @@ const DEFAULT_TERMINAL_TITLE = /^Terminal( \d+)?$/
 export function surfaceTabItems(input: {
   opened: readonly MainView[]
   terminals: ProjectTerminalTab[]
-  browsers: BrowserTabState[]
   documents: Array<{ id: string; title: string }>
   files?: readonly string[]
   /** Each terminal's folder, by tab id (see `terminalLocations`). */
   terminalLocations?: Record<string, TerminalLocation>
   /**
-   * The computer a terminal or browser tab runs on, by tab id, where a thread of another computer shows tabs of both
+   * The computer a terminal tab runs on, by tab id, where a thread of another computer shows tabs of both
    * computers (`tabDevices`). Absent: every tab runs where its thread does, which needs no saying.
    */
   devices?: Record<string, string>
@@ -69,15 +70,22 @@ export function surfaceTabItems(input: {
   openSubagent?: { id: string; title: string }
   /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
   extensionPanels?: ReadonlyArray<ExtensionPanelTab>
+  /** The thread's native browser tabs, as main lists them. */
+  browsers?: ReadonlyArray<NativeBrowserTab>
+  /** The thread runs on another computer: its browser is one tab, that computer's (`RemoteThreadBrowser`). */
+  remoteBrowser?: boolean
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
+  input.browsers?.forEach((tab) => {
+    const label = nativeTabLabel(tab)
+    items.push({ key: `browser:${tab.id}`, view: 'browser', label: nativeTabName(tab), resourceId: tab.id, closable: true, title: tab.url ? `${label} · ${tab.url}` : label, ...(tab.icon ? { image: tab.icon } : {}) })
+  })
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
   }))
-  // Browser and Terminal can have tabs created while their thread is in the background.
+  // Terminal can have tabs created while their thread is in the background.
   const kinds = [...input.opened]
-  if (input.browsers.length && !kinds.includes('browser')) kinds.push('browser')
   if (input.terminals.length && !kinds.includes('terminal')) kinds.push('terminal')
   for (const kind of kinds) {
     if (kind === 'terminal') {
@@ -99,23 +107,11 @@ export function surfaceTabItems(input: {
           ...(detail ? { detail, title: [label, location?.title, device].filter(Boolean).join(' · ') } : {})
         })
       })
-    } else if (kind === 'browser') {
-      input.browsers.forEach((tab, index) => {
-        const label = browserTabLabel(tab, index, input.browsers.length)
-        const device = input.devices?.[tab.id]
-        items.push({
-          key: `browser:${tab.id}`,
-          view: 'browser',
-          label,
-          resourceId: tab.id,
-          closable: true,
-          ...(tab.ownerThreadId === null ? { everyThread: true } : {}),
-          ...(device ? { detail: device, title: `${label} · ${device}` } : {})
-        })
-      })
     } else if (kind === 'files') {
       items.push({ key: 'files', view: 'files', label: 'Files', closable: true })
       appendFiles()
+    } else if (kind === 'browser' && input.remoteBrowser) {
+      items.push({ key: 'browser', view: 'browser', label: 'Browser', closable: true })
     } else if (kind === 'git') {
       items.push({ key: 'git', view: 'git', label: 'Changes', closable: true })
     } else if (kind === 'pullRequest') {
@@ -159,7 +155,7 @@ export function surfaceTabItems(input: {
 }
 
 /**
- * The computer each terminal and browser tab of a thread of another computer runs on, by tab id: this computer's tabs
+ * The computer each terminal tab of a thread of another computer runs on, by tab id: this computer's tabs
  * ("New local ...") beside the thread's own. None while every tab runs where the thread does.
  */
 export function tabDevices(input: {
@@ -167,7 +163,6 @@ export function tabDevices(input: {
   /** The name of the thread's computer; absent for a thread of this computer. */
   threadComputer: string | undefined
   terminals: readonly Pick<ProjectTerminalTab, 'id' | 'local' | 'ownerThreadId'>[]
-  browsers: readonly Pick<BrowserTabState, 'id' | 'local' | 'ownerThreadId'>[]
 }): Record<string, string> | undefined {
   if (!input.threadId || input.threadComputer === undefined) return undefined
   const devices: Record<string, string> = {}
@@ -175,18 +170,20 @@ export function tabDevices(input: {
   if (terminalsHere)
     for (const tab of input.terminals)
       if (tab.ownerThreadId === input.threadId) devices[tab.id] = tab.local ? THIS_COMPUTER : input.threadComputer
-  // Every browser tab of such a thread browses here for now (`isPrivateBrowserTab`), whichever entry opened it.
-  for (const tab of input.browsers) if (tab.ownerThreadId === input.threadId && isPrivateBrowserTab(tab)) devices[tab.id] = THIS_COMPUTER
   return Object.keys(devices).length ? devices : undefined
 }
 
 const THIS_COMPUTER = 'This computer'
 
 /**
- * Opens a panel of the active thread, or adds a tab to it (`another`). `local` opens this computer's terminal or browser
- * tab in a thread of another computer, beside the thread's own.
+ * Opens a panel of the active thread, or adds a tab to it (`another`). `local` opens this computer's terminal
+ * tab in a thread of another computer, beside the thread's own. Browser always opens a new tab in main.
  */
 export function openSurface(kind: MainView, another = false, options: { local?: boolean } = {}): void {
+  if (kind === 'browser') {
+    void openBrowserTab()
+    return
+  }
   const store = useAppStore.getState()
   const threadId = store.activeThreadId
   if (kind === 'files') {
@@ -199,26 +196,54 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     )
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
-  if (kind === 'browser') {
-    const visible = store.browserTabs.filter(
-      (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
-    )
-    if (another || visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
-  }
   store.openSurfaceKind(kind)
 }
 
 /**
- * A browser tab's name in a tab strip (a thread's panel, a bot's side panel): the page's title; a page without one (its
- * title is then its address) shows its host; a blank one is "Browser", numbered by place when there are several.
+ * Shows a thread's browser beside its chat on `tabId`; a thread of another computer shows that computer's. The panel
+ * shows only the open thread's browser, so a thread shown beside the open one (a subagent, a side chat) opens first.
  */
-export function browserTabLabel(tab: { title: string; url: string }, index: number, count: number): string {
-  const named = tab.title && tab.title !== 'New tab' && tab.title !== 'about:blank' && tab.title !== tab.url ? tab.title : browserHost(tab.url)
-  return named || (count > 1 ? `Browser ${index + 1}` : 'Browser')
+export async function showBrowserTab(threadId: string, tabId: string): Promise<void> {
+  if (useAppStore.getState().activeThreadId !== threadId) {
+    await openThread(threadId)
+    // The panel is each thread's own, so it waits until this one is on screen (or another was opened instead).
+    await new Promise<void>((resolve) => {
+      const check = () => { if (useAppStore.getState().openingThreadId !== threadId) { stop(); resolve() } }
+      const stop = useAppStore.subscribe(check)
+      check()
+    })
+  }
+  const store = useAppStore.getState()
+  const thread = store.threads.find((entry) => entry.id === threadId)
+  if (!thread || store.activeThreadId !== threadId) return
+  if (thread.node) return store.openSurfaceKind('browser')
+  void selectNativeTab(thread.id, tabId).catch(() => {})
+  store.setMainView('browser')
+  store.setMainAreaOpen(true)
 }
 
-/** A web page's host without www., for a browser tab with no title; nothing for a blank tab or an address that is not one. */
-function browserHost(url: string): string {
-  if (!/^https?:/i.test(url)) return ''
-  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
+/**
+ * A new native tab of the active thread, shown in the panel once main has it. A thread of another computer shows that
+ * computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
+ */
+async function openBrowserTab(): Promise<void> {
+  const { activeThreadId: threadId, profileId, threads } = useAppStore.getState()
+  const thread = threads.find((entry) => entry.id === threadId)
+  if (thread?.node && threadId?.includes(':')) {
+    useAppStore.getState().openSurfaceKind('browser')
+    return
+  }
+  if (!threadId || !threadHasBrowser(threads.find((thread) => thread.id === threadId))) return
+  try {
+    await openNativeTab(threadId)
+  } catch (error) {
+    // Main's refusal arrives as plain data with its message (`ipcResult`).
+    const message = (error as { message?: unknown } | null)?.message
+    showToast({ key: 'browser-open-failed', tone: 'error', message: typeof message === 'string' && message ? message : 'The browser could not open' })
+    return
+  }
+  const store = useAppStore.getState()
+  if (store.activeThreadId !== threadId || store.profileId !== profileId) return
+  store.setMainView('browser')
+  store.setMainAreaOpen(true)
 }

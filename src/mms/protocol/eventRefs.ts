@@ -45,9 +45,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'pullRequests.updated': ROUTED_EVENT_REFS['pullRequests.updated'],
   'actions.updated': ROUTED_EVENT_REFS['actions.updated'],
   'workspace.updated': ROUTED_EVENT_REFS['workspace.updated'],
-  'git.selectionChanged': ROUTED_EVENT_REFS['git.selectionChanged'],
+  'files.changed': ROUTED_EVENT_REFS['files.changed'],
   'thread.title-generation-failed': ROUTED_EVENT_REFS['thread.title-generation-failed'],
-  'steer.now': ROUTED_EVENT_REFS['steer.now'],
   'thread.backgroundWork': ROUTED_EVENT_REFS['thread.backgroundWork'],
   'secrets.requests.changed': ROUTED_EVENT_REFS['secrets.requests.changed'],
   // ---------------------------------------------------------------- lists
@@ -55,9 +54,7 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'threads.row': ROUTED_EVENT_REFS['threads.row'],
   'projects.updated': ROUTED_EVENT_REFS['projects.updated'],
   'threads.touched': { keys: 'routed', threads: ['touches[].id'] },
-  'threads.deleteReturned': KEYS,
   'thread.freshness': KEYS,
-  'git.headsChanged': { keys: 'routed', threads: ['threadIds[]'] },
   // The status of every thread that is not idle, by thread id.
   'activity.snapshot': { keys: 'routed', threads: ['activity{}'] },
   // One thread's state, and (`activity`) every busy thread's, by thread id.
@@ -69,13 +66,14 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'run.steer-accepted': KEYS,
   'run.interrupted-on-boot': KEYS,
   'agent.spawned': KEYS,
-  'terminal.activated': KEYS,
   // Here a terminal's records name its thread too (another computer is sent only its output, `ROUTED_EVENT_REFS`).
   'pty.data': KEYS,
   'pty.exit': KEYS,
+  'pty.used': KEYS,
   'pty.created': KEYS,
   'secrets.shares.changed': KEYS,
   'computerUse.setupRequest.changed': KEYS,
+  'computerUse.driver.changed': KEYS,
   // ---------------------------------------------------------------- bots
   'bots.message': BOT_EVENT_REFS['bots.message'],
   'bots.changed': BOT_EVENT_REFS['bots.changed'],
@@ -94,20 +92,18 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'settings.changed': KEYS,
   'stats.lineEdits.updated': KEYS,
   'meetings.activeChanged': KEYS,
+  'voice.end': { threads: ['threadId'], bots: ['botId'] },
   'providers.install-event': KEYS,
   'providers.snapshots': KEYS,
   'providers.operation': KEYS,
   'providers.usage': KEYS,
   'quickActions.updated': KEYS,
-  'ui.quick-action-created': KEYS,
   'ui.open-path': KEYS,
   'ui.notify': KEYS,
   'diagnostics.memory.collect': KEYS,
   // Nothing at all, or only a count, a reason or ids of their own.
-  'chats.changed': 'none',
   'secrets.changed': 'none',
   'mcp.changed': 'none',
-  'ui.focus-intent': 'none',
   'server.shutdown': 'none',
   'updates.remote.changed': 'none',
   'power.activeRuns': 'none',
@@ -115,12 +111,11 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'diagnostics.memory.notice': 'none',
   'diagnostics.memory.state': 'none',
   // ---------------------------------------------------------------- one connection's events
-  'bridge.hub.thread': KEYS,
   'mcp.auth-url': 'none',
   'git.operation': KEYS,
-  'bots.browser.frame': BOT_RULE,
-  'browser.view.frame': KEYS,
   'speech.remote.progress': KEYS,
   'extension.panelCommand': KEYS,
-  'extension.panelEvent': KEYS
+  'extension.panelEvent': KEYS,
+  'groups.watch': 'none',
+  'browser.host.message': KEYS
 } satisfies Record<ProtocolEventType | ProtocolConnectionEventType, EventRefs>)

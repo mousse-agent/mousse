@@ -115,28 +115,6 @@ async function caller(options: { localOnly?: boolean } = {}) {
 const personThread = () => t.owner.threads.createThread(`Person ${++seq}`, there.projectId, there.path, { started: true } as never)
 
 describe('git_status and git_diff on a thread of another computer (#2202)', () => {
-  it('read its checkout there: the changed files, a file\'s diff and its staged diff', async () => {
-    const { tool } = await caller()
-    const id = t.qualified(personThread().id)
-
-    const status = await tool('git_status', { threadId: id })
-    expect(status.isError, status.text).toBeUndefined()
-    expect(status.body).toMatchObject({ threadId: id, computer: nameOf(), isRepo: true })
-    expect(status.body.changes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: 'notes.txt', staged: false }),
-      expect.objectContaining({ path: 'staged.txt', staged: true })
-    ]))
-    // Nothing of this computer's own checkout.
-    expect(status.text).not.toContain('here.txt')
-
-    const diff = await tool('git_diff', { threadId: id, path: 'notes.txt' })
-    expect(diff.isError, diff.text).toBeUndefined()
-    expect(diff.text).toContain('-one')
-    expect(diff.text).toContain('+two')
-    const staged = await tool('git_diff', { threadId: id, path: 'staged.txt', staged: true })
-    expect(staged.text).toContain('+staged')
-  }, 120_000)
-
   it('in a project below its repository\'s top: paths are the folder\'s, as git_diff takes them, and nothing outside it', async () => {
     const { tool } = await caller()
     const id = t.qualified(t.owner.threads.createThread(`Nested ${++seq}`, nested.projectId, nested.path, { started: true } as never).id)

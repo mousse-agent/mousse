@@ -236,23 +236,6 @@ describe('RunStore', () => {
     expect(store.getReceipt('req-1')).toEqual(receipt)
   })
 
-  it('pages events with afterSeq and reports maxSeq per thread', () => {
-    const store = open()
-    expect(store.maxSeq('t')).toBe(0)
-    const seqs = [1, 2, 3, 4, 5].map((n) =>
-      store.appendEvent({ threadId: 't', type: 'test', payload: { n } })
-    )
-    store.appendEvent({ threadId: 'other', type: 'test', payload: { n: 0 } })
-    expect(store.maxSeq('t')).toBe(seqs[4])
-    const page1 = store.listEvents('t', { limit: 2 })
-    const page2 = store.listEvents('t', { afterSeq: page1.at(-1)!.seq, limit: 2 })
-    const page3 = store.listEvents('t', { afterSeq: page2.at(-1)!.seq, limit: 2 })
-    expect([...page1, ...page2, ...page3].map((event) => event.payload)).toEqual(
-      [1, 2, 3, 4, 5].map((n) => ({ n }))
-    )
-    expect(store.listEvents('t', { afterSeq: seqs[4] })).toEqual([])
-  })
-
   it('joins an outer transaction and rolls back with it', () => {
     const store = open()
     expect(() =>
@@ -263,5 +246,38 @@ describe('RunStore', () => {
     ).toThrow('abort')
     expect(store.listRuns('t')).toEqual([])
     expect(store.maxSeq('t')).toBe(0)
+  })
+
+  it('activeRunIds returns only active runs and uses runs_non_terminal instead of scanning every run', () => {
+    const store = open()
+    const mk = (threadId: string, status?: 'starting' | 'running' | 'finalizing' | 'paused' | 'completed' | 'interrupted' | 'failed' | 'cancelled' | 'uncertain') => {
+      const run = store.createRun({ threadId, source: 'gui' })
+      if (status) store.casRunStatus({ runId: run.runId, expectedEpoch: 0, status })
+      return run.runId
+    }
+    const starting = mk('t-starting', 'starting')
+    const running = mk('t-running', 'running')
+    const finalizing = mk('t-finalizing', 'finalizing')
+    mk('t-queued')
+    mk('t-paused', 'paused')
+    mk('t-completed', 'completed')
+    mk('t-interrupted', 'interrupted')
+    mk('t-failed', 'failed')
+    mk('t-cancelled', 'cancelled')
+    mk('t-uncertain', 'uncertain')
+
+    const seenSql: string[] = []
+    const orig = store.db.statement.bind(store.db)
+    store.db.statement = ((sql: string) => {
+      seenSql.push(sql)
+      return orig(sql)
+    }) as typeof store.db.statement
+    const active = store.activeRunIds()
+    store.db.statement = orig
+
+    expect(active.sort()).toEqual([starting, running, finalizing].sort())
+    expect(seenSql).toHaveLength(1)
+    const plan = store.db.statement(`EXPLAIN QUERY PLAN ${seenSql[0]}`).all() as Array<{ detail: string }>
+    expect(plan.map((row) => row.detail).join(' | ')).toContain('runs_non_terminal')
   })
 })

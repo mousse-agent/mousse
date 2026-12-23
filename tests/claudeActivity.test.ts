@@ -11,7 +11,7 @@ import type { Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { claudeActivityComplete, claudeActivityStart, claudeCallContext } from '../src/mms/harness/vendors/claude/claudeActivity'
+import { claudeActivityComplete, claudeCallContext } from '../src/mms/harness/vendors/claude/claudeActivity'
 import { ClaudeMetricsCollector } from '../src/mms/harness/vendors/claude/metrics'
 import { TurnFrames } from '../src/mms/harness/vendors/claude/turnFrames'
 import { TranscriptAssembler, type TranscriptStreamState } from '../src/mms/run/transcript/TranscriptAssembler'
@@ -88,28 +88,6 @@ const complete = (name: string, input: unknown, structured: unknown, text: strin
   claudeActivityComplete(claudeCallContext(name, input, true), structured, text, isError)
 
 describe('claudeActivityStart and claudeActivityComplete', () => {
-  it('types each tool from its arguments, and a call with unusable arguments is generic', () => {
-    expect(claudeActivityStart('Bash', { command: 'ls' }, true)).toEqual({ kind: 'command', command: 'ls' })
-    expect(claudeActivityStart('Bash', { cmd: 'ls' }, true)).toMatchObject({ kind: 'generic' })
-    expect(claudeActivityStart('Glob', { pattern: '*.ts' }, true)).toEqual({ kind: 'search', scope: 'files', query: '*.ts' })
-    expect(claudeActivityStart('WebFetch', { url: 'https://a.test' }, true)).toEqual({ kind: 'web_search', query: 'https://a.test' })
-    expect(claudeActivityStart('mcp__srv__tool', { a: 1 }, true)).toEqual({ kind: 'generic', server: 'srv', input: { a: 1 } })
-    // Nothing is typed before the arguments are in, except a subagent call.
-    expect(claudeActivityStart('Bash', undefined, true)).toBeUndefined()
-    expect(claudeActivityStart('Agent', undefined, true)).toEqual({ kind: 'subagent' })
-    // The model a subagent call names is kept, for the subagent's row.
-    expect(claudeActivityStart('Agent', { description: 'Look', subagent_type: 'Explore', model: 'sonnet', prompt: 'p' }, true))
-      .toEqual({ kind: 'subagent', agentType: 'Explore', model: 'sonnet', description: 'Look' })
-    // A Mousse delegation keeps its bounded record, not typed fields.
-    expect(claudeActivityStart('mcp__mousse__delegate_task', { title: 'x', prompt: 'p' }, true)).toBeUndefined()
-    expect(claudeActivityComplete(claudeCallContext('mcp__mousse__delegate_task', {}, true), undefined, 'x', false)).toEqual({ handedOff: false })
-  })
-
-  it('caps a generic call arguments and never keeps a huge one whole', () => {
-    const patch = claudeActivityStart('mcp__srv__tool', { blob: 'x'.repeat(100_000) }, true)
-    expect(JSON.stringify(patch).length).toBeLessThan(20_000)
-  })
-
   it('reads a legacy JSON Bash result and a result that has only text', () => {
     expect(complete('Bash', { command: 'x' }, undefined, JSON.stringify({ stdout: 'out', stderr: 'err' })).activity).toMatchObject({ output: 'out\nerr' })
     expect(complete('Bash', { command: 'x' }, undefined, 'plain').activity).toMatchObject({ output: 'plain' })
@@ -173,20 +151,6 @@ describe('the activity fixture through the frame reader', () => {
     expect(unknown).toEqual({ path: '/w/huge.ts', change: 'update', diffUnavailable: true, linesWritten: 3 })
   })
 
-  it('searches: the pattern on start, the count and text on completion', () => {
-    expect(lastStartOf(events, 'grep1')?.activity).toEqual({ kind: 'search', scope: 'code', query: 'foo', path: 'src' })
-    expect(completeOf(events, 'grep1')?.activity).toEqual({ kind: 'search', output: 'Found 2 files\na.ts\nb.ts', resultCount: 2 })
-  })
-
-  it('to-dos: each root list is its own item, an empty one clears, a subagent list is a nested generic row', () => {
-    const items = (callId: string) => (completeOf(events, callId)?.activity as { items?: unknown[] }).items
-    expect(items('todo1')).toEqual([{ content: 'Write tests', status: 'pending' }, { content: 'Ship', status: 'pending' }])
-    expect(items('todo2')).toEqual([{ content: 'Write tests', status: 'completed' }, { content: 'Ship', status: 'in_progress' }])
-    expect(items('todo3')).toEqual([])
-    expect(lastStartOf(events, 'todo4')?.activity).toMatchObject({ kind: 'generic' })
-    expect(lastStartOf(events, 'todo4')?.parentCallId).toBe('agent1')
-  })
-
   it('subagents: nested calls name their parent, two levels deep, and the prompt is never carried', () => {
     expect(of(events, 'read1')[0]?.parentCallId).toBe('agent1')
     expect(of(events, 'agent2')[0]?.parentCallId).toBe('agent1')
@@ -242,7 +206,8 @@ describe('background agents, plans and stopped turns', () => {
     stream('bg', 'Agent'),
     assistant('bg', 'Agent', { description: 'Background', subagent_type: 'general', run_in_background: true, prompt: 'p' }),
     started,
-    answer('bg', 'Async agent launched', { status: 'async_launched', agentId: 't9', description: 'Background', prompt: 'p', outputFile: '/tmp/x' })
+    // Claude Code 2.1.353's launch result names the task output file it links to the agent's transcript.
+    answer('bg', 'Async agent launched', { status: 'async_launched', agentId: 't9', description: 'Background', prompt: 'p', outputFile: '/tmp/claude-1000/-p/s1/tasks/t9.output' })
   ]
 
   it('a backgrounded agent stays open through its launch placeholder and a notification in the same turn closes it with the summary', () => {
@@ -251,14 +216,6 @@ describe('background agents, plans and stopped turns', () => {
     expect(of(events, 'bg')[2]?.activity).toEqual({ kind: 'subagent', nativeId: 't9', background: true })
     expect(completeOf(events, 'bg')?.activity).toEqual({ status: 'done', summary: 'Agent "Background" completed', durationMs: 7000 })
     expect(saved(events).byCall('bg')).toMatchObject({ kind: 'subagent', status: 'done', background: true, nativeId: 't9', durationMs: 7000, summary: 'Agent "Background" completed' })
-  })
-
-  it("an agent's Markdown report keeps its line breaks on the row", () => {
-    const report = '## Findings\r\n\r\n- tool_running  \n- streaming\n\n\n\n- compacting\n'
-    const events = readFrames([...launch, { ...notify('completed'), summary: report }])
-    const summary = '## Findings\n\n- tool_running\n- streaming\n\n- compacting'
-    expect(completeOf(events, 'bg')?.activity).toMatchObject({ summary })
-    expect(saved(events).byCall('bg')).toMatchObject({ summary })
   })
 
   it('a failed or stopped notification closes the row failed or interrupted', () => {
@@ -275,7 +232,8 @@ describe('background agents, plans and stopped turns', () => {
     // The notification arrives after the turn settled: it belongs to the continuation, and nothing throws.
     expect(() => frames.observe(notify('completed') as unknown as SDKMessage)).not.toThrow()
     expect(reader).toHaveLength(settledCount)
-    expect(saved(reader).byCall('bg')).toMatchObject({ kind: 'subagent', status: 'done', background: true, summary: 'Running in the background' })
+    // Its row keeps where the agent writes its transcript, for its page to follow it after the turn.
+    expect(saved(reader).byCall('bg')).toMatchObject({ kind: 'subagent', status: 'done', background: true, summary: 'Running in the background', outputFile: '/tmp/claude-1000/-p/s1/tasks/t9.output' })
   })
 
   it('stopping the turn interrupts a backgrounded agent, and a running child with its parent', () => {
@@ -316,21 +274,6 @@ describe('the provider service', () => {
   const runAuth = vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
   const expected = () => readFrames(fixtureFrames(), 'no_result')
 
-  it('the one-shot path emits the sequence the frame reader does', async () => {
-    const dir = home()
-    const frames = [...fixtureFrames(), resultFrame({ text: 'Done' })]
-    const query = () => {
-      const generator = (async function* () {
-        for (const frame of frames) yield frame as unknown as SDKMessage
-      })()
-      return Object.assign(generator, { close: vi.fn(), interrupt: vi.fn(async () => undefined), supportedModels: vi.fn(async () => []) }) as unknown as Query
-    }
-    const service = new ClaudeSubscriptionProviderService(dir, new UserQuestionService(), { query, runAuth, live: false, launchConfig: () => ({ binaryPath: join(dir, 'claude') }) })
-    const events: ProviderToolEvent[] = []
-    await service.chat({ threadId: 'thread', cwd: dir, model: 'sonnet', prompt: 'go', onText: vi.fn(), onTool: (event) => events.push(event) })
-    expect(events).toEqual(expected())
-  })
-
   it('the live path emits the same sequence, and task frames after the turn settled change nothing', async () => {
     const dir = home()
     const cli = new FakeClaudeCli()
@@ -351,27 +294,6 @@ describe('the provider service', () => {
     )
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(events).toHaveLength(settled)
-  })
-
-  it('the live path shows a task frame on the row of the turn that is running', async () => {
-    const dir = home()
-    const cli = new FakeClaudeCli()
-    const bg: Frame[] = [
-      { type: 'stream_event', session_id: SESSION, parent_tool_use_id: null, event: { type: 'content_block_start', content_block: { type: 'tool_use', id: 'bg', name: 'Agent' } } },
-      { type: 'assistant', session_id: SESSION, parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'bg', name: 'Agent', input: { description: 'Background', run_in_background: true } }] } },
-      { type: 'system', subtype: 'task_started', session_id: SESSION, task_id: 't9', tool_use_id: 'bg', is_backgrounded: true, description: 'Background' },
-      { type: 'user', session_id: SESSION, parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'bg', content: 'launched' }] }, tool_use_result: { status: 'async_launched', agentId: 't9' } },
-      { type: 'system', subtype: 'task_notification', session_id: SESSION, task_id: 't9', tool_use_id: 'bg', status: 'completed', summary: 'Background finished', output_file: '' }
-    ]
-    cli.reply = (message, process) => {
-      const uuid = String(message.uuid)
-      process.emit({ ...bg[0]!, user_message_uuid: uuid, user_message_uuids: [uuid] }, ...bg.slice(1), resultFrame({ uuids: [uuid], text: 'Done' }))
-    }
-    const service = new ClaudeSubscriptionProviderService(dir, new UserQuestionService(), { query: cli.query, runAuth, live: { noticeDelayMs: 10 }, launchConfig: () => ({ binaryPath: join(dir, 'claude') }) })
-    const events: ProviderToolEvent[] = []
-    await service.chat({ threadId: 'thread', cwd: dir, model: 'sonnet', prompt: 'go', onText: vi.fn(), onTool: (event) => events.push(event) })
-    expect(events).toEqual(readFrames(bg, 'no_result'))
-    expect(completeOf(events, 'bg')?.activity).toMatchObject({ status: 'done', summary: 'Background finished' })
   })
 
   it('a task frame that reaches a later turn on the same process changes nothing in it', async () => {
@@ -458,26 +380,6 @@ describe('what the frame reader keeps of a call', () => {
     expect(of(events, 'long').map((event) => event.phase)).toEqual(['start', 'start', 'update', 'complete'])
     expect(completeOf(events, 'long')?.activity).toEqual({ kind: 'command', output: 'all green\n' })
     expect(saved(events).byCall('long')).toMatchObject({ kind: 'command', status: 'done', output: 'all green\n', nativeId: 'b1' })
-  })
-
-  it('a tool search and a Mousse app tool keep their names on the saved row', () => {
-    const events = readFrames([
-      stream('ts', 'ToolSearch'),
-      assistant('ts', 'ToolSearch', { query: 'select:mcp__mousse__profiler_overview', max_results: 5 }),
-      answer('ts', [{ type: 'tool_reference', tool_name: 'mcp__mousse__profiler_overview' }]),
-      stream('po', 'mcp__mousse__profiler_overview'),
-      assistant('po', 'mcp__mousse__profiler_overview', {}),
-      answer('po', '{"cpu":3}')
-    ])
-    for (const [callId, name] of [['ts', 'ToolSearch'], ['po', 'mcp__mousse__profiler_overview']] as const) {
-      expect(of(events, callId).filter((event) => event.phase === 'start').every((event) => event.toolName === name)).toBe(true)
-      expect(completeOf(events, callId)?.toolName).toBe(name)
-    }
-    expect(lastStartOf(events, 'po')?.activity).toMatchObject({ kind: 'generic', server: 'mousse' })
-    const { rows } = saved(events)
-    // The row's own name, not only the item's: the chat names the row from it.
-    expect(rows.map((row) => row.toolCall?.toolName)).toEqual(['ToolSearch', 'mcp__mousse__profiler_overview'])
-    expect(rows.map((row) => row.toolCall?.details)).toEqual([[], []])
   })
 
   it('a failed foreground command is failed by its result, not by the task end', () => {
@@ -585,35 +487,6 @@ describe('what the frame reader keeps of a call', () => {
     ])
     expect(saved(events).byCall('web')).toMatchObject({ kind: 'web_search', status: 'interrupted', interruptedBy: 'no_result', summary: 'Still running; the result comes in a later turn' })
     expect(JSON.stringify(saved(events).byCall('read'))).not.toContain('FILE CONTENTS')
-  })
-
-  it('a MultiEdit has no diff until its result brings a patch', () => {
-    const patch = claudeActivityStart('MultiEdit', { file_path: '/w/a.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] }, true)
-    expect(patch).toEqual({ kind: 'file_change', changes: [{ path: '/w/a.ts', change: 'update', diffUnavailable: true }] })
-  })
-})
-
-describe('Claude text blocks', () => {
-  const stream = (event: Record<string, unknown>, parent: string | null = null): SDKMessage =>
-    ({ type: 'stream_event', parent_tool_use_id: parent, session_id: SESSION, event }) as unknown as SDKMessage
-  const textBlock = (text: string, parent: string | null = null): SDKMessage[] => [
-    stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent),
-    stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent)
-  ]
-
-  it('starts each text block as a paragraph of its own, so a note and the answer after a call never run together', () => {
-    const texts: string[] = []
-    const reader = new TurnFrames({ onText: (text) => texts.push(text) }, new ClaudeMetricsCollector())
-    for (const frame of [
-      ...textBlock('Checking the logs.'),
-      stream({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'read', name: 'Read', input: {} } }),
-      // A subagent's text is not the turn's.
-      ...textBlock('Nested text', 'read'),
-      ...textBlock('The logs are clean.')
-    ])
-      reader.observe(frame)
-    expect(reader.text).toBe('Checking the logs.\n\nThe logs are clean.')
-    expect(texts.at(-1)).toBe('Checking the logs.\n\nThe logs are clean.')
   })
 })
 

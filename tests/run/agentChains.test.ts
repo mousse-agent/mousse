@@ -4,7 +4,7 @@
  * threadActionsDaemon, threadCreateDaemon, threadSettleNoticeDaemon and queueEditDaemon.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { chainIdOf, chainNudgeDue } from '../../src/mms/run/AgentChains'
+import { chainIdOf } from '../../src/mms/run/AgentChains'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { AgentActor, AgentNotePayload } from '../../src/mms/run/types'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -26,25 +26,6 @@ describe('the chain a run belongs to', () => {
     if (sent.status !== 'accepted') throw new Error(`${source} send rejected`)
     return sent.runId
   }
-
-  it('a delegation, the wake that delivers its result and a provider\'s continuation stay in the chain the agent\'s message carried', async () => {
-    f = delegationFixture()
-    const actor: AgentActor = { kind: 'agent', threadId: 'sender', runId: 'run:sender', toolCallId: 'mcp:t', hops: 1, chain: 'chain:run:origin' }
-    const parent = started(f, await dispatch(f, 'p', 'agent-send', 'mcp', { actor }))
-    expect(parent.outcome?.agentChain).toBe('chain:run:origin')
-
-    const child = await f.delegate(parent.runId, 'call-1')
-    expect(f.engine.getRun(child.childRunId)?.outcome?.agentChain).toBe('chain:run:origin')
-    f.finish(child.childRunId)
-    f.engine.markTerminal(parent.runId, 'completed')
-    const wake = f.reconciler.runOnce().wakes.wakes[0]
-    expect(f.engine.getRun(wake)).toMatchObject({ source: 'wake', outcome: { agentChain: 'chain:run:origin' } })
-    started(f, wake)
-    f.engine.markTerminal(wake, 'completed')
-
-    const continued = await dispatch(f, 'p', 'continuation', 'provider-continuation')
-    expect(f.engine.getRun(continued)?.outcome?.agentChain).toBe('chain:run:origin')
-  })
 
   it('a person\'s message starts a chain of its own and gives the chain the thread was in a new budget', async () => {
     f = delegationFixture()
@@ -92,6 +73,15 @@ describe('the chain a run belongs to', () => {
     expect(f.engine.getRun(wake)).toMatchObject({ threadId: 'p', source: 'wake', outcome: { agentChain: 'chain:run:origin' } })
   })
 
+  it('a turn a provider starts itself stays in the chain, and at the count, of the run whose task it reports on', async () => {
+    f = delegationFixture()
+    const agents = started(f, await dispatch(f, 'p', 'from-agent', 'mcp', { actor: { kind: 'agent', threadId: 'sender', runId: 'run:sender', toolCallId: 'mcp:t', hops: 3, chain: 'chain:run:origin' } }))
+    f.engine.markTerminal(agents.runId, 'completed')
+    f.engine.markTerminal(started(f, await dispatch(f, 'p', 'person', 'gui')).runId, 'completed')
+    const sent = await f.engine.dispatch({ kind: 'send', threadId: 'p', clientRequestId: 'continuation', source: 'provider-continuation', noticeRuns: [agents.runId] })
+    expect(f.engine.getRun((sent as { runId: string }).runId)?.outcome).toMatchObject({ agentHops: 3, agentChain: 'chain:run:origin' })
+  })
+
   it('a held message leaves its hold only with the run that sends it, counted once, and is never sent twice', async () => {
     f = delegationFixture()
     const root = started(f, await dispatch(f, 'p', 'first', 'gui'))
@@ -124,33 +114,6 @@ describe('the chain limits (Settings → Agents → Guardrails)', () => {
 
   const send = (fx: DelegationFixture, chainId: string, key: string) =>
     fx.engine.chains.admit({ chainId, senderThreadId: 'p', senderRunId: null, targetThreadId: 'q', kind: 'work', requestKey: key, payload: null })
-
-  it.each([
-    // [used, nudgeAt, due]
-    [49, 50, false],
-    [50, 50, true],
-    [51, 50, false],
-    [100, 50, true],
-    [150, 50, true],
-    [25, 25, true],
-    [50, 0, false],
-    [0, 50, false]
-  ])('the %ith message with a nudge every %i is due a nudge: %s', (used, nudgeAt, due) => {
-    expect(chainNudgeDue(used, nudgeAt)).toBe(due)
-  })
-
-  it('by default nothing pauses: a long chain goes on, and its sender is nudged at 50 and 100 messages', () => {
-    f = delegationFixture()
-    const nudged: number[] = []
-    for (let i = 1; i <= 120; i += 1) {
-      const admission = send(f, 'chain:long', `m${i}`)
-      expect(admission.status, `message ${i}`).toBe('go')
-      if (admission.status === 'go' && admission.nudge) nudged.push(admission.nudge)
-    }
-    expect(nudged).toEqual([50, 100])
-    expect(f.engine.chains.heldFor('chain:long')).toEqual([])
-    expect(() => f!.engine.chains.assertOpen('chain:long')).not.toThrow()
-  })
 
   it('a pause limit holds the message past it, and one set or cleared later applies to the next message', () => {
     f = delegationFixture()

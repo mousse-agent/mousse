@@ -13,16 +13,10 @@
  * - a done request is answered again only while its grant still serves;
  * - `net-engine ssh` never starts a daemon;
  * - nothing the run starts listens outside loopback (after each case, as the OS reports it; `listened_off_loopback`).
- *
- * Its controls (`MOUSSE_NET_ENGINE_CONTROL`) fail it with: `refuse-if-paired` refused_paired_profile,
- * `ssh-row-pairback` ssh_row_pairback, `profile-before-journal` duplicate_after_crash, `grant-id-not-checked`
- * removed_grant_reported_live, `retry-after-connected` removal_undone, `overwrite-1a-row` 1a_row_lost,
- * `own-row-not-resumed` stuck_granting, `existing-reply-not-kept` existing_reply_lost,
- * `removal-skips-unsaved-grant` grant_survived_removal, `remote-autostart` daemon_started, and
- * `ssh-row-not-converted` stuck_finishing (a Send link between the two converts both rows).
  */
+import { GRANT_WAYS } from '../../../src/shared/netEngine/local'
 import { PassThrough } from 'node:stream'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { runNetEngineCommand } from '../../../src/cli/commands/netEngineSsh'
 import type { PrepareStep } from '../../../src/mms/netEngine/ssh/prepare'
 import { offLoopbackBinds } from './binds'
@@ -35,6 +29,10 @@ import {
   step,
   type Computer
 } from './harness'
+
+vi.hoisted(() => {
+  process.env.MOUSSE_NET_ENGINE_TELL_REMOVED_MS = '500'
+})
 
 const HOST = 'b.test'
 /** Why the last Connect did not go through, for a failed step's message. */
@@ -163,6 +161,10 @@ describe('phase1b.ssh-add-app', () => {
       }, 30_000)
     )
     await step('two_way', async () => expect(await grantsAt(a.endpoint, b.endpoint)).toEqual([]))
+    // Added over SSH, A may come in by every way B has on, like any paired device.
+    await eventually(async () =>
+      expect((await grantsAt(b.endpoint, a.endpoint)).map((grant) => grant.ways)).toEqual([[...GRANT_WAYS]])
+    )
     await step('ssh_row_pairback', async () => {
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(fabric.crossed.slice(from).filter((row) => row.header.t === 'pairback')).toEqual([])
@@ -240,7 +242,7 @@ describe('phase1b.ssh-add-app', () => {
     await b.dispatch('netEngine.remove', { node: rowFor(b, a)!.localId }, true)
     await step('removal_undone', async () => {
       await expect(repeat(a)).rejects.toMatchObject({ details: { reason: 'removed' } })
-      expect(sshRow(a)!.ssh?.removed).toBe(true)
+      expect(sshRow(a)).toBeUndefined()
       expect(rowFor(b, a)).toBeUndefined()
       expect(await grantsAt(b.endpoint, a.endpoint)).toEqual([])
     })
@@ -263,12 +265,16 @@ describe('phase1b.ssh-add-app', () => {
   it('keeps an existing 1a row and answers a lost existing reply again', async () => {
     const a = await make(`a${++made}`)
     const { ownerOnCaller } = await fabric.pair(b, a)
-    // A drops its side; B's row for A stays, with A's grant.
+    // A drops its side and B does not hear of it: B's row for A stays, with A's grant.
+    fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
     await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     const kept = rowFor(b, a)!
     const { resolved } = await begin(a)
     loseOnce()
     expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
+    // An add that is not finished may have paired the two again: B is not told of the removal before it.
+    fabric.decide = undefined
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
     await step('existing_reply_lost', async () => {
       const row = await repeat(a)
       expect(row.state).toBe('ssh_granted')
@@ -279,6 +285,22 @@ describe('phase1b.ssh-add-app', () => {
       expect(now.source).toBeUndefined()
       expect(now.grant).toBe(kept.grant)
     })
+  }, 180_000)
+
+  it('adds a computer removed a moment ago, which could not end the old pairing yet', async () => {
+    const a = await make(`a${++made}`)
+    const { ownerOnCaller } = await fabric.pair(b, a)
+    const { resolved } = await begin(a)
+    // Its first try fails; until the next one it answers a request to be added with `busy`.
+    b.fake?.refuse('grant.remove', 'store_failed')
+    await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
+    if (b.fake) await eventually(() => expect(b.mms.netEngine.peerRows().find((row) => row.endpoint === a.endpoint)?.state).toBe('removing'))
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    for (const [on, other] of [[a, b], [b, a]] as const) {
+      expect(on.mms.netEngine.peerRows().filter((row) => row.endpoint === other.endpoint && row.state !== 'removed')).toHaveLength(1)
+      expect(rowFor(on, other)).toMatchObject({ state: expect.stringMatching(/^(connected|ssh_granted)$/) })
+    }
+    expect(await grantsAt(b.endpoint, a.endpoint)).toHaveLength(1)
   }, 180_000)
 
   it('leaves no grant and no row after a crash past the grant, a removal and a restart with no retry', async () => {
@@ -311,7 +333,9 @@ describe('phase1b.ssh-add-app', () => {
     expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
     expect(lastError).toContain('removed')
     await removal
-    const id = sshRow(a)!.ssh!.requestId!
+    // Nothing is left of the add at A.
+    expect(sshRow(a)).toBeUndefined()
+    const id = String(served.filter((request) => request.op === 'prepare').at(-1)!.request_id)
     await step('grant_survived_removal', async () => {
       expect(await grantsAt(b.endpoint, a.endpoint)).toEqual([])
       expect(rowFor(b, a)).toBeUndefined()
@@ -360,7 +384,7 @@ describe('phase1b.ssh-add-app', () => {
     expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
     await eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
     // A sends B a link; B opens it and types the code A shows.
-    const link = await a.dispatch('netEngine.invite', { kind: 'link' }, true)
+    const link = await a.dispatch('netEngine.invite', { kind: 'link', way: 'lan' }, true)
     const joined = b
       .dispatch('netEngine.join', { ticket: link.uri, arrival: 'link' }, true)
       .then(

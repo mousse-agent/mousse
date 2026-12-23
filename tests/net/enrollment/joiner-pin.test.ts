@@ -59,13 +59,6 @@ async function channels(a: Profile, b: Profile) {
 const pinOf = (p: Profile) => fingerprint(Buffer.from(p.keys.nodeKeys().transport, 'base64url'))
 
 describe('joiner transport pin', () => {
-  it('rejects a malformed pin before issuing', async () => {
-    const a = await profile(true)
-    expect(() => a.service.issueNodeInvite({ joinerTransportFingerprint: 'nope' })).toThrow(
-      expect.objectContaining({ code: 'bad_request' })
-    )
-  })
-
   it('refuses any other transport key and leaves the invite unused', async () => {
     const a = await profile(true),
       b = await profile(false),

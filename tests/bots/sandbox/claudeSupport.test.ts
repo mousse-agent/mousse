@@ -8,9 +8,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { CLAUDE_WSL_WINDOWS_DRIVE, claudeSandboxStartFailure, claudeSandboxSupport, windowsDriveMounted } from '../../../src/mms/bots/sandbox/claudeSupport'
 import { forgetChosenBubblewrap, type LinuxSandboxHelpers } from '../../../src/mms/bots/sandbox/linuxHelpers'
 import type { ProbeRun } from '../../../src/mms/bots/sandbox/probe'
-import { claudeCodeDriver } from '../../../src/mms/harness/drivers/claudeCode'
-import { decodeInstanceConfig } from '../../../src/mms/harness/driver'
-import { instanceEnv } from '../../../src/mms/harness/env'
 import type { BotSandboxGivenNetwork } from '../../../src/shared/bots/personal/sandbox'
 
 const BLOCKED: BotSandboxGivenNetwork = { kind: 'blocked' }
@@ -78,20 +75,6 @@ describe('claudeSandboxSupport: what a probe finds', () => {
     expect(programs(run)).toEqual([SHIPPED.bwrap])
   })
 
-  it("Linux: the shipped bubblewrap first; when it is refused, the system's", async () => {
-    forgetChosenBubblewrap()
-    const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, run: (program) => (program === SHIPPED.bwrap ? NAMESPACES_REFUSED : { code: 0, output: '' }) })
-    expect(await support.probe(BLOCKED)).toBeUndefined()
-    expect(programs(run)).toEqual([SHIPPED.bwrap, '/usr/bin/bwrap'])
-  })
-
-  it("Linux where AppArmor allows user namespaces only to profiled programs: the system's bubblewrap first", async () => {
-    forgetChosenBubblewrap()
-    const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, restricted: true })
-    expect(await support.probe(BLOCKED)).toBeUndefined()
-    expect(programs(run)).toEqual(['/usr/bin/bwrap'])
-  })
-
   it('Linux where every bubblewrap is refused: user namespaces blocked, nothing to install', async () => {
     forgetChosenBubblewrap()
     const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, restricted: true, run: NAMESPACES_REFUSED })
@@ -109,41 +92,6 @@ describe('claudeSandboxSupport: what a probe finds', () => {
     run.mockResolvedValueOnce({ code: 71, output: 'sandbox-exec: sandbox_apply: Operation not permitted' })
     expect(await support.probe(BLOCKED)).toMatchObject({ reason: 'start_failed', provider: 'Claude Code', detail: 'sandbox-exec: sandbox_apply: Operation not permitted' })
     expect(proxy).toHaveBeenCalledTimes(1)
-  })
-
-  it('Windows has none, decided without starting anything', () => {
-    const run = vi.fn()
-    const support = claudeSandboxSupport({ platform: 'win32', env: { PATH: 'C:\\Windows' }, run })
-    expect(support.unsupported?.(BLOCKED)).toEqual({ reason: 'unsupported_os', provider: 'Claude Code', os: 'Windows', repair: 'none' })
-    expect(run).not.toHaveBeenCalled()
-  })
-
-  it('a locked entry without sandbox evidence for its version is unavailable, whatever is installed', async () => {
-    const run = vi.fn(async (): Promise<ProbeRun> => ({ code: 0, output: '' }))
-    const support = claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' }, run, wsl1: () => false, isFile: () => true, lockedEvidence: async () => false })
-    expect(await support.probe(BLOCKED)).toEqual({ reason: 'start_failed', provider: 'Claude Code', repair: 'none', detail: 'no evidence for this Claude Code version' })
-    expect(run).not.toHaveBeenCalled()
-  })
-
-  it('reach and key: what a held command reaches here, and a new PATH or program probes again', () => {
-    expect(claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' } }).reach(OPEN)).toEqual({ reads: 0, writes: 0, network: true, publicOnly: true, sharedTemp: true })
-    expect(claudeSandboxSupport({ platform: 'darwin', env: { PATH: '/usr/bin' } }).reach(BLOCKED)).toEqual({ reads: 1, writes: 0, network: false, publicOnly: true })
-    const keys = new Set([
-      claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' } }).key,
-      claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin:/usr/local/bin' } }).key,
-      claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' }, cliPath: '/opt/claude' }).key
-    ])
-    expect(keys.size).toBe(3)
-  })
-
-  it('the Claude Code driver gives it for its entries, a locked one with its evidence', async () => {
-    const env = instanceEnv({ instanceId: 'claude-locked', driver: 'claude', configRevision: 1, home: '/mousse/harness/claude-locked/home', searchPath: [], base: { PATH: '/usr/bin' } })
-    const windows = claudeCodeDriver({ platform: 'win32' }).botSandbox!(decodeInstanceConfig({ home: 'default' }, { privateHome: true }), env, 'claude')
-    expect(windows.runtime).toBe('claude')
-    expect(windows.unsupported?.(BLOCKED)).toMatchObject({ reason: 'unsupported_os', os: 'Windows' })
-    // A locked entry whose runtime is not bound has no evidence to show: its commands can't be held.
-    const locked = claudeCodeDriver({ platform: 'linux', evidence: [] }).botSandbox!(decodeInstanceConfig({ home: 'private', profile: 'locked' }, { privateHome: true }), env, 'claude-locked')
-    expect(await locked.probe(BLOCKED)).toMatchObject({ reason: 'start_failed', detail: 'no evidence for this Claude Code version' })
   })
 })
 

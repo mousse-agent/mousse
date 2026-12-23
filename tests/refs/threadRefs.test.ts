@@ -4,8 +4,8 @@
  * C was never paired with B.
  */
 import { describe, expect, it } from 'vitest'
-import { openThreadRef, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
-import type { NodeId } from '../../src/shared/net'
+import { agentThreadRefLink, openThreadRef, outgoingThreadId, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
+import { outgoingMessageText, qualifyRoutedResult } from '../../src/shared/bridge/routedIds'
 import { parseRef, type Ref } from '../../src/shared/ref'
 import { parseThreadLink } from '../../src/shared/threadLink'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -48,27 +48,55 @@ describe('a link copied on A', () => {
     })
   })
 
-  it('names a thread on B by B, once B is proven: it opens on B here, and C says it is not connected to B', async () => {
-    const { a, b, c } = await three()
-    const link = threadRefLinkOf(places(a), qualifyId(a.rows.get('B')!, 'thread-2'))
-    expect(link).toBe(`mousse://thread/${b.id}:thread-2`)
-    expect(openThreadRef(places(b), pasted(link))).toEqual({ threadId: 'thread-2' })
-    expect(openThreadRef(places(c), pasted(link))).toEqual({
-      failed: { reason: 'unknown_computer', sentence: "This is on a computer this device isn't connected to." }
-    })
+  it('gives an agent’s thread tools the same link once another computer is paired on the new networking, else the old one', async () => {
+    const { a, b } = await three()
+    const old = `nod_${'v'.repeat(26)}`
+    // B is paired with A on the new networking and names A by an id of its own: A's thread is named by A's id.
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [a.rows.get('B')!])).toBe(`mousse://thread/${a.id}:thread-1`)
+    expect(openThreadRef(places(b), pasted(`mousse://thread/${a.id}:thread-1`))).toMatchObject({ threadId: qualifyId(b.rows.get('A')!, 'thread-1') })
+    // A thread on B, by B's id.
+    expect(agentThreadRefLink(places(a), qualifyId(a.rows.get('B')!, 'thread-2'), () => [a.rows.get('B')!])).toBe(`mousse://thread/${b.id}:thread-2`)
+    // Only computers of the old networking, which name A by its node, or none: the link as before.
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [old])).toBeUndefined()
+    expect(agentThreadRefLink(places(a), 'thread-1', () => undefined)).toBeUndefined()
+    expect(agentThreadRefLink(places(a), qualifyId(old, 'thread-3'), () => [old])).toBeUndefined()
+  })
+})
+
+describe('text sent to another computer', () => {
+  const SELF = `nod_${'s'.repeat(26)}`
+  const OLD = `nod_${'v'.repeat(26)}`
+  const link = (id: string) => `mousse://thread/${id}`
+  /** What A sends `target` for `text`; A has `thread-1`, and no `gone`. */
+  const sent = (a: Computer, target: string, text: string) =>
+    outgoingMessageText(text, { node: target, self: SELF, threadHere: (id) => outgoingThreadId(places(a, { deleted: ['gone'] }), target, id) })
+
+  it('names a thread here so that it opens there: by computer id on the new networking, by node on the old one', async () => {
+    const { a, b } = await three()
+    const toB = sent(a, a.rows.get('B')!, `Read [it](${link('thread-1')}).`)
+    expect(toB).toBe(`Read [it](${link(`${a.id}:thread-1`)}).`)
+    expect(openThreadRef(places(b), pasted(link(`${a.id}:thread-1`)))).toMatchObject({ threadId: qualifyId(b.rows.get('A')!, 'thread-1') })
+    expect(sent(a, OLD, `Read [it](${link('thread-1')}).`)).toBe(`Read [it](${link(`${SELF}:thread-1`)}).`)
   })
 
-  it('keeps the old link for a computer whose id is not known yet', async () => {
-    const { a } = await three()
-    const unproven = `nod_${'u'.repeat(26)}` as NodeId
-    expect(threadRefLinkOf(places(a), qualifyId(unproven, 'thread-3'))).toBe(`mousse://thread/${unproven}:thread-3`)
+  it('leaves a link as written when no thread here has its id, or it names its computer', async () => {
+    const { a, b } = await three()
+    for (const target of [a.rows.get('B')!, OLD])
+      for (const id of ['gone', `${SELF}:thread-1`, `${OLD}:thread-1`, `${a.id}:thread-1`, `${b.id}:thread-1`, 'abc:thread-1', '<id>'])
+        expect(sent(a, target, `See ${link(id)}.`), `${id} to ${target}`).toBe(`See ${link(id)}.`)
   })
 
-  it('a thread A deleted says so on A', async () => {
+  it('names a referenced thread in its block and its Thread ID line the same way; its project keeps the node', async () => {
     const { a } = await three()
-    expect(openThreadRef(places(a, { deleted: ['gone'] }), { computer: a.id, id: 'gone' })).toEqual({
-      failed: { reason: 'deleted_here', sentence: 'This thread was deleted.' }
-    })
+    const block = (threadId: string, projectId: string) =>
+      `[Mousse references data="${encodeURIComponent(JSON.stringify([{ kind: 'thread', threadId, projectId }]))}"]\n- thread: "T"\n  Link: ${link(threadId)}\n  Thread ID: ${threadId}\n  Project ID: ${projectId}\n[/Mousse references]`
+    const toB = block(`${a.id}:thread-1`, `${SELF}:p1`)
+    expect(sent(a, a.rows.get('B')!, block('thread-1', 'p1'))).toBe(toB)
+    // Sent again (an edited queued message), it stays; read back here, it still names A's thread.
+    expect(sent(a, a.rows.get('B')!, toB)).toBe(toB)
+    expect(qualifyRoutedResult('thread.messages', { messages: [{ id: 'm', role: 'user', content: toB }] }, { node: a.rows.get('B')!, self: SELF }))
+      .toEqual({ messages: [{ id: 'm', role: 'user', content: block(`${a.id}:thread-1`, 'p1') }] })
+    expect(sent(a, OLD, block('thread-1', 'p1'))).toBe(block(`${SELF}:thread-1`, `${SELF}:p1`))
   })
 })
 
@@ -93,15 +121,6 @@ describe('with networking off', () => {
 })
 
 describe('a call that names a thread by its reference', () => {
-  it('goes to the thread here, or to this computer’s pairing with its computer, which the router sends it to', async () => {
-    const { a, b, c } = await three()
-    expect(refTargetsToIds(places(a), { threadId: `${a.id}:thread-1`, name: 'x' })).toEqual({ threadId: 'thread-1', name: 'x' })
-    expect(refTargetsToIds(places(b), { threadId: `${a.id}:thread-1` })).toEqual({ threadId: qualifyId(b.rows.get('A')!, 'thread-1') })
-    expect(() => refTargetsToIds(places(c), { threadId: `${b.id}:thread-2` })).toThrow(
-      expect.objectContaining({ code: 'unknown_computer', message: "This is on a computer this device isn't connected to." })
-    )
-  })
-
   it('leaves plain and old `nod_` ids as they are', async () => {
     const { a } = await three()
     const params = { threadId: `nod_${'x'.repeat(26)}:thread-1`, sourceThreadId: 'plain' }

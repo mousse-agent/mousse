@@ -188,6 +188,17 @@ export interface ProxyAccount {
   state: 'active' | 'disabled' | 'api_key'
   /** The proxy lists it as a Claude subscription sign-in (an OAuth seat), not only as not an API key. */
   oauth?: true
+  /**
+   * The proxy marks this sign-in as failing (`status: "error"`, e.g. a refresh that got
+   * `invalid_grant`): its message, or a generic one. Its last limits are stale and not shown.
+   */
+  failure?: string
+  /**
+   * The proxy marks this sign-in as failing because Claude answered `rate_limit_error`: it hit a
+   * limit, but its sign-in still works, so its limits are read as usual. When none can be read, it
+   * shows {@link LIMIT_REACHED} rather than the proxy's raw message.
+   */
+  limitReached?: true
   /** The limits Claude sent on the last reply this sign-in served through the proxy, when the proxy lists them. */
   observed?: ObservedLimits
 }
@@ -230,20 +241,16 @@ function headerTime(raw: string | undefined): number {
 
 /**
  * Observed limit headers in the shape of Claude's account usage reply (`five_hour`, `seven_day`,
- * utilization in percent), so they show like a read of their own. A window whose reset time has
- * passed shows as unused: it reset after the reply that reported it.
+ * utilization in percent), so they show like a read of their own. Keeps `resets_at` intact so
+ * `remainingNow` marks expired windows unknown instead of guessing 0% used / 100% left.
  */
-export function observedClaudeLimits(observed: ObservedLimits, now: number): Record<string, unknown> | undefined {
+export function observedClaudeLimits(observed: ObservedLimits, _now: number): Record<string, unknown> | undefined {
   const limits: Record<string, unknown> = {}
   for (const [id, name] of OBSERVED_WINDOWS) {
     const text = observed.signals[`${name}-utilization`]
     // A fraction of the window (0.37 is 37 %); a little over 1 when a limit was passed.
     if (!text || !/^\d+(\.\d+)?$/.test(text) || Number(text) > 1.5) continue
     const reset = headerTime(observed.signals[`${name}-reset`])
-    if (Number.isFinite(reset) && reset <= now) {
-      limits[id] = { utilization: 0 }
-      continue
-    }
     limits[id] = { utilization: Math.min(100, Math.round(Number(text) * 10_000) / 100), ...(Number.isFinite(reset) ? { resets_at: new Date(reset).toISOString() } : {}) }
   }
   return Object.keys(limits).length ? limits : undefined
@@ -406,14 +413,55 @@ export function proxyAccounts(value: unknown, vendor: ProxyVendor): ProxyAccount
     const label = [item.email, item.label, item.account].find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0 && entry.length <= 128)
     const kind = [item.account_type, item.auth_type, item.accountType].find((entry): entry is string => typeof entry === 'string') ?? ''
     const state = item.disabled === true || item.status === 'disabled' ? 'disabled' : /api[_-]?key/i.test(kind) ? 'api_key' : 'active'
-    const observed = vendor.observed ? observedLimits(item.quota) : undefined
+    const failing = state === 'active' && item.status === 'error'
+    const limitReached = failing && rateLimitMessage(item.status_message)
+    const failure = failing && !limitReached ? failureText(item.status_message) : undefined
+    const observed = vendor.observed && !failure ? observedLimits(item.quota) : undefined
     const oauth = state === 'active' && OAUTH_SEAT.test(kind.trim())
     const workspace = isRecord(item.id_token) ? item.id_token.chatgpt_account_id : undefined
     const accountId = typeof workspace === 'string' && ACCOUNT_ID.test(workspace.trim()) ? workspace.trim() : undefined
-    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(accountId ? { accountId } : {}), ...(observed ? { observed } : {}) })
+    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(accountId ? { accountId } : {}), ...(failure ? { failure } : {}), ...(limitReached ? { limitReached: true as const } : {}), ...(observed ? { observed } : {}) })
     if (accounts.length >= MAX_ACCOUNTS) break
   }
   return accounts
+}
+
+/** What a sign-in that hit its limit shows when none of its limits can be read. */
+export const LIMIT_REACHED = 'Limit reached'
+
+/** The longest proxy message read for a `rate_limit_error`; a longer one is not parsed. */
+const MAX_STATUS_MESSAGE = 8 * 1024
+
+/**
+ * Whether the proxy's message for a failing sign-in is Claude's `rate_limit_error` (the sign-in hit
+ * a limit, its token still works): Claude's error JSON, also after a prefix such as `429 `, or that
+ * error named in plain text. Sign-in and permission failures never count.
+ */
+export function rateLimitMessage(message: unknown): boolean {
+  if (typeof message !== 'string' || !message.trim() || message.length > MAX_STATUS_MESSAGE) return false
+  const text = message.trim()
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1)) as unknown
+      if (isRecord(parsed)) {
+        const type = isRecord(parsed.error) ? parsed.error.type : parsed.type
+        if (typeof type === 'string') return type === 'rate_limit_error'
+      }
+    } catch {
+      // Not JSON after all: read as text.
+    }
+  }
+  if (/invalid_grant|invalid grant|authentication_error|permission_error|unauthori[sz]ed|forbidden|\b40[13]\b/i.test(text)) return false
+  return /\brate_limit_error\b|would exceed your account's rate limit/i.test(text)
+}
+
+/** A short, single-line form of the proxy's message for a failing sign-in. */
+function failureText(message: unknown): string {
+  const text = typeof message === 'string' ? message.replace(/\s+/g, ' ').trim() : ''
+  if (!text) return 'Sign-in failed in proxy'
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
 /** An upstream answer: its status, its body, and on a 429 how long it asked to wait when it said. */
@@ -459,17 +507,11 @@ export function accountWindows(windows: readonly ProviderUsageWindow[], account:
 }
 
 /**
- * Windows from a read that is not this moment's: one whose reset time has passed shows as unused
- * (it reset since). Extra usage is not a window that resets.
+ * Windows from a read that is not this moment's: keeps the reported values and `resetsAt` intact so
+ * `remainingNow` treats passed resets as unknown rather than fabricating 100% left.
  */
-function agedWindows(windows: readonly ProviderUsageWindow[], now: number): ProviderUsageWindow[] {
-  return windows.map((window) => {
-    const reset = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN
-    if (window.id === 'extra_usage' || !(reset <= now)) return window
-    const unused = { ...window, remainingPercent: 100 }
-    delete unused.resetsAt
-    return unused
-  })
+function agedWindows(windows: readonly ProviderUsageWindow[], _now: number): ProviderUsageWindow[] {
+  return [...windows]
 }
 
 /**
@@ -480,16 +522,18 @@ export function proxyClaudeAccount(account: ProxyAccount, index: number, upstrea
   const group = { id: account.id, label: account.label ?? `Account ${index + 1}` }
   if (account.state === 'disabled') return { ...group, windows: [], problem: 'Disabled in proxy' }
   if (account.state === 'api_key') return { ...group, windows: [], problem: 'API key · no plan limits' }
-  if (!upstream) return { ...group, windows: [], problem: 'Not reachable' }
-  if (upstream.status === 401 || upstream.status === 403) return { ...group, windows: [], problem: 'Sign-in expired' }
-  if (upstream.status === 429) return { ...group, windows: [], problem: 'Rate limited' }
-  if (upstream.status !== 200) return { ...group, windows: [], problem: "Couldn't read limits" }
+  if (account.failure) return { ...group, windows: [], problem: account.failure }
+  if (!upstream) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : 'Not reachable' }
+  // A 403 on a sign-in that hit its limit says only that its token may not read usage: it still serves.
+  if (upstream.status === 401 || (upstream.status === 403 && !account.limitReached)) return { ...group, windows: [], problem: 'Sign-in expired' }
+  if (upstream.status === 429) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : 'Rate limited' }
+  if (upstream.status !== 200) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : "Couldn't read limits" }
   const body = isRecord(upstream.body) ? upstream.body : undefined
   const windows = body ? vendor.windows(body) : []
   const resets = body ? vendor.resets(body) : undefined
   const plan = body ? vendor.plan(body) : undefined
   const planCredits = body ? vendor.credits(body) : undefined
-  return windows.length ? { ...group, windows, ...(resets ? { resets } : {}), ...(plan ? { plan } : {}), ...(planCredits ? { planCredits } : {}) } : { ...group, windows: [], problem: 'No limits reported' }
+  return windows.length ? { ...group, windows, ...(resets ? { resets } : {}), ...(plan ? { plan } : {}), ...(planCredits ? { planCredits } : {}) } : { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : 'No limits reported' }
 }
 
 export type ProxyUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'source' | 'proxy' | 'accounts' | 'resets' | 'plan' | 'planCredits'>
@@ -720,13 +764,16 @@ async function askAccountUsage(reading: ProxyReading, account: ProxyAccount): Pr
  * the read has none; weekly limits per model and resets come from the read. When a read fails,
  * the last limits known stand in: an older read for an hour at most, its windows past their reset
  * shown unused. A 401 says the sign-in expired whatever the listing says; a 403 only without
- * recent listed limits, since a token may serve requests and still not be allowed to read usage.
+ * recent listed limits, and never for a sign-in the proxy says hit its limit, since a token may
+ * serve requests and still not be allowed to read usage.
  */
 async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, index: number): Promise<UsageAccount> {
   const { now, vendor } = reading
   const group = (upstream: { status: number; body: unknown } | undefined) => proxyClaudeAccount(account, index, upstream, vendor)
   // A disabled sign-in or an API key has no plan limits to read: it is listed, not asked.
-  if (account.state !== 'active') return group(undefined)
+  // A sign-in the proxy marks as failing is not asked either: its token cannot read usage, and any
+  // limits known for it are stale (often reported full) and would distort the totals.
+  if (account.state !== 'active' || account.failure) return group(undefined)
   const listedAt = account.observed?.at
   const observed = account.observed ? observedClaudeLimits(account.observed, now) : undefined
   // A listing stamped well ahead of this computer's clock has an age no one can tell: not recent.
@@ -748,7 +795,7 @@ async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, in
   }
   /** After a read that failed; `failed` is undefined when the proxy did not answer. */
   const afterFailure = (failed: UpstreamReply | undefined): UsageAccount => {
-    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh)) return group(failed)
+    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh && !account.limitReached)) return group(failed)
     return known(true) ?? group(failed)
   }
   const answer = (reply: UpstreamReply | undefined): UsageAccount => (reportsLimits(vendor, reply) ? known(false) ?? afterFailure(reply) : afterFailure(reply))

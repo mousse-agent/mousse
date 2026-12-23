@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { LeftoverRecord, LeftoverRule, Place } from '../../../oneShot/places'
 import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_ONE_SHOT_DIR } from '../antigravity'
@@ -73,61 +73,3 @@ export const ANTIGRAVITY_LEFTOVER_RULES: readonly LeftoverRule[] = Object.freeze
     }
   }
 ])
-
-/** Test seam: how the files older versions left are removed. */
-export const legacyOneShotFs = {
-  rm: (path: string) => rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-}
-
-/** A folder older versions left with no record this old is from a request that ended. */
-const LEFTOVER_AGE_MS = 30 * 60_000
-
-function names(dir: string): string[] {
-  try { return readdirSync(dir) } catch { return [] }
-}
-
-function olderThan(path: string, ms: number, now: number): boolean {
-  try { return now - statSync(path).mtimeMs >= ms } catch { return true }
-}
-
-/** Whether process `pid` runs (or exists and is not this user's to signal). */
-function running(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
-/**
- * Removes what single requests of older versions left in an entry's own folders (`<state>/one-shot/<id>`,
- * `one-shot-homes/<id>` beside its `gemini-home`, and `one-shot-<id>` in its app data), now that requests run in places.
- * A request is skipped while its recorded process runs, and while its folders are younger than 30 minutes; session
- * files are left to `agy`. Runs in the places sweep (`schedulePlaceSweep`), never on the start path.
- */
-export function sweepLegacyAntigravityOneShots(profileHome: string, now = Date.now()): void {
-  const entries = [{ stateDir: join(profileHome, 'providers', 'antigravity'), geminiHome: join(profileHome, 'providers', 'antigravity', 'gemini-home') }]
-  for (const name of names(join(profileHome, 'harness'))) {
-    const stateDir = join(profileHome, 'harness', name)
-    entries.push({ stateDir, geminiHome: join(stateDir, 'home', 'gemini-home') })
-  }
-  for (const { stateDir, geminiHome } of entries) {
-    const scratchRoot = join(stateDir, ANTIGRAVITY_ONE_SHOT_DIR)
-    const homesRoot = join(dirname(geminiHome), 'one-shot-homes')
-    const appData = join(geminiHome, ANTIGRAVITY_APP_DATA_DIR)
-    const ids = new Set<string>([...names(scratchRoot), ...names(homesRoot)])
-    for (const name of names(appData)) if (name.startsWith(`${ANTIGRAVITY_ONE_SHOT_DIR}-`)) ids.add(name.slice(ANTIGRAVITY_ONE_SHOT_DIR.length + 1))
-    for (const id of ids) {
-      if (!REQUEST_ID.test(id)) continue
-      const paths = [join(appData, `${ANTIGRAVITY_ONE_SHOT_DIR}-${id}`), join(scratchRoot, id), join(homesRoot, id)]
-      let pid: unknown
-      try { pid = (JSON.parse(readFileSync(join(homesRoot, id, 'mousse-one-shot.json'), 'utf8')) as { pid?: unknown }).pid } catch { /* no record */ }
-      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && running(pid)) continue
-      if (!paths.every((path) => olderThan(path, LEFTOVER_AGE_MS, now))) continue
-      for (const path of paths) {
-        try { legacyOneShotFs.rm(path) } catch { /* the next sweep */ }
-      }
-    }
-  }
-}

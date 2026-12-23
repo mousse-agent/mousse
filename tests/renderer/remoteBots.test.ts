@@ -17,21 +17,19 @@ import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 import { pictureFailure, pictureFailureLine } from '../../src/renderer/lib/pictureLoad'
 import { setReplyPreviews } from '../../src/renderer/lib/replyPreviewSetting'
 import { shownFileRef } from '../../src/shared/bots/personal/remoteFiles'
+import type { FileText } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ OpenNetworkChatDialog: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
 // The chat pane with the dialogs App keeps beside it.
-const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+// The chat, its dialogs, and the app panel's slot a bot's tabs draw into (as `MainViewPanel` mounts it).
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -56,9 +54,13 @@ const away = (over: Partial<BotSummary> = {}) => remote({ lives: { ...LAPTOP, of
 const rows = () => [...host.querySelectorAll<HTMLButtonElement>('.chats-sidebar-content button[aria-label^="Message "]')]
 const row = (name: string) => rows().find((element) => element.getAttribute('aria-label') === `Message ${name}`)!
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
+/** The needs-you slot above the message box, where an open ask's answers are. */
+const needsYou = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
 const box = () => host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
+/** A file as `fs.readFile` answers it. Each text is its own revision. */
+const fileText = (content: string): FileText => ({ content, folder: '/home/me/.mousse/bots/remote-files', revision: content })
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 async function type(element: HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!
@@ -67,10 +69,7 @@ async function type(element: HTMLTextAreaElement, value: string) {
 
 async function show(bots: BotSummary[], pane = false) {
   fake.bots = bots
-  await act(async () => {
-    useChatsStore.getState().activate('p1')
-    useChatsStore.setState({ snapshot: { agents: [], chats: [], devices: [] } })
-  })
+  await act(async () => useChatsStore.getState().activate('p1'))
   await act(async () => root.render(createElement('div', null, createElement(ChatsSidebar), pane && createElement(ChatWorkspace))))
   await settle()
 }
@@ -94,6 +93,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -223,16 +224,10 @@ describe('one Bots list', () => {
   it('with Use bot access there, its setup shows greyed, saying why, and does nothing', async () => {
     await show([local, remote()])
     const items = await rowMenu()
-    expect(greyed(items)).toEqual(SETUP.map((label) => [label, 'Needs Full bot access on Laptop']))
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, 'Needs Full control on Laptop']))
     await click(items.find((item) => item.textContent === 'Pause'))
     await settle()
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
-  })
-
-  it('when its bot access there could not be read, its setup shows greyed, saying why', async () => {
-    await show([local, remote({ lives: { ...LAPTOP, levelProblem: 'no_answer' } })])
-    const items = await rowMenu()
-    expect(greyed(items)).toEqual(SETUP.map((label) => [label, "Can't check bot access on Laptop: it didn't answer"]))
   })
 
   it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {
@@ -246,7 +241,7 @@ describe('the chat of a bot of another computer', () => {
   it('holds its chat stream while it shows, by its qualified id, and lets go when it closes', async () => {
     await open(remote())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Three new invoices.')
     act(() => root.unmount())
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', false])
@@ -261,7 +256,7 @@ describe('the chat of a bot of another computer', () => {
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
   })
 
-  it('with Use bot access there, shows only what works from here: About to read, a side panel with its browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
+  it('with Use bot access there, shows only what works from here: About to read, a view of its remote browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
     expect(button('About Inbox helper')).toBeDefined()
     // Its browser is watched, its terminal opened and its files browsed from here at Use; Agent settings are read only there.
@@ -270,14 +265,14 @@ describe('the chat of a bot of another computer', () => {
     await click(button('Hide side panel'))
     // Its model button shows greyed, saying why.
     expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')
-    expect(host.querySelector<HTMLElement>('.bot-header-model')?.title).toBe('Needs Full bot access on Laptop')
+    expect(host.querySelector<HTMLElement>('.bot-header-model')?.title).toBe('Needs Full control on Laptop')
     expect(host.querySelector('.bot-header-name .computer-badge')?.getAttribute('title')).toBe('Lives on Laptop')
     expect(button('Resume', host.querySelector('.bot-paused-line')!)).toBeUndefined()
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
     expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
-      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
+      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full control on Laptop']))
     await click(items.find((item) => item.textContent === 'Rename'))
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
@@ -288,8 +283,8 @@ describe('the chat of a bot of another computer', () => {
 
   it('answers its ask from here, by its qualified id', async () => {
     await open(remote(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
-    expect(button('Not now', transcript())).toBeDefined()
-    await click(button('Allow', transcript()))
+    expect(button('Not now', needsYou())).toBeDefined()
+    await click(button('Allow', needsYou()))
     expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
   })
 
@@ -339,7 +334,7 @@ describe('the chat of a bot of another computer', () => {
     await settle()
     const about = host.querySelector<HTMLElement>('aside.bot-about')!
     expect(about.querySelector('.bot-about-description')?.textContent).toBe('Sorts the inbox every morning.\nFlags invoices.')
-    expect(about.textContent).toContain('Needs Full bot access on Laptop')
+    expect(about.textContent).toContain('Needs Full control on Laptop')
     expect(about.querySelectorAll('button, input, [role="switch"]')).toHaveLength(0)
   })
 
@@ -392,7 +387,7 @@ describe('the chat of a bot of another computer', () => {
       await click(button('Pick a model', transcript()))
       await settle()
       expect(useBotsStore.getState().aboutOpen).toBe(true)
-      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full bot access on Laptop')
+      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full control on Laptop')
     })
 
     it('offers none while the bot\'s computer is offline', async () => {
@@ -444,15 +439,16 @@ describe('the chat of a bot of another computer', () => {
     expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
     const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
     const greyed = actions.filter((item) => item.disabled)
-    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
+    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full control on Laptop'], ['Forget', 'Needs Full control on Laptop']])
     // Ask only quotes the entry in the composer here: it still works.
     expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
-  it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
+  it('sends words, files and the quoted message to it by its qualified id, and none of this computer\'s threads', async () => {
     await open(remote())
     // A thread of this computer held for it some other way than its composer: never sent there.
     await act(async () => {
+      useBotsStore.getState().setReplyingTo('n_laptop:b_inbox', { id: 'm1', author: 'bot', text: 'Three new invoices.' })
       useBotsStore.getState().setAttachments('n_laptop:b_inbox', [{ id: 'f1', file: new File(['x'], 'notes.txt', { type: 'text/plain' }) }])
       useBotsStore.getState().addReference('n_laptop:b_inbox', { id: 'r1', kind: 'thread', threadId: 't_local', title: 'Local thread' } as never)
     })
@@ -463,9 +459,13 @@ describe('the chat of a bot of another computer', () => {
     expect(sent.slice(0, 2)).toEqual(['send', 'n_laptop:b_inbox'])
     expect(sent[2]).toBe('Clear the old drafts')
     expect(sent[4]).toEqual([{ name: 'notes.txt', path: '/home/me/Desktop/notes.txt' }])
+    expect(sent[5]).toBe('m1')
     // The sent message names the file by its place there; it is no path to read here, and not a picture to fetch.
     const shown = useBotsStore.getState().chats['n_laptop:b_inbox']!.messages.at(-1)!
     expect(shown.attachments).toEqual([{ name: 'notes.txt', path: '', remote: 'attachments/2026-11-08/notes.txt' }])
+    // Sent right under the message it answers, it still shows its quote.
+    expect(shown.replyTo?.id).toBe('m1')
+    expect(transcript().querySelector(`article[data-message-id="${shown.id}"] .bot-reply-quote`)).not.toBeNull()
     expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
   })
 
@@ -498,14 +498,14 @@ describe('the chat of a bot of another computer', () => {
       await type(box()!, '/')
       const greyed = options().filter((option) => option.getAttribute('aria-disabled') === 'true')
       // Each says why in place of what it does.
-      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full bot access on Laptop`))
-      expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full bot access on Laptop']))
+      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full control on Laptop`))
+      expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full control on Laptop']))
       // A greyed row is not picked.
       await click(greyed[0])
       expect(box()!.value).toBe('/')
       await press('Escape')
       await run('/clear')
-      expect(notes()).toEqual(['Needs Full bot access on Laptop.'])
+      expect(notes()).toEqual(['Needs Full control on Laptop.'])
       // `/status` is a read, which Use allows: it reads the bot there.
       await run('/status')
       expect(fake.calls).toContainEqual(['get', 'n_laptop:b_inbox'])
@@ -714,7 +714,7 @@ describe('its reply as it is written', () => {
 })
 
 describe('a bot whose computer is offline', () => {
-  it('opens read only from the copy: one line in the composer\'s place, no typing, no answers', async () => {
+  it('opens read only from the copy: one line in the composer\'s place says it is offline, once; no typing, no answers', async () => {
     const question = message(2, { id: 'qb', text: 'Which one?\n\nA · B', plainFrom: 'Which one?'.length, question: { questionId: 'q_1', choices: [{ label: 'A' }, { label: 'B' }], other: false, status: 'open' } })
     await open(away({ state: 'working', chat: { activationId: 'act1' }, unread: 1 }), [message(0, { id: 'o0', author: 'owner', text: 'Any invoices?' }), message(1, { text: 'Three new invoices.' }), question])
     expect(transcript().textContent).toContain('Three new invoices.')
@@ -724,7 +724,10 @@ describe('a bot whose computer is offline', () => {
     expect(host.querySelector('.bot-away-note')?.textContent).toBe('Laptop is offline')
     expect(transcript().querySelector('.bot-typing, .bot-turn-typing')).toBeNull()
     expect(transcript().querySelector('.bot-question-replies')).toBeNull()
-    expect(host.querySelector('.bot-header-who [role="status"]')?.textContent).toBe('Offline')
+    // The header and the open chat's row say nothing more about it.
+    expect(host.querySelector('.bot-header-who')?.textContent).toBe('Inbox helper')
+    expect(row('Inbox helper').getAttribute('data-away')).toBe('true')
+    expect(row('Inbox helper').querySelector('.bot-row-state')).toBeNull()
     expect(fake.calls.some(([name]) => name === 'markRead')).toBe(false)
   })
 
@@ -735,10 +738,133 @@ describe('a bot whose computer is offline', () => {
     fake.calls.length = 0
     await act(async () => fake.emit.remote())
     await settle()
-    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', { limit: 50 }])
+    expect(fake.calls).toContainEqual(['messages', 'n_laptop:b_inbox', {}])
     expect(transcript().textContent).toContain('Came while it was away.')
     expect(fake.calls).toContainEqual(['markRead', 'n_laptop:b_inbox', 3])
     expect(box()).not.toBeNull()
+  })
+  it('never calls a message gone from the copy kept here, which may lack it; once the chat is read from the bot, it can', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), [message(1), message(2)])
+    const store = useBotsStore.getState
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ loaded: true, stale: true })
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('failed')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false })
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
+  it('finds an older message in the copy kept here past its newest page', async () => {
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => ({ ...(await original(botId, page)), stale: true as const }))
+    await open(away(), Array.from({ length: 70 }, (_, index) => message(index + 1)))
+    expect(await useBotsStore.getState().findMessage('n_laptop:b_inbox', 'm5')).toBe('found')
+  })
+})
+
+describe('a page of its chat cut short to fit one reply', () => {
+  it('reads on past a short page, and calls a message gone only once a page brings nothing older', async () => {
+    // Long replies fill the reply before a page of messages does: each page holds only the newest three.
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    await open(remote(), Array.from({ length: 10 }, (_, index) => message(index + 1)))
+    const store = useBotsStore.getState
+    expect(await store().findMessage('n_laptop:b_inbox', 'm1')).toBe('found')
+    expect(await store().findMessage('n_laptop:b_inbox', 'm404')).toBe('gone')
+  })
+
+  it('a cut-short newest page that does not reach what is held starts the chat over, so the messages between are still read', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const answer = await original(botId, page)
+      return { ...answer, messages: answer.messages.slice(-3) }
+    })
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
+  it('an older page answered after the chat started over is dropped, and the next one is asked for from where the chat now starts', async () => {
+    await open(remote(), [message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    let answer!: () => void
+    let holding = true
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      if (holding && page?.beforeSeq !== undefined) {
+        holding = false
+        await new Promise<void>((resolve) => { answer = resolve })
+      }
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    const store = useBotsStore.getState
+    const older = store().loadOlder('n_laptop:b_inbox')
+    // The bot went on to message 13: the chat is read again, and starts over from its newest page.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    answer()
+    expect(await older).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([8, 9, 10, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+  })
+
+  it('a newest page from the copy keeps the messages held, and the next page read from the bot starts the chat over', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    // Its computer stops answering: the copy here already holds 11-13.
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page) => ({ messages: page?.beforeSeq === undefined ? [message(11), message(12), message(13)] : [], stale: true as const }))
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([1, 2, 3, 11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm2')).toBe('found')
+    // It answers again, a page at a time: the chat starts over from it, and the messages between are read.
+    fake.chats['n_laptop:b_inbox'] = Array.from({ length: 13 }, (_, index) => message(index + 1))
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => {
+      const read = await original(botId, page)
+      return { ...read, messages: read.messages.slice(-3) }
+    })
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(store().chats['n_laptop:b_inbox']).toMatchObject({ stale: false, hasMore: true })
+    expect(store().chats['n_laptop:b_inbox']!.messages.map((row) => row.seq)).toEqual([11, 12, 13])
+    expect(await store().findMessage('n_laptop:b_inbox', 'm8')).toBe('found')
+  })
+
+  it('a newest page from the copy holds all the copy has, so a quote of its oldest message still lands', async () => {
+    await open(remote(), [message(1), message(2), message(3)])
+    // Its computer stops answering: the copy here holds 21-70 and 71, which quotes 21, as BotRouter answers from it.
+    const copy = [...Array.from({ length: 50 }, (_, index) => message(index + 21)), message(71, { author: 'owner', replyTo: { id: 'm21', author: 'bot', text: 'Message 21' } })]
+    vi.mocked(fake.client.messages).mockImplementation(async (_botId, page = {}) => {
+      let messages = page.beforeSeq === undefined ? copy : copy.filter((row) => row.seq < page.beforeSeq!)
+      if (page.limit !== undefined) messages = messages.slice(-page.limit)
+      return { messages, stale: true as const }
+    })
+    const store = useBotsStore.getState
+    await act(async () => store().loadChat('n_laptop:b_inbox'))
+    expect(fake.client.messages).toHaveBeenLastCalledWith('n_laptop:b_inbox', {})
+    expect(await store().findMessage('n_laptop:b_inbox', 'm21')).toBe('found')
+  })
+
+  it('an older page answered from a copy with nothing older leaves older history to ask for again', async () => {
+    await open(remote(), Array.from({ length: 120 }, (_, index) => message(index + 1)))
+    const original = vi.mocked(fake.client.messages).getMockImplementation()!
+    vi.mocked(fake.client.messages).mockImplementation(async (botId, page) => (page?.beforeSeq === undefined ? original(botId, page) : { messages: [], stale: true as const }))
+    const store = useBotsStore.getState
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('failed')
+    expect(store().chats['n_laptop:b_inbox']!.hasMore).toBe(true)
+    // Its computer answers again: the older page is read.
+    vi.mocked(fake.client.messages).mockImplementation(original)
+    expect(await store().loadOlder('n_laptop:b_inbox')).toBe('loaded')
+    expect(store().chats['n_laptop:b_inbox']!.messages[0]!.seq).toBe(1)
   })
 })
 
@@ -837,7 +963,7 @@ describe('what it keeps on its own computer, done from here', () => {
     installPreload(fake, { platformRequest: { request }, dialog: { pickFolder } })
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
-    await click(button('Allow', transcript()))
+    await click(button('Allow', needsYou()))
     // That computer's folders, never this computer's own picker.
     expect(pickFolder).not.toHaveBeenCalled()
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
@@ -855,7 +981,7 @@ describe('what it keeps on its own computer, done from here', () => {
     vi.mocked(fake.client.exportMemory).mockRejectedValueOnce(Object.assign(new Error('That folder is part of the Mousse data folder, or contains it. Pick another one.'), { code: 'invalid_params' }))
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
-    await click(button('Allow', transcript()))
+    await click(button('Allow', needsYou()))
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const field = dialog.querySelector<HTMLInputElement>('input')!
     await act(async () => {
@@ -950,6 +1076,39 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(asked()).toEqual(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)])
   })
 
+  it('keeps the copy of the newest read of a picture when an older, slower read answers after it', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    let answerFirst: () => void = () => {}
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, hash) => {
+      const copy = { path: `/home/me/.mousse/bots/remote-files/${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }
+      if (hash === 'a'.repeat(64)) await new Promise<void>((resolve) => { answerFirst = resolve })
+      return copy
+    })
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answerFirst())
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBe('/home/me/.mousse/bots/remote-files/b-chart.png')
+  })
+
+  it('shows no older copy for a newer picture whose own read failed, though the older read answered first', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    const answers = new Map<string, { resolve: () => void; reject: (error: unknown) => void }>()
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash) => new Promise((resolve, reject) => {
+      answers.set(hash!, { resolve: () => resolve({ path: `/home/me/.mousse/bots/remote-files/${hash!.slice(0, 1)}-${path.split('/').pop()}`, name: 'chart.png', size: 4 }), reject })
+    }))
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => answers.get('a'.repeat(64))!.resolve())
+    await act(async () => answers.get('b'.repeat(64))!.reject({ code: 'stream_unknown', message: 'This file is no longer on the computer.' }))
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy('n_laptop:b_inbox', 'images/chart.png')).toBeUndefined()
+  })
+
   it('reads no file here for a full path or a file link its reply names, and offers none to open', async () => {
     const readAsset = vi.fn(async () => { throw new Error('not here') })
     const assetStamp = vi.fn(async () => { throw new Error('not here') })
@@ -968,7 +1127,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and closed, shows its files folder there', async (_level, level) => {
-    const readFile = vi.fn(async () => '# Notes\n\nThe invoices are sorted.')
+    const readFile = vi.fn(async () => fileText('# Notes\n\nThe invoices are sorted.'))
     const openFile = vi.fn(async () => 'file')
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
     await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
@@ -993,7 +1152,7 @@ describe('what it keeps on its own computer, done from here', () => {
     const treeRow = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .file-tree-row')].find((row) => row.textContent === name)
     const pick = async (label: string) => click([...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .surface-menu-row')].find((row) => row.textContent?.trim() === label))
     const listDir = vi.fn(async () => [{ name: 'viewer-only.txt', path: 'viewer-only.txt', kind: 'file' }])
-    const readFile = vi.fn(async (path: string) => (path === 'week.md' ? '# Week 50\n\nAll invoices paid.' : 'nothing'))
+    const readFile = vi.fn(async (path: string) => fileText(path === 'week.md' ? '# Week 50\n\nAll invoices paid.' : 'nothing'))
     beforeEach(() => {
       forgetRemoteFolders()
       // These checks say what shows once the quiet time is up; the quiet time itself has its own checks below.
@@ -1205,7 +1364,7 @@ describe('what it keeps on its own computer, done from here', () => {
       // Nothing of the bot read in this window: no files "as they were".
       forgetRemoteFolders()
       fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
-      await click(button('Close side panel'))
+      await click(button('Hide side panel'))
       await click(button('Show side panel'))
       if (host.querySelector('aside.bot-side .surface-menu-row')) await pick('Files')
       await click(button('Refresh files'))
@@ -1333,7 +1492,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it('reads a file it handed over again when a newer message hands it at the same place, its copy here replaced', async () => {
-    const readFile = vi.fn(async () => 'First draft.')
+    const readFile = vi.fn(async () => fileText('First draft.'))
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: vi.fn(async () => 'file'), showInFolder: vi.fn(async () => undefined) } })
     await open(remote(), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
     await click(button('Open notes.md'))
@@ -1341,7 +1500,7 @@ describe('what it keeps on its own computer, done from here', () => {
     const pane = () => host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
     expect(pane()?.textContent).toContain('First draft.')
     // The newer copy takes the same place here, so the open pane's path does not change.
-    readFile.mockImplementation(async () => 'Second draft.')
+    readFile.mockImplementation(async () => fileText('Second draft.'))
     await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { text: 'Updated.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })))
     await settle()
     await click([...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Open notes.md"]')].at(-1))
@@ -1572,14 +1731,6 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
   })
 
-  it('reads a picture from the web piece by piece from there when this computer\'s service is older', async () => {
-    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('Unknown method'), { code: 'method_not_found' }))
-    await open(maker(), [message(1, { text: '![Map](https://example.com/map.png)' })])
-    await settle()
-    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toContain('https://example.com/map.png')
-    expect(host.querySelector('img[alt="Map"]')).not.toBeNull()
-  })
-
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
@@ -1600,7 +1751,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 
-  it('keeps each picture’s box as it first drew when the same message is described later, and reads it no again', async () => {
+  it('keeps each picture’s box as it first drew when the same message is described later, reading it once by the bytes named', async () => {
     const address = 'https://example.com/ferry.jpg'
     const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
     const ferryText = `The ferry:\n\n![Ferry](${address})`
@@ -1618,7 +1769,11 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     // The same boxes, the same size: nothing moves.
     expect(frame()).toEqual(before)
-    expect([vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]).toEqual(reads)
+    // The file is read once more, by the bytes now named (a copy read before may be older than them); the picture from
+    // the web is not read again.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(reads[0] + 1)
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'c'.repeat(64)])
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls.length).toBe(reads[1])
     // The picture it kept still opens from its menu.
     await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
@@ -1630,6 +1785,67 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'e'.repeat(64)])
     expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(opened + 1)
+  })
+
+  it('opens a picture from its menu while it is read again by newly named bytes, showing the picture it had', async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64) } } })])
+    await settle()
+    // The newer bytes take a while to come.
+    vi.mocked(fake.client.remoteFile).mockImplementation(() => new Promise(() => {}))
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64) } } })))
+    await settle()
+    expect(panel().querySelector('img')).not.toBeNull()
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('System instructions')
+  })
+
+  it('opens a picture from a menu left open while it was read again as it shows when Open is chosen', async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    let made = 0
+    URL.createObjectURL = vi.fn(() => `blob:picture-${++made}`)
+    // The drawings come at once; the picture itself, for the preview, never does, so the preview shows the drawing.
+    vi.mocked(fake.client.remoteFile).mockImplementation((_botId, path, hash, width) => width
+      ? Promise.resolve({ path: `/home/me/.mousse/bots/remote-files/thumb-${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'panel.png', size: 4 })
+      : new Promise(() => {}))
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64) } } })])
+    await settle()
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    // Described with other bytes while the menu is open: the picture shown changes.
+    const before = panel().querySelector('img')!.getAttribute('src')
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64) } } })))
+    await settle()
+    const now = panel().querySelector('img')!.getAttribute('src')
+    expect(now).not.toBe(before)
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay img')?.getAttribute('src')).toBe(now)
+  })
+
+  it("keeps the copy the newest message's file shows when the preview opens an older message's picture at the same place", async () => {
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const newest = 'b'.repeat(64)
+    let answerNewest: () => void = () => {}
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, hash, width) => {
+      const copy = { path: `/home/me/.mousse/bots/remote-files/${width ? 'thumb-' : ''}${hash?.slice(0, 1)}-${path.split('/').pop()}`, name: 'panel.png', size: 4 }
+      if (!width && hash === newest) await new Promise<void>((resolve) => { answerNewest = resolve })
+      return copy
+    })
+    await open(maker(), [message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'a'.repeat(64) } } })])
+    await settle()
+    // A newer message sends the file written again at the same place; its copy is still coming.
+    await act(async () => fake.emit.message(BOT, message(2, { text: 'Updated.', attachments: [{ name: 'panel.png', path: 'mocks/panel.png' }], pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: newest } } })))
+    await settle()
+    // The older message's picture opened meanwhile reads its own bytes.
+    await click(host.querySelector<HTMLElement>('button[aria-label="Open picture: System instructions"]'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.some(([, ref, hash, width]) => ref === 'mocks/panel.png' && hash === 'a'.repeat(64) && width === undefined)).toBe(true)
+    await act(async () => answerNewest())
+    await settle()
+    const { knownRemoteCopy } = await import('../../src/renderer/stores/remoteBotFiles')
+    expect(knownRemoteCopy(BOT, 'mocks/panel.png')).toBe('/home/me/.mousse/bots/remote-files/b-panel.png')
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {

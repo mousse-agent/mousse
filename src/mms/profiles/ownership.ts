@@ -1,6 +1,5 @@
 import { ProfileOwnershipError } from '../../shared/profiles/errors'
 import type { ProfileId } from '../../shared/profiles/ids'
-import { canonicalizeProfileId } from '../../shared/profiles/ids'
 import type { ProfilePaths } from './paths'
 import { assertOwnedPath, assertProfileId, joinOwnedPath } from './pathSafety'
 
@@ -37,16 +36,4 @@ export class ProfileScopedAccess {
       return false
     }
   }
-}
-
-export function assertSameProfile(owner: ProfileId | string, resource: ProfileId | string): ProfileId {
-  const ownerId = canonicalizeProfileId(String(owner))
-  const resourceId = canonicalizeProfileId(String(resource))
-  if (ownerId !== resourceId) {
-    throw new ProfileOwnershipError('Cross-profile resource id rejected', {
-      ownerProfileId: ownerId,
-      resourceProfileId: resourceId
-    })
-  }
-  return ownerId
 }

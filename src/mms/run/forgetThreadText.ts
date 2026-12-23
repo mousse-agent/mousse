@@ -71,7 +71,7 @@ function blankOf(value: unknown): Record<string, unknown> {
 }
 
 /** Keys whose string values say what a record is or where it belongs, never what anyone wrote. */
-const KEPT_STRING_KEYS = new Set(['kind', 'type', 'status', 'runStatus', 'change', 'seedFrom', 'sha'])
+const KEPT_STRING_KEYS = new Set(['kind', 'type', 'status', 'runStatus', 'change', 'sha'])
 
 /**
  * `value` without its free text: a string stays only under an id key (`…Id`, `…Ids`) or one of `KEPT_STRING_KEYS`;

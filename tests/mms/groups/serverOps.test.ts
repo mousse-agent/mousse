@@ -1,0 +1,110 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { PLATFORM_REQUEST_METHODS } from '../../../src/main/ipc/registerGuiIpc'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { validInput, validReply } from '../../../src/mms/groups/validation'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS } from '../../../src/shared/groups'
+
+const groupId = 'a'.repeat(32)
+const channelId = 'c'.repeat(32)
+const memberId = 'b'.repeat(32)
+const deviceId = 'd'.repeat(32)
+const requestId = 'e'.repeat(32)
+const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_SERVER_METHODS]
+
+class Child extends EventEmitter {
+  requests: { id: number; op: string; input: unknown }[] = []
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      this.requests.push(JSON.parse(bytes.subarray(5).toString()))
+      done()
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn((_signal?: NodeJS.Signals) => this.emit('close'))
+  receive(value: unknown) {
+    this.stdout.emit('data', Buffer.from(jsonFrame(value)))
+  }
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('private server operations (D4)', () => {
+  it('accepts the pairing inputs and replies the client sends', () => {
+    expect(validInput('groups.protect', { value: 'mousse:setup/abc 123456' })).toBe(true)
+    expect(validInput('groups.protect', { value: '   ' })).toBe(false)
+    expect(validInput('groups.protect', { value: 'line\nbreak' })).toBe(false)
+    const connect = { intent: 'create', locator: 'server_link', codeHandle: 'h1' } as const
+    expect(validInput('groups.connect', connect)).toBe(true)
+    const candidate = { candidateId: 'c1', host: 'spaces.example:8443', fingerprint: 'f'.repeat(64), trust: 'verified', capabilities: ['create'] }
+    expect(validReply('groups.connect', connect, candidate)).toBe(true)
+    expect(validReply('groups.connect', connect, { ...candidate, trust: 'unverified' })).toBe(false)
+    expect(validReply('groups.connect', connect, { ...candidate, capabilities: ['create', 'join'] })).toBe(false)
+    // The server key's SHA-256: exactly 64 lowercase hex digits.
+    expect(validReply('groups.connect', connect, { ...candidate, fingerprint: '123456' })).toBe(false)
+    expect(validReply('groups.connect', connect, { ...candidate, fingerprint: 'F'.repeat(64) })).toBe(false)
+    const confirm = { operationId: 'p1', decision: 'connect', candidateId: 'c1' } as const
+    expect(validInput('groups.confirm', confirm)).toBe(true)
+    expect(validInput('groups.confirm', { ...confirm, decision: 'sign_in' })).toBe(false)
+    expect(validReply('groups.confirm', confirm, { state: 'ready', serverHandle: 's1' })).toBe(true)
+    expect(validReply('groups.confirm', confirm, { state: 'failed', errorCode: 'pairing_pending' })).toBe(true)
+    expect(validReply('groups.confirm', confirm, { state: 'ready' })).toBe(false)
+  })
+
+  it('creates only on a private server from a window, and status only looks up', () => {
+    const create = { opId: 'o1', target: { serverHandle: 's1' }, name: 'Atlas', displayName: 'Mina' }
+    expect(validInput('groups.create', create)).toBe(true)
+    // A hosted create goes through MMS, which supplies its passes: never straight from a window.
+    expect(validInput('groups.create', { ...create, target: 'hosted' })).toBe(false)
+    expect(validInput('groups.create', { ...create, agentIds: ['x'] })).toBe(false)
+    expect(validReply('groups.create', create, { state: 'created', groupId, channelId })).toBe(true)
+    expect(validReply('groups.create', create, { state: 'pending' })).toBe(true)
+    expect(validReply('groups.create', create, { state: 'retry' })).toBe(false)
+    expect(validReply('groups.status', { operationId: 'o1' }, { state: 'retry' })).toBe(true)
+    expect(validReply('groups.status', { operationId: 'o1' }, { state: 'created', groupId, channelId })).toBe(true)
+  })
+
+  it('matches each devices reply to the action asked for', () => {
+    const listIn = { action: 'list', groupId } as const
+    const listed = { groupId, group: 'f'.repeat(32), memberId, devices: [{ deviceId, current: true, revoked: false }], requests: [{ requestId, comparison: 'ab12', expires: 9 }] }
+    expect(validReply('groups.devices', listIn, listed)).toBe(true)
+    expect(validReply('groups.devices', listIn, { ...listed, groupId: memberId })).toBe(false)
+    const approve = { action: 'approve', groupId, opId: 'a1', expectedRevision: '4', requestId } as const
+    expect(validInput('groups.devices', approve)).toBe(true)
+    expect(validReply('groups.devices', approve, { revision: '5', deviceId })).toBe(true)
+    expect(validReply('groups.devices', approve, listed)).toBe(false)
+    const revoke = { action: 'revoke', groupId, opId: 'r1', expectedRevision: '5', deviceId } as const
+    expect(validReply('groups.devices', revoke, { revision: '6' })).toBe(true)
+    expect(validReply('groups.devices', revoke, { revision: '6', deviceId })).toBe(false)
+    const add = { action: 'add', operationId: 'n1', group: 'f'.repeat(32), memberId } as const
+    expect(validReply('groups.devices', add, { operationId: 'n1', state: 'pending', requestId, comparison: 'ab', expires: 1 })).toBe(true)
+    expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+  })
+
+  it('forwards the operations the client lists and offers them to a window', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const call = groups.call('groups.confirm', { operationId: 'p1', decision: 'connect', candidateId: 'c1' })
+    child.receive({ re: 1, result: { version: 2, capabilities: [...all, 'groups.pass.supply'] } })
+    await tick()
+    expect(child.requests[1]).toEqual({ id: 2, op: 'groups.confirm', input: { operationId: 'p1', decision: 'connect', candidateId: 'c1' } })
+    child.receive({ re: 2, result: { state: 'failed', errorCode: 'pairing_pending' } })
+    await expect(call).resolves.toEqual({ state: 'failed', errorCode: 'pairing_pending' })
+    const offered = await groups.capabilities()
+    expect(GROUP_SERVER_METHODS.every((m) => offered.includes(m))).toBe(true)
+    expect(offered).not.toContain('groups.pass.supply')
+    await groups.close()
+  })
+
+  it('lets a window reach every pairing, create and devices method through the platform bridge', () => {
+    for (const method of GROUP_SERVER_METHODS) expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
+  })
+
+  it('reads back a device approval from its receipt', () => {
+    const input = { groupId, opId: 'a1' }
+    // The pinned client answers every device command's receipt with the revision only.
+    expect(validReply('groups.commands.status', input, { opId: 'a1', state: 'committed', result: { revision: '8' } })).toBe(true)
+    expect(validReply('groups.commands.status', input, { opId: 'a1', state: 'committed', result: { revision: '8', deviceId } })).toBe(false)
+  })
+})

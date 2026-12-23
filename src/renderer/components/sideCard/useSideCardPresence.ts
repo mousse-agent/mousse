@@ -7,8 +7,6 @@ import {
   type SideCardPresenceView
 } from './sideCardPresence'
 
-export { SIDE_CARD_FADE_MS } from './sideCardPresence'
-
 /**
  * Splits "the card should be showing" into mounting and fading so the exit can
  * finish before the card leaves the layout (see sideCardPresence.ts for the

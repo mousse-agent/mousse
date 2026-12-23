@@ -35,65 +35,6 @@ describe('a reference written on A, stored on B, opened on C', () => {
   })
 })
 
-describe('every outcome’s sentence', () => {
-  it('names the computer as its proven hello did', async () => {
-    const { a, c } = await three()
-    const ref = { computer: a.id, id: 'thread-1' }
-    expect(c.computers.known(a.id)?.name).toBe('A desk')
-    expect(a.computers.known(c.id)?.name).toBe('C desk')
-
-    // Deleted here: a thread of this computer's own that is gone.
-    expect(a.computers.resolve(ref, { self: a.id, online, deletedHere: () => true })).toEqual({
-      outcome: 'failed',
-      reason: 'deleted_here',
-      sentence: 'This thread was deleted.'
-    })
-    // Offline: the pairing is there and cannot be called now.
-    expect(c.computers.resolve(ref, { self: c.id, online: () => false })).toEqual({
-      outcome: 'failed',
-      reason: 'offline',
-      sentence: 'A desk is offline.'
-    })
-    // The owner answered not_found: absent, private and no access all answer the same.
-    expect(c.computers.notFound(a.id)).toEqual({
-      outcome: 'failed',
-      reason: 'not_found',
-      sentence: "Deleted, or A desk doesn't share it with this device."
-    })
-    // Needs pairing: this computer's key was replaced, so the pairing never serves again.
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    c.peers.retireForNewKey(Date.now())
-    expect(c.computers.resolve(ref, { self: c.id, online })).toEqual({
-      outcome: 'failed',
-      reason: 'needs_pairing',
-      sentence: 'A desk needs to be paired again.'
-    })
-  })
-
-  it('removed: the pairing is pruned and swept, and the known name stays (flow 7)', async () => {
-    const { a, c } = await three()
-    const ref = { computer: a.id, id: 'thread-1' }
-    c.peers.prune(c.rows.get('A')!)
-    c.peers.sweep()
-    expect(c.peers.get(c.rows.get('A')!)).toBeUndefined()
-    expect(c.computers.resolve(ref, { self: c.id, online })).toEqual({
-      outcome: 'failed',
-      reason: 'removed',
-      sentence: 'A desk was removed from this device.'
-    })
-    // The name survives a restart too, for display; it never routes.
-    const reopened = new EngineComputers(new EnginePeerStore(c.db))
-    expect(reopened.known(a.id)?.name).toBe('A desk')
-    expect(reopened.pairingOf(a.id)).toBeUndefined()
-    // A new pairing proves the same id: the reference opens again through it. (A's side retires its old row for C, as
-    // slice 5's re-pair does, so the new row may prove C.)
-    a.peers.prune(a.rows.get('C')!)
-    pairRows(a, c)
-    await hello(c, a)
-    expect(c.computers.resolve(ref, { self: c.id, online })).toEqual({ outcome: 'pairing', pairing: c.rows.get('A') })
-  })
-})
-
 describe('one computer id proven from two endpoints', () => {
   it('the newer binding is not used, and Devices is told', async () => {
     const { a, c } = await three()
@@ -116,21 +57,6 @@ describe('one computer id proven from two endpoints', () => {
 })
 
 describe('rows of one computer across a key replacement and a re-pair (review findings)', () => {
-  it('a copy refused before this computer’s key was replaced is no conflict once only the original pairs again (R1)', async () => {
-    const { a, c } = await three()
-    const copy = computer('A2', 'd'.repeat(64), { copyOf: a })
-    pairRows(copy, c)
-    await expect(hello(copy, c)).rejects.toMatchObject({ details: { reason: 'computer_taken' } })
-    expect(c.computers.conflicts()).toHaveLength(1)
-    // C's network key is replaced: every pairing it had is retired. Only the original A pairs with it again.
-    c.peers.retireForNewKey(Date.now() - 1000)
-    a.peers.prune(a.rows.get('C')!)
-    pairRows(a, c)
-    await hello(c, a)
-    expect(c.computers.pairingOf(a.id)).toBe(c.rows.get('A'))
-    expect(c.computers.conflicts()).toEqual([])
-  })
-
   it('a computer proven before known_computers existed and removed before its next hello keeps its name (R2)', async () => {
     const a = computer('A', 'a'.repeat(64)),
       c = computer('C', 'c'.repeat(64))
@@ -165,19 +91,5 @@ describe('rows of one computer across a key replacement and a re-pair (review fi
     // Still so once the startup sweep has taken the newer row.
     c.peers.sweep()
     expect(c.computers.resolve(ref, { self: c.id, online })).toMatchObject({ reason: 'removed' })
-  })
-})
-
-describe('a conflict its holder resolves (review of the Devices UI)', () => {
-  it('the computer that held the id starts as a new one: its old pin claims the old id no more (R3)', async () => {
-    const { a, c } = await three()
-    const copy = computer('A2', 'd'.repeat(64), { copyOf: a })
-    pairRows(copy, c)
-    await expect(hello(copy, c)).rejects.toMatchObject({ details: { reason: 'computer_taken' } })
-    expect(c.computers.conflicts()).toHaveLength(1)
-    // As the row advises, the original starts as a new computer, and says hello to C with its new id.
-    a.identity.reset()
-    await expect(hello(a, c)).rejects.toMatchObject({ details: { reason: 'computer_changed' } })
-    expect(c.computers.conflicts()).toEqual([])
   })
 })

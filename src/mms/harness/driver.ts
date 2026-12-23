@@ -13,12 +13,11 @@ import type { AcpSource } from './acp/preset'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderAdapter } from './adapter'
 import type { McpTurnBinding } from '../run/mcp/appTools/registry'
-import type { ProviderRef } from '../run/types'
+import type { ProviderCheckpoint, ProviderRef } from '../run/types'
 import type { InstanceEnv } from './env'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
-import type { VendorMirror } from './vendorMirror'
 import type { OneShotRouteDecision, OneShotTransport } from './oneShot/route'
 import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
 
@@ -63,20 +62,12 @@ export interface InstanceConfig {
   /** `private`: a Mousse-owned home under `<profileHome>/harness/<instanceId>/home`. */
   home: 'default' | 'private'
   loginMethod?: string
-  /**
-   * Launch settings, kept by every instance (a cleared one is stored as `null` and decodes as
-   * absent). Built-in vendor instances also mirror them to their `settings.json` (`vendorMirror`).
-   */
+  /** Launch settings stored with the instance. */
   binaryPath?: string
   args?: string[]
   env?: Record<string, string>
   /** Where an ACP agent comes from (the `acp` driver); derived from the fields above when absent. */
   source?: AcpSource
-  /**
-   * OpenCode: the ACP registry id its managed copy was installed under, when not `opencode` (an entry
-   * moved from the ACP list that came from the registry's `opencode-v2` alias).
-   */
-  registryAgentId?: string
   /** The entry this one moved to (`instances.move`): turned off, and its threads continue there. */
   movedTo?: string
   /**
@@ -89,12 +80,6 @@ export interface InstanceConfig {
    * out without asking the runtime, whatever the agent's own sign-in says.
    */
   signedOutInMousse?: boolean
-  /**
-   * `locked`: the entry runs bots only, in a home of its own, under the locked profile of its driver
-   * (Claude Code, PR 6 §3): no user settings, plugins or launch settings, the exact granted tools,
-   * Mousse's grant gate on every call. Chosen when the entry is added; absent for every other entry.
-   */
-  profile?: 'locked'
   /** Codex: the model provider the person chose instead of ChatGPT (docs/plans/codex-own-provider.md); absent = ChatGPT. */
   modelRoute?: CodexModelRoute
 }
@@ -108,6 +93,8 @@ export interface InstallProgress {
   fraction?: number
   receivedBytes?: number
   totalBytes?: number
+  /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+  waiting?: true
 }
 
 export interface InstallResult {
@@ -286,6 +273,13 @@ export interface ImageModelFacts {
   id: string
   label: string
   price: { input: number; output: number }
+  /** The entry's model for a picture no model was picked for; without one, the first listed. */
+  default?: true
+  /**
+   * Made on a coding agent's own account (Codex's): a bot that runs on this entry uses it first, any other bot only when
+   * no other entry can make the picture.
+   */
+  agentAccount?: true
 }
 
 /** One picture asked of an image model: the description, and a shape the model may honour. */
@@ -304,7 +298,13 @@ export interface GeneratedImage {
 }
 
 /** Why an image request made no picture, by kind (`ImageRequestError`); the provider's own words stay in the log. */
-export type ImageFailureKind = 'refused' | 'signed_out' | 'no_credit' | 'busy' | 'no_answer' | 'no_image' | 'failed'
+export type ImageFailureKind = 'refused' | 'signed_out' | 'no_credit' | 'busy' | 'unsupported' | 'unreachable' | 'no_answer' | 'no_image' | 'failed'
+
+/**
+ * The kinds that say no picture was started: the account or its address turned the request away, or was never reached.
+ * After any other kind the provider may have made and counted a picture, so the request is never sent anywhere again.
+ */
+export const IMAGE_NOT_STARTED: ReadonlySet<ImageFailureKind> = new Set(['signed_out', 'no_credit', 'busy', 'unsupported', 'unreachable'])
 
 /** An image request that made no picture: its kind, and the provider's raw text for the log only. */
 export class ImageRequestError extends Error {
@@ -314,11 +314,11 @@ export class ImageRequestError extends Error {
   }
 }
 
-/** What `/compact` asks a runtime: the thread, the history its native session must hold, and an optional focus. */
+/** What `/compact` asks a runtime: the thread, the conversation head its native session must match, and an optional focus. */
 export interface NativeCompactRequest {
   threadId: string
-  /** The thread's canonical history (`nativeAgentHistory`), as the last turn committed it. */
-  history: string
+  /** Immutable `ChatMessage.id` of the latest model-delivered entry (`latestModelHeadEntryId`), or `null`. */
+  headEntryId: string | null
   instanceId: string
   /** What the summary should keep, in the user's words. */
   focus?: string
@@ -333,10 +333,6 @@ export interface NativeCompactRequest {
 export interface DriverRuntime {
   /** The turn runtime of this instance. */
   readonly adapter: ProviderAdapter
-  /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
-  botAuthority?(): boolean
-  /** Whether the selected executable supports the driver's telemetry switch. Pass a pending executable change when saving. */
-  supportsTelemetry?(binaryPath?: string | null): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
@@ -368,11 +364,6 @@ export interface DriverRuntime {
    * Undefined when no model is listed. Without it, the binding keeps `model` as selected.
    */
   concreteModel?(model: string): string | undefined
-  /**
-   * The copy of the instance's launch settings and sign-out flag in the vendor's own `settings.json`
-   * (`harness/vendorMirror`), kept so an older Mousse reads what the user set. Only the gateway uses it.
-   */
-  vendorMirror?: VendorMirror
   /** Checks a launch-settings patch before anything is saved (an executable that cannot run, unsupported args). */
   validateLaunch?(patch: CliProviderConfigPatch): void
   /** The instance's launch settings changed: processes started with the old ones are replaced. */
@@ -521,10 +512,11 @@ export interface DriverRuntime {
    */
   warm?(threadId?: string): void
   /**
-   * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. False when no
-   * native session holds `history` or the runtime compacted nothing; Mousse then compacts its own copy.
+   * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. Returns
+   * the resulting `ProviderCheckpoint` (including any rotated `sessionId`) for `RunEngine.runCompaction`
+   * to publish atomically, or `null` when no native session matches `headEntryId` or nothing compacted.
    */
-  compactConversation?(request: NativeCompactRequest): Promise<boolean>
+  compactConversation?(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
   /**
    * Kills the processes serving `ref` (the whole tree). The gateway calls it when a native cancel
    * misses its deadline (`supervise.interruptWithDeadline`); the live turn then ends as interrupted.
@@ -564,28 +556,15 @@ export interface DriverRuntime {
   stop(): void | Promise<void>
 }
 
-/** The Move prompt of a retired instance (its card and chats), and the target its errors name. */
-export interface RetiredPrompt {
-  title: string
-  detail: string
-  target: string
-}
-
 export interface HarnessDriver {
   readonly kind: HarnessDriverKind
   readonly label: string
   /**
-   * An incognito chat (`Thread.incognito`) may run on this agent: it keeps the chat's session out of its own storage
-   * (`TurnInput.persist`), or what it keeps is removed with the chat (`DriverRuntime.forgetThread`). An agent whose own
-   * history Mousse cannot delete session by session leaves it out, and an incognito chat never runs on it
-   * (`InstanceSnapshot.incognito`).
-   */
-  readonly incognito?: true
-  /**
    * Every folder a runtime of this driver may have kept for `threadId` as a thread with no project
-   * (`ProviderAdapter.standaloneWorkspace`), from the profile home and the instance's state folder alone, whatever its
-   * config: the gateway removes them when the thread is deleted for good without building the runtime, so an entry whose
-   * config no longer decodes, or whose runtime this build lacks, still loses them (`Harness.releaseStandaloneWorkspaces`).
+   * (`ProviderAdapter.standaloneWorkspace`), and any file it keeps for that thread alone, from the profile home and the
+   * instance's state folder alone, whatever its config: the gateway removes them when the thread is deleted for good
+   * without building the runtime, so an entry whose config no longer decodes, or whose runtime this build lacks, still
+   * loses them (`Harness.releaseStandaloneWorkspaces`).
    */
   standaloneWorkspaces?(paths: { profileHome: string; stateDir: string }, threadId: string): string[]
   /** Executable names searched on PATH; empty for runtimes Mousse hosts itself. */
@@ -629,16 +608,6 @@ export interface HarnessDriver {
    * turns only.
    */
   oneShotRoute?(input: OneShotRouteInput): OneShotRouteDecision
-  /**
-   * Why the entry's tool control is less than its driver can reach, in words for the user (a launch not yet proven for
-   * this version). The card and every refusal of a mode or purpose the entry cannot hold say it.
-   */
-  toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
-  /**
-   * Its caps are proven for one executable (a check per version): every admission stats the executable again, and one that
-   * changed since its last check is refused until it is checked again.
-   */
-  readonly binaryBoundCaps?: boolean
   /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
   readonly methodLabel?: string | ((config: InstanceConfig) => string)
   /**
@@ -668,12 +637,7 @@ export interface HarnessDriver {
    * images (a browser screenshot reaches the model). A custom model's own capabilities win. An ACP
    * agent without it reads images when its `initialize` says so (`promptCapabilities.image`).
    */
-  readonly mcpImageResults?: boolean
-  /**
-   * Its runtimes may keep a copy of their settings in a vendor file (`DriverRuntime.vendorMirror`),
-   * reconciled when the gateway starts.
-   */
-  readonly mirrorsVendorFile?: boolean
+  readonly mcpImageResults?: boolean | ((modelId: string) => boolean)
   /**
    * The runtime compacts its own session near the model's window and takes only Mousse's compaction
    * on/off, not the Compact context size. Absent: a thread on it compacts at the Compact context size.
@@ -728,26 +692,9 @@ export interface HarnessDriver {
    */
   decodeConfig(raw: Record<string, unknown> | undefined, instanceId?: string): InstanceConfig
   /**
-   * Once when the gateway starts, before any runtime is built: the driver's own migration of what
-   * it keeps for its instances (their stored configs as read).
-   */
-  upgrade?(input: { profileHome: string; instances: Array<{ instanceId: string; config: Record<string, unknown> | undefined }> }): void
-  /**
-   * The Move prompt of an instance a Mousse update retired (`pi`: `drivers/pi/retired.ts`), else
-   * undefined. A retired instance keeps its record and sign-in, runs nothing, and moves on.
-   */
-  retired?(instanceId: string): RetiredPrompt | undefined
-  /**
-   * A kind Mousse no longer runs, and the name of what replaced it (`grok`: Grok Build; `REPLACED_DRIVER_KINDS`). Its
-   * entries read as turned off and cannot be turned on; each keeps its record and stored sign-in, runs and checks
-   * nothing, and lists no models. Unlike a retired entry it has no Move: a chat on it picks another provider.
-   */
-  readonly replacedBy?: string
-  /**
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
    * refine what a preset cannot know statically: fork, models.
    */
-  /** `instanceId`: the entry, for caps that depend on what was read for it (a locked entry's policy). */
   caps(config: InstanceConfig, installedVersion?: string, facts?: RuntimeFacts, instanceId?: string): HarnessCaps
   /**
    * Arguments that make the executable print its version; `null` when it has no such flag (the
@@ -762,21 +709,8 @@ export interface HarnessDriver {
    */
   nativeToolNames?(neutral: NeutralTool, config: InstanceConfig): readonly string[]
   /**
-   * The runtime holds every built-in call of a bot turn to the turn's bot authority
-   * (`AdapterHost.bot`) before it runs, so a bot policy's approvals are answered by the host
-   * (`approve: 'host'`) and never reach a person. Absent: such a policy is refused.
-   */
-  botAuthority?(config: InstanceConfig, instanceId?: string): boolean
-  /**
-   * The runtime holds a bot turn through its approvals (`toolControl: 'approval_only'`): the turn
-   * runs in its asking mode, and every approval it raises is answered by the bot's authority, never
-   * a person (Claude Code's grant gate, Codex's approval requests). What it runs without asking is
-   * not checked. Absent or false: a bot policy there needs `exact` tool control.
-   */
-  botApprovals?(config: InstanceConfig): boolean
-  /**
-   * The granted neutral tools a bot turn on the entry would not be offered now (a locked Claude entry withholds `shell`
-   * where its sandbox can't run), read with the installed version. Absent or empty: every granted tool is offered.
+   * The granted neutral tools a bot turn on the entry would not be offered now (OpenCode withholds
+   * `shell`), read with the installed version. Absent or empty: every granted tool is offered.
    */
   botWithheldTools?(config: InstanceConfig, installedVersion?: string, instanceId?: string): readonly NeutralTool[]
   /**
@@ -786,12 +720,6 @@ export interface HarnessDriver {
    * sandbox is on.
    */
   botSandbox?(config: InstanceConfig, env: InstanceEnv, instanceId?: string): BotSandboxSupport
-  /**
-   * Reads again, now, what the entry's caps and `botAuthority` depend on beyond its config (a
-   * locked Claude entry's organisation policy). The gateway calls it before every bot check point:
-   * approval, dispatch and turn admission.
-   */
-  readPolicyFacts?(config: InstanceConfig, instanceId: string): Promise<void>
   create(context: DriverContext): DriverRuntime
   /**
    * The command that updates a binary installed by `owner`, when there is one. `pkg`: the package
@@ -867,8 +795,6 @@ export function decodeInstanceConfig(raw: Record<string, unknown> | undefined, o
   if (raw.signedOutInMousse === true) config.signedOutInMousse = true
   if (raw.telemetry === 'off' || raw.telemetry === 'agent_setting') config.telemetry = raw.telemetry
   if (typeof raw.promptCacheHour === 'boolean') config.promptCacheHour = raw.promptCacheHour
-  // Only an entry with a home of its own can be locked: the user's own setup is never.
-  if (raw.profile === 'locked' && config.home === 'private') config.profile = 'locked'
   return config
 }
 

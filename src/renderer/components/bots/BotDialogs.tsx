@@ -1,5 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { X } from '../../lib/icons'
+import { useEffect, useId, useState } from 'react'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import type { BotComputerChoice } from '../../../shared/bots/personal/methods'
@@ -11,39 +10,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifes
 import { botSetupBlock } from './botSetup'
 import { botComputerOptions } from './BotRunsOn'
 import { Select } from '../ui/Select'
-
-/**
- * A small dialog in the Chats style (`chat-dialog`): focus inside, Escape and the backdrop close it.
- * With `keepOnBackdrop` (something was put in) a click beside it does nothing; Close and Escape still close.
- */
-export function BotDialogFrame({ title, onClose, busy = false, keepOnBackdrop = false, width, children }: { title: string; onClose(): void; busy?: boolean; keepOnBackdrop?: boolean; width?: number; children: ReactNode }) {
-  const titleId = useId()
-  const dialog = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const prior = document.activeElement as HTMLElement | null
-    const first = dialog.current?.querySelector<HTMLElement>('input, textarea') ?? dialog.current?.querySelector<HTMLElement>('button')
-    first?.focus()
-    return () => prior?.focus()
-  }, [])
-  return <div className="ui-modal-overlay chat-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !keepOnBackdrop) onClose() }}>
-    <div ref={dialog} className="ui-modal-surface chat-dialog bot-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} style={width ? { width: `min(${width}px, calc(100vw - 40px))` } : undefined} onKeyDown={(event) => {
-      // Escape for an open menu (its button, or the menu itself in a portal) closes the menu, not the dialog.
-      const target = event.target as HTMLElement
-      const menu = !dialog.current?.contains(target) || Boolean(target.closest?.('[aria-expanded="true"]'))
-      if (event.key === 'Escape' && !busy && !menu) onClose()
-      if (event.key === 'Tab') {
-        const items = dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, textarea')
-        if (!items?.length) return
-        const first = items[0]!, last = items[items.length - 1]!
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
-      }
-    }}>
-      <div className="chat-dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" aria-label="Close" disabled={busy} onClick={onClose}><X size={16} /></button></div>
-      {children}
-    </div>
-  </div>
-}
+import { Modal } from '../ui/Modal'
 
 const close = () => useBotsStore.setState({ dialog: null, error: null })
 
@@ -52,7 +19,7 @@ function RenameDialog({ bot }: { bot: BotSummary }) {
   const busy = useBotsStore((s) => s.busy)
   const error = useBotsStore((s) => s.error)
   const trimmed = name.trim()
-  return <BotDialogFrame title="Rename" onClose={close} busy={busy}>
+  return <Modal open title="Rename" className="chat-dialog bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <form onSubmit={(event) => {
       event.preventDefault()
       if (!trimmed || trimmed === bot.name) { close(); return }
@@ -63,14 +30,14 @@ function RenameDialog({ bot }: { bot: BotSummary }) {
       {error && <p role="alert" className="chat-error">{error}</p>}
       <div className="bot-new-foot"><button type="submit" className="chat-primary-button" disabled={busy || !trimmed}>Save</button></div>
     </form>
-  </BotDialogFrame>
+  </Modal>
 }
 
 function LookDialog({ bot, others }: { bot: BotSummary; others: BotLook[] }) {
   const [look, setLook] = useState<BotLook>(bot.look)
   const busy = useBotsStore((s) => s.busy)
   const error = useBotsStore((s) => s.error)
-  return <BotDialogFrame title="Change look" onClose={close} busy={busy} width={560}>
+  return <Modal open title="Change look" className="chat-dialog bot-dialog bot-look-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <BotLookPicker look={look} onChange={setLook} existingLooks={others} />
     {error && <p role="alert" className="chat-error">{error}</p>}
     <div className="bot-new-foot">
@@ -78,14 +45,14 @@ function LookDialog({ bot, others }: { bot: BotSummary; others: BotLook[] }) {
         void useBotsStore.getState().update(bot.id, { look }).then((ok) => { if (ok) close() })
       }}>Save</button>
     </div>
-  </BotDialogFrame>
+  </Modal>
 }
 
 /** The confirm before Delete: the chat and memory are kept 30 days, then erased. */
 function DeleteDialog({ bot }: { bot: BotSummary }) {
   const busy = useBotsStore((s) => s.busy)
   const error = useBotsStore((s) => s.error)
-  return <BotDialogFrame title={`Delete ${bot.name}?`} onClose={close} busy={busy}>
+  return <Modal open title={`Delete ${bot.name}?`} className="chat-dialog bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <p className="bot-dialog-text">It stops at once and leaves your bots. Its chat and memory are kept for 30 days, then erased.</p>
     {error && <p role="alert" className="chat-error">{error}</p>}
     <div className="bot-new-foot">
@@ -96,7 +63,7 @@ function DeleteDialog({ bot }: { bot: BotSummary }) {
         })
       }}>Delete bot</button>
     </div>
-  </BotDialogFrame>
+  </Modal>
 }
 
 /** What each confirming `/` command asks, and its button. */
@@ -109,13 +76,13 @@ const COMMAND_CONFIRMS: Record<BotConfirmCommand, { title: (name: string) => str
 /** The confirm before `/forget`, `/forget history` or `/reset` runs. */
 function CommandConfirmDialog({ bot, command }: { bot: BotSummary; command: BotConfirmCommand }) {
   const copy = COMMAND_CONFIRMS[command]
-  return <BotDialogFrame title={copy.title(bot.name)} onClose={close}>
+  return <Modal open title={copy.title(bot.name)} className="chat-dialog bot-dialog" onClose={close}>
     <p className="bot-dialog-text">{copy.text}</p>
     <div className="bot-new-foot">
       <button type="button" className="bot-ghost-button" onClick={close}>Cancel</button>
       <button type="button" className="chat-primary-button bot-danger-button" onClick={() => { void runConfirmed(bot.id, command) }}>{copy.action}</button>
     </div>
-  </BotDialogFrame>
+  </Modal>
 }
 
 /**
@@ -125,7 +92,7 @@ function CommandConfirmDialog({ bot, command }: { bot: BotSummary; command: BotC
 function FullTrustDialog({ bot }: { bot: BotSummary }) {
   const busy = useBotsStore((s) => s.busy)
   const error = useBotsStore((s) => s.error)
-  return <BotDialogFrame title={`Allow ${bot.name} everything?`} onClose={close} busy={busy}>
+  return <Modal open title={`Allow ${bot.name} everything?`} className="chat-dialog bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <p className="bot-dialog-text">It can use every tool without asking. Your switches, Settings and Labs still apply.</p>
     {error && <p role="alert" className="chat-error">{error}</p>}
     <div className="bot-new-foot">
@@ -134,7 +101,7 @@ function FullTrustDialog({ bot }: { bot: BotSummary }) {
         void useBotsStore.getState().setPermission(bot.id, BOT_FULL_TRUST_PERMISSION, true).then(() => { if (!useBotsStore.getState().error) close() })
       }}>Allow everything</button>
     </div>
-  </BotDialogFrame>
+  </Modal>
 }
 
 /**
@@ -166,7 +133,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
   const destinationLabel = selected ? (selected.id === 'this_computer' ? 'this computer' : selected.name) : 'the destination computer'
   const noneReady = destinations.every((c) => Boolean(c.unavailable))
   const selectId = useId()
-  return <BotDialogFrame title={`Move ${bot.name}?`} onClose={close} busy={busy} keepOnBackdrop={busy}>
+  return <Modal open title={`Move ${bot.name}?`} className="chat-dialog bot-dialog" onClose={() => { if (!busy) close() }} closeDisabled={busy}>
     <div className="bot-transfer-row">
       <label className="bot-new-label" htmlFor={selectId}>Destination computer</label>
       <Select
@@ -182,7 +149,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
     </div>
     <p className="bot-dialog-text">
       {noneReady
-        ? 'No other computer is online with Full bot access right now. Turn on Full bot access in Settings → Devices on the destination computer when it is online.'
+        ? 'No other computer that gives this one Full control is online. Set it in Settings → Devices on the computer the bot should move to.'
         : `Its chat, memory, open items, files, permissions, schedules and reminders move to ${destinationLabel}. Active work stops and the copy on ${sourceLabel} is removed once the move finishes.`}
     </p>
     {error && <p role="alert" className="chat-error">{error}</p>}
@@ -208,7 +175,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
         {busy ? 'Moving…' : 'Move bot'}
       </button>
     </div>
-  </BotDialogFrame>
+  </Modal>
 }
 
 /** Whichever of Rename, Change look, the Delete confirm, a command's confirm, Allow everything or Move is open. */

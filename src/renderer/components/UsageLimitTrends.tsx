@@ -1,5 +1,5 @@
 import { LIMIT_WINDOW_MS, type LimitTrend, type LimitTrendRange, type LimitTrendWindowId } from '../../shared/limitTrends'
-import { TREND_BUCKETS, trendBucketStarts, trendValues } from '../lib/limitTrends'
+import { TREND_BUCKETS, trendBucketStarts, trendMaxAge, trendValues } from '../lib/limitTrends'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { UsageAreaChart, type ChartGeometry } from './UsageAreaChart'
 
@@ -59,7 +59,7 @@ export function UsageLimitTrends({ trends, range, source, empty, loading, accoun
   const span = TREND_BUCKETS[range].count * TREND_BUCKETS[range].ms
   const readings = trends.map((trend) => trend.windows.map((window) => ({
     ...window,
-    values: trendValues(window, starts, now)
+    values: trendValues(window, starts, now, combined ? trendMaxAge(range) : undefined)
   })))
   const windows = readings.flat()
   // Put the weekly area under the 5-hour area.

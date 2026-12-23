@@ -27,7 +27,7 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
   // provider clients inherit it.
   process.env.MOUSSE_VERSION ||= readPackageVersion()
 
-  const args = parseArgs(stripCliModeArgs(argv))
+  const args = parseArgs(plain)
   const globals = args.globals
 
   if (globals.homeDir) {
@@ -62,15 +62,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
     // does not pay for loading the networking, workflow or chat code.
     switch (args.command) {
       case 'workflow':
-      case 'workflows':
         await (await import('./commands/workflow')).runWorkflow(args)
         break
-      case 'browser':
-        await (await import('./commands/browser')).runBrowser(args)
-        break
-      // `schedule` is the older name of `automation`, kept as an alias.
       case 'automation':
-      case 'schedule':
         await (await import('./commands/automation')).runAutomation(args)
         break
       case 'approvals':
@@ -87,9 +81,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         break
       case 'config':
         await (await import('./commands/config')).runConfig(args)
-        break
-      case 'storage':
-        await (await import('./commands/storage')).runStorage(args)
         break
       case 'diagnostics':
         await (await import('./commands/diagnostics')).runDiagnostics(args)
@@ -121,20 +112,6 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         } else {
           await (await import('./commands/net')).runBridge(args)
         }
-        break
-      }
-      case 'spaces':
-        await (await import('./commands/spaces')).runSpacesCommand(args)
-        break
-      case 'bots':
-        await (await import('./commands/bots')).runBotsCommand(args)
-        break
-      case 'control':
-      case 'connections':
-      case 'login':
-      case 'logout': {
-        const { runDeprecatedControl } = await import('./commands/deprecatedControl')
-        runDeprecatedControl(args)
         break
       }
       case 'workspace':

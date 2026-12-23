@@ -196,14 +196,3 @@ export async function drawVideoPreview(path: string): Promise<LocalFilePreview> 
     void fs.releaseMediaUrl(media.url).catch(() => undefined)
   }
 }
-
-/** How many previews this window drew rather than found kept (tests). */
-export const previewsDrawn = (): number => drawnCount
-
-/** Forgets every kept preview (a profile switch); tests start clean. */
-export function resetFilePreviews(): void {
-  for (const preview of kept.values()) URL.revokeObjectURL(preview.url)
-  kept.clear()
-  pending.clear()
-  drawnCount = 0
-}

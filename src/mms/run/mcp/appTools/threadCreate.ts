@@ -7,13 +7,12 @@ import type { JsonSchema, MousseTool, ToolOutcome, ToolVariant, VariantSite } fr
  *
  * - `kind: subagent` needs `threads.delegate`, which every thread holds, readers included: a child no wider
  *   than its caller, here or on another computer (`computer`). It is `delegate_task`'s declaration and host
- *   (`delegation.ts`), under that name: a grant (a bot's, a definition's) judges it as `delegate_task`, whose old name
- *   is an alias of this kind (`MOUSSE_TOOL_ALIASES`).
+ *   (`delegation.ts`); the variant keeps its own grant identity.
  * - `kind: thread` needs `threads.start`, which a read-only child lacks, and a project: the thread
  *   family's independent thread (`thread.ts`). An agent's is a handoff (another project, or a thread the person asked
  *   for) and always shows in the person's sidebar; `hidden` is a personal bot's (#2004, #2003).
  *
- * The tool is listed and held where either kind is. A call that names no kind (an older caller) is a thread, as it was.
+ * The tool is listed where the turn holds either kind.
  * A bot's `kind: subagent` is its own: the work its chat starts (`work_start`) or its work's subagent
  * (`subagent_start`), which the registry runs through the bot port (`toolVariant`), never `delegate_task`.
  */
@@ -53,72 +52,82 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
   }
 }
 
-/** A bot's thread kind's schema, naming its kind: "thread", the default, which takes message (its work's kind takes brief). */
+/** A bot's thread kind's schema, which takes message (its work's kind takes brief). */
 function withThreadKind(schema: JsonSchema): JsonSchema {
-  const { properties = {}, ...rest } = schema as { properties?: Record<string, JsonSchema> }
-  return { ...rest, properties: { kind: { type: 'string', enum: ['thread'], description: 'thread (the default): a regular thread your owner can open, started with message.' }, ...properties } } as JsonSchema
+  const { properties = {}, required = [], ...rest } = schema as { properties?: Record<string, JsonSchema>; required?: string[] }
+  return {
+    ...rest,
+    properties: {
+      kind: { type: 'string', enum: ['thread'], description: 'A regular thread your owner can open, started with message.' },
+      ...properties
+    },
+    required: ['kind', ...required]
+  }
 }
 
 /**
  * The subagent kind's arguments as `thread_create` lists them (docs/plans/tool-api.md §2.1): its task is `message`, as a
- * thread's first message is, and `workspace` defaults to `isolated` (§2.10). `delegate_task`'s `prompt` still works.
+ * thread's first message is, and `workspace` defaults to `isolated` (§2.10).
  */
 function subagentProperties(properties: Record<string, JsonSchema>): Record<string, JsonSchema> {
   const { prompt: _prompt, workspace, ...rest } = properties
   return {
-    message: { type: 'string', description: 'Its task, standing on its own: the subagent has none of your conversation. prompt is its older name.' },
+    message: { type: 'string', description: 'Its task, standing on its own: the subagent has none of your conversation.' },
     ...rest,
     ...(workspace ? { workspace: { ...workspace, description: 'isolated (the default): a worktree of its own. shared: your own folder, where its edits land in your files.' } } : {})
   }
 }
 
-/**
- * A subagent's call as `delegate_task` takes it: `message` is its `prompt`. What is missing or wrong is refused by
- * `delegate_task`'s handler, after the call's authority is checked, in `thread_create`'s words (`delegation.ts`).
- */
-function subagentArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
-  const { message, notify: _notify, ...rest } = args
-  if (message === undefined) return rest
-  if (rest.prompt !== undefined) return { refused: refused('invalid_arguments', 'Give the task once, as message (prompt is its older name).') }
-  return { ...rest, prompt: message }
-}
-
-/** Each kind's older name for `message`. */
-const OLDER_MESSAGE: Record<ThreadCreateKind, string> = { subagent: 'prompt', thread: 'firstMessage' }
-
-/** A thread's call as its kind takes it: `message` is its `firstMessage`, which is its older name. */
-function threadArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
-  const { message, ...rest } = args
-  if (message === undefined) return args
-  if (rest.firstMessage !== undefined) return { refused: refused('invalid_arguments', 'Give the first message once, as message (firstMessage is its older name).') }
-  return { ...rest, firstMessage: message }
-}
-
-/**
- * The kind a call is, and the arguments that kind takes. A call that names none is an older caller's thread, passed on
- * as it came (no `kind`), so the thread kind can tell it from a new caller's (its `hidden`, `thread.ts`).
- */
 function kindOf(args: Record<string, unknown>, site: VariantSite, variants: Partial<Record<ThreadCreateKind, MousseTool>>, properties: Record<ThreadCreateKind, Record<string, JsonSchema>>): ToolVariant | { refused: ToolOutcome } {
-  if (args.kind !== undefined && args.kind !== 'subagent' && args.kind !== 'thread') return { refused: refused('invalid_arguments', 'kind must be "subagent" or "thread".') }
-  const kind: ThreadCreateKind = args.kind ?? 'thread'
+  if (args.kind !== 'subagent' && args.kind !== 'thread') return { refused: refused('invalid_arguments', 'kind must be "subagent" or "thread".') }
+  if (args.prompt !== undefined || args.firstMessage !== undefined) return { refused: refused('invalid_arguments', 'Use message for the new turn\'s task.') }
+  const kind = args.kind
   if (site.turn.bot && kind === 'subagent')
     return { refused: refused('not_granted', 'Your work and its subagents start here only on a turn that has them: thread_create starts threads (kind "thread").', { variant: 'delegate_task' }) }
   const tool = variants[kind]
   if (!tool) return { refused: refused('unavailable', `kind "${kind}" is not available here.`) }
   // An argument of the other kind only is a mistake about the kind, never one to drop.
   const other = kind === 'subagent' ? 'thread' : 'subagent'
-  // The older names count as their kind's: `prompt` a subagent's, `firstMessage` a thread's.
-  const takes = (of: ThreadCreateKind, key: string) => key in properties[of] || key === OLDER_MESSAGE[of]
   // Subagents always notify the caller when they finish, so passing `notify` on kind "subagent" is a no-op rather than
   // a kind mismatch (matching `thread_send` to a subagent).
-  const foreign = Object.keys(args).filter((key) => takes(other, key) && !takes(kind, key) && !(kind === 'subagent' && key === 'notify'))
+  const foreign = Object.keys(args).filter((key) => Object.hasOwn(properties[other], key) && !Object.hasOwn(properties[kind], key) && !(kind === 'subagent' && key === 'notify'))
   if (foreign.length) return { refused: refused('invalid_arguments', `${foreign.join(', ')} ${foreign.length === 1 ? 'is' : 'are'} for kind "${other}", not "${kind}".`) }
-  const taken = kind === 'subagent' ? subagentArgs(args) : threadArgs(args)
-  return 'refused' in taken ? taken as { refused: ToolOutcome } : { tool, args: taken }
+  const { message, ...rest } = args
+  if (kind === 'thread') return { tool, args: { ...rest, ...(message === undefined ? {} : { firstMessage: message }) } }
+  const { notify: _notify, ...subagent } = rest
+  return { tool, args: { ...subagent, prompt: message } }
 }
 
 function propertiesOf(schema: JsonSchema | undefined): Record<string, JsonSchema> {
   return ((schema as { properties?: Record<string, JsonSchema> } | undefined)?.properties ?? {})
+}
+
+/** Extracts string enum values from either `enum` or a TypeBox string-literal `anyOf` union. */
+function stringEnumValues(schema: JsonSchema): string[] | null {
+  if (Array.isArray(schema.enum) && schema.enum.length > 0 && schema.enum.every((value) => typeof value === 'string')) {
+    return schema.enum as string[]
+  }
+  if (
+    Array.isArray(schema.anyOf) &&
+    schema.anyOf.length > 0 &&
+    schema.anyOf.every(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof (entry as { const?: unknown }).const === 'string' &&
+        (entry as { type?: unknown }).type === 'string'
+    )
+  ) {
+    return schema.anyOf.map((entry) => (entry as { const: string }).const)
+  }
+  return null
+}
+
+/** Normalizes a string-literal `anyOf` union into `{ type: 'string', enum }` without dropping sibling fields. */
+function normalizedEnumSchema(schema: JsonSchema, values: string[], description: string): JsonSchema {
+  const { anyOf: _anyOf, ...rest } = schema
+  return { ...rest, type: 'string', enum: [...new Set(values)], description }
 }
 
 /** One kind's arguments and the other's: one each kind takes alike is listed once, and what differs is said per kind. */
@@ -128,11 +137,23 @@ function mergedProperties(subagent: Record<string, JsonSchema>, thread: Record<s
     if (key === 'clientRequestId') continue
     const [a, b] = [subagent[key], thread[key]]
     const said = (schema: JsonSchema, kind: string) => (typeof schema.description === 'string' && schema.description ? `kind ${kind}: ${schema.description}` : `kind ${kind} only.`)
-    if (!a || !b) merged[key] = { ...(a ?? b), description: said(a ?? b, a ? 'subagent' : 'thread') }
-    else if (JSON.stringify(a) === JSON.stringify(b)) merged[key] = a
-    else {
-      const enums = [...new Set([...((a.enum as unknown[]) ?? []), ...((b.enum as unknown[]) ?? [])])]
-      merged[key] = { ...a, ...(enums.length ? { enum: enums } : {}), description: `${said(a, 'subagent')} ${said(b, 'thread')}` }
+    if (!a || !b) {
+      const single = a ?? b
+      const singleEnum = stringEnumValues(single)
+      const description = said(single, a ? 'subagent' : 'thread')
+      merged[key] = singleEnum ? normalizedEnumSchema(single, singleEnum, description) : { ...single, description }
+    } else if (JSON.stringify(a) === JSON.stringify(b)) {
+      merged[key] = a
+    } else {
+      const enumA = stringEnumValues(a)
+      const enumB = stringEnumValues(b)
+      const description = `${said(a, 'subagent')} ${said(b, 'thread')}`
+      if (enumA && enumB) {
+        merged[key] = normalizedEnumSchema(a, [...enumA, ...enumB], description)
+      } else {
+        const enums = [...new Set([...((a.enum as unknown[]) ?? []), ...((b.enum as unknown[]) ?? [])])]
+        merged[key] = { ...a, ...(enums.length ? { enum: enums } : {}), description }
+      }
     }
   }
   return merged

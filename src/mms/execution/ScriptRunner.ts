@@ -102,5 +102,3 @@ export class ScriptRunner {
     }
   }
 }
-
-export const defaultInterpreterResolver = DEFAULT_INTERPRETERS

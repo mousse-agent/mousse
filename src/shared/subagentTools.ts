@@ -1,8 +1,10 @@
+import { MOUSSE_MCP_SERVER_NAME, mousseServerToolOf } from './harness/mcpNames'
+
 /**
  * The Mousse subagent tools as a transcript row records them. A row can name its tool five ways:
  * bare (`delegate_task`, the pi loop), as an MCP tool (`mcp__mousse__delegate_task`, Claude and
- * Codex; or `mcp_mousse_delegate_task`, Antigravity), as `mousse.delegate_task` (a Codex row
- * title) or as `Called mousse.delegate_task` / `Run mcp_mousse_delegate_task` (an MCP call event).
+ * Codex; or `mcp_mousse_<12 hex>_thread_create`, Antigravity), as `mousse.delegate_task` (a Codex row
+ * title) or as `Called mousse.delegate_task` / `Run mcp_mousse_<12 hex>_thread_create` (an MCP call event).
  * Older names that still dispatch map to the tool that replaced them.
  */
 
@@ -13,50 +15,28 @@ export type SubagentToolName =
   | 'task_status'
   | 'task_cancel'
   | 'list_subagents'
-  | 'integrate_delegation'
-
-/** Name of the Mousse server in every runtime's MCP configuration. */
-const MOUSSE_SERVER = 'mousse'
 
 const TOOLS: Readonly<Record<string, SubagentToolName>> = {
   delegate_task: 'delegate_task',
-  create_subagent: 'delegate_task',
   continue_subagent: 'continue_subagent',
-  recall_subagent: 'continue_subagent',
   answer_subagent: 'answer_subagent',
   task_status: 'task_status',
   task_cancel: 'task_cancel',
   list_subagents: 'list_subagents',
-  list_delegations: 'list_subagents',
-  integrate_delegation: 'integrate_delegation',
-  integrate_subagent: 'integrate_delegation'
+  list_delegations: 'list_subagents'
 }
 
 /**
  * The subagent tool a name stands for, or null for any other tool. A name qualified with another
- * server (`mcp__other__delegate_task`) is not Mousse's tool. `create_subagents` (a batch of
- * several tasks) is not one task, so it is not a subagent tool here. `thread_create` is one when its `input` (the
+ * server (`mcp__other__delegate_task`) is not Mousse's tool. `thread_create` is one when its `input` (the
  * call's arguments, or the record kept of them) names `kind: subagent`: it starts a subagent as `delegate_task` did.
  */
 export function subagentToolName(raw: string | null | undefined, input?: unknown): SubagentToolName | null {
   if (!raw) return null
   const name = raw.trim().replace(/^(?:Called|Run)\s+/i, '').toLowerCase()
-  let server: string | null = null
-  let tool = name
-  if (name.startsWith('mcp__')) {
-    const split = name.indexOf('__', 'mcp__'.length)
-    if (split === -1) return null
-    server = name.slice('mcp__'.length, split)
-    tool = name.slice(split + 2)
-  } else if (name.startsWith(`mcp_${MOUSSE_SERVER}_`)) {
-    server = MOUSSE_SERVER
-    tool = name.slice(`mcp_${MOUSSE_SERVER}_`.length)
-  } else if (name.includes('.')) {
-    const split = name.indexOf('.')
-    server = name.slice(0, split)
-    tool = name.slice(split + 1)
-  }
-  if (server !== null && server !== MOUSSE_SERVER) return null
+  const served = mousseServerToolOf(name)
+  if (served?.server === 'relay') return null
+  const tool = served?.tool ?? name
   if (tool === 'thread_create') return startsSubagent(input) ? 'delegate_task' : null
   return TOOLS[tool] ?? null
 }
@@ -92,7 +72,7 @@ export interface SubagentToolRecord {
 export function subagentToolOfRecord(record: SubagentToolRecord): SubagentToolName | null {
   const details = record.details ?? []
   const server = details.find((detail) => detail.startsWith('Server:'))?.slice('Server:'.length).trim().split(/\s+/)[0]
-  if (server && server.toLowerCase() !== MOUSSE_SERVER) return null
+  if (server && server.toLowerCase() !== MOUSSE_MCP_SERVER_NAME && !/^mousse_[0-9a-f]{12}$/i.test(server)) return null
   const detailTool = details.find((detail) => detail.startsWith('Tool:'))?.slice('Tool:'.length).trim().split(/\s+/)[0]
   for (const candidate of [record.toolName, detailTool, record.summary, record.title]) {
     const tool = subagentToolName(candidate, record.input)

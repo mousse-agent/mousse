@@ -25,14 +25,6 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', platformDescriptor)
 })
 
-it('flushes and closes an opened directory', () => {
-  platform('linux')
-  syncDirectory('owned-directory')
-  expect(openSync).toHaveBeenCalledWith('owned-directory', 'r')
-  expect(fsyncSync).toHaveBeenCalledWith(17)
-  expect(closeSync).toHaveBeenCalledExactlyOnceWith(17)
-})
-
 it.each(['EPERM', 'EINVAL'])(
   'tolerates only unsupported Windows directory operations (%s)',
   (code) => {

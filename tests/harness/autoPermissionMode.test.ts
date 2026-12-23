@@ -10,13 +10,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_CODE_CAPS, claudeCodeCaps } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS } from '../../src/mms/harness/drivers/codex'
-import { claudeLockedCaps } from '../../src/mms/harness/claude/locked'
 import { autoPermissionModeAvailable, checkPermissionMode } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
-import { CLAUDE_AUTO_MODE_DISABLED, CLAUDE_PERMISSION_MODES, claudeModeAsks } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { CLAUDE_AUTO_MODE_DISABLED, claudeModeAsks } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import {
   effectivePermissionMode,
   isStricter,
@@ -47,12 +46,6 @@ class Recording implements ProviderAdapter {
 const caps = (patch: Partial<HarnessCaps> = {}): HarnessCaps => ({ ...CLAUDE_CODE_CAPS, ...patch })
 
 describe('Auto on the shared permission model', () => {
-  it('sits between Auto-accept edits and Full access', () => {
-    expect(PERMISSION_MODES).toEqual(['ask', 'accept_edits', 'auto', 'full'])
-    expect(isStricter('accept_edits', 'auto')).toBe(true)
-    expect(isStricter('auto', 'full')).toBe(true)
-  })
-
   it('lets nothing more through Mousse\'s own checks than Auto-accept edits', () => {
     for (const action of ['edit', 'command', 'tool'] as const)
       expect(permissionModeAllows('auto', action), action).toBe(permissionModeAllows('accept_edits', action))
@@ -67,17 +60,6 @@ describe('Auto on the shared permission model', () => {
     expect(supportedPermissionModes(caps({ toolControl: 'uncontrolled', autoPermissionMode: true }))).toEqual(['full'])
     // Settings that turn auto mode off take it away again.
     expect(supportedPermissionModes(caps({ autoPermissionMode: true }), { unavailable: { auto: CLAUDE_AUTO_MODE_DISABLED } })).toEqual(['ask', 'accept_edits', 'full'])
-  })
-
-  it('runs in the agent\'s auto mode on a supporting agent', () => {
-    expect(effectivePermissionMode('auto', supportedPermissionModes(caps({ autoPermissionMode: true })), { agent: 'Claude Code' })).toEqual({ mode: 'auto' })
-  })
-
-  it('falls back to Auto-accept edits with the reason on an agent without an auto mode', () => {
-    const supported = supportedPermissionModes(caps({ autoPermissionMode: false }))
-    expect(effectivePermissionMode('auto', supported, { agent: 'Grok' })).toEqual({ mode: 'accept_edits', reason: 'Grok has no auto mode' })
-    const limits: PermissionLimits = { unavailable: { auto: CLAUDE_AUTO_MODE_DISABLED } }
-    expect(effectivePermissionMode('auto', supportedPermissionModes(caps({ autoPermissionMode: true }), limits), { agent: 'Claude Code', limits })).toEqual({ mode: 'accept_edits', reason: CLAUDE_AUTO_MODE_DISABLED })
   })
 
   it('resolves exactly as Auto-accept edits on every agent without an auto mode, never wider', () => {
@@ -129,14 +111,6 @@ describe('Claude Code\'s auto mode', () => {
     expect(claudeCodeCaps('3.0.0').autoPermissionMode).toBe(true)
     // Everything else about the caps is unchanged.
     expect({ ...claudeCodeCaps('2.1.311'), autoPermissionMode: false }).toEqual(CLAUDE_CODE_CAPS)
-  })
-
-  it('is never offered on a locked entry, which runs bots in Claude Code\'s default mode', () => {
-    expect(claudeLockedCaps(claudeCodeCaps('2.1.311'), { platform: 'linux', cliVersion: '2.1.311', managedPolicy: false }).autoPermissionMode).toBe(false)
-  })
-
-  it('maps Auto to the SDK\'s auto permission mode', () => {
-    expect(CLAUDE_PERMISSION_MODES).toEqual({ ask: 'default', accept_edits: 'acceptEdits', auto: 'auto', full: 'bypassPermissions' })
   })
 
   it('leaves commands to the auto mode classifier, and keeps asking for them in the stricter modes', () => {

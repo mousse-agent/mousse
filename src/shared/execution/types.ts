@@ -86,8 +86,3 @@ export interface ArtifactReference {
   readonly displayName: string
   readonly createdAt: string
 }
-
-export type ExecutionFailureCode =
-  | 'cancelled' | 'timed_out' | 'budget_exceeded' | 'approval_required'
-  | 'capability_denied' | 'stale_revision' | 'dependency_missing'
-  | 'unknown_effect' | 'interrupted' | 'invalid_input' | 'executor_unavailable'

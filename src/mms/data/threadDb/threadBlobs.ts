@@ -29,11 +29,6 @@ export function missingPlaceholder(kind: 'base64' | 'text', hash: string): strin
 
 const MISSING_PATTERN = /^\[attachment unavailable: blob (base64|text):([a-f0-9]{64})\]$/
 
-/** True for the placeholder of a missing blob (what an image's data holds when its bytes are gone). */
-export function isMissingPlaceholder(value: unknown): boolean {
-  return typeof value === 'string' && MISSING_PATTERN.test(value)
-}
-
 export type BlobKey = string | number
 export interface BlobPath { v: 1; path: BlobKey[]; sha256: string; bytes: number; kind: 'base64' | 'text' }
 export interface BlobData { sha256: string; kind: 'base64' | 'text'; data: string }
@@ -308,39 +303,4 @@ export function collectBlobs(dir: string, referenced: Set<string>, minAgeMs: num
     try { rmdirSync(folder) } catch { /* not empty, or gone */ }
   }
   return removed
-}
-
-/**
- * Moves the blobs an import staged (`<stage>/blobs/<aa>/<hash>`) into the thread's `blobs/`, keeping an intact copy
- * that is already there (a damaged one is replaced), then removes the staging folder. Each new file and folder is fsynced into its parent. The caller
- * holds the thread's lock and publishes the database only after this returns.
- */
-export function publishStagedBlobs(dir: string, stage: string): number {
-  const staged = join(stage, BLOBS_DIR)
-  let moved = 0
-  if (existsSync(staged)) {
-    for (const prefix of readdirSync(staged)) {
-      for (const name of readdirSync(join(staged, prefix))) {
-        if (!/^[a-f0-9]{64}$/.test(name)) continue
-        const target = blobPath(dir, name)
-        const root = join(dir, BLOBS_DIR)
-        const folder = join(root, prefix)
-        mkdirSync(folder, { recursive: true })
-        // A copy already there is kept only when it is intact; a damaged one is replaced by the staged bytes.
-        let intact = false
-        try { intact = sha256(readFileSync(target)) === name } catch { /* absent */ }
-        if (intact) {
-          fsyncFile(target)
-        } else {
-          renameSync(join(staged, prefix, name), target)
-          moved += 1
-        }
-        fsyncDir(folder)
-        fsyncDir(root)
-      }
-    }
-    fsyncDir(dir)
-  }
-  rmSync(stage, { recursive: true, force: true })
-  return moved
 }

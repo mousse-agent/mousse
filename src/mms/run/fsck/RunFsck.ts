@@ -13,7 +13,7 @@
  */
 import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { ProfileDatabase } from '../db/ProfileDatabase'
+import { ProfileDatabase, refuseOldProfile } from '../db/ProfileDatabase'
 import type { Row } from '../db/rows'
 import { JOINED_SEND_COMMAND } from '../AgentChains'
 import { TERMINAL_RUN_STATUSES } from '../types'
@@ -29,9 +29,8 @@ export interface RunFsckOptions {
   /** Root of the profile whose run state is checked (holds the profile database). */
   profileHome: string
   /**
-   * Run ids carried by the thread's durable message queue (`queue.json`), when the caller can read
-   * thread storage. Without it a queued run counts as waiting on the queue unless its `turn.start`
-   * already ended.
+   * Run ids carried by the thread's message queue (`queue_messages`), when the caller reads it.
+   * Without it a queued run counts as waiting on the queue unless its `turn.start` already ended.
    */
   queuedRunIds?: (threadId: string) => readonly string[] | null
 }
@@ -57,9 +56,11 @@ export class RunFsck {
   /** Opens the profile database only when it exists; never creates or migrates it. */
   check(): FsckFinding[] {
     if (!existsSync(this.profileHome)) return []
+    // Opening run.db writes beside it: a profile this build does not open is left alone.
+    refuseOldProfile(this.profileHome)
     const path = join(realpathSync(resolve(this.profileHome)), 'run', 'run.db')
     if (!existsSync(path)) return []
-    const db = new ProfileDatabase({ profileHome: this.profileHome })
+    const db = new ProfileDatabase({ profileHome: this.profileHome, owner: false, checkpointIntervalMs: 0 })
     try {
       if (db.userVersion() < 1) return []
       return RunFsck.checkDatabase(db, { queuedRunIds: this.queuedRunIds })
@@ -76,9 +77,9 @@ export class RunFsck {
       ...receiptsForUnknownRuns(db),
       ...joinedSendsWithoutCopy(db),
       ...multipleActiveRuns(db),
-      ...(db.userVersion() >= 10 ? [...pausedRunsWithLiveAttempt(db), ...pausedRunsWithoutTimer(db)] : [])
+      ...pausedRunsWithLiveAttempt(db),
+      ...pausedRunsWithoutTimer(db)
     ]
-    if (db.userVersion() < 2) return findings
     const now = new Date(db.clock()).toISOString()
     return [
       ...findings,
@@ -87,7 +88,7 @@ export class RunFsck {
       ...activeRunsWithoutEffect(db),
       ...toolsStartedOnTerminalRuns(db),
       ...queuedRunsWithoutEffectOrQueueItem(db, options.queuedRunIds),
-      ...(db.userVersion() >= 3 ? runningDelegationsWithTerminalChild(db) : [])
+      ...runningDelegationsWithTerminalChild(db)
     ]
   }
 }

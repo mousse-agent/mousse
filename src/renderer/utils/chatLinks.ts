@@ -8,12 +8,13 @@ import { parseBotLink } from '../../shared/botLink'
 import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
-import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
+import { UNPLACED_THREAD_TEXT, linkedThreadIdHere, refreshComputers, threadIdOfHere, unplacedNode, useComputersStore } from '../lib/computers'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
+import type { HandedFileTarget } from '../stores/filesStore'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
 
@@ -95,14 +96,14 @@ const HOST_PREFIX = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|app|ai|
  */
 export function inlineCodeFileHref(raw: string): string | null {
   const value = raw.trim()
-  if (!value || value.length > 320 || /[\s<>"|*?{}[\]()$`'`;]/.test(value)) return null
+  if (!value || value.length > 512 || /[\s<>"|*?{}[\]()$`'`;]/.test(value)) return null
   if (/^(?:https?|ftp|mailto|tel|file|data|javascript|vbscript|blob|mousse|mousse-file):/i.test(value)) return null
-  if (value.startsWith('//') || value.startsWith('~') || value.startsWith('@') || value.startsWith('-')) return null
+  if (value.startsWith('//') || (value.startsWith('~') && !/^~[\\/]/.test(value)) || value.startsWith('@') || value.startsWith('-')) return null
   const route = classifyLink(value)
   if (route.kind !== 'relative-file') return null
   const filePath = route.path
   if (!/[\\/]/.test(filePath) || /[\\/]$/.test(filePath)) return null
-  if (!/^[a-zA-Z]:[\\/]/.test(filePath) && !filePath.startsWith('/') && !filePath.startsWith('./') && !filePath.startsWith('../')) {
+  if (!/^[a-zA-Z]:[\\/]/.test(filePath) && !filePath.startsWith('/') && !filePath.startsWith('./') && !filePath.startsWith('../') && !/^~[\\/]/.test(filePath)) {
     const segments = filePath.split('/')
     if (segments.length === 2 && MIME_PREFIX.test(filePath)) return null
     if (HOST_PREFIX.test(segments[0]!)) return null
@@ -146,38 +147,17 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
   }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
-    // A thread of another computer names a server of that computer by `localhost`. A tab of that thread reaches it
-    // (its loopback goes to that computer); any other way of opening it here would reach this computer's own.
     const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
     const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
-    if (node && linkThreadId && isLoopbackUrl(route.url)) {
-      if (store.sidebarMode === 'chats') {
-        const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
-        showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it from its thread.`, detail: route.url })
+    if (store.sidebarMode !== 'chats') {
+      const pullRequest = parseGitHubPullRequestUrl(route.url)
+      if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
+        // A link in a thread of another computer is read there first, with that computer's GitHub login.
+        openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
         return true
       }
-      const tabId = store.addBrowserTab(linkThreadId)
-      store.updateBrowserTab(tabId, { url: route.url, title: route.url })
-      store.setActiveBrowserTab(linkThreadId, tabId)
-      store.openSurfaceKind('browser')
-      return true
     }
-    // In Chats (a bot's or an agent chat) the Browser or Pull Request panel would swap the chat for the Projects
-    // workspace, so a web link opens in the person's own browser and the chat stays on screen.
-    if (store.sidebarMode === 'chats') {
-      window.open(route.url, '_blank', 'noopener,noreferrer')
-      return true
-    }
-    const pullRequest = parseGitHubPullRequestUrl(route.url)
-    if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
-      // A link in a thread of another computer is read there first, with that computer's GitHub login.
-      openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
-      return true
-    }
-    const tabId = store.addBrowserTab(store.activeThreadId)
-    store.updateBrowserTab(tabId, { url: route.url, title: route.url })
-    store.setActiveBrowserTab(store.activeThreadId, tabId)
-    store.openSurfaceKind('browser')
+    window.open(route.url, '_blank', 'noopener,noreferrer')
     return true
   }
   openFileInPanel({
@@ -192,7 +172,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
 
 /**
  * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A link another
- * computer wrote may name a thread of this one by this computer's node: it is that thread here. A thread this window
+ * computer wrote may name a thread of this one by this computer's node: it is that thread here. An older link that names
+ * its computer by an id this computer doesn't know is read by its thread's id, or says so (`linkedThreadIdHere`). A thread this window
  * does not list is read from its service first (`readUnlistedThread`): one it still has opens, one it no longer has
  * (deleted) gets a short toast, and so does one it could not read (its computer out of reach or not sharing). That read
  * opens nothing once the person moved on: another profile, another thread or chat, or a newer link clicked meanwhile.
@@ -218,10 +199,9 @@ export function openLinkedThread(linked: string): void {
     void readUnlistedThread(threadId).then((thread) => (thread === null ? missing(threadId) : unreachable(threadId)), () => unreachable(threadId))
   }
   const open = (threadId: string): void => {
-    // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
-    // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
-    // the workspace showed before (see trackThreadHistory).
-    useAppStore.setState({ lastThreadListView: 'projects' })
+    // The sidebar keeps the list the person picked (out of Chats: the one used last) and shows the thread's row there.
+    // selectThread leaves Chats only after the navigation guards agree and together with the thread it opens, so a
+    // cancelled link changes nothing and the history records that thread, not the one shown before (trackThreadHistory).
     void selectThread(threadId).catch(() => failed(threadId))
   }
   // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
@@ -256,12 +236,26 @@ export function openLinkedThread(linked: string): void {
     )
     return
   }
-  const threadId = threadIdOfHere(linked)
-  if (isQualifiedId(threadId) && !useComputersStore.getState().loaded) {
-    void refreshComputers().then(() => { if (current()) resolve(threadIdOfHere(linked)) })
+  // An older link may name its computer by an id this computer doesn't know: it is read by its thread's id, or says it
+  // can't tell which computer that is (`linkedThreadIdHere`).
+  const placed = (): string | null => {
+    const computers = useComputersStore.getState()
+    const threads = useAppStore.getState().threads
+    const threadId = linkedThreadIdHere(linked, computers, threads)
+    if (!unplacedNode(threadId, computers, threads)) return threadId
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: UNPLACED_THREAD_TEXT })
+    return null
+  }
+  if (isQualifiedId(threadIdOfHere(linked)) && !useComputersStore.getState().loaded) {
+    void refreshComputers().then(() => {
+      if (!current()) return
+      const threadId = placed()
+      if (threadId !== null) resolve(threadId)
+    })
     return
   }
-  resolve(threadId)
+  const threadId = placed()
+  if (threadId !== null) resolve(threadId)
 }
 
 /** Where a reference opens, as the service resolves it (`refs.openThread`). */
@@ -295,11 +289,14 @@ let linkClicks = 0
 function navigationMark(): string {
   const app = useAppStore.getState()
   const chats = useChatsStore.getState()
-  return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
+  return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeBotId])
 }
 
-/** Opens a file in the Files panel; a relative path is read from the thread's folder. */
-export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string }): void {
+/**
+ * Opens a file in the Files panel; a relative path is read from the thread's folder. With `handed`, a file a reply of
+ * another computer's thread handed the person opens read-only, read there by the reply and the file's id.
+ */
+export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string; handed?: HandedFileTarget }): void {
   window.dispatchEvent(new CustomEvent('mousse:open-file', { detail }))
 }
 

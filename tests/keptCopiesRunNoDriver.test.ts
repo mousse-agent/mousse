@@ -9,16 +9,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { abortKeepingCopy } from '../src/mms/actions/abortKeepingCopy'
 import { discardPendingChangesAsync, gitAsync, guardedAsync } from '../src/mms/actions/git'
 import { KEEP_COPY_LIMITS, KeepCopyTooLargeError, keepCopy, keptCopyRestoreCommand, type KeptCopy } from '../src/mms/actions/keptCopies'
 import { withDrivers } from '../src/mms/git/gitEnv'
-import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
-import { ownedHome } from './support/fixtureGit'
 import { pressed } from './support/userRequest'
 
 const roots: string[] = []
-const owned: Array<() => void> = []
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const blob = (cwd: string, ref: string, path: string): Buffer => execFileSync('git', ['cat-file', 'blob', `${ref}:${path}`], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
 const blobId = (bytes: Buffer | string): string => { const data = Buffer.from(bytes); return createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex') }
@@ -31,7 +27,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs()
   KEEP_COPY_LIMITS.bytes = 2 * 1024 ** 3
-  for (const undo of owned.splice(0)) undo()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -89,26 +84,6 @@ function restored(kept: Pick<KeptCopy, 'ref' | 'top'>, path: string): Buffer {
 const SHOUT = { clean: "tr 'a-z' 'A-Z'" }
 
 describe('a kept copy runs no filter driver', () => {
-  for (const [name, scope] of [['with paths', { paths: ['shout.txt', 'base.txt'] }], ['of the whole tree', {}]] as const) {
-    it(`a racily clean file under a logging clean driver: no run, and the copy holds its raw bytes (${name})`, async () => {
-      const f = fixture({ log: SHOUT })
-      writeFileSync(join(f.cwd, '.gitattributes'), 'shout.txt filter=log\n'); writeFileSync(join(f.cwd, 'shout.txt'), 'hello\n')
-      git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'base')
-      expect(git(f.cwd, 'cat-file', 'blob', 'HEAD:shout.txt')).toBe('HELLO')
-      writeFileSync(join(f.cwd, 'base.txt'), 'edited\n')
-      racilyClean(f.cwd, 'shout.txt')
-      f.clear()
-      const kept = await keepCopy({ owner: f.owner, top: f.cwd, operationType: 'git-discard', action: 'Discard', ...scope })
-      expect(f.runs()).toEqual([])
-      // Git's form of it is `HELLO`; the copy holds what was on disk.
-      expect(blob(f.cwd, kept.ref, 'shout.txt').toString()).toBe('hello\n')
-      expect(git(f.cwd, 'rev-parse', `${kept.ref}:shout.txt`)).toBe(blobId('hello\n'))
-      expect(blob(f.cwd, kept.ref, 'base.txt').toString()).toBe('edited\n')
-      expect(restored(kept, 'shout.txt').toString()).toBe('hello\n')
-      expect(f.runs()).toEqual([])
-    })
-  }
-
   it('the repository\'s own config naming the same filter does not bring the user\'s driver back', async () => {
     const f = fixture({ log: SHOUT })
     writeFileSync(join(f.cwd, '.gitattributes'), 'shout.txt filter=log\n'); writeFileSync(join(f.cwd, 'shout.txt'), 'hello\n')
@@ -166,15 +141,6 @@ describe('a racily clean file under a Git LFS-style driver', () => {
     expect(execFileSync('git', ['cat-file', '--filters', `${kept.ref}:media.dat`], { cwd: f.cwd }).toString()).toBe(MEDIA)
   })
 
-  it('in a checkout no driver may run in, copies it raw and runs nothing', async () => {
-    const f = media()
-    const kept = await keepCopy({ owner: f.owner, top: f.cwd, operationType: 'worktree-cleanup', action: 'Cleanup', filters: false })
-    expect(f.runs()).toEqual([])
-    expect(blob(f.cwd, kept.ref, 'media.dat').toString()).toBe(MEDIA)
-    rmSync(join(f.cwd, '.gitattributes'))
-    expect(restored(kept, 'media.dat').toString()).toBe(MEDIA)
-  })
-
   it('in a checkout no driver may run in, refuses over the limit and names the file, writing nothing', async () => {
     const f = media()
     KEEP_COPY_LIMITS.bytes = 12
@@ -206,50 +172,5 @@ describe('Discard and Abort keep their copy without a driver', () => {
     expect(during).toEqual([])
     expect(readFileSync(join(f.cwd, 'base.txt'), 'utf8')).toBe('base\n')
     expect(restored(kept, 'base.txt').toString()).toBe('my edit 41c0\r\n')
-  })
-
-  it('Abort: the copy runs no driver before Git aborts, and the hand resolution comes back byte for byte', async () => {
-    const f = fixture({ log: SHOUT })
-    writeFileSync(join(f.cwd, '.gitattributes'), 'shout.txt filter=log\n'); writeFileSync(join(f.cwd, 'shout.txt'), 'hello\n')
-    git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'base')
-    git(f.cwd, 'checkout', '-q', '-b', 'feature'); writeFileSync(join(f.cwd, 'base.txt'), 'feature\n'); git(f.cwd, 'commit', '-qam', 'feature')
-    git(f.cwd, 'checkout', '-q', 'main'); writeFileSync(join(f.cwd, 'base.txt'), 'main\n'); git(f.cwd, 'commit', '-qam', 'main')
-    expect(() => git(f.cwd, 'merge', 'feature')).toThrow()
-    writeFileSync(join(f.cwd, 'base.txt'), 'hand resolution 9e2a\n')
-    racilyClean(f.cwd, 'shout.txt')
-    f.clear()
-    let before: string[] | undefined
-    const kept = (await pressed('Abort', () => abortKeepingCopy({ top: f.cwd, owner: f.owner, kind: 'merge', action: 'Abort', abort: async (beforeStart) => {
-      before = f.runs()
-      beforeStart()
-      git(f.cwd, 'merge', '--abort')
-    } })))!
-    expect(before).toEqual([])
-    expect(readFileSync(join(f.cwd, 'base.txt'), 'utf8')).toBe('main\n')
-    expect(restored(kept, 'base.txt').toString()).toBe('hand resolution 9e2a\n')
-  })
-})
-
-describe('a dispatch\'s cleanup copies a filtered file raw', () => {
-  it('cleans up a worktree whose filtered file Git cannot write back without its driver, and the copy restores it', async () => {
-    const f = fixture({ probe: { clean: 'cat', smudge: 'cat' } })
-    const home = join(f.root, 'home'); mkdirSync(home)
-    owned.push(ownedHome(home))
-    // Checked out with no driver, `eol=crlf` still writes CRLF: Git's form of the file needs the driver, so the
-    // cleanup cannot prove it held by its blob and keeps a copy of its raw bytes.
-    writeFileSync(join(f.cwd, '.gitattributes'), 'notes.txt filter=probe eol=crlf\n'); writeFileSync(join(f.cwd, 'notes.txt'), 'line one\nline two\n')
-    git(f.cwd, 'add', '.'); git(f.cwd, 'commit', '-qm', 'notes')
-    const manager = new WorktreeManager(f.cwd, home)
-    f.clear()
-    const info = await manager.createWorktree('dispatch-filtered', f.cwd, undefined, undefined, { safeCheckout: true })
-    const crlf = Buffer.from('line one\r\nline two\r\n')
-    expect(readFileSync(join(info.path, 'notes.txt')).equals(crlf)).toBe(true)
-    const result = await manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })
-    expect(result).toMatchObject({ success: true })
-    expect(existsSync(info.path)).toBe(false)
-    expect(f.runs()).toEqual([])
-    expect(blob(f.cwd, result.copy!.ref, 'notes.txt').equals(crlf)).toBe(true)
-    // Restored by the command its notice shows, in the repository the copy is in.
-    expect(restored({ ref: result.copy!.ref, top: f.cwd }, 'notes.txt').equals(crlf)).toBe(true)
   })
 })

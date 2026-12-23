@@ -23,8 +23,8 @@ const PROVISION_OPERATION = 'workspace-provision'
 export const BRANCH_CREATE_OPERATION = 'workspace-branch-create'
 
 /**
- * Mousse deleted the thread's branch (retirement keeps its tip pinned, `WorktreeRetirementService.releaseBranches`): the
- * name is no longer Mousse's, so a branch someone makes under it later is theirs. Written before the delete.
+ * Mousse deleted the thread's branch (a prepared worktree's release, `ThreadWorkspaceManager.releasePrepared`): the name
+ * is no longer Mousse's, so a branch someone makes under it later is theirs. Written before the delete.
  */
 export const BRANCH_RELEASE_OPERATION = 'workspace-branch-release'
 /** Mousse made the released branch again at its tip (a restore): the name is Mousse's again. Written after it is made. */

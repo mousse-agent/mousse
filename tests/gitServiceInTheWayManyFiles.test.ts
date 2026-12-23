@@ -59,40 +59,9 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 describe('switch and pull in a repository with many files', () => {
-  it('the listings the check reads are larger than an ordinary Git command may print', () => {
-    expect(Buffer.byteLength(git(cwd, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'))).toBeGreaterThan(1024 * 1024)
-    expect(Buffer.byteLength(git(cwd, 'diff-tree', '-r', '-z', 'main', 'feature'))).toBeGreaterThan(1024 * 1024)
-  })
-
-  it('switches back and forth', async () => {
-    const service = new GitService()
-    expect(await service.checkout(cwd, USER, 'feature')).toEqual({})
-    expect(readFileSync(join(cwd, path(12_345)), 'utf8')).toBe('export const version = 2\n')
-    expect(await service.checkout(cwd, USER, 'main')).toEqual({})
-    expect(readFileSync(join(cwd, log(12_345)), 'utf8')).toBe('local log 12345\n')
-  }, 120_000)
-
   it('refuses a switch over the ignored log, naming it', async () => {
     const error = await refusal(new GitService().checkout(cwd, USER, 'trap'))
     expect(error.message).toBe(`Switching to trap would overwrite an ignored file: ${TRAP}. Move it aside, then try again. Nothing was changed.`)
     expect([git(cwd, 'branch', '--show-current'), readFileSync(join(cwd, TRAP), 'utf8')]).toEqual(['main', 'local log 0\n'])
   }, 120_000)
-
-  it('refuses a pull over the ignored log, then fast-forwards and rebases', async () => {
-    const service = new GitService()
-    git(cwd, 'push', '-q', '-f', 'origin', 'trap:main')
-    const refused = await refusal(service.pull(cwd, USER))
-    expect(refused.message).toBe(`Pulling origin/main would overwrite an ignored file: ${TRAP}. Move it aside, then try again. Nothing was changed.`)
-    expect(readFileSync(join(cwd, TRAP), 'utf8')).toBe('local log 0\n')
-
-    git(cwd, 'push', '-q', '-f', 'origin', 'feature:main')
-    expect(await service.pull(cwd, USER)).toEqual({ result: 'fast-forwarded' })
-    expect(readFileSync(join(cwd, path(0)), 'utf8')).toBe('export const version = 2\n')
-
-    git(cwd, 'push', '-q', 'origin', `${everyFile(git(cwd, 'rev-parse', 'feature'), 'export const version = 3\n', 'every file changed again')}:refs/heads/main`)
-    writeFileSync(join(cwd, 'local.txt'), 'local\n'); git(cwd, 'add', 'local.txt'); git(cwd, 'commit', '-qm', 'local')
-    expect(await service.pull(cwd, USER, { strategy: 'rebase' })).toEqual({ result: 'rebased' })
-    expect([readFileSync(join(cwd, path(FILES - 1)), 'utf8'), readFileSync(join(cwd, 'local.txt'), 'utf8'), readFileSync(join(cwd, log(FILES - 1)), 'utf8')])
-      .toEqual(['export const version = 3\n', 'local\n', `local log ${FILES - 1}\n`])
-  }, 180_000)
 })

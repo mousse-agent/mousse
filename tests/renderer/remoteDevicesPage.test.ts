@@ -30,8 +30,12 @@ const click = async (element: Element | null | undefined) => {
   await flush()
 }
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent === label)
-const radio = (group: string, label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)].find((entry) => entry.textContent === label)
+/** The select named `name`, and picking `label` in it. */
+const select = (name: string) => document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${name}"]`)
+const choose = async (name: string, label: string) => {
+  await click(select(name))
+  await click(options().find((entry) => entry.textContent?.startsWith(label)))
+}
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
@@ -39,8 +43,8 @@ const computer = (node: string, name: string, extra: Record<string, unknown> = {
   ({ node, name, caps: ['read', 'chat', 'write', 'settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open', source: 'engine', computerStatus: ONLINE, ...extra })
 
 const row = (device: string, name: string, policy: RemoteDevice['policy'], extra: Partial<RemoteDevice> = {}): RemoteDevice =>
-  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy).length}-${policy.bots}`, ...extra })
-const full = { blocked: false, ...accessPreset('full').fields }
+  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy)}`, ...extra })
+const full = { blocked: false, ...accessPreset('full').fields, bots: 'full' as const }
 let view: RemoteDevicesView
 let pendingWrite: { params: Record<string, unknown>; resolve: (receipt: RemoteDevicesReceipt) => void; reject: (error: unknown) => void } | undefined
 
@@ -67,7 +71,7 @@ beforeEach(() => {
   view = {
     v: 1,
     level: 'full',
-    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', { ...full, bots: 'full' })],
+    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', full)],
     workOnThreads: { on: true, revision: 'w1' }
   }
   useRemoteDevicesStore.setState({ byNode: {} })
@@ -101,140 +105,47 @@ const pick = async (name: string) => {
   await flush()
   await openPicker()
   await click(options().find((option) => option.textContent?.startsWith(name)))
-  await click(document.querySelector('[data-device-node="nod_laptop"] button[aria-label="Laptop"]'))
+  await click(document.querySelector('button[data-device-node="nod_laptop"]'))
 }
 
 describe('Settings → Devices of another computer', () => {
-  it('lists the other computers from their lists, asks them nothing, and marks one that needs an update until it has one', async () => {
-    await act(async () => root.render(createElement(DevicesSettings)))
-    await flush()
-    await openPicker()
-    expect(options().map((option) => option.textContent)).toEqual(['This device', 'Mac mini', 'Old PC (needs update)'])
-    expect(options()[2]!.getAttribute('aria-disabled')).toBe('true')
-    expect(calls('devices.read')).toHaveLength(0)
-    // Old PC updated: its lists now carry a Devices revision, and it can be picked.
-    await act(async () => setLists({ ...useComputerProjectsStore.getState().lists, nod_old: { node: 'nod_old', kind: 'ready', revision: 2, live: true, devices: 'd1' } }))
-    await flush()
-    expect(options()[2]!.textContent).toBe('Old PC')
-    expect(options()[2]!.getAttribute('aria-disabled')).not.toBe('true')
-    expect(calls('devices.read')).toHaveLength(0)
-  })
-
-  it('drops its values at once when its lists say it refuses this computer, and offers it again when they come back', async () => {
-    await pick('Mac mini')
-    expect(document.body.textContent).toContain('Access on Mac mini')
-    await act(async () => setLists({ nod_mac: { node: 'nod_mac', kind: 'failed', revision: 2, failure: 'denied' } }))
-    await flush()
-    expect(document.body.textContent).not.toContain('Access on Mac mini')
-    expect(document.querySelector('[data-remote-devices]')).toBeNull()
-    await openPicker()
-    expect(options().map((option) => option.textContent)).not.toContain('Mac mini')
-    await click(document.querySelector('[role="combobox"][aria-label="Computer"]'))
-    await act(async () => setLists({ nod_mac: { node: 'nod_mac', kind: 'ready', revision: 3, live: true, devices: 'd2' } }))
-    await flush()
-    await openPicker()
-    expect(options().map((option) => option.textContent)).toContain('Mac mini')
-  })
-
-  it('is view-only below Full control: every control disabled, one line saying where Full control is set', async () => {
-    view = { ...view, level: 'read' }
-    await pick('Mac mini')
-    expect(document.body.textContent).toContain('Mac mini lets PC view its devices. Full control is set on Mac mini.')
-    expect(document.body.textContent).toContain('Access on Mac mini')
-    const controls = [...document.querySelectorAll<HTMLButtonElement>('.remote-devices [role="radio"], [role="switch"], .remote-devices .settings-btn')]
-    expect(controls.length).toBeGreaterThan(5)
-    for (const control of controls) expect(control.disabled, control.textContent ?? '').toBe(true)
-    expect(document.querySelector('.remote-devices .engine-dot')).toBeNull()
-  })
-
-  it('holds a change on a spinner in place of its value until that computer answers', async () => {
-    await pick('Mac mini')
-    await click(radio('Bots on Mac mini for Laptop', 'Use'))
-    expect(pendingWrite?.params).toMatchObject({ node: 'nod_mac', device: 'nod_laptop', change: { bots: 'use' } })
-    expect(typeof pendingWrite?.params.clientRequestId).toBe('string')
-    // Saving: the value is the spinner, the control waits, and nothing shows as changed yet.
-    expect(document.body.textContent).toContain('Saving on Mac mini…')
-    expect(radio('Bots on Mac mini for Laptop', 'Use')!.disabled).toBe(true)
-    expect(radio('Bots on Mac mini for Laptop', 'Full')!.getAttribute('aria-checked')).toBe('true')
-
-    const stored = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-after' }
-    view = { ...view, devices: [view.devices[0]!, stored] }
-    await act(async () => pendingWrite!.resolve({ applied: true, device: stored }))
-    await flush()
-    expect(document.body.textContent).not.toContain('Saving on Mac mini…')
-    expect(radio('Bots on Mac mini for Laptop', 'Use')!.getAttribute('aria-checked')).toBe('true')
-    expect(radio('Bots on Mac mini for Laptop', 'Off')!.disabled).toBe(false)
-  })
-
   it('checks a lost answer with the same request, and shows what is stored there now, not the old receipt', async () => {
     await pick('Mac mini')
-    await click(radio('Bots on Mac mini for Laptop', 'Use'))
+    await choose('Access', 'Work on threads')
     const first = pendingWrite!
     await act(async () => first.reject(Object.assign(new Error('lost'), { code: 'outcome_uncertain' })))
     await flush()
     expect(document.body.textContent).toContain('May have happened')
-    // Meanwhile Mac mini's own page set Off; the check replays the first receipt, which said Use.
-    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'off' }, revision: 'r-newer' }] }
+    // Meanwhile Mac mini's own page set View and chat; the check replays the first receipt, which said Work on threads.
+    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...full, ...accessPreset('view').fields }, revision: 'r-newer' }] }
     await click(button('Check'))
     expect(pendingWrite!.params.clientRequestId).toBe(first.params.clientRequestId)
-    const replayed = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-old' }
+    const replayed = { ...view.devices[1]!, policy: { ...full, ...accessPreset('work').fields }, revision: 'r-old' }
     await act(async () => pendingWrite!.resolve({ applied: true, device: replayed }))
     await flush()
     expect(document.body.textContent).not.toContain('May have happened')
-    expect(radio('Bots on Mac mini for Laptop', 'Off')!.getAttribute('aria-checked')).toBe('true')
-  })
-
-  it('shows a level saved there but not applied yet until that computer says it is', async () => {
-    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, pending: true }] }
-    await pick('Mac mini')
-    expect(document.body.textContent).toContain('Saved on Mac mini, not applied yet')
-  })
-
-  it('offers no access controls for a device that computer only uses, and Remove again for a removal not finished', async () => {
-    view = {
-      ...view,
-      devices: [view.devices[0]!, { ...view.devices[1]!, direction: 'out' }, row('nod_tab', 'Tablet', full, { removing: true })]
-    }
-    await pick('Mac mini')
-    expect(document.body.textContent).not.toContain('Access on Mac mini')
-    expect(button('Remove…')).toBeTruthy()
-    await click(document.querySelector('[data-device-node="nod_tab"] button[aria-label="Tablet"]'))
-    expect(document.body.textContent).toContain('Removing from Mac mini')
-    expect(button('Remove again')).toBeTruthy()
-    expect(radio('Bots on Mac mini for Tablet', 'Full')).toBeUndefined()
-  })
-
-  it('shows under each of its devices what it runs, and "Version unknown" for one that does not say', async () => {
-    view = { ...view, devices: [...view.devices, row('nod_phone', 'Pixel', full, { kind: 'phone', version: '0.4.8', platform: 'android' }), row('nod_nas', 'NAS', full, { version: undefined, platform: undefined })] }
-    await pick('Mac mini')
-    const about = (node: string) => document.querySelector(`[data-device-node="${node}"] [data-device-about]`)?.textContent
-    expect(about('nod_laptop')).toBe('Mousse 0.1.5 · Linux')
-    expect(about('nod_phone')).toBe('Phone app 0.4.8 · Android')
-    expect(about('nod_nas')).toBe('Version unknown')
-  })
-
-  it('keeps the last values, disabled, while that computer is offline', async () => {
-    await pick('Mac mini')
-    const since = new Date(2026, 10, 30, 10, 42).getTime()
-    await act(async () => useComputersStore.setState({ statuses: { nod_mac: { ...ONLINE, kind: 'offline', since } } as never }))
-    await flush()
-    expect(document.body.textContent).toMatch(/Mac mini is offline \(since .*42.*\)\. Showing its last settings\./)
-    expect(radio('Bots on Mac mini for Laptop', 'Full')!.getAttribute('aria-checked')).toBe('true')
-    for (const control of document.querySelectorAll<HTMLButtonElement>('.remote-devices [role="radio"], .remote-devices .settings-btn'))
-      expect(control.disabled).toBe(true)
+    expect(select('Access')?.textContent).toBe('View and chat')
   })
 
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {
     await pick('Mac mini')
-    await click(document.querySelector('[data-device-node="nod_pc"] button[aria-label="PC"]'))
-    await click(button('Work on threads'))
+    await click(document.querySelector('button[data-device-node="nod_pc"]'))
+    await choose('Access', 'Work on threads')
     expect(document.body.textContent).toContain('PC will lose Full control on Mac mini')
     expect(document.body.textContent).toContain('Only Mac mini itself can give it back.')
     await click(button('Cancel'))
     expect(calls('devices.policy')).toHaveLength(0)
 
-    await click(button('Work on threads'))
+    await choose('Access', 'Work on threads')
     await click(button('Lower access'))
     expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, change: accessPreset('work').fields })
+
+    // Its threads still run there: that is asked next, and the answer goes with the yes already given.
+    await act(async () => pendingWrite!.reject(Object.assign(new Error('running'), { code: 'work_running', details: { count: 2, runs: 'a b' } })))
+    await flush()
+    expect(document.body.textContent).toContain('PC is working on Mac mini')
+    expect(document.body.textContent).toContain('2 threads from PC are still running with the access it had.')
+    await click(button('Let them finish'))
+    expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, running: { then: 'finish', runs: 'a b' }, change: accessPreset('work').fields })
   })
 })

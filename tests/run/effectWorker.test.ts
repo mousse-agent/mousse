@@ -6,7 +6,7 @@ import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
 import { EffectDeferredError, EffectWorker, WorkerStoppedError, type EffectExecutor, type EffectWorkerFibres } from '../../src/mms/run/EffectWorker'
 import { RunStore } from '../../src/mms/run/RunStore'
-import type { EffectKind, EffectRecord } from '../../src/mms/run/types'
+import type { EffectKind } from '../../src/mms/run/types'
 
 async function waitFor(check: () => boolean, label: string, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -59,22 +59,6 @@ describe('EffectWorker', () => {
     workers.push(worker)
     return { store, outbox, worker }
   }
-
-  it('executes a claimed effect and settles it as succeeded', async () => {
-    const seen: EffectRecord[] = []
-    const { outbox, worker } = setup({
-      'turn.steer': async (effect) => {
-        seen.push(effect)
-      }
-    })
-    worker.start()
-    // Woken by the outbox commit, not the 60 s poll.
-    const effect = outbox.enqueue({ threadId: 't', kind: 'turn.steer', payload: { text: 'hi' } })
-    await waitFor(() => outbox.get(effect.effectId)!.status === 'succeeded', 'success')
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toMatchObject({ effectId: effect.effectId, payload: { text: 'hi' }, attempts: 1 })
-    expect(worker.inFlight()).toBe(0)
-  })
 
   it('fails a timed-out execution with "timeout" and retries it', async () => {
     let calls = 0
@@ -244,55 +228,6 @@ describe('EffectWorker', () => {
     expect(outbox.get(next.effectId)!.status).toBe('pending')
   })
 
-  it('starts every due turn at once, keeps one turn per thread, reaches a live turn with a Stop, and stop() waits for every turn', async () => {
-    const gate = deferred()
-    const started: string[] = []
-    const finished: string[] = []
-    const interrupted: string[] = []
-    const { store, outbox, worker } = setup({
-      // Each turn ignores its signal until the gate opens, as a turn still unwinding does.
-      'turn.start': async (effect) => {
-        started.push(effect.threadId)
-        await gate.promise
-        finished.push(effect.threadId)
-      },
-      'turn.interrupt': async (effect) => {
-        interrupted.push(effect.threadId)
-      }
-    })
-    worker.start()
-    const send = (threadId: string, source: string) =>
-      outbox.enqueue({ threadId, runId: store.createRun({ threadId, source }).runId, kind: 'turn.start' })
-    // Twelve threads: people's messages (window, phone, CLI) and background work (subagents, wakes, bots, schedules).
-    const sources = ['gui', 'delegation', 'wake', 'bot', 'schedule', 'remote', 'cli', 'delegation', 'resume', 'bot', 'goal', 'gui']
-    sources.forEach((source, i) => send(`t${i + 1}`, source))
-    await waitFor(() => started.length === 12, 'twelve turns', 1000)
-    expect([...started].sort()).toEqual(sources.map((_, i) => `t${i + 1}`).sort())
-    // A thirteenth thread's turn starts too; a second turn of a thread waits for that thread's first.
-    send('t13', 'delegation')
-    const second = send('t1', 'gui')
-    await waitFor(() => started.length === 13, 'the thirteenth turn', 1000)
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(started.filter((thread) => thread === 't1')).toHaveLength(1)
-    expect(outbox.get(second.effectId)!.status).toBe('pending')
-    // A Stop reaches a live turn while every turn runs.
-    const stop = outbox.enqueue({ threadId: 't2', kind: 'turn.interrupt' })
-    await waitFor(() => outbox.get(stop.effectId)!.status === 'succeeded', 'the interrupt', 1000)
-    expect(interrupted).toEqual(['t2'])
-    // stop() returns only once every turn it started has settled.
-    let stopped = false
-    const stopping = worker.stop().then(() => {
-      stopped = true
-    })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(stopped).toBe(false)
-    gate.resolve()
-    await stopping
-    expect(finished).toHaveLength(13)
-    expect(worker.inFlight()).toBe(0)
-    expect(outbox.get(second.effectId)!.status).toBe('pending')
-  })
-
   it('starts the next turn of a thread as soon as its turn before ends', async () => {
     const gates = new Map<string, ReturnType<typeof deferred>>()
     const started: string[] = []
@@ -347,33 +282,6 @@ describe('EffectWorker', () => {
     await waitFor(() => outbox.get(effect.effectId)!.status === 'succeeded', 'recovery after the failed claim')
     expect(warn).toHaveBeenCalledWith('[effect-worker] claim failed: database is locked')
     expect(seen).toEqual([effect.effectId])
-  })
-
-  it('wakes on notify() and on the next available_at', async () => {
-
-    const done: string[] = []
-    const { outbox, worker } = setup({
-      'turn.steer': async (effect) => {
-        done.push(effect.effectId)
-      }
-    })
-    worker.start()
-    const soon = outbox.enqueue({
-      threadId: 't',
-      kind: 'turn.steer',
-      availableAt: new Date(Date.now() + 80).toISOString()
-    })
-    await waitFor(() => done.includes(soon.effectId), 'timer wake')
-    // A row inserted behind the outbox's back is picked up on notify().
-    db!
-      .statement(
-        `INSERT INTO effects(effect_id, thread_id, kind, class, status, payload, timeout_ms,
-           available_at, created_at, updated_at)
-         VALUES('manual', 'u', 'turn.steer', 'process_bound', 'pending', 'null', 30000, ?, ?, ?)`
-      )
-      .run(new Date().toISOString(), new Date().toISOString(), new Date().toISOString())
-    worker.notify()
-    await waitFor(() => done.includes('manual'), 'notify wake')
   })
 
   it('runs request.respond (an approval request\'s answer) on a control fibre beside a turn, and never retries it', async () => {

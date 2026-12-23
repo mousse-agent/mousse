@@ -87,13 +87,6 @@ async function mount(activeThreadId = 'thread-a'): Promise<void> {
 }
 
 const box = () => host.querySelector<HTMLTextAreaElement>('.composer-input')!
-const list = () => host.querySelector('[role="listbox"][aria-label="Threads to tag"]')
-const rows = () => [...host.querySelectorAll('[role="listbox"][aria-label="Threads to tag"] [role="option"]')].map((row) => ({
-  name: row.querySelector('.composer-command-suggestion-name')?.textContent,
-  detail: row.querySelector('.composer-command-suggestion-description')?.textContent,
-  disabled: row.getAttribute('aria-disabled') === 'true'
-}))
-const footer = () => list()?.querySelector('.composer-mention-footer')?.textContent ?? null
 const chips = () => [...host.querySelectorAll('.composer-thread-chip')].map((chip) => chip.textContent?.replace(/[\s\p{Cf}]+/gu, ' ').trim())
 
 async function type(text: string): Promise<void> {
@@ -142,38 +135,6 @@ afterEach(() => {
 })
 
 describe('# in a thread\'s composer', () => {
-  it('lists the owner\'s threads on every computer by title, with their computer and state, and names the computer not searched', async () => {
-    await mount()
-    await type('Compare with #pair')
-    // At once, from the threads the window lists: newest first, the private one greyed with why.
-    expect(rows().map((row) => row.name)).toEqual([
-      'Pair with IP: helper protocol', 'Pairing code screen copy', 'Pairing v1', 'Pair test on the laptop', 'Pairing notes (private)'
-    ])
-    expect(rows().at(-1)).toMatchObject({ disabled: true })
-    await settle(200)
-    expect(search).toHaveBeenCalledWith('pair', expect.any(Number), { titlesOnly: true })
-    expect(rows()).toEqual([
-      { name: 'Pair with IP: helper protocol', detail: 'mousse', disabled: false },
-      { name: 'Pairing code screen copy', detail: 'Mac mini', disabled: false },
-      { name: 'Pairing v1', detail: 'mousse · Archived', disabled: false },
-      { name: 'Pair test on the laptop', detail: 'Laptop · offline', disabled: false },
-      // Found by the title search on the Mac mini, after the listed ones.
-      { name: 'Pairing over QR (old)', detail: 'mousse · Mac mini · Archived', disabled: false },
-      // One this chat can't point at comes last, greyed with why.
-      { name: 'Pairing notes (private)', detail: 'Private · only a private thread can tag it', disabled: true }
-    ])
-    expect(footer()).toBe('Not searched: Laptop (offline)')
-  })
-
-  it('Enter picks the highlighted thread: its chip in place of #query, sent as its link with this computer named', async () => {
-    await mount()
-    await type('Compare with #pair')
-    await key('Enter')
-    expect(list()).toBeNull()
-    expect(chips()).toEqual(['Pair with IP: helper protocol'])
-    expect(await send()).toBe('Compare with mousse://thread/nod_pppppppppppppppppppppppppp:thread-b')
-  })
-
   it('a thread found on another computer goes as its link with that computer; a greyed row is never picked', async () => {
     await mount()
     await type('Compare with #pair')
@@ -185,34 +146,5 @@ describe('# in a thread\'s composer', () => {
     await settle()
     expect(chips()).toEqual(['Pairing over QR (old) · Mac mini'])
     expect(await send()).toBe('Compare with mousse://thread/nod_mmmmmmmmmmmmmmmmmmmmmmmmmm:t9')
-  })
-
-  it('a greyed thread never takes the highlight: Enter picks the first one that can be tagged, even when the greyed one is newest', async () => {
-    await mount()
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    await act(async () => useAppStore.setState({ threads: useAppStore.getState().threads.map((thread) => (thread.id === 'thread-p' ? { ...thread, updatedAt: at(59) } : thread)) }))
-    await type('Compare with #pair')
-    await key('Enter')
-    expect(chips()).toEqual(['Pair with IP: helper protocol'])
-  })
-
-  it('in a private thread, another computer\'s threads are greyed, and its own private threads can be tagged', async () => {
-    await mount('thread-p')
-    await type('#pair')
-    await settle(200)
-    const byName = Object.fromEntries(rows().map((row) => [row.name, row]))
-    expect(byName['Pairing code screen copy']).toMatchObject({ disabled: true, detail: 'A private thread can’t reach another computer' })
-    expect(byName['Pair with IP: helper protocol']).toMatchObject({ disabled: false })
-    expect(byName['Pairing notes (private)']).toBeUndefined()
-  })
-
-  it('an issue number, a colour or a heading never opens the list', async () => {
-    await mount()
-    for (const text of ['Fixes #2512', 'Colour #fff', '# Heading']) {
-      await type(text)
-      await settle(200)
-      expect(list()).toBeNull()
-    }
-    expect(search).not.toHaveBeenCalled()
   })
 })

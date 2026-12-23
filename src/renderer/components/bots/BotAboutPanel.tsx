@@ -4,6 +4,8 @@ import {
   FolderSearch, GitPullRequest, Globe, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
 } from '../../lib/icons'
 import type { BotContextSummary, BotDetail, BotPermissionItem, BotReminderItem, BotRunItem, BotSummary, BotTurnUsageSummary } from '../../../shared/bots/personal/chat'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
+import { moreText } from './botChatShape'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotComputerChoice, BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
@@ -13,7 +15,7 @@ import { Switch } from '../settings/SettingsRow'
 import { RemoveButton } from '../settings/IconButtons'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
-import { BotComputerSelect, BotModelRows, BotModelSelect } from './BotRunsOn'
+import { BotComputerSelect, BotModelRows } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
 import { BotDevicesRow } from './BotDevices'
 import { memorySplitText } from './BotMemoryDialog'
@@ -291,24 +293,14 @@ function useRunsOn(botId: string, refresh: string) {
   // A pick in the header's model menu reads the rows into the store: Runs on shows them too.
   const shared = useBotsStore((state) => state.modelInfo[botId])
   useEffect(() => { if (shared && !saving.current) setChoices(shared) }, [shared])
-  const pick = async (model: string | null) => {
-    if (!choices) return
-    setError(null)
-    try {
-      await client.setModel(botId, model)
-      setChoices({ ...choices, model })
-    } catch (cause) {
-      setError(errorText(cause))
-    }
-  }
-  const save = async (shown: BotShownRows, change: Parameters<typeof client.setSlots>[1]) => {
+  const save = async (rows: Partial<BotShownRows>) => {
     if (!choices) return
     const before = choices
     setError(null)
-    setChoices({ ...choices, slots: shown, model: shown.talk?.model ?? null })
+    setChoices({ ...choices, slots: { ...choices.slots, ...rows } })
     saving.current += 1
     try {
-      await client.setSlots(botId, change)
+      await client.setSlots(botId, rows)
     } catch (cause) {
       setChoices(before)
       setError(errorText(cause))
@@ -335,15 +327,15 @@ function useRunsOn(botId: string, refresh: string) {
     }
     read()
   }
-  return { choices, error, pick, save, saveImage }
+  return { choices, error, save, saveImage }
 }
 
 type RunsOnState = ReturnType<typeof useRunsOn>
 
 /** "Opus 5.5, high" for the Talk row's pick, from the entry that offers it; null when nothing is picked. */
 function talkModelText(choices: RunsOnState['choices']): string | null {
-  const pick = choices?.slots?.talk
-  if (!pick || !choices?.providers) return null
+  const pick = choices?.slots.talk
+  if (!choices || !pick) return null
   const listing = choices.providers.find((provider) => provider.instanceId === pick.instanceId)
   const model = listing?.models.find((option) => option.id === pick.model)
   if (!model) return shortModelName(modelNameFromId(pick.model))
@@ -359,7 +351,6 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   useOwnerModels(bot)
   if (!choices) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
   const name = bot.name
-  const slots = choices.slots
   const blocked = botSetupBlock(bot)
   // Build computer list: for a remote bot, RemoteBots strips other computers from bots.model.get, so combine with
   // the viewing computer's known computers. Single-computer setups have <= 1 entry and hide the row completely.
@@ -381,14 +372,12 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
       }
     : { computer: choices.computer, computers: choices.computers }
   return <>
-    {slots && choices.providers
-      ? <div id={RUNS_ON_ID} className="bot-about-models">
+      <div id={RUNS_ON_ID} className="bot-about-models">
         <BotModelRows
           name={name}
           providers={choices.providers}
           unavailableProviders={choices.unavailableProviders}
-          slots={slots}
-          borrows
+          slots={choices.slots}
           {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
           {...(choices.named ? { named: choices.named } : {})}
           {...(choices.imageProviders ? {
@@ -396,21 +385,12 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
               providers: choices.imageProviders,
               pick: choices.image ?? null,
               ...(choices.imagesMissing ? { missing: choices.imagesMissing } : {}),
-              ...(choices.images ? { usage: choices.images } : {}),
               onPick: (image) => void state.saveImage(image)
             }
           } : {})}
-          onPick={(rows, picked) => {
-            const changed = Object.fromEntries(rows.map((row) => [row, picked])) as Partial<BotShownRows>
-            void state.save({ ...slots, ...changed }, { slots: changed })
-          }}
-          onOneWork={() => void state.save({ ...slots, light: slots.medium, hard: slots.medium }, { oneWork: true })}
+          onPick={(row, picked) => void state.save({ [row]: picked })}
         />
       </div>
-      : <div className="bot-about-line" data-testid="bot-about-model">
-        <span>Model</span>
-        <BotModelSelect ariaLabel={`${name}'s model`} models={choices.models} value={choices.model} onChange={(model) => void state.pick(model)} />
-      </div>}
     {computerChoices.computers.length > 1 ? (
       <div className="bot-about-line" data-testid="bot-about-computer">
         <span>Computer</span>
@@ -508,14 +488,10 @@ function Memory({ botId, detail }: { botId: string; detail: unknown }) {
   </button>
 }
 
-/** What the bot does now, in words: its work, its chat turn, paused, stuck, or free since its last message. */
+/** What the bot does now, in words: its presence line ("+2 more" when more runs), or free since its last message. */
 function doingText(bot: BotSummary, now: number): string {
-  if (bot.state === 'paused') return 'Paused'
-  const work = bot.work?.find((item) => item.status === 'running') ?? bot.work?.[0]
-  if (work) return capital(work.title)
-  if (bot.chat) return bot.chat.offline ? 'Waiting for the internet' : 'Writing a reply'
-  if (bot.error) return bot.stateText || 'Stuck'
-  if (bot.needsOwner) return bot.stateText || 'Waiting for you'
+  const { state, line, more } = summaryPresence(bot)
+  if (line) return capital(state === 'working' && more ? `${line} ${moreText(more)}` : line)
   return bot.last ? `Free · last message ${agoText(bot.last.at, now)}` : 'Free'
 }
 

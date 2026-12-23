@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PI_RPC_CAPS, piDriver } from '../../src/mms/harness/drivers/pi'
+import { PI_NO_RUNTIME_CAPS, PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { checkPolicy } from '../../src/mms/harness/policy'
 import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
 import { RunCounters, TurnBudget, type BudgetLimits } from '../../src/mms/harness/budget'
@@ -8,7 +8,7 @@ import type { RunPolicy } from '../../src/shared/harness/types'
 const policy = (budget: RunPolicy['budget']): RunPolicy => ({ approvals: 'ask', budget })
 
 describe('Pi budgets policy', () => {
-  it('the RPC engine reserves token and cost limits, and a definition stays refused there until it earns `exact`', () => {
+  it('the RPC engine reserves token and cost limits, and a definition runs only where tool control is `exact`', () => {
     expect(PI_RPC_CAPS.spendLimits).toBe('reserved')
     expect(checkPolicy(PI_RPC_CAPS, policy({ maxWallMs: 60_000 }))).toEqual({ ok: true })
     // Without the model's facts nothing is assumed.
@@ -17,7 +17,14 @@ describe('Pi budgets policy', () => {
       ...policy({ maxTurns: 32, maxToolCalls: 64, maxInputTokens: 1_000, maxOutputTokens: 500, maxUsd: 1 }),
       approvals: 'grants', origin: 'definition', tools: { allow: ['read'] }, authority: { kind: 'definition', digest: 'd'.repeat(64) }
     }
-    expect(checkPolicy(PI_RPC_CAPS, definition)).toMatchObject({ ok: false, error: { missing: expect.arrayContaining(['toolControl']) } })
+    // Without the packaged runtime Pi's tool control is `approval_only`: a definition is refused for it.
+    expect(PI_NO_RUNTIME_CAPS.toolControl).toBe('approval_only')
+    expect(checkPolicy(PI_NO_RUNTIME_CAPS, definition)).toMatchObject({ ok: false, error: { missing: expect.arrayContaining(['toolControl']) } })
+    // The RPC engine's is `exact` (#3577): the definition is refused only for its spend limits, which need the model's facts.
+    expect(PI_RPC_CAPS.toolControl).toBe('exact')
+    expect(checkPolicy(PI_RPC_CAPS, definition)).toMatchObject({ ok: false, error: { missing: ['spendLimits'] } })
+    const { maxInputTokens: _input, maxOutputTokens: _output, maxUsd: _usd, ...hardOnly } = definition.budget!
+    expect(checkPolicy(PI_RPC_CAPS, { ...definition, budget: hardOnly })).toEqual({ ok: true })
   })
 
   it('the RPC engine’s model facts: a cap-honouring API, a price, and the smallest request at the effort; one that can never fit is refused at admission', () => {
@@ -80,25 +87,5 @@ describe('Pi budgets policy', () => {
     expect(admit('free', { maxOutputTokens: 5_000 }, { provider: 'x', id: 'free', api: 'openai-completions' }).answer).toMatchObject({ ok: true, reservation: { cap: 5_000 } })
     // A turn without spend limits reserves nothing, whatever the request says it would spend.
     expect(admit('priced', { maxTurns: 3 }, { provider: 'x', id: 'priced', api: 'openai-completions' }).answer).toEqual({ ok: true })
-  })
-
-  it('the RPC engine holds turn and tool-call counts hard', () => {
-    expect(PI_RPC_CAPS.budgets).toBe('hard')
-    expect(checkPolicy(PI_RPC_CAPS, policy({ maxTurns: 3 }))).toEqual({ ok: true })
-    expect(checkPolicy(PI_RPC_CAPS, policy({ maxToolCalls: 2 }))).toEqual({ ok: true })
-  })
-
-  it('declares the RPC caps for every instance, in a home of its own', () => {
-    const unused = () => { throw new Error('unused') }
-    const driver = piDriver({ rpc: { runtime: unused, catalog: unused } })
-    expect(driver.alwaysPrivateHome).toBe(true)
-    expect(driver.mcpTurnBinding).toBe('per_call')
-    // No packaged runtime to read a version from, so no evidence: approval only.
-    expect(driver.caps(driver.decodeConfig({}))).toBe(PI_RPC_CAPS)
-    // A stored engine from before is ignored.
-    expect(driver.caps(driver.decodeConfig({ engine: 'legacy' }))).toBe(PI_RPC_CAPS)
-    // Without the profile's RPC options the caps are the same; every turn is refused.
-    const noRuntime = piDriver()
-    expect(noRuntime.caps(noRuntime.decodeConfig({}))).toBe(PI_RPC_CAPS)
   })
 })

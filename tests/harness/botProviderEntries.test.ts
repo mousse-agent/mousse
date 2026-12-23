@@ -6,13 +6,15 @@
  * on Linux on a recorded version only.
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
+import { BotChatService } from '../../src/mms/bots/chat/BotChatService'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { codexDriver } from '../../src/mms/harness/drivers/codex'
+import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
+import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -29,7 +31,6 @@ const tempDir = (prefix: string) => {
 }
 let ownerHome: string
 beforeEach(() => {
-  // The owner's own Claude Code sign-in.
   ownerHome = tempDir('mousse-owner-claude-')
   writeFileSync(join(ownerHome, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'owner-token', refreshToken: 'owner-refresh' } }))
   vi.stubEnv('CLAUDE_CONFIG_DIR', ownerHome)
@@ -39,7 +40,6 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-/** A `claude` whose `--version` prints the version in `version.txt` beside it. */
 function fakeClaude(version: string) {
   const dir = tempDir('mousse-fakeclaude-')
   mkdirSync(join(dir, 'node_modules', 'claude'), { recursive: true })
@@ -49,30 +49,22 @@ function fakeClaude(version: string) {
   writeFileSync(join(dir, 'node_modules', 'claude', 'package.json'), JSON.stringify({ name: 'claude' }))
   writeFileSync(script, `#!/usr/bin/env node\nconsole.log(require('fs').readFileSync(${JSON.stringify(versionFile)}, 'utf8') + ' (Claude Code)')\n`)
   chmodSync(script, 0o755)
-  return { binary: script, setVersion: (next: string) => writeFileSync(versionFile, next) }
+  return { binary: script }
 }
 
 const botPolicy: RunPolicy = { origin: 'bot', tools: { allow: ['Read'] }, approvals: 'grants', approve: 'host', authority: { kind: 'bot', digest: 'd' } }
 
-function profile(options: { platform?: NodeJS.Platform; version?: string; owner?: 'subscription' | 'api_key' | 'signed_out'; stored?: (binary: string) => Record<string, unknown>; removed?: string[] } = {}) {
+function profile(options: { platform?: NodeJS.Platform; version?: string } = {}) {
   const profileHome = tempDir('mousse-bot-entries-')
   const claude = fakeClaude(options.version ?? '2.1.306')
   const questions = new UserQuestionService()
-  const authEnvs: Record<string, string | undefined> = {}
-  const owner = options.owner ?? 'subscription'
-  const runAuth = (instanceId: string) => async (_binary: string, _args: string[], env: NodeJS.ProcessEnv) => {
-    authEnvs[instanceId] = env.CLAUDE_CONFIG_DIR
-    if (instanceId !== 'claude') return JSON.stringify({ loggedIn: false })
-    if (owner === 'signed_out') return JSON.stringify({ loggedIn: false })
-    return JSON.stringify(owner === 'subscription' ? { loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' } : { loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty' })
-  }
-  const builtIn = new ClaudeSubscriptionProviderService(profileHome, questions, { findBinary: () => claude.binary, runAuth: runAuth('claude') })
-  let stored: unknown = options.stored?.(claude.binary) ?? { claude: { driver: 'claude', enabled: true, config: { binaryPath: claude.binary } } }
-  let removed = options.removed
+  const runAuth = async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' })
+  const builtIn = new ClaudeSubscriptionProviderService(profileHome, questions, { findBinary: () => claude.binary, runAuth })
+  let stored: unknown = { claude: { driver: 'claude', enabled: true, config: { binaryPath: claude.binary } } }
   const instanceMap = new ProviderInstanceService({
     store: {
-      read: () => ({ instances: stored, seedVersion: 1, ...(removed ? { removed } : {}) }),
-      write: (next) => { stored = next.instances; removed = next.removed }
+      read: () => ({ instances: stored, seedVersion: 1 }),
+      write: (next) => { stored = next.instances }
     }
   })
   const harness = createHarnessGateway({
@@ -86,104 +78,132 @@ function profile(options: { platform?: NodeJS.Platform; version?: string; owner?
       claudeCodeDriver({
         builtIn: () => builtIn,
         platform: options.platform ?? 'linux',
-        managedPolicy: () => false,
-        onLockedProcess: () => undefined,
         pty: { available: () => true },
-        createService: (context, serviceOptions) => new ClaudeSubscriptionProviderService(context.profileHome, questions, { ...serviceOptions, runAuth: runAuth(context.instanceId) })
+        createService: (context, serviceOptions) => new ClaudeSubscriptionProviderService(context.profileHome, questions, { ...serviceOptions, runAuth })
       })
     ]
   })
-  return { harness, profileHome, claude, authEnvs, stored: () => stored as Record<string, { driver: string; config?: Record<string, unknown> }> }
+  return { harness }
 }
 
-const LOCKED = 'claude:mine'
-const withLocked = (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, [LOCKED]: { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', binaryPath } } })
-
-describe('bots run on the owner\'s own provider entries', () => {
-  it('the owner\'s signed-in Claude Code holds a bot on every platform, and nothing is added for bots', async () => {
+describe('canHoldBot on owner provider entries', () => {
+  it('owner Claude Code entry holds a bot policy on every platform', async () => {
     for (const platform of ['linux', 'darwin', 'win32'] as const) {
       const p = profile({ platform })
-      expect((await p.harness.instances.recheck('claude')).auth, platform).toMatchObject({ state: 'signed_in', credential: 'subscription' })
-      expect(p.harness.canHoldBot('claude', botPolicy), platform).toEqual({ ok: true })
-      expect('ensureBotRunner' in p.harness).toBe(false)
-      const resolver = createBotModelResolver({
-        snapshots: () => p.harness.instances.snapshots({ kind: 'device' }),
-        models: (instanceId) => p.harness.catalog.models(instanceId, { kind: 'device' }),
-        hold: { canHoldBot: (instanceId, policy, model) => p.harness.canHoldBot(instanceId, policy, model) }
-      })
-      expect(await resolver.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy }), platform).toMatchObject({ selection: { instanceId: 'claude', model: 'sonnet' } })
-      expect(Object.keys(p.stored()), platform).toEqual(['claude'])
-    }
-  })
-
-  it('a signed-out owner entry is what the bot\'s Sign in opens', async () => {
-    const p = profile({ owner: 'signed_out' })
-    await p.harness.instances.recheck('claude')
-    const resolver = createBotModelResolver({
-      snapshots: () => p.harness.instances.snapshots({ kind: 'device' }),
-      models: (instanceId) => p.harness.catalog.models(instanceId, { kind: 'device' }),
-      hold: { canHoldBot: (instanceId, policy, model) => p.harness.canHoldBot(instanceId, policy, model) }
-    })
-    expect(await resolver.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toEqual({ problem: 'no_provider', instanceId: 'claude' })
-  })
-
-  it('the "Claude for bots" entry an earlier build added is removed; one the owner renamed stays', async () => {
-    const runner = (displayName: string) => (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, 'claude:bots': { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', displayName, binaryPath } } })
-    const old = profile({ stored: runner('Claude for bots') })
-    expect(await old.harness.removeRetiredBotRunner()).toBe(true)
-    expect(Object.keys(old.stored())).toEqual(['claude'])
-    expect(await old.harness.removeRetiredBotRunner()).toBe(false)
-    const renamed = profile({ stored: runner('My bot Claude') })
-    expect(await renamed.harness.removeRetiredBotRunner()).toBe(false)
-    expect(Object.keys(renamed.stored()).sort()).toEqual(['claude', 'claude:bots'])
-  })
-
-  it('Codex holds a bot through its approvals, with a name for every neutral tool', () => {
-    const codex = codexDriver({ builtIn: () => { throw new Error('unused') } })
-    expect(codex.botAuthority?.({})).toBe(true)
-    expect(codex.botApprovals?.({})).toBe(true)
-    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
-    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-  })
-})
-
-describe('canHoldBot on a locked Claude Code entry with the recorded evidence (§5.9 item 5)', () => {
-  it('admits a bot policy on Linux on a recorded version, and refuses it on macOS and Windows', async () => {
-    for (const platform of ['linux', 'darwin', 'win32'] as const) {
-      const p = profile({ platform, stored: withLocked })
-      await p.harness.instances.recheck(LOCKED)
-      const held = p.harness.canHoldBot(LOCKED, botPolicy)
-      if (platform === 'linux') expect(held).toEqual({ ok: true })
-      else expect(held, platform).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
-      // The owner's own entry holds it everywhere.
+      await p.harness.instances.recheck('claude')
       expect(p.harness.canHoldBot('claude', botPolicy), platform).toEqual({ ok: true })
     }
   })
 
-  it('a locked Claude Code that updated itself to a version with no record fails closed; the owner\'s entries still run the bot', async () => {
-    const p = profile({ version: '2.1.306', stored: withLocked })
-    await p.harness.instances.recheck(LOCKED)
-    expect(p.harness.canHoldBot(LOCKED, botPolicy)).toEqual({ ok: true })
-    p.claude.setVersion('2.1.399')
-    expect((await p.harness.instances.recheck(LOCKED)).binary?.version).toBe('2.1.399')
-    expect(p.harness.canHoldBot(LOCKED, botPolicy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
-    // As if the locked entry were signed in: the bot runs on the owner's Pi; without it, no model and
-    // no Sign in (signing in would not help), so the bot says "Set up a provider so I can work."
+  it('resolver picks a ready Pi entry that holds bots and returns no_provider when none can hold', async () => {
+    const p = profile()
     const real = await p.harness.instances.snapshots({ kind: 'device' })
-    const locked = { ...real.find((entry) => entry.instanceId === LOCKED)!, auth: { state: 'signed_in', credential: 'subscription' }, runs: { state: 'yes' } } as InstanceSnapshot
-    const pi = { ...locked, instanceId: 'pi:openai', driver: 'pi', auth: { state: 'signed_in', credential: 'api_key' } } as InstanceSnapshot
+    const claude = { ...real.find((entry) => entry.instanceId === 'claude')!, auth: { state: 'signed_in', credential: 'subscription' }, runs: { state: 'yes' } } as InstanceSnapshot
+    const pi = { ...claude, instanceId: 'pi:openai', driver: 'pi', auth: { state: 'signed_in', credential: 'api_key' } } as InstanceSnapshot
     const models: Record<string, InstanceModel[]> = {
-      [LOCKED]: [{ id: 'sonnet', label: 'Sonnet', source: 'catalog', capabilities: { efforts: [], images: true }, hidden: false, favorite: false } as InstanceModel],
+      claude: [{ id: 'sonnet', label: 'Sonnet', source: 'catalog', capabilities: { efforts: [], images: true }, hidden: false, favorite: false } as InstanceModel],
       'pi:openai': [{ id: 'gpt-5.1', label: 'GPT-5.1', source: 'catalog', capabilities: { efforts: [], images: true }, hidden: false, favorite: false } as InstanceModel]
     }
-    const hold = { canHoldBot: (instanceId: string, policy: RunPolicy, model?: string) => instanceId === 'pi:openai' ? { ok: true as const } : p.harness.canHoldBot(instanceId, policy, model) }
-    const withPi = createBotModelResolver({ snapshots: async () => [locked, pi], models: (id) => models[id] ?? [], hold })
-    expect(await withPi.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
-    const alone = createBotModelResolver({ snapshots: async () => [locked], models: (id) => models[id] ?? [], hold })
-    expect(await alone.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toEqual({ problem: 'no_provider' })
-    // Back on a recorded version, it holds the bot again.
-    p.claude.setVersion('2.1.291')
-    await p.harness.instances.recheck(LOCKED)
-    expect(p.harness.canHoldBot(LOCKED, botPolicy)).toEqual({ ok: true })
+    const withPi = createBotModelResolver({
+      snapshots: async () => [pi],
+      models: (id) => models[id] ?? [],
+      hold: { canHoldBot: () => ({ ok: true as const }) }
+    })
+    expect(await withPi.resolve({ botId: 'b', pick: null, policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
+    const refused = createBotModelResolver({
+      snapshots: async () => [claude],
+      models: (id) => models[id] ?? [],
+      hold: { canHoldBot: () => ({ ok: false as const, error: { code: 'policy_unenforceable', message: 'nope', missing: ['botControl'] } }) }
+    })
+    expect(await refused.resolve({ botId: 'b', pick: null, policy: botPolicy })).toEqual({ problem: 'no_provider' })
+  })
+
+  it('piDriver with RPC options exposes exact tool/bot control and platform containment, and canHoldBot admits a local-server Pi instance', () => {
+    const rpc = (platform: NodeJS.Platform) => ({
+      runtime: () => ({ root: '/unused', binary: '/unused', extension: '/unused' }),
+      catalog: () => ({ revision: '1', models: [] }),
+      platform
+    })
+    const posixPi = piDriver({ rpc: rpc('linux') })
+    const macPi = piDriver({ rpc: rpc('darwin') })
+    const winPi = piDriver({ rpc: rpc('win32') })
+    const noRuntimePi = piDriver()
+    expect(posixPi.caps({})).toMatchObject({ toolControl: 'exact', botControl: 'exact', containment: 'strong' })
+    expect(macPi.caps({})).toMatchObject({ toolControl: 'exact', botControl: 'exact', containment: 'strong' })
+    expect(winPi.caps({})).toMatchObject({ toolControl: 'exact', botControl: 'exact', containment: 'weak' })
+    expect(noRuntimePi.caps({})).toMatchObject({ toolControl: 'approval_only', botControl: 'none', containment: 'weak' })
+
+    const profileHome = tempDir('mousse-pi-local-')
+    const questions = new UserQuestionService()
+    const instanceMap = new ProviderInstanceService({
+      store: {
+        read: () => ({ instances: { 'pi:local-server-2': { driver: 'pi', enabled: true } }, seedVersion: 1 }),
+        write: () => {}
+      }
+    })
+    const harness = createHarnessGateway({
+      profileHome,
+      installationHome: profileHome,
+      instanceMap,
+      questions,
+      shellPath: async () => ({ entries: [], source: 'failed' }),
+      drivers: [posixPi]
+    })
+    expect(harness.canHoldBot('pi:local-server-2', botPolicy, 'qwen4-35b-a3b')).toEqual({ ok: true })
+  })
+
+  it('BotChatService.modelChoices includes ready Pi entries and lists acp/cursor under unavailableProviders with the checkPolicy reason', async () => {
+    const profileHome = tempDir('mousse-model-choices-')
+    const questions = new UserQuestionService()
+    const instanceMap = new ProviderInstanceService({
+      store: {
+        read: () => ({
+          instances: {
+            'pi:local-server-2': { driver: 'pi', enabled: true },
+            'acp:custom': { driver: 'acp', enabled: true },
+            cursor: { driver: 'cursor', enabled: true }
+          },
+          seedVersion: 1
+        }),
+        write: () => {}
+      }
+    })
+    const harness = createHarnessGateway({
+      profileHome,
+      installationHome: profileHome,
+      instanceMap,
+      questions,
+      shellPath: async () => ({ entries: [], source: 'failed' }),
+      drivers: [
+        piDriver({
+          rpc: {
+            runtime: () => ({ root: '/unused', binary: '/unused', extension: '/unused' }),
+            catalog: () => ({ revision: '1', models: [] }),
+            platform: 'linux'
+          }
+        }),
+        acpDriver(),
+        cursorDriver()
+      ]
+    })
+    const engine = { lastPicks: () => null, lastMade: () => undefined, events: new EventEmitter() } as never
+    const store = {} as never
+    const chat = new BotChatService(engine, {
+      store,
+      now: () => Date.now(),
+      modelOptions: async () => [{ instanceId: 'pi:local-server-2', entry: 'Local', model: 'qwen4-35b-a3b', label: 'Qwen4', efforts: [] }],
+      modelListing: async () => [
+        { id: 'pi:local-server-2', instanceId: 'pi:local-server-2', label: 'Local', models: [{ id: 'qwen4-35b-a3b', label: 'Qwen4' }] },
+        { id: 'acp:custom', instanceId: 'acp:custom', label: 'Custom ACP', models: [{ id: 'default', label: 'Default' }] },
+        { id: 'cursor', instanceId: 'cursor', label: 'Grok Build', models: [{ id: 'default', label: 'Default' }] }
+      ],
+      canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model)
+    })
+    const choices = await chat.modelChoices()
+    expect(choices.providers.map((provider) => provider.instanceId)).toEqual(['pi:local-server-2'])
+    expect(choices.unavailableProviders).toEqual([
+      { instanceId: 'acp:custom', label: 'Custom ACP', reason: 'This agent can run tools without asking Mousse.' },
+      { instanceId: 'cursor', label: 'Grok Build', reason: 'This agent can run tools without asking Mousse.' }
+    ])
   })
 })

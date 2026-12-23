@@ -1,103 +1,179 @@
-import type { Heading, Paragraph, PhrasingContent, RootContent } from 'mdast'
-import remarkGfm from 'remark-gfm'
-import remarkParse from 'remark-parse'
-import { unified } from 'unified'
+import { fencedBlocks } from '../../shared/chatOnly'
+import { providerTtsMaxChars } from '../../shared/readAloud'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
+import {
+  MIN_RAMP_BASE,
+  RAMP_GROWTH,
+  looksEnglish,
+  markdownToSpeechSentences,
+  speechCapabilitiesFor,
+  type SpeechHighlightSpan,
+  type SpeechPiece
+} from '../readAloud/speechText'
 import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
-import { markdownToSpeechText, splitSentences, type SpeechPiece } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
-  /** Append a delta from the assistant reply. Tool rows do not enter the speech stream. */
-  append: (markdown: string, kind?: 'text' | 'tool') => void
-  /** Flush the last sentence and let the queued speech finish. */
+  append: (markdown: string, kind?: 'text' | 'tool' | 'synthetic') => void
+  setHighlightKey?: (key: string | null) => void
   finish: () => void
-  /** Stop this reply immediately, including if it is waiting for text or audio. */
   abort: () => void
-  /** Hold or let out the audio; the reply keeps its place and queued speech. */
   setPaused: (paused: boolean) => void
   done: Promise<void>
 }
 
-const markdownParser = unified().use(remarkParse).use(remarkGfm)
-
-function* prose(nodes: readonly RootContent[]): Generator<Paragraph | Heading> {
-  for (const node of nodes) {
-    if (node.type === 'paragraph' || node.type === 'heading') yield node
-    else if (node.type === 'blockquote' || node.type === 'list' || node.type === 'listItem') yield* prose(node.children)
-  }
-}
-
-// The parser leaves unclosed inline markup in text nodes. Skip escaped delimiters.
-const UNFINISHED_INLINE = /\\[\s\S]|(`|\[(?:\\[\s\S]|[^[\]\\])*(?:\](?:\([^)]*|\[[^\]]*)?)?$)/g
-
-function hasUnfinishedInline(nodes: readonly PhrasingContent[], text: string, limit: number): boolean {
-  return nodes.some((node) => {
-    const start = node.position?.start.offset
-    const end = node.position?.end.offset
-    if (start === undefined || end === undefined || start >= limit) return false
-    if (node.type === 'text') {
-      const raw = text.slice(start, Math.min(end, limit))
-      return [...raw.matchAll(UNFINISHED_INLINE)].some((match) => match[1] !== undefined)
-    }
-    if (end > limit) return true
-    return (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') &&
-      hasUnfinishedInline(node.children, text, limit)
-  })
-}
-
-/**
- * Keep pipe-delimited headers, and lines followed by a possible divider, until the table is known.
- * A finished line without a pipe cannot become a table header, so it is confirmed at its line break
- * instead of waiting for the next line's first word.
- */
-function confirmedTextEnd(markdown: string): number {
-  const lineBreak = markdown.lastIndexOf('\n')
-  const tail = markdown.slice(lineBreak + 1)
-  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) {
-    const lineStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
-    if (tail.trim() || markdown.slice(lineStart, lineBreak).includes('|')) return lineStart
-    return markdown.length
-  }
-  return tail.includes('|') ? lineBreak + 1 : markdown.length
-}
-
-/**
- * Whether the confirmed text after a block ends it for good: a blank line ends any block, and a line
- * break ends a heading. Its last words are voiced then, even without a closing mark, instead of
- * waiting for the next block's first word.
- */
-function blockClosed(node: Paragraph | Heading, after: string): boolean {
-  return /\n[ \t>]*\n/.test(after) || (node.type === 'heading' && after.includes('\n'))
-}
-
-/** The opening words of a reply are voiced before their sentence ends once they make a clause of at least this many words... */
 const EARLY_CLAUSE_WORDS = 3
-/** ...or this many words, so the first audio does not wait for a long first sentence. */
-const EARLY_WORDS = 7
-
+const EARLY_RUNON_WORDS = 14
+const EARLY_CONJUNCTION_MIN_WORDS = 6
+const EARLY_CONJUNCTION_RE = /^(?:and|but|or|so|because|which|that)$/i
 /**
- * The opening of an unfinished sentence worth voicing now: up to a comma, semicolon, colon or dash
- * after at least `EARLY_CLAUSE_WORDS` words, else the first `EARLY_WORDS` words. Only words followed
- * by a space count, since the last one may still grow.
+ * After the first sentence, pieces gather whole sentences up to about this many characters so the
+ * voice carries its tone across them. They grow toward it step by step, so each piece is ready
+ * before the one before it finishes playing.
  */
+const LATER_PIECE_CHARS = 150
+const PROVIDER_STREAM_PIECE_CHARS = 400
+
+/** First speakable clause of an unfinished opening sentence (only complete space-terminated words). */
 export function earlyOpening(tail: string): string | null {
   let count = 0
+  let conjunctionCut: number | null = null
   for (const match of tail.matchAll(/\S+(?=\s)/g)) {
-    count++
-    const end = match.index + match[0].length
-    if (count >= EARLY_CLAUSE_WORDS && /^[-–—]$|[,;:—]$/.test(match[0])) return tail.slice(0, end).replace(/\s+[-–—]$/, '')
-    if (count >= EARLY_WORDS) return tail.slice(0, end)
+    const token = match[0]
+    // A spaced dash is a break, not a word.
+    const word = /[\p{L}\p{N}]/u.test(token)
+    if (word && count >= EARLY_CONJUNCTION_MIN_WORDS && EARLY_CONJUNCTION_RE.test(token.replace(/[^\p{L}]/gu, ''))) {
+      conjunctionCut ??= match.index
+    }
+    if (word) count++
+    const end = match.index + token.length
+    if (count >= EARLY_CLAUSE_WORDS && /[,—;:]$/.test(token)) return tail.slice(0, end)
+    if (word && count >= EARLY_RUNON_WORDS) return tail.slice(0, conjunctionCut ?? end).trimEnd()
   }
   return null
 }
 
-/** What follows the complete sentences of `prepared`. */
-function unfinishedTail(prepared: string, sentences: readonly string[]): string {
-  let at = 0
-  for (const sentence of sentences) at = prepared.indexOf(sentence, at) + sentence.length
-  return prepared.slice(at).trimStart()
+/** The start of a numbered list item. */
+const NUMBERED_ITEM_RE = /^ {0,3}\d{1,9}[.)]\s/m
+
+/**
+ * Where the block after the last blank line outside a code fence starts in `markdown`, or -1. An
+ * indented line after the blank line may continue a list item, so it does not start a block.
+ */
+function lastBlockBoundary(markdown: string): number {
+  let boundary = -1
+  const fences = fencedBlocks(markdown)
+  // Items all written as "1." are numbered by their list, so such a list is read as one block.
+  const breaks = NUMBERED_ITEM_RE.test(markdown) ? /\n[ \t]*\n(?=\S)(?!1(?:[.)](?:\s|$)|$))/g : /\n[ \t]*\n(?=\S)/g
+  for (const match of markdown.matchAll(breaks)) {
+    if (!fences.some((fence) => fence.start <= match.index && match.index < fence.bodyEnd)) boundary = match.index + match[0].length
+  }
+  return boundary
+}
+
+const GFM_TABLE_SEP_RE = /^\s*\|?[\s:|-]+\|[\s:|-]*$/
+const GFM_SINGLE_COL_SEP_RE = /^\s*\|[\s:]*-+[\s:]*\|?\s*$/
+const isGfmSeparator = (line: string): boolean =>
+  line.includes('-') && (GFM_TABLE_SEP_RE.test(line) || GFM_SINGLE_COL_SEP_RE.test(line))
+
+/** Returns index of the first line of an unfinished trailing GFM pipe table, or -1. */
+function trailingTableStart(markdown: string): number {
+  const lines = markdown.split('\n')
+  const offsets: number[] = []
+  let running = 0
+  for (const line of lines) {
+    offsets.push(running)
+    running += line.length + 1
+  }
+  let end = lines.length - 1
+  while (end >= 0 && !lines[end]!.trim()) end -= 1
+  if (end < 0) return -1
+  let lastBlank = end
+  while (lastBlank >= 0 && lines[lastBlank]!.trim()) lastBlank -= 1
+  // Once a header + separator pair exists in the trailing block, hold back the whole table even if the newest cell has no `|` yet.
+  for (let i = lastBlank + 1; i < end; i += 1) {
+    if (lines[i]!.includes('|') && isGfmSeparator(lines[i + 1]!)) return offsets[i]!
+  }
+  // Fallback while the header or separator row is still being typed.
+  if (end > lastBlank + 1 && /^\s*\|?[\s:-]+$/.test(lines[end]!) && /[-:]/.test(lines[end]!) && lines[end - 1]!.includes('|')) {
+    return offsets[end - 1]!
+  }
+  if (!lines[end]!.includes('|')) return -1
+  let start = end
+  while (start > lastBlank + 1 && lines[start - 1]!.includes('|')) start -= 1
+  return offsets[start]!
+}
+
+/** Avoids speaking an unclosed code fence, unfinished table, inline code span, link/image, or parenthetical. */
+function safeStreamingSlice(markdown: string): string {
+  const lastFence = fencedBlocks(markdown).at(-1)
+  if (lastFence && !lastFence.closed) return markdown.slice(0, lastFence.start)
+  const tableStart = trailingTableStart(markdown)
+  if (tableStart >= 0) return markdown.slice(0, tableStart)
+  const lineBreak = markdown.lastIndexOf('\n')
+  const tail = markdown.slice(lineBreak + 1)
+  // A new line with only a number so far may be the next item, not more of the line above.
+  if (lineBreak >= 0 && /^[\s>]*\d{1,9}(?:[.)]\s*)?$/.test(tail)) return markdown.slice(0, lineBreak)
+  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) {
+    const prevStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
+    if (tail.trim() || markdown.slice(prevStart, lineBreak).includes('|')) return markdown.slice(0, prevStart)
+  }
+
+  let cut = markdown.length
+  const parenStack: number[] = []
+  const bracketStack: number[] = []
+  const lastBracketOpen = new Map<number, number>()
+  let inTick = false
+  let tickStart = -1
+  for (let i = 0; i < markdown.length; i += 1) {
+    const ch = markdown[i]!
+    if (ch === '`') {
+      if (inTick) {
+        inTick = false
+        tickStart = -1
+      } else {
+        inTick = true
+        tickStart = i
+      }
+      continue
+    }
+    if (inTick) continue
+    if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')') {
+      if (parenStack.length > 0) parenStack.pop()
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']') {
+      if (bracketStack.length > 0) lastBracketOpen.set(i, bracketStack.pop()!)
+    }
+  }
+  if (inTick && tickStart >= 0) cut = Math.min(cut, tickStart)
+  if (parenStack.length > 0) {
+    const openParen = parenStack[0]!
+    if (openParen > 0 && markdown[openParen - 1] === ']' && lastBracketOpen.has(openParen - 1)) {
+      let target = lastBracketOpen.get(openParen - 1)!
+      if (target > 0 && markdown[target - 1] === '!') target -= 1
+      cut = Math.min(cut, target)
+    } else {
+      cut = Math.min(cut, openParen)
+    }
+  }
+  if (bracketStack.length > 0) {
+    let target = bracketStack[0]!
+    if (target > 0 && markdown[target - 1] === '!') target -= 1
+    cut = Math.min(cut, target)
+  }
+  // Hold back `![alt]` while the following `(` has not arrived yet, and a bare `!` that could begin `![`.
+  if (cut === markdown.length && markdown.endsWith(']') && lastBracketOpen.has(markdown.length - 1)) {
+    const open = lastBracketOpen.get(markdown.length - 1)!
+    if (open > 0 && markdown[open - 1] === '!') cut = open - 1
+  }
+  if (cut === markdown.length && /(?:^|[\s\n])!$/.test(markdown)) {
+    cut -= 1
+  }
+  return cut < markdown.length ? markdown.slice(0, cut) : markdown
 }
 
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
@@ -116,7 +192,7 @@ async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSig
   }
 }
 
-/** Starts a reply in the same session the sidebar uses for Read aloud. Opens the model picker if needed. */
+/** Starts a streamed reply through the single read-aloud store and state machine. */
 export function startStreamingSpeaker(key: string, threadId: string | null, lifecycle?: StreamingReadOptions): StreamingSpeaker | null {
   let output!: ReadableStreamDefaultController<SpeechPiece>
   const stream = new ReadableStream<SpeechPiece>({
@@ -131,81 +207,213 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   }, lifecycle)
   if (!session) return null
 
-  const spokenByBlock = new Map<number, number>()
+  const capabilities = speechCapabilitiesFor(session.route)
+  const isProvider = session.route?.source === 'provider'
+  const providerTargetChars = isProvider && session.route?.source === 'provider'
+    ? Math.min(PROVIDER_STREAM_PIECE_CHARS, providerTtsMaxChars(session.route.providerId, session.route.modelId))
+    : LATER_PIECE_CHARS
+
   let markdown = ''
-  let previousEnd = 0
+  /** Start of the block being read in `markdown`; the blocks before it have been spoken in full. */
+  let blockStart = 0
+  /** Spoken text already sent for the block being read. */
+  let emittedText = ''
+  /** Last human-written prose spoken so far, for deduplicating synthetic references across blocks. */
+  let lastHumanProse = ''
+  /** A numbered list was read in an earlier block, so a list starting at 2 goes on with it. */
+  let listContinues = false
+  /** Length of `markdown` at the last parse. */
+  let parsedTo = 0
   let finished = false
-  /** Whether this stretch of the reply, since its start or its last tool row, has voiced anything. */
   let spokenAny = false
-  /** The opening of a block's next sentence, already voiced before the sentence ended. */
-  let early: { block: number; words: number } | null = null
-  const emit = (block: number, sentence: string): void => {
-    spokenAny = true
-    if (early?.block !== block) return output.enqueue({ text: sentence })
-    const rest = sentence.split(/\s+/).slice(early.words).join(' ')
-    early = null
-    if (rest) output.enqueue({ text: rest })
+  let sentenceSpoken = false
+  let lastPieceChars = 0
+  let lockedEnglish: boolean | undefined
+  /** Session-scoped monotonic sentence ID so repeated sentences never collide across re-parses or blocks. */
+  let nextSentenceId = 1
+  /** Sentence ID reused when an `earlyOpening` clause finishes its opening sentence. */
+  let openOpeningId: number | null = null
+  let openOpeningLen = 0
+  /** Number of complete sentences already emitted from the current block. */
+  let emittedSentenceCount = 0
+  /** Target DOM highlight key captured into spans as each block emits. */
+  let activeHighlightKey: string | null = lifecycle?.highlightKey ?? null
+
+  const resetBlockTracking = (): void => {
+    emittedText = ''
+    openOpeningId = null
+    openOpeningLen = 0
+    emittedSentenceCount = 0
   }
-  session.signal.addEventListener('abort', () => {
+
+  const restart = (): void => {
     markdown = ''
-    spokenByBlock.clear()
-    early = null
+    blockStart = 0
+    parsedTo = 0
+    spokenAny = false
+    sentenceSpoken = false
+    lastPieceChars = 0
+    lockedEnglish = undefined
+    resetBlockTracking()
+  }
+
+  session.signal.addEventListener('abort', () => {
+    restart()
+    lastHumanProse = ''
     if (!stream.locked) void stream.cancel()
   }, { once: true })
 
-  const prepare = (blockEnded = false): void => {
-    const text = markdown.replace(/\r\n?/g, '\n')
-    const safeEnd = blockEnded ? text.length : confirmedTextEnd(text)
-    if (!blockEnded && safeEnd <= previousEnd) return
-    previousEnd = safeEnd
-    const contentEnd = text.trimEnd().length
-    for (const node of prose(markdownParser.parse(text).children)) {
-      const start = node.position?.start.offset
-      const end = node.position?.end.offset
-      if (start === undefined || end === undefined || start >= safeEnd) continue
-      const sliceEnd = Math.min(end, safeEnd)
-      const raw = text.slice(start, sliceEnd)
-      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd) && !blockClosed(node, text.slice(end, safeEnd))
-      if (pending && hasUnfinishedInline(node.children, text, sliceEnd)) continue
-      // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
-      const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
-      const sentences = splitSentences(prepared, pending)
-      const alreadySpoken = spokenByBlock.get(start) ?? 0
-      for (const sentence of sentences.slice(alreadySpoken)) emit(start, sentence)
-      if (sentences.length > alreadySpoken) spokenByBlock.set(start, sentences.length)
-      // Start speaking a long first sentence at its first clause instead of waiting for its end.
-      if (pending && !spokenAny && !early) {
-        const opening = earlyOpening(unfinishedTail(prepared, sentences))
-        if (opening) {
-          output.enqueue({ text: opening, continues: true })
-          spokenAny = true
-          early = { block: start, words: opening.split(/\s+/).length }
+  /**
+   * Sends the finished sentences of one block's markdown not sent yet. `flush` means the block is
+   * complete, so its last sentence is finished too.
+   */
+  const emitFrom = (raw: string, flush: boolean): void => {
+    const safe = flush ? raw : safeStreamingSlice(raw)
+    if (!safe.trim()) return
+    if (lockedEnglish === undefined && /\p{L}/u.test(safe)) lockedEnglish = looksEnglish(safe)
+    const sentences = markdownToSpeechSentences(safe, {
+      english: lockedEnglish,
+      capabilities,
+      previousSpokenText: lastHumanProse,
+      listContinues
+    })
+    const complete = flush ? sentences.length : sentences.length - 1
+    let text = ''
+    let latestHumanProse = ''
+    for (const [index, sentence] of sentences.entries()) {
+      text = text ? `${text} ${sentence.text}` : sentence.text
+      if (!sentence.synthetic) latestHumanProse = sentence.text
+      // Text already spoken that reads differently now (rare: markdown that changed meaning) is not spoken twice.
+      const same = Math.min(text.length, emittedText.length)
+      if (text.slice(0, same) !== emittedText.slice(0, same)) return
+      if (index >= complete || text.length <= emittedText.length) continue
+      const piece = text.slice(emittedText.length).trim()
+      const ramp = isProvider
+        ? providerTargetChars
+        : Math.min(LATER_PIECE_CHARS, Math.max(MIN_RAMP_BASE, lastPieceChars) * RAMP_GROWTH)
+      // For providers, gather whole sentences up to provider target unless ending a block or flushing the last sentence.
+      // For local/remote, the first sentence goes out alone; later ones wait for company.
+      const isLastOfFlush = flush && index === complete - 1
+      if (isProvider
+        ? (!isLastOfFlush && !sentence.endsBlock && piece.length < ramp)
+        : (sentenceSpoken && !isLastOfFlush && !sentence.endsBlock && piece.length < ramp)) continue
+      spokenAny = true
+      sentenceSpoken = true
+      lastPieceChars = piece.length
+      emittedText = text
+      const spans: SpeechHighlightSpan[] = []
+      for (let j = emittedSentenceCount; j <= index; j += 1) {
+        const s = sentences[j]!
+        let id: number
+        let weight: number
+        if (j === 0 && openOpeningId !== null) {
+          id = openOpeningId
+          weight = Math.max(1, s.text.length - openOpeningLen)
+          openOpeningId = null
+          openOpeningLen = 0
+        } else {
+          id = nextSentenceId++
+          weight = Math.max(1, s.text.length)
         }
+        spans.push({
+          id,
+          text: s.synthetic ? null : (s.displayText ?? s.text),
+          weight,
+          ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+        })
+      }
+      emittedSentenceCount = index + 1
+      output.enqueue({ text: piece, pauseAfter: sentence.pauseAfter, spans })
+    }
+    if (flush && latestHumanProse) lastHumanProse = latestHumanProse
+    if (flush && NUMBERED_ITEM_RE.test(raw)) listContinues = true
+    if (!spokenAny && !isProvider && !sentences[0]?.synthetic) {
+      const opening = earlyOpening(text.slice(emittedText.length).trimStart())
+      if (opening) {
+        spokenAny = true
+        emittedText = emittedText ? `${emittedText} ${opening}` : opening
+        openOpeningId = nextSentenceId++
+        openOpeningLen = opening.length
+        const openingDisplay = sentences[0]?.displayText
+          ? sentences[0].displayText.split(/\s+/).slice(0, opening.trim().split(/\s+/).length).join(' ')
+          : opening
+        output.enqueue({
+          text: opening,
+          continues: true,
+          spans: [{
+            id: openOpeningId,
+            text: openingDisplay || opening,
+            weight: Math.max(1, opening.length),
+            ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+          }]
+        })
       }
     }
+  }
+
+  /** Reads what is new: a block that ended is spoken in full, then the block still arriving. */
+  const read = (delta: string): void => {
+    if (markdown.slice(-delta.length - 1).includes('\n')) {
+      const boundary = lastBlockBoundary(markdown.slice(blockStart))
+      if (boundary > 0) {
+        const blockRaw = markdown.slice(blockStart, blockStart + boundary)
+        const probeSentences = markdownToSpeechSentences(blockRaw, {
+          english: lockedEnglish ?? looksEnglish(blockRaw),
+          capabilities,
+          previousSpokenText: lastHumanProse,
+          listContinues
+        })
+        // Keep synthetic-only blocks buffered so consecutive rich blocks coalesce into one reference.
+        const onlySynthetic = probeSentences.length > 0 && probeSentences.every((sentence) => sentence.synthetic)
+        if (onlySynthetic) return
+        emitFrom(blockRaw, true)
+        blockStart += boundary
+        resetBlockTracking()
+      }
+    }
+    // Until audio starts every delta may complete the opening; after that, parse again only when a
+    // sentence or line may have ended.
+    const fresh = markdown.slice(Math.max(blockStart, parsedTo - 8))
+    if (spokenAny && !/[.!?…]\S*\s|\n/.test(fresh)) return
+    parsedTo = markdown.length
+    emitFrom(markdown.slice(blockStart), false)
   }
 
   return {
     append: (delta, kind = 'text') => {
       if (finished || session.signal.aborted) return
       if (kind === 'tool') {
-        prepare(true)
-        markdown = ''
-        spokenByBlock.clear()
-        previousEnd = 0
-        spokenAny = false
-        // Block offsets restart after a tool row. An opening whose block never finished (it became
-        // a table, say) must not trim the next stretch's first sentence.
-        early = null
+        emitFrom(markdown.slice(blockStart), true)
+        restart()
+        return
+      }
+      if (kind === 'synthetic') {
+        emitFrom(markdown.slice(blockStart), true)
+        restart()
+        const refText = delta.trim()
+        if (!refText) return
+        output.enqueue({
+          text: refText,
+          pauseAfter: 0.75,
+          spans: [{
+            id: nextSentenceId++,
+            text: null,
+            weight: Math.max(1, refText.length),
+            ...(activeHighlightKey ? { targetKey: activeHighlightKey } : {})
+          }]
+        })
         return
       }
       markdown += delta
-      prepare()
+      read(delta)
+    },
+    setHighlightKey: (nextKey) => {
+      activeHighlightKey = nextKey
     },
     finish: () => {
       if (finished || session.signal.aborted) return
       finished = true
-      prepare(true)
+      emitFrom(markdown.slice(blockStart), true)
       output.close()
     },
     abort: session.abort,

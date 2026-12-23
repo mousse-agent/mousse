@@ -28,9 +28,6 @@ const SETTINGS_FILES: Partial<Record<ProviderAdapter['driver'], DriverSettingsFi
  * tests drive the orchestrator through the real gateway. Capabilities are the adapter's own plus
  * the gateway's three, derived the way the drivers derive them.
  */
-/** The agents an incognito chat may run on, as their real drivers say (`HarnessDriver.incognito`). */
-const INCOGNITO_KINDS: ReadonlySet<string> = new Set(['claude', 'codex', 'pi'])
-
 export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCaps> & { runtime?: Partial<DriverRuntime>; mcpTurnBinding?: McpTurnBinding } = {}): HarnessDriver {
   const { runtime, mcpTurnBinding, ...caps } = extra
   const contextUsage: HarnessCaps['contextUsage'] = adapter.describe ? adapter.describe('').contextUsage : 'none'
@@ -49,11 +46,9 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
     // Only pi here, on its runtime's `oneShotTransport` (`pi:direct`): the test kit's vendor drivers stand for agents without one-shots.
     ...(adapter.driver === 'pi' ? { oneShotRoute: () => ({ route: { id: 'pi:direct' as const, facts: PI_DIRECT_FACTS } }) } : {}),
     ...(SETTINGS_FILES[adapter.driver] ? { settingsFile: SETTINGS_FILES[adapter.driver] } : {}),
-    // As the real drivers say (`HarnessDriver.incognito`).
-    ...(INCOGNITO_KINDS.has(adapter.driver) ? { incognito: true as const } : {}),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Mousse-run tools (strong containment) are exact; the vendor-like test runtimes ask first.
-    caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
+    caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', botControl: 'none', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
     create: () => ({
       adapter,
       configured: () => adapter.configured?.() ?? false,

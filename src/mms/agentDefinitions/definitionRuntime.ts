@@ -1,5 +1,5 @@
-import type { AssistantMessage, Message } from '../../shared/transcript'
-import { countLimited, effectiveAgentLimits } from '../../shared/agents/defaults'
+import type { AssistantMessage, Message, UserMessage } from '../../shared/transcript'
+import { countLimited } from '../../shared/agents/defaults'
 import { AgentDefinitionError, type AgentDefinitionIssue } from '../../shared/agents/errors'
 import { definitionAuthorityDigest, type DefinitionAuthority } from './definitionGate'
 import type {
@@ -22,8 +22,6 @@ import type { AgentDefinitionSettings, AgentFallbackRetryCategory, AgentModelRef
 import { AppError } from '../../shared/errors'
 import { isRetriesExhausted, type HarnessCaps, type RunPolicy } from '../../shared/harness/types'
 import { RunCounters, RunSpend, type CounterScope, type SpendScope } from '../harness/budget'
-import { userMessage } from '../orchestrator/nativeContext'
-import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import {
   addAttemptUsage,
   classifyProviderFailure,
@@ -48,20 +46,11 @@ import { canonicalizeBuiltinToolName } from './runtimePolicy'
  * model, not a repeat of the same request. Either happens only while no tool has started.
  */
 
-/**
- * How a definition run holds its thread (PR 4 §6 "Lease"). `borrowed`: the host holds the thread's
- * execution lease for the whole run (an agent chat's backing thread); the turn checks that it is
- * live and this thread's, and never takes, stores or releases it. `own` (the default): the turn
- * takes the thread's lease itself, fails `operation_busy` when another holds it, and releases it.
- */
-export type DefinitionLease = { kind: 'own' } | { kind: 'borrowed'; handle: ThreadLeaseHandle }
-
 /** Host authority of a definition run beyond `AgentRuntimeHostBindings`; never from protocol input. */
 export interface DefinitionHostBindings extends AgentRuntimeHostBindings {
-  lease?: DefinitionLease
   /**
    * Runs a workspace mutation under the host's writer (a workflow node's mutation lease). Absent:
-   * the lease's own writer. The runtime's writer episode takes it; it is never derived from the
+   * the thread lease's own writer. The runtime's writer episode takes it; it is never derived from the
    * execution thread.
    */
   writer?: <T>(run: () => Promise<T>) => Promise<T>
@@ -91,7 +80,7 @@ export interface DefinitionCheck {
 }
 
 /** Why a definition whose settings were not passed to its runtime does not run. */
-export const DEFINITION_SETTINGS_MISSING = "This agent's settings were not passed to its runtime, so it does not run. Run it from the agent editor, a workflow or an agent chat, which pass them."
+export const DEFINITION_SETTINGS_MISSING = "This agent's settings were not passed to its runtime, so it does not run. Run it from the agent editor or a workflow, which pass them."
 
 /** The settings `definitionFeatureGaps` reads, from a definition's settings. */
 export function definitionFeatures(settings: Pick<AgentDefinitionSettings, 'output' | 'browser' | 'memory' | 'delegation'>): AgentRuntimeFeatures {
@@ -271,7 +260,7 @@ export function definitionCheckIssues(
   input: { threadId: string; definition: { id: string; revision: string }; settings: AgentDefinitionSettings; grants: EffectiveAgentGrants }
 ): AgentDefinitionIssue[] {
   const { settings } = input
-  const limits = effectiveAgentLimits(settings.limits)
+  const limits = settings.limits
   const budget: AgentExecutionBudget = {
     maxTurns: limits.maxTurns,
     maxToolCalls: limits.maxToolCalls,
@@ -284,7 +273,7 @@ export function definitionCheckIssues(
   if (settings.fallbacks.enabled) settings.fallbacks.models.forEach((ref, index) => refs.push({ ref, at: `/settings/fallbacks/models/${index}`, primary: false }))
   const issues: AgentDefinitionIssue[] = []
   for (const { ref, at, primary } of refs) {
-    if (!ref.providerId || !ref.modelId) continue
+    if (!ref.instanceId || !ref.modelId) continue
     const refusal = port.checkDefinitionTurn({ threadId: input.threadId, origin: 'definition', definition: input.definition, ref, grants: input.grants, budget, features: definitionFeatures(settings) })
     if (!refusal || !isPolicyRefusal(refusal)) continue
     const model = { providerId: ref.providerId, modelId: ref.modelId, ...(ref.instanceId ? { instanceId: ref.instanceId } : {}) }
@@ -305,6 +294,10 @@ export function definitionCheckIssues(
     }
   }
   return issues
+}
+
+function userMessage(content: string): UserMessage {
+  return { role: 'user', content, timestamp: Date.now() }
 }
 
 function historyAssistant(content: string, at: string): AssistantMessage {
@@ -349,7 +342,7 @@ function runtimeRetried(error: unknown): boolean {
   return category !== undefined && RUNTIME_RETRIED.has(category)
 }
 
-/** Whether the failure allows another try (the same candidate, or the next): `canFallbackOrRetry`'s rules. */
+/** Whether the failure allows retrying the same candidate or trying the next. */
 function mayTryAgain(error: unknown, policy: AgentRuntimePolicy['fallbacks'], sameCandidate: boolean): boolean {
   const category = failureCategory(error)
   if (!category) return false
@@ -441,7 +434,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
         if (refusal && isPolicyRefusal(refusal)) {
           // A primary that cannot hold the definition fails the run: there is no silent move to a fallback.
           if (index === 0) throw refusalError(refusal, input.budget, ref)
-          trace.push(`Skipped fallback ${ref.instanceId ?? ref.providerId}/${ref.modelId}: ${refusal.message}`)
+          trace.push(`Skipped fallback ${ref.instanceId}/${ref.modelId}: ${refusal.message}`)
           index += 1
           continue
         }
@@ -451,7 +444,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
           const unavailable = new Error(refusal.message)
           lastError = refusalError(refusal, input.budget, ref)
           if (index + 1 < candidates.length && mayTryAgain(unavailable, fallbackPolicy, false)) {
-            trace.push(`Moved from ${ref.instanceId ?? ref.providerId}/${ref.modelId}: ${refusal.message}`)
+            trace.push(`Moved from ${ref.instanceId}/${ref.modelId}: ${refusal.message}`)
             index += 1
             continue
           }
@@ -506,7 +499,7 @@ export function createDefinitionRuntime(port: DefinitionTurnPort): AgentRuntimeP
             }
             const next = index + 1 < candidates.length && mayTryAgain(error, fallbackPolicy, false)
             if (!next) throw error
-            trace.push(`Moved from ${ref.instanceId ?? ref.providerId}/${ref.modelId} after: ${errorText(error)}`)
+            trace.push(`Moved from ${ref.instanceId}/${ref.modelId} after: ${errorText(error)}`)
             moveReason = error
             await waitBackoff(fallbackPolicy.backoffMs, input.signal)
             break

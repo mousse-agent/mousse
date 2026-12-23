@@ -45,9 +45,9 @@ const APPROVED_GIT_SPAWNERS: Record<string, string> = {
 /** The one place a `gh` process starts; everything else passes `'gh'` to an `ExecutableRunner`. */
 const GH_SPAWNER = 'src/mms/git/ghRunner.ts'
 
-const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork', 'spawnGit', 'spawnGitSync', 'execFileGitSync', 'execFileGit', 'execFileGitAsync', 'execFileAsync', 'nodeSpawn'])
+const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork', 'spawnGit', 'spawnGitSync', 'execFileGitSync', 'execFileGit', 'execFileGitAsync', 'execFileAsync', 'nodeSpawn', 'runFollowed'])
 /** Calls that take `'gh'` without starting it themselves: the runner checks it. */
-const RUNNERS = new Set(['runExecutable', 'base', 'run', 'runner'])
+const RUNNERS = new Set(['runExecutable', 'base', 'run', 'runner', 'gitHubRunner'])
 
 /** Whether a spawn's program is Git: the name, or `gitFile()` (the program `gitExecutable.ts` resolves). */
 function startsGit(node: ts.Expression | undefined): boolean {

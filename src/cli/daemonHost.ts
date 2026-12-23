@@ -4,25 +4,20 @@
  */
 
 import { createRequire } from 'module'
-import { basename } from 'path'
 import {
   isElectronMainProcess,
   resolveCliInvocation,
   resolvePackagedCliLauncher
 } from './cliLaunch'
 
-export type DaemonHostMode =
-  | 'electron-dual-mode'
-  | 'electron-run-as-node'
-  | 'system-node'
-  | 'unknown'
+export type DaemonHostMode = 'electron-dual-mode' | 'system-node'
 
 export interface DaemonHostResolution {
   mode: DaemonHostMode
   command: string
   argsPrefix: string[]
   env: NodeJS.ProcessEnv
-  /** Human-readable reason for the choice / fallback. */
+  /** Human-readable reason for the chosen host. */
   reason: string
   /** Whether node-pty probe passed for this host (when probed). */
   nodePtyOk?: boolean
@@ -55,65 +50,32 @@ export function probeNodePtyInCurrentProcess(): { ok: boolean; error?: string } 
  * A successful node-pty probe alone cannot make Node safeStorage-capable.
  */
 export function resolveDaemonHostInvocation(
-  scriptPath?: string,
-  opts?: {
-    /** @deprecated Retained for callers; safeStorage requires Electron main mode. */
-    preferRunAsNode?: boolean
-    /** Result of probing node-pty under the candidate host. */
-    nodePtyOk?: boolean
-  }
+  scriptPath?: string
 ): DaemonHostResolution {
   const base = resolveCliInvocation(scriptPath)
   const packaged = resolvePackagedCliLauncher()
   const inElectron = isElectronMainProcess()
-  const execBase = basename(process.execPath).toLowerCase()
-  const isMousseExe =
-    execBase === 'mousse.exe' || execBase === 'mousse' || execBase.includes('electron')
-
-  // System Node CLI build (out/cli) — only if not inside Electron package.
-  if (!inElectron && !packaged && process.execPath && !isMousseExe) {
-    const probe = opts?.nodePtyOk ?? probeNodePtyInCurrentProcess().ok
-    if (probe) {
-      return {
-        mode: 'system-node',
-        command: base.command,
-        argsPrefix: base.argsPrefix,
-        env: base.env,
-        reason: 'System Node with loadable node-pty',
-        nodePtyOk: true
-      }
-    }
+  if (!inElectron && !packaged) {
+    const nodePtyOk = probeNodePtyInCurrentProcess().ok
     return {
       mode: 'system-node',
       command: base.command,
       argsPrefix: base.argsPrefix,
       env: base.env,
-      reason:
-        'System Node selected but node-pty failed to load — PTY features may be unavailable',
-      nodePtyOk: false
-    }
-  }
-
-  // Prefer dual-mode Electron: Mousse.exe --cli (matches Electron ABI for node-pty).
-  if (inElectron || packaged || isMousseExe) {
-    return {
-      mode: 'electron-dual-mode',
-      command: base.command,
-      argsPrefix: base.argsPrefix,
-      env: { ...base.env, MOUSSE_CLI: '1' },
-      reason:
-        'Headless Electron dual-mode (--cli) for Electron-ABI native modules (node-pty). ' +
-        'Electron safeStorage is required even when node-pty can load under Node.',
-      nodePtyOk: opts?.nodePtyOk
+      reason: nodePtyOk
+        ? 'System Node with loadable node-pty'
+        : 'System Node selected but node-pty failed to load — PTY features may be unavailable',
+      nodePtyOk
     }
   }
 
   return {
-    mode: 'unknown',
+    mode: 'electron-dual-mode',
     command: base.command,
     argsPrefix: base.argsPrefix,
-    env: base.env,
-    reason: 'Fallback to default CLI invocation',
-    nodePtyOk: opts?.nodePtyOk
+    env: { ...base.env, MOUSSE_CLI: '1' },
+    reason:
+      'Headless Electron dual-mode (--cli) for Electron-ABI native modules (node-pty). ' +
+      'Electron safeStorage is required even when node-pty can load under Node.'
   }
 }

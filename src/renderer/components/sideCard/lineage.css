@@ -201,3 +201,47 @@ button.lineage-row:focus-visible {
 .lineage-sublist {
   margin: 1px 0 0;
 }
+
+/* A runtime workflow: one node for the run, its agents under it, inset by the node's mark. */
+.awf-node-mark {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ui-faint);
+}
+
+.awf-node-mark[data-state='running'],
+.awf-node-mark[data-state='starting'] {
+  color: var(--accent);
+}
+
+.awf-node-mark[data-state='done'] {
+  color: var(--success);
+}
+
+.awf-node-mark[data-state='failed'] {
+  color: var(--danger);
+}
+
+.awf-agents {
+  margin: 1px -6px 0 14px;
+}
+
+.awf-agents-empty {
+  color: var(--ui-faint);
+}
+
+.lineage-status.awf-failed,
+.lineage-name .awf-failed {
+  color: var(--danger);
+}
+
+.lineage-list + .lineage-list {
+  margin-top: 1px;
+}
+
+/* An agent whose log is on another computer: listed, not opened. */
+.awf-agents button.lineage-row[aria-disabled='true'] {
+  cursor: default;
+}

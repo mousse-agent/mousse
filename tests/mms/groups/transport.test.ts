@@ -1,0 +1,303 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import type { GroupSend } from '../../../src/shared/groups'
+
+const frame = (value: unknown) => Buffer.from(jsonFrame(value))
+const hello = frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send'] } })
+const page = { groups: [] }
+const send: GroupSend = {
+  groupId: 'a'.repeat(32),
+  channelId: 'b'.repeat(32),
+  clientMessageId: 'c'.repeat(32),
+  text: 'Hello',
+  mentions: []
+}
+const receipt = {
+  groupId: send.groupId,
+  channelId: send.channelId,
+  clientMessageId: send.clientMessageId,
+  messageId: 'd'.repeat(32),
+  sequence: '1'
+}
+
+class Child extends EventEmitter {
+  requests: unknown[] = []
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      expect(bytes.readUInt32BE()).toBe(bytes.length - 4)
+      expect(bytes[4]).toBe(1)
+      this.requests.push(JSON.parse(bytes.subarray(5).toString()))
+      done()
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn((_signal?: NodeJS.Signals) => this.emit('close'))
+  receive(bytes: Buffer) {
+    this.stdout.emit('data', bytes)
+  }
+}
+function setup() {
+  const child = new Child()
+  const changed = vi.fn()
+  const start = vi.fn(() => child)
+  const groups = new GroupService('studio', 'profile-root', changed, start)
+  return { child, groups, changed, start }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('profile child transport', () => {
+  it('tells the windows when an account leaves an idle client, and sends nothing for a window before its own next list', async () => {
+    const { child, groups, changed } = setup()
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await first
+    await groups.retire()
+    expect(changed).toHaveBeenCalledExactlyOnceWith('disconnect')
+    const [mine, other] = [new AbortController().signal, new AbortController().signal]
+    await expect(groups.call('groups.send', send, mine)).rejects.toMatchObject({ code: 'unavailable' })
+    const again = groups.call('groups.list', {}, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await again
+    // Another window has not heard of the change yet: what this one listed releases nothing there.
+    await expect(groups.call('groups.send', send, other)).rejects.toMatchObject({ code: 'unavailable' })
+    const sent = groups.call('groups.send', send, mine)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(4))
+    child.receive(frame({ re: 4, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await groups.close()
+  })
+
+  it('shares one handshake, accepts split frames and sends one request at a time', async () => {
+    const { child, groups, start, changed } = setup()
+    const first = groups.call('groups.list', {})
+    const next = groups.call('groups.send', send)
+    expect(start).toHaveBeenCalledExactlyOnceWith('profile-root')
+    expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 2 } }])
+    for (const byte of hello) child.receive(Buffer.from([byte]))
+    await Promise.resolve()
+    expect(child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.list', input: {} }])
+    child.receive(frame({ re: 2, result: page }))
+    await expect(first).resolves.toEqual(page)
+    expect(child.requests.slice(2)).toEqual([{ id: 3, op: 'groups.send', input: send }])
+    child.receive(frame({ re: 3, result: receipt }))
+    await expect(next).resolves.toEqual(receipt)
+    expect(changed).toHaveBeenCalledOnce()
+    await expect(groups.call('groups.info', { groupId: send.groupId })).rejects.toMatchObject({
+      code: 'unsupported'
+    })
+    expect(child.requests).toHaveLength(3)
+    await groups.close()
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(child.kill).toHaveBeenCalledOnce()
+    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
+    expect(start).toHaveBeenCalledOnce()
+  })
+  it('rejects a coalesced reply for a send that has not been dispatched', async () => {
+    const { child, groups } = setup()
+    const results = Promise.allSettled([
+      groups.call('groups.list', {}),
+      groups.call('groups.send', send)
+    ])
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(
+      Buffer.concat([frame({ re: 2, result: page }), frame({ re: 3, result: receipt })])
+    )
+    expect((await results).every((r) => r.status === 'rejected')).toBe(true)
+    expect(child.requests).toHaveLength(2)
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+  it('retiring one profile during hello never closes another or sends queued work', async () => {
+    const first = new Child()
+    const second = new Child()
+    const start = vi.fn((home: string) => (home === 'first-home' ? first : second))
+    const a = new GroupService('a', 'first-home', vi.fn(), start)
+    const b = new GroupService('b', 'second-home', vi.fn(), start)
+    const pending = a.call('groups.send', send)
+    const read = b.call('groups.list', {})
+    await a.close()
+    first.receive(hello)
+    second.receive(hello)
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(first.requests).toHaveLength(1)
+    expect(second.kill).not.toHaveBeenCalled()
+    second.receive(frame({ re: 2, result: page }))
+    await expect(read).resolves.toEqual(page)
+    await b.close()
+  })
+  it('a failing display listener cannot hide a receipt or prevent termination', async () => {
+    const { child, groups, changed } = setup()
+    changed.mockImplementation(() => {
+      throw Error('display closed')
+    })
+    const pending = groups.call('groups.send', send)
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: receipt }))
+    await expect(pending).resolves.toEqual(receipt)
+    await groups.close()
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+  it('does not activate GUI chat on a partial handshake', async () => {
+    const { child, groups } = setup()
+    const probe = groups.call('groups.list', {}, undefined, true)
+    child.receive(hello)
+    await expect(probe).rejects.toMatchObject({ code: 'unsupported' })
+    expect(child.requests).toHaveLength(1)
+    await groups.close()
+  })
+  it('keeps missing, incompatible and unprovisioned clients unavailable', async () => {
+    for (const start of [
+      () => undefined,
+      () => {
+        throw Error('internal detail')
+      }
+    ]) {
+      const groups = new GroupService('one', 'home', vi.fn(), start)
+      await expect(groups.call('groups.list', {})).rejects.toMatchObject({
+        code: 'unavailable',
+        message: 'Group request could not be completed'
+      })
+    }
+    const { child, groups } = setup()
+    const pending = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 3, capabilities: ['groups.list'] } }))
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.requests).toHaveLength(1)
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+
+  const bad = [
+    Buffer.from([0, 4, 0, 1]),
+    Buffer.from([0, 0, 0, 0]),
+    Buffer.from([0, 0, 0, 3, 2, 123, 125]),
+    Buffer.from([0, 0, 0, 3, 1, 255, 125]),
+    Buffer.from([0, 0, 0, 3, 1, 123, 123]),
+    frame({ re: 99, result: page }),
+    hello,
+    frame({ re: 2, result: { groups: [], extra: true } }),
+    frame({ re: 2, error: 'internal detail' }),
+    frame({ re: 2, error: 'busy', detail: 'internal detail' }),
+    frame({ re: 2, result: page, error: 'busy' })
+  ]
+  it.each(bad.map((bytes, index) => ({ index, bytes })))(
+    'retires malformed or unexpected reply $index without leaking details',
+    async ({ bytes }) => {
+      const { child, groups } = setup()
+      const pending = groups.call('groups.list', {})
+      child.receive(hello)
+      await Promise.resolve()
+      child.receive(bytes)
+      await expect(pending).rejects.toMatchObject({
+        code: 'unavailable',
+        message: 'Group request could not be completed'
+      })
+      expect(child.kill).toHaveBeenCalledOnce()
+    }
+  )
+  it('preserves allowed failures but never satisfies another call with a duplicate reply', async () => {
+    const { child, groups } = setup()
+    const first = groups.call('groups.list', {})
+    const second = groups.call('groups.list', {})
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(frame({ re: 2, error: 'access_denied' }))
+    await expect(first).rejects.toMatchObject({ code: 'access_denied' })
+    child.receive(frame({ re: 2, result: page }))
+    await expect(second).rejects.toMatchObject({ code: 'unavailable' })
+  })
+  it('cancels the whole pipe and fences old replies even when the next process reuses IDs', async () => {
+    const { child, groups, start, changed } = setup()
+    const controller = new AbortController()
+    const first = groups.call('groups.list', {}, controller.signal)
+    const pending = groups.call('groups.send', send, controller.signal)
+    const sibling = groups.call('groups.list', {})
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: page }))
+    await first
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(sibling).rejects.toMatchObject({ code: 'unavailable' })
+    const replacement = new Child()
+    start.mockReturnValueOnce(replacement)
+    const retry = groups.call('groups.send', send)
+    replacement.receive(hello)
+    await Promise.resolve()
+    expect(replacement.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: send }])
+    child.receive(frame({ re: 2, result: { ...receipt, sequence: '22' } }))
+    replacement.receive(frame({ re: 2, result: receipt }))
+    await expect(retry).resolves.toEqual(receipt)
+    expect(changed).toHaveBeenCalledTimes(2)
+    await groups.close()
+  })
+  it('lets groups.pass.supply finish when active requests already hit the cap', async () => {
+    const child = new Child()
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    groups.setPassBroker(async () => {
+      await groups.managed('groups.pass.supply', {
+        spaceId: '1'.repeat(32),
+        purpose: 'open',
+        origin: 'https://node.example',
+        serverKey: '04' + '2'.repeat(128),
+        pass: 'aa',
+        expires: Date.now() + 60_000
+      })
+    })
+    const calls = Array.from({ length: 8 }, () => groups.call('groups.list', {}))
+    child.receive(
+      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.pass.supply'] } })
+    )
+    await Promise.resolve()
+    // Call 1 gets pass_required while all 8 slots are occupied.
+    child.receive(frame({ ev: 'pass.needed', purpose: 'open', spaceId: '1'.repeat(32) }))
+    child.receive(frame({ re: 2, error: 'pass_required' }))
+    // Respond to the remaining 7 calls first (re: 3..9), then pass.supply (re: 10), then retry (re: 11).
+    for (let id = 3; id <= 9; id++) {
+      await Promise.resolve()
+      child.receive(frame({ re: id, result: page }))
+    }
+    await new Promise((r) => setTimeout(r, 0))
+    const supply = child.requests.find((r) => (r as { op: string }).op === 'groups.pass.supply') as
+      | { id: number }
+      | undefined
+    expect(supply).toBeDefined()
+    child.receive(frame({ re: supply!.id, result: { ok: true } }))
+    await new Promise((r) => setTimeout(r, 0))
+    const retryReq = child.requests.at(-1) as { id: number; op: string }
+    expect(retryReq.op).toBe('groups.list')
+    child.receive(frame({ re: retryReq.id, result: page }))
+    await expect(Promise.all(calls)).resolves.toHaveLength(8)
+    await groups.close()
+  })
+  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
+    const mentionId = '1'.repeat(32)
+    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
+    const without = setup()
+    const denied = without.groups.call('groups.send', withMentions)
+    without.child.receive(hello)
+    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
+    expect(without.child.requests).toHaveLength(1)
+    await without.groups.close()
+
+    const supported = setup()
+    const sent = supported.groups.call('groups.send', withMentions)
+    supported.child.receive(
+      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
+    )
+    await Promise.resolve()
+    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
+    supported.child.receive(frame({ re: 2, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await supported.groups.close()
+  })
+})

@@ -33,10 +33,9 @@ export const selectionErrors = createErrorProvider({
 /** Where a folder's selection lives. */
 export type SelectionPlace =
   /** A project folder: the real index, plus the "everything left out" marker in the project's own data folder. */
-  | { kind: 'project'; markerFile: string; keepOwner?: string; assertIdle?: () => void }
+  | { kind: 'project'; markerFile: string; keepOwner?: string }
   /** A thread worktree: the overlay file in the thread's folder. */
-  | { kind: 'thread'; overlayFile: string; assertIdle?: () => void }
-// `assertIdle` refuses a change while a turn works in the folder; it runs inside the folder's Git queue, right before the change.
+  | { kind: 'thread'; overlayFile: string }
 
 /** How the selection code runs Git in the repository's top folder. */
 export interface SelectionGit {

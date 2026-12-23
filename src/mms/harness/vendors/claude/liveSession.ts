@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { WindowsProviderTree } from '../../windowsProviderProcess'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { claudeReportedMode } from './fullAccessAsk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
 import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
@@ -206,6 +207,17 @@ const LAUNCH_MEMORY = 64
 interface BackgroundTask {
   description?: string
   type?: string
+  /** Which run of the task the roster names: a helper that ended and was started again keeps its id and gets a new one. */
+  runId?: string
+}
+
+/** A task as `background_tasks_changed` lists it. */
+export interface RosterTask {
+  task_id: string
+  run_id?: string
+  task_type?: string
+  description?: string
+  ambient?: boolean
 }
 
 /**
@@ -252,12 +264,25 @@ export class BackgroundObligations {
   /**
    * `unsure` tasks the next committed turn cleared, with the time their memory ends. Claude's wake for one
    * may still come after that clear (it was only a guess that it would not), and it opens a continuation
-   * rather than being dropped.
+   * rather than being dropped. The same for a task whose end a turn was given but may never have read (`unread`).
    */
-  private readonly recent = new Map<string, number>()
+  private readonly recent = new Map<string, { until: number; description?: string }>()
+  /**
+   * Consumed tasks whose end nothing shows the owner's model was told. Claude Code adds the ends that wait to a turn's
+   * next request after a tool result; one that comes later, while the turn writes its last reply, gets a turn of its
+   * own right after that turn's result.
+   */
+  private readonly unread = new Set<string>()
+  /**
+   * Helpers that ended their reply while work of their own still runs (the roster's `waiting_task_ids`): Claude Code
+   * starts each again when that work ends, a moment after it reports the end. The thread waits on them meanwhile.
+   */
+  private waiting: ReadonlySet<string> = new Set()
 
   get size(): number {
-    return this.tasks.size
+    let size = this.tasks.size
+    for (const id of this.waiting) if (!this.tasks.has(id)) size++
+    return size
   }
 
   ids(): string[] {
@@ -268,8 +293,13 @@ export class BackgroundObligations {
     return this.tasks.has(taskId)
   }
 
+  /** Claude's latest roster names the task, and its end has not come. */
+  isRunning(taskId: string): boolean {
+    return this.running.has(taskId)
+  }
+
   describe(taskId: string): string | undefined {
-    return this.tasks.get(taskId)?.description
+    return (this.tasks.get(taskId) ?? this.recent.get(taskId))?.description
   }
 
   /**
@@ -292,18 +322,34 @@ export class BackgroundObligations {
 
   /**
    * The roster after a change. Adds the tasks it names; never removes one, but one it no longer names has finished
-   * (`list`). Returns whether the set grew.
+   * (`list`). A task that runs again after its end was consumed is owed anew: whoever consumed that end does not
+   * discharge this run. `waiting`: the helpers it says will be started again. Returns whether what is owed changed.
    */
-  observeRoster(tasks: ReadonlyArray<{ task_id: string; task_type?: string; description?: string; ambient?: boolean }>): boolean {
-    let grew = false
+  observeRoster(tasks: readonly RosterTask[], waiting: readonly string[] = []): boolean {
+    let changed = waiting.length !== this.waiting.size || waiting.some((id) => !this.waiting.has(id))
+    this.waiting = new Set(waiting)
     this.running.clear()
     for (const task of tasks) if (!task.ambient) this.running.add(task.task_id)
     for (const task of tasks) {
-      if (task.ambient || this.tasks.has(task.task_id)) continue
-      this.tasks.set(task.task_id, { description: task.description, type: task.task_type })
-      grew = true
+      if (task.ambient) continue
+      if (this.tasks.has(task.task_id)) {
+        if (!this.runsAgain(task)) continue
+        if (this.unread.has(task.task_id)) this.remember(task.task_id)
+        else this.summaries.delete(task.task_id)
+        this.consumers.delete(task.task_id)
+        this.unsure.delete(task.task_id)
+        this.unread.delete(task.task_id)
+      }
+      this.tasks.set(task.task_id, { description: task.description, type: task.task_type, runId: task.run_id })
+      changed = true
     }
-    return grew
+    return changed
+  }
+
+  /** The roster names a new run of a listed task (a helper started again after it ended). */
+  runsAgain(task: RosterTask): boolean {
+    const known = this.tasks.get(task.task_id)?.runId
+    return known !== undefined && task.run_id !== undefined && known !== task.run_id
   }
 
   /**
@@ -314,9 +360,26 @@ export class BackgroundObligations {
   consume(taskId: string, owner: unknown, summary = ''): void {
     if (this.tasks.has(taskId)) {
       this.consumers.set(taskId, owner)
+      this.unread.add(taskId)
       if (summary) this.summaries.set(taskId, summary)
     }
     this.unsure.delete(taskId)
+  }
+
+  /** The model of `owner` was told of the ends it consumed so far (only of `ids`, when given). */
+  read(owner: unknown, ids?: ReadonlySet<string>): void {
+    for (const id of this.unread) if (this.consumers.get(id) === owner && (!ids || ids.has(id))) this.unread.delete(id)
+  }
+
+  /** `owner`'s turn is over: Claude may still start a turn for each end it consumed that it was not seen reading. */
+  rememberUnread(owner: unknown): void {
+    for (const id of this.unread) if (this.consumers.get(id) === owner) this.remember(id)
+  }
+
+  private remember(id: string): void {
+    // Set again, so the oldest first is the order in which they ended.
+    this.recent.delete(id)
+    this.recent.set(id, { until: Date.now() + UNSURE_MEMORY_MS, description: this.tasks.get(id)?.description })
   }
 
   /**
@@ -343,7 +406,7 @@ export class BackgroundObligations {
   /** Tasks an `unsure` clear took, still remembered, oldest first: the wake Claude owed for one of them may yet come. */
   recentlyCleared(): string[] {
     const now = Date.now()
-    for (const [id, until] of this.recent)
+    for (const [id, { until }] of this.recent)
       if (until <= now) {
         this.recent.delete(id)
         this.summaries.delete(id)
@@ -366,6 +429,7 @@ export class BackgroundObligations {
       if (consumer === from) {
         this.consumers.set(id, to)
         this.unsure.delete(id)
+        this.unread.delete(id)
         moved.push(id)
       }
     return moved
@@ -378,7 +442,9 @@ export class BackgroundObligations {
       if (consumer !== owner) continue
       this.consumers.delete(id)
       this.unsure.delete(id)
-      this.summaries.delete(id)
+      this.unread.delete(id)
+      // A remembered task's wake may still come, and is labelled with it.
+      if (!this.recent.has(id)) this.summaries.delete(id)
       changed = this.tasks.delete(id) || changed
     }
     return changed
@@ -441,10 +507,11 @@ export class BackgroundObligations {
     for (const id of ids)
       if (this.clearable(id, this.consumers.get(id))) {
         // Only a remembered task keeps its summary: its wake may still come and is labelled with it.
-        if (this.consumers.get(id) === CARRIED) this.recent.set(id, Date.now() + UNSURE_MEMORY_MS)
+        if (this.consumers.get(id) === CARRIED) this.remember(id)
         else this.summaries.delete(id)
         this.consumers.delete(id)
         this.unsure.delete(id)
+        this.unread.delete(id)
         changed = this.tasks.delete(id) || changed
       }
     return changed
@@ -477,15 +544,18 @@ export class BackgroundObligations {
   discard(taskId: string): boolean {
     this.consumers.delete(taskId)
     this.unsure.delete(taskId)
+    this.unread.delete(taskId)
     this.summaries.delete(taskId)
     return this.tasks.delete(taskId)
   }
 
   clear(): boolean {
-    const had = this.tasks.size > 0
+    const had = this.size > 0
     this.tasks.clear()
+    this.waiting = new Set()
     this.consumers.clear()
     this.unsure.clear()
+    this.unread.clear()
     this.summaries.clear()
     this.recent.clear()
     return had
@@ -514,8 +584,13 @@ class CancelTimedOut extends Error {
 
 /** How a steer is delivered (`LiveSession.steer`). */
 export interface SteerOptions {
-  /** Send now: pushed at once with no background move, and the foreground tools are stopped. */
-  forced?: boolean
+  /** Send now: pushed `now`, and the foreground tools are stopped (`stopTask`, else one interrupt). */
+  interrupt?: boolean
+  /**
+   * `now`: the message cuts the reply the model writes; `next` (SDK 0.3.353): Claude Code takes it at its next step,
+   * after a running tool ends on its own. A function is asked right at the push. Default `now`.
+   */
+  priority?: 'now' | 'next' | (() => 'now' | 'next')
   /**
    * The turn's own subagent calls still in the foreground that Claude Code runs as a task (`task_started`): each is
    * moved to the background before the push. A subagent call with no task yet is not moved: Claude Code drops a call
@@ -526,10 +601,19 @@ export interface SteerOptions {
   moved?: (callId: string) => void
   /** A subagent that could not be moved: the steer is not pushed, and waits for it. */
   notMovable?: (callId: string) => void
-  /** The check at dispatch, right before the push; false: the steer is not pushed. */
-  mayCut?: () => boolean
+  /**
+   * Asked synchronously right before the push, and again right before a Send now's interrupt fallback
+   * (`stopTask` failed): false, and the steer is not pushed (or the turn is not interrupted).
+   */
+  canProceed?: () => boolean
   /** Send now: the calls to stop, with the task each runs as when Claude Code reported one. */
   foreground?: () => ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>
+  /**
+   * The interrupt is Mousse's own (a steer while only reads or waits run), not a person's click: while background agents
+   * or tasks are live, the turn is never interrupted for it (that would stop them too). The steer, pushed `now`, is
+   * then taken once the calls end; a call Claude Code runs as a task is still stopped by its task.
+   */
+  automatic?: boolean
 }
 
 /** A push met a cancel in progress; the caller waits for `afterCancel()` and pushes again. */
@@ -606,6 +690,8 @@ export class LiveRun {
   lateAsk: Promise<void> | undefined
   /** Told, at once, the first time the model answers a pushed id of this run (`answered`). Must not throw. */
   onRead: ((id: string) => void) | undefined
+  /** Told when Claude Code takes a pushed id for its next request (`awaitingAnswer`): not a read yet. Must not throw. */
+  onTaken: ((id: string) => void) | undefined
   /** The ids of the steers this run pushed (`LiveSession.steer`). */
   readonly steerIds = new Set<string>()
   /**
@@ -747,6 +833,13 @@ export function mainTurnModelOutput(message: SDKMessage): boolean {
   return event?.type !== 'ping'
 }
 
+/** The result of a call the main turn made. */
+function mainTurnToolResult(message: SDKMessage): boolean {
+  if (message.type !== 'user' || message.parent_tool_use_id != null) return false
+  const content: unknown = message.message.content
+  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === 'tool_result')
+}
+
 export function echoedIds(message: SDKMessage): string[] {
   const frame = message as { user_message_uuid?: unknown; user_message_uuids?: unknown }
   if (Array.isArray(frame.user_message_uuids)) return frame.user_message_uuids.filter((id): id is string => typeof id === 'string')
@@ -820,6 +913,11 @@ export class LiveSession<Turn = unknown> {
    * `system/init` frame lists). Unknown until an init frame lists capabilities; the interrupt's receipt then decides.
    */
   private cancelQueuedSupported: boolean | undefined
+  /**
+   * The permission mode the process says it runs in (`claudeReportedMode`, or its answer to a switch). It can differ from
+   * the one it was started in: a setting may forbid it. Undefined until it says one.
+   */
+  reportedMode: string | undefined
   /** The next close ends the process with SIGTERM rather than by closing its input (`terminate`). */
   private abrupt = false
   /** The session signalled its process and handed it to `hooks.reap`; the owner does not reap it again. */
@@ -845,6 +943,10 @@ export class LiveSession<Turn = unknown> {
    * still listed.
    */
   private readonly launches = new Map<string, { command?: string; startedAt: string }>()
+  /** Commands and monitors a helper started, until each ends (`helperOwned`). */
+  private readonly helperCommands = new Set<string>()
+  /** The helper that started each task, as Claude Code last said it, until the task ends (`helperOwned`). */
+  private readonly parents = new Map<string, string>()
   lastUsed = Date.now()
 
   constructor(
@@ -1014,7 +1116,7 @@ export class LiveSession<Turn = unknown> {
    *   moves: the call with no id also moves a running command, which then never ends for the person (#874). A subagent
    *   that cannot be moved (the call throws, answers false or does not answer in time) is reported
    *   (`options.notMovable`) and the steer is not pushed: it waits for that subagent. Right before the push,
-   *   `options.mayCut` is asked again; a tool that started meanwhile keeps the steer waiting.
+   *   `options.canProceed` is asked again; a question or a compaction since the offer keeps the steer back.
    * - `options.forced` (a person's steer, or Send now): foreground subagents are moved as above, then the steer is
    *   pushed; then the foreground tools left (commands, and a subagent that could not be moved) are stopped, since an
    *   immediate message waits for a running command on Claude Code (spike S1). Each is stopped as its task
@@ -1029,7 +1131,7 @@ export class LiveSession<Turn = unknown> {
    * `pushed` is told the id at the moment of the push, before anything else can run. `content` is the steer's text, or
    * its text and images as content blocks.
    */
-  async steer(run: LiveRun, content: SDKUserMessage['message']['content'], pushed?: (id: string) => void, options: SteerOptions = {}): Promise<string | false> {
+  async steer(run: LiveRun, content: SDKUserMessage['message']['content'] | (() => SDKUserMessage['message']['content']), pushed?: (id: string) => void, options: SteerOptions = {}): Promise<string | false> {
     const query = this.query
     if (!query || run.settled || run.abandoned || this.dead) return false
     run.steerInFlight++
@@ -1040,8 +1142,8 @@ export class LiveSession<Turn = unknown> {
           continue
         }
         options.notMovable?.(callId)
-        // Sent now: a subagent that stays in the foreground is stopped with the turn's commands below.
-        if (!options.forced) return false
+        // Send now: a subagent that stays in the foreground is stopped with the turn's commands below.
+        if (!options.interrupt) return false
       }
       // The turn's result may have arrived while the foreground work moved; settling waited for this
       // steer, but a steer never starts a turn the run no longer owns: it is the next queued turn.
@@ -1051,13 +1153,14 @@ export class LiveSession<Turn = unknown> {
         await this.afterCancel()
         if (run.settled || run.resultSeen || run.abandoned || this.dead || this.query !== query) return false
         // The check at dispatch: nothing may run between it and the push.
-        if (!options.forced && options.mayCut && !options.mayCut()) return false
+        if (options.canProceed && !options.canProceed()) return false
         try {
           id = this.push(run, {
             type: 'user',
-            message: { role: 'user', content },
+            // Built at the push: what it says about the turn's calls is true now.
+            message: { role: 'user', content: typeof content === 'function' ? content() : content },
             parent_tool_use_id: null,
-            priority: 'now',
+            priority: options.interrupt ? 'now' : (typeof options.priority === 'function' ? options.priority() : options.priority) ?? 'now',
             session_id: this.sessionId ?? ''
           })
           break
@@ -1069,7 +1172,7 @@ export class LiveSession<Turn = unknown> {
       run.deferredResult = undefined
       run.steerIds.add(id)
       pushed?.(id)
-      if (options.forced) this.stopForeground(run, query, id, options.foreground?.() ?? [])
+      if (options.interrupt) void this.stopForeground(run, query, id, options.foreground?.() ?? [], options.canProceed, options.automatic)
       return id
     } finally {
       run.steerInFlight--
@@ -1080,6 +1183,16 @@ export class LiveSession<Turn = unknown> {
         this.endAtResult(run, deferred, true)
       }
     }
+  }
+
+  /**
+   * Send now for the steer `id` already pushed (`next`): the tools the turn waits for stop, as for a new one.
+   * Resolves once the stop is settled: every `stopTask` answered, and the interrupt it falls back to sent or not.
+   */
+  stopFor(run: LiveRun, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean, automatic = false): Promise<void> {
+    const query = this.query
+    if (!query || run.settled || run.abandoned || this.dead || run.read.has(id)) return Promise.resolve()
+    return this.stopForeground(run, query, id, calls, canProceed, automatic)
   }
 
   /** Moves the foreground subagent `callId` to the background. False: it could not be moved (it stays in the foreground). */
@@ -1112,15 +1225,19 @@ export class LiveSession<Turn = unknown> {
    *   own request, whose aborted result the run waits past (a steered run ends at the steer's own result), so the run
    *   would never end.
    */
-  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>): void {
+  private stopForeground(run: LiveRun, query: Query, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean, automatic = false): Promise<void> {
     // WebFetch and WebSearch end at the push itself (spike S1): an interrupt would only stop background work too.
     const stoppable = calls.filter((call) => !call.toolName || !PUSH_ENDS_TOOLS.has(call.toolName))
-    if (stoppable.length === 0) return
+    if (stoppable.length === 0) return Promise.resolve()
     const stopTask = (query as { stopTask?: (taskId: string) => Promise<void> }).stopTask
     // At most one interrupt, whichever task stops failed.
     let interrupted = false
     const interrupt = (): void => {
       if (interrupted || run.read.has(id) || run.settled || run.abandoned || this.dead || this.query !== query) return
+      // The fallback comes later than the click: a question or a compaction since then keeps the turn running.
+      if (canProceed && !canProceed()) return
+      // Mousse's own interrupt never stops the turn's background agents and tasks with it.
+      if (automatic && this.obligations.size > 0) return
       interrupted = true
       // An earlier Send now's interrupt is still landing: it ends the command, and this steer goes in with that one. A
       // second interrupt could abort the request that carries both, after the command's aborted result had cleared them.
@@ -1130,10 +1247,10 @@ export class LiveSession<Turn = unknown> {
       void Promise.resolve(query.interrupt()).catch(() => undefined)
     }
     if (typeof stopTask === 'function' && stoppable.every((call) => call.taskId)) {
-      for (const call of stoppable) void Promise.resolve(stopTask.call(query, call.taskId!)).catch(interrupt)
-      return
+      return Promise.all(stoppable.map((call) => Promise.resolve(stopTask.call(query, call.taskId!)).catch(interrupt))).then(() => undefined)
     }
     interrupt()
+    return Promise.resolve()
   }
 
   /**
@@ -1499,7 +1616,10 @@ export class LiveSession<Turn = unknown> {
         const taken = !run.read.has(id)
         if (taken) run.read.add(id)
         if (signal !== 'named' && run.handedBackBy && !run.mayRunTwice.has(id)) this.readAfterHandBack(run, id)
-        if (signal === 'started' && !run.answered.has(id)) run.awaitingAnswer.add(id)
+        if (signal === 'started' && !run.answered.has(id)) {
+          run.awaitingAnswer.add(id)
+          run.onTaken?.(id)
+        }
         if (signal === 'answered') this.answer(run, id)
         // A steer that was unread at the run's result runs now, as a turn of its own: the run goes on to its result.
         if (taken && run.lateSteers.has(id) && !run.settled && !run.abandoned) this.resume(run)
@@ -1571,8 +1691,16 @@ export class LiveSession<Turn = unknown> {
     this.shutdown(error ?? new Error('Claude Code session closed'), reason)
   }
 
-  setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
-    return this.query ? this.query.setPermissionMode(mode) : Promise.resolve()
+  /**
+   * Switches the running process's permission mode. Claude Code names the mode now in effect, which can differ from
+   * the one asked for: then this rejects, so the owner never believes the process runs in the mode it asked for. A
+   * Claude Code that names no mode is taken at its word.
+   */
+  async setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
+    if (!this.query) return
+    const applied = (await this.query.setPermissionMode(mode))?.mode
+    this.reportedMode = applied
+    if (applied !== undefined && applied !== mode) throw new Error(`Claude Code switched to the ${applied} permission mode, not ${mode}`)
   }
   /**
    * Switches the running process's model and effort (issue #359). Rejects when there is no process to switch, so the
@@ -1671,6 +1799,8 @@ export class LiveSession<Turn = unknown> {
     if (!target) return
     // Before the frame reaches its run too: a steer folded into this turn is answered by it, though it does not name it.
     this.answerTaken(target, message)
+    // The turn's next request carries the tasks' ends that came before this result.
+    if (mainTurnToolResult(message)) this.obligations.read(target)
     // A turn Claude started on its own begins at its first root frame: a background agent's frames (they
     // name a parent tool call) and tool results say nothing about whether the wake began.
     const root = (message as { parent_tool_use_id?: unknown }).parent_tool_use_id == null && message.type !== 'user'
@@ -1734,9 +1864,9 @@ export class LiveSession<Turn = unknown> {
       // that never started).
       const [first] = this.obligations.recentlyCleared()
       if (first !== undefined) {
-        const summary = this.obligations.takeSummary(first)
+        const run = this.startContinuation([{ id: first, summary: this.obligations.takeSummary(first) }])
         this.obligations.forget([first])
-        return (this.cursor = this.startContinuation([{ id: first, summary }]))
+        return (this.cursor = run)
       }
     }
     const live = this.runs.find(takesFrames)
@@ -1829,6 +1959,11 @@ export class LiveSession<Turn = unknown> {
 
   private routeSystem(message: SDKMessage & { type: 'system' }): void {
     const frame = message as unknown as Record<string, unknown>
+    this.reportedMode = claudeReportedMode(message) ?? this.reportedMode
+    if (frame.subtype === 'task_started' && typeof frame.task_id === 'string') {
+      this.noteParent(frame.task_id, frame)
+      if (frame.owned_by_subagent === true) this.helperCommands.add(frame.task_id)
+    }
     if (frame.subtype === 'task_started' && typeof frame.task_id === 'string' && !this.launches.has(frame.task_id)) {
       this.noteLaunch(frame.task_id, frame.tool_use_id)
       if (this.obligations.has(frame.task_id)) this.reportTasks(this.currentTasks())
@@ -1840,13 +1975,14 @@ export class LiveSession<Turn = unknown> {
     }
     if (frame.subtype === 'init' && Array.isArray(frame.capabilities)) this.cancelQueuedSupported = frame.capabilities.includes('interrupt_cancel_queued_v1')
     if (frame.subtype === 'background_tasks_changed' && Array.isArray(frame.tasks)) {
-      const tasks = (frame.tasks as unknown[]).filter(isRecord).filter((task) => typeof task.task_id === 'string') as Array<{
-        task_id: string
-        task_type?: string
-        description?: string
-        ambient?: boolean
-      }>
-      if (this.obligations.observeRoster(tasks)) this.backgroundChanged()
+      const tasks = (frame.tasks as unknown[]).filter(isRecord).filter((task) => typeof task.task_id === 'string') as unknown as Array<RosterTask & Record<string, unknown>>
+      for (const task of tasks) {
+        this.noteParent(task.task_id, task)
+        // A wake opened for the task's last end does not read the end of this new run.
+        if (this.obligations.runsAgain(task)) for (const run of [this.continuation, ...this.runs]) run?.wakeTaskIds.delete(task.task_id)
+      }
+      const waiting = Array.isArray(frame.waiting_task_ids) ? frame.waiting_task_ids.filter((id): id is string => typeof id === 'string') : []
+      if (this.obligations.observeRoster(tasks, waiting)) this.backgroundChanged()
       // A task the roster no longer names has finished: its line says so.
       else this.reportTasks(this.currentTasks())
       return
@@ -1857,7 +1993,13 @@ export class LiveSession<Turn = unknown> {
         this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
       }
       this.obligations.ended(frame.task_id)
-      this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
+      const helpers = this.helperOwned(frame, frame.task_id)
+      this.helperCommands.delete(frame.task_id)
+      this.parents.delete(frame.task_id)
+      if (helpers) {
+        // Its helper is told, not the thread's own agent: nothing here waits for an answer to it.
+        if (this.obligations.discard(frame.task_id)) this.backgroundChanged()
+      } else this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
       this.reportTasks(this.currentTasks())
     }
     // A task's start and end name the call that spawned it: the run that owns the frames shows them on its row.
@@ -1866,7 +2008,30 @@ export class LiveSession<Turn = unknown> {
       this.notificationOwner()?.deliver(message)
     // The process being ready (its first frame) is the open turn's, and so is a retry of a failed request, unless
     // background agents run: a retry names no agent, and it may be theirs.
-    if (frame.subtype === 'init' || (frame.subtype === 'api_retry' && this.obligations.size === 0)) this.openRun()?.deliver(message)
+    // A compaction is the open turn's as well: Claude Code reports only the main conversation's here, never a subagent's.
+    const compaction = frame.subtype === 'compact_boundary' || (frame.subtype === 'status' && (frame.status === 'compacting' || frame.compact_result !== undefined))
+    if (frame.subtype === 'init' || compaction || (frame.subtype === 'api_retry' && this.obligations.size === 0)) this.openRun()?.deliver(message)
+  }
+
+  private noteParent(taskId: string, frame: Record<string, unknown>): void {
+    if (typeof frame.parent_task_id === 'string') this.parents.set(taskId, frame.parent_task_id)
+    else this.parents.delete(taskId)
+  }
+
+  /**
+   * Whether a task's end is a helper's to answer (a subagent, one inside another, a workflow's agent), not the thread's
+   * own agent's. As the real Claude Code (2.1.291 to 2.1.355) hands them out:
+   * - a command or monitor a helper started: always that helper's, which is started again for it when it had ended its
+   *   reply. `owned_by_subagent` (not in the SDK's types) says so on the task's start, and by 2.1.353 on its
+   *   end too, so a process that never saw the start can still tell;
+   * - a helper another helper started (`parent_task_id`): that helper's while it runs. One that ended, failed or was
+   *   stopped, or only waits for a command, is not told: the thread's own agent is.
+   * A task nothing says this of is the thread's own agent's: a turn opens for its end, so an answer is never missed.
+   */
+  private helperOwned(frame: Record<string, unknown>, taskId: string): boolean {
+    if (frame.owned_by_subagent === true || this.helperCommands.has(taskId)) return true
+    const parent = this.parents.get(taskId)
+    return parent !== undefined && this.obligations.isRunning(parent)
   }
 
   /** Tells the owner a tool call's task ended, so a row its settled turn closed as "in the background" learns the outcome. */
@@ -1889,7 +2054,7 @@ export class LiveSession<Turn = unknown> {
   }
 
   /**
-   * A task finished. One this process never listed (an opaque task) keeps nothing busy and
+   * A task of the thread's own agent finished. One this process never listed (an opaque task) keeps nothing busy and
    * opens no continuation now. When no live turn folds it in, Claude may start a wake for it: the next
    * late root frame within `wakeDeadlineMs` opens a visible continuation labelled with it (`stray`), also
    * when nothing is remembered. A task that was stopped (an interrupt stops background agents) is reported
@@ -2235,6 +2400,8 @@ export class LiveSession<Turn = unknown> {
   private settle(run: LiveRun, result: SDKResultMessage, delivered = false): void {
     if (run.settled) return
     if (!delivered) run.deliver(result)
+    if (run.kind === 'continuation') this.obligations.read(run, run.wakeTaskIds)
+    this.obligations.rememberUnread(run)
     this.remove(run)
     run.resolve({ result })
     this.afterRunEnded()
@@ -2244,7 +2411,8 @@ export class LiveSession<Turn = unknown> {
     if (run.settled) return
     this.remove(run)
     // A wake that folded a message of ours in has no turn of its own to run: no run may claim it. One that
-    // never started keeps its place, so the run that was opened for it ends with the note.
+    // never started keeps its place, so the run that was opened for it ends too.
+    if (reason === 'deadline') this.obligations.rememberUnread(run)
     if (reason === 'folded') {
       const unclaimed = this.unclaimed.indexOf(run)
       if (unclaimed >= 0) this.unclaimed.splice(unclaimed, 1)
@@ -2266,7 +2434,7 @@ export class LiveSession<Turn = unknown> {
     if (this.cursor === run) this.cursor = undefined
   }
 
-  /** Claude never started the turn a finished task promised: the wake ends with a note, not a result. */
+  /** Claude never started the turn a finished task promised: the wake ends with no result. One that comes later is still shown (`rememberUnread`). */
   private armWake(run: LiveRun): void {
     this.clearWake()
     this.wakeTimer = setTimeout(() => {

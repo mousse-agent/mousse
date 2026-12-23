@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { parseArgv, readNotes, recordNotes, repoRoot, stripAnsi, trimText, workingTreeFingerprint } from './work-lib.mjs';
+import { checkDeps } from './ensure-deps.mjs';
 
 const HELP = `Usage: node scripts/verify.mjs [test files...] [--typecheck web|node|all] [options]
 
@@ -28,7 +29,9 @@ Rerunning with the same fingerprint replaces the entry for the same command; any
 
 const TYPECHECKS = { web: 'tsconfig.web.json', node: 'tsconfig.node.json' };
 const KNOWN_FAILURES = 'tests/known-failures.json';
-const UNHANDLED = /unhandled (error|rejection)/i;
+// How vitest itself says it, at the start of a line: a test may well log the words "unhandled rejection" on purpose.
+// A rejection in vitest's own process ends the run at once, with only the ruled heading.
+const UNHANDLED = /^(?:Vitest caught \d+ unhandled errors? during the test run\.|⎯+ Unhandled Rejection ⎯+$)/m;
 
 // ---------- pure digesting ----------
 
@@ -119,7 +122,19 @@ export function summarizeVitestJson(report, { maxFailures = 3, known = [] } = {}
 export function vitestPassed(summary, exitStatus, output = '') {
   if (!summary.ok) return false;
   if (exitStatus === 0) return true;
-  return summary.knownOnly === true && !UNHANDLED.test(output);
+  return summary.knownOnly === true && unhandledError(output) === null;
+}
+
+/** What was thrown outside a test, as vitest printed it: the first lines after its own words about it, or null when nothing was. */
+export function unhandledError(output) {
+  const text = stripAnsi(output);
+  const found = UNHANDLED.exec(text);
+  if (!found) return null;
+  // The block goes on with a warning, then each error under a ruled heading, up to a rule with nothing in it.
+  const lines = text.slice(found.index).split(/\r?\n/).slice(1);
+  const end = lines.findIndex((line) => /^⎯+$/.test(line.trim()));
+  const thrown = lines.slice(0, end === -1 ? undefined : end).filter((line) => !line.startsWith('⎯') && !/^This (?:might cause|error originated)|^The latest test|^- /.test(line)).join('\n');
+  return `  x thrown outside a test:\n${indent(trimText(thrown, { maxLines: 6, maxLineChars: 160 }), '      ')}`;
 }
 
 /** Summarises tsc output: error count plus the first errors. */
@@ -164,20 +179,20 @@ function runTool(root, script, args, { timeout }) {
 function runVitest(root, files, maxFailures, known) {
   const vitest = nodeTool(root, ['vitest', 'vitest.mjs']);
   const command = `npx vitest run ${files.join(' ')}`;
-  if (!vitest) return { command, ok: false, summary: 'vitest is not installed here (run npm ci or link node_modules)', failures: [], ms: 0 };
+  if (!vitest) return { command, ok: false, summary: 'vitest is not installed here (run npm ci in this checkout)', failures: [], ms: 0 };
   const dir = mkdtempSync(join(tmpdir(), 'verify-'));
   const outputFile = join(dir, 'report.json');
   try {
-    // The JSON report leaves out unhandled errors; the dot reporter prints them, which vitestPassed looks for.
+    // The JSON report leaves out unhandled errors; the dot reporter prints them, which unhandledError looks for.
     const { result, ms } = runTool(root, vitest, ['run', ...files, '--reporter=json', '--reporter=dot', `--outputFile.json=${outputFile}`], { timeout: 20 * 60_000 });
     if (existsSync(outputFile)) {
       try {
         const summary = summarizeVitestJson(JSON.parse(readFileSync(outputFile, 'utf8')), { maxFailures, known });
         const output = `${result.stderr ?? ''}\n${result.stdout ?? ''}`;
         const ok = vitestPassed(summary, result.status, output);
-        const failures = summary.knownOnly && !ok
-          ? ['  x vitest reported an unhandled error besides the known failures; run the file directly to see it']
-          : summary.failures;
+        const failures = [...summary.failures];
+        // Every test passed or failed as known, and the run still failed: say why.
+        if (!ok && summary.ok) failures.push(unhandledError(output) ?? `  x every test passed, but vitest exited ${result.status ?? result.signal} without naming an error; run the file directly to see it`);
         return { command, ...summary, failures, ok, ms };
       } catch { /* fall through to the raw tail */ }
     }
@@ -217,6 +232,18 @@ export function main(argv, { cwd = process.cwd() } = {}) {
   let dirty;
   try {
     root = repoRoot(cwd);
+  } catch (error) {
+    console.log(`NOT VERIFIED: ${error.message}`);
+    return 1;
+  }
+  // Fail fast without installing or mutating node_modules when dependencies are absent, linked, or stale.
+  const deps = checkDeps(root);
+  if (!deps.ok) {
+    console.error(`verify: FAIL — ${deps.reason}`);
+    console.error('Setup: run `npm ci` in this checkout (or run a supported dev/build command). verify never installs or links dependencies.');
+    return 1;
+  }
+  try {
     ({ head: sha, tree, dirty } = workingTreeFingerprint(root));
   } catch (error) {
     console.log(`NOT VERIFIED: ${error.message}`);

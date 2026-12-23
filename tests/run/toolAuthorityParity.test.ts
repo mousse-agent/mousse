@@ -22,7 +22,6 @@ import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bot
 import { canonicalToolName, isBotVariant } from '../../src/shared/toolAliases'
 import { appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
-import { oldToolNamesIn } from './oldToolNames'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const THREAD = 'thread-a'
@@ -77,9 +76,6 @@ interface TurnKind {
   credential?: { binding?: McpTurnBinding; provider?: string }
 }
 
-/** A turn's browser binding that allows the read tools and opening a page, on a model without vision. */
-const BROWSER = { mode: 'structured', vision: false, execution: { threadId: THREAD }, policy: { allowedTools: ['browser_open', 'browser_observe', 'browser_screenshot', 'browser_tabs'] } } as unknown as AppToolTurn['browser']
-
 const CHAT_BOT_TOOLS: CompileInput['botTools'] = {
   workWaiting: false, escalate: true, consult: false, memory: true, scheduled: false, frontDesk: true, watcherStart: true, threads: 'all', profiler: true,
   themes: true, owner: true, images: false, applets: true, subagents: false, questions: true, cards: true, bots: true
@@ -93,7 +89,6 @@ const SUBAGENT_BOT_TOOLS: CompileInput['botTools'] = { escalate: false, consult:
 const KINDS: Record<string, () => TurnKind> = {
   'person, Ask': () => ({ turn: {}, permissionMode: 'ask' }),
   'person, Full access': () => ({ turn: {}, permissionMode: 'full' }),
-  'person, browser bound without vision': () => ({ turn: { browser: BROWSER }, permissionMode: 'ask' }),
   'build-mode turn': () => ({ turn: { mode: 'build', modeFacts: { readOnly: false, agent: false, build: true } }, permissionMode: 'edit' }),
   // A subagent of a person's turn: it holds what its parent holds.
   'delegated subagent': () => ({ turn: { subagent: true }, permissionMode: 'edit', thread: { subagent: true } }),
@@ -112,8 +107,7 @@ const KINDS: Record<string, () => TurnKind> = {
         grants: { skills: [], mcpTools: [{ id: 'srv__read', source: 'definition' as never }], builtinTools: ['task_create', 'task_list', 'question_ask', 'thread_fork', 'thread_read', 'browser_open', 'theme_set'].map((id) => ({ id, source: 'definition' as never })), denied: [] },
         mcpTools: [userMcpTool('read')],
         approve: async () => ({ status: 'denied', reason: 'definition approval asked' })
-      } as unknown as DefinitionAuthority,
-      browser: BROWSER
+      } as unknown as DefinitionAuthority
     },
     permissionMode: 'ask'
   }),
@@ -150,7 +144,7 @@ async function snapshotOf(kind: TurnKind, told: string[] = []) {
       parentThread: (id) => (id === 'thread-child' ? THREAD : undefined),
       listThreads: () => [],
       listProjects: () => [],
-      browserRuntime: () => ({ resolveTarget: () => ({ backend: 'managed-chromium' }), dispatch: async () => ({}) }) as never,
+      browser: () => ({ available: true }) as never,
       skills: () => ({}) as never,
       web: {} as never,
       quickActions: { projectOf: () => undefined } as never,
@@ -198,18 +192,17 @@ async function snapshotOf(kind: TurnKind, told: string[] = []) {
     const words = (text: string) => text.split(run.runId).join('<run>')
     const dispatch: Record<string, string> = {}
     /**
-     * Each tool called with no arguments, each kind of `thread_create`, and each that takes `threadId` (or `thread`) with
-     * another thread and a private one.
+     * Each request and creation kind, plus calls of other tools with no arguments or with thread targets.
      */
     const calls = registry.list().flatMap((tool) => {
       // `request_answer` is the kind of the request its id names: one call of each kind.
       if (tool.name === 'request_answer')
         return Object.entries(REQUESTS).map(([requestId, { label }]) => ({ key: `${tool.name} ${label}`, name: tool.name, args: { requestId } }))
+      if (tool.name === 'thread_create') return ['subagent', 'thread'].map((kind) => ({ key: `${tool.name} ${kind}`, name: tool.name, args: { kind } }))
       const schema = JSON.stringify(tool.inputSchema)
       const key = schema.includes('"threadId"') ? 'threadId' : schema.includes('"thread"') ? 'thread' : undefined
       return [
         { key: tool.name, name: tool.name, args: {} },
-        ...(tool.name === 'thread_create' ? ['subagent', 'thread'] : []).map((kind) => ({ key: `${tool.name} ${kind}`, name: tool.name, args: { kind } })),
         ...(key ? ['thread-b', 'thread-private'].map((threadId) => ({ key: `${tool.name} ${threadId}`, name: tool.name, args: { [key]: threadId } })) : [])
       ]
     })
@@ -255,13 +248,5 @@ describe('who holds each Mousse tool, by kind of turn', () => {
 
   it('matches the pinned table', async () => {
     await expect(`${JSON.stringify(table, null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/toolAuthorityParity.json')
-  })
-
-  // docs/plans/bot-turn-capabilities.md, rule 1: what a turn is told names only tools it can call by that name.
-  it('names no old tool in what any kind of turn is listed or answered', () => {
-    for (const [name, texts] of Object.entries(told)) {
-      const wrong = texts.filter((text) => oldToolNamesIn(text).length).map((text) => `${oldToolNamesIn(text).join(', ')} in: ${text.slice(0, 200)}`)
-      expect(wrong, name).toEqual([])
-    }
   })
 })

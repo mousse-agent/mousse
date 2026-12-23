@@ -3,7 +3,7 @@
  * terminal's first line, read from the end a page at a time.
  */
 import { describe, expect, it } from 'vitest'
-import { TERMINAL_READ_LINE_CHARS, TERMINAL_READ_MAX_CHARS, terminalLines, terminalPage } from '../src/mms/terminals/terminalText'
+import { terminalLines } from '../src/mms/terminals/terminalText'
 
 describe('what a line reads as', () => {
   // The inputs a terminal prints that are not plain text.
@@ -33,43 +33,5 @@ describe('what a line reads as', () => {
   ]
   it.each(rows)('%s', (_name, raw, lines, columns) => {
     expect(terminalLines(raw, columns)).toEqual(lines)
-  })
-})
-
-describe('a page of output', () => {
-  const numbered = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`).join('\r\n') + '\r\n'
-
-  it('is the last lines by default, numbered from the first, and says older ones are kept', () => {
-    const page = terminalPage(numbered(200))
-    expect(page).toMatchObject({ fromLine: 121, toLine: 200, lastLine: 200, more: true })
-    expect(page.text.split('\n')[0]).toBe('line 121')
-    expect(page.text.split('\n').at(-1)).toBe('line 200')
-  })
-
-  it('reads further back from a page\'s fromLine, down to the first line', () => {
-    const page = terminalPage(numbered(200), { lines: 50, before: 121 })
-    expect(page).toMatchObject({ fromLine: 71, toLine: 120, more: true })
-    const first = terminalPage(numbered(200), { lines: 500, before: 71 })
-    expect(first).toMatchObject({ fromLine: 1, toLine: 70, more: false })
-  })
-
-  it('keeps line numbers when older output fell out of the buffer', () => {
-    // 1,000 lines were printed before what is kept: the kept first line is line 1,001.
-    const page = terminalPage(numbered(10), { droppedLines: 1_000 })
-    expect(page).toMatchObject({ fromLine: 1_001, toLine: 1_010, lastLine: 1_010, more: false })
-  })
-
-  it('does not count the empty prompt line at the end, and an empty terminal is an empty page', () => {
-    expect(terminalPage('done\r\n\r\n')).toMatchObject({ fromLine: 1, toLine: 1, lastLine: 1, text: 'done' })
-    expect(terminalPage('')).toMatchObject({ fromLine: 0, toLine: 0, lastLine: 0, text: '', more: false })
-  })
-
-  it('cuts a long line and stops at the size limit, saying so', () => {
-    const long = terminalPage('x'.repeat(TERMINAL_READ_LINE_CHARS * 3))
-    expect(long.text.length).toBe(TERMINAL_READ_LINE_CHARS + 1)
-    expect(long.cut).toBe(true)
-    const many = terminalPage(Array.from({ length: 400 }, () => 'y'.repeat(900)).join('\n'), { lines: 400 })
-    expect(many.text.length).toBeLessThanOrEqual(TERMINAL_READ_MAX_CHARS)
-    expect(many).toMatchObject({ toLine: 400, more: true, cut: true })
   })
 })

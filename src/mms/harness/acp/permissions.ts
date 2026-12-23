@@ -12,7 +12,7 @@ import type {
 } from '@agentclientprotocol/sdk'
 import { APPROVALS_REFUSED_MESSAGE } from '../../../shared/harness/types'
 import { acpPermissionKey, actionOf } from '../../../shared/permissionKeys'
-import { permissionModeAllows, type PermissionAction, type PermissionMode } from '../../../shared/permissionMode'
+import { permissionModeAllows, type PermissionMode } from '../../../shared/permissionMode'
 import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import type { ApprovalTag, UserQuestionService } from '../../orchestrator/UserQuestionService'
 
@@ -94,11 +94,6 @@ export interface PermissionPrompter {
     /** `signal`: the caller stopped waiting (its turn was cut or stopped); the request is withdrawn. */
     options?: { signal?: AbortSignal }
   ): Promise<string | undefined>
-  /**
-   * Answers every request pending on the thread as the person, with its rejection (`autoRejectPendingForThread`): a
-   * person's steer that cuts in answers what the turn asks them (docs/design/steer-and-interruptions.md §2.1).
-   */
-  rejectPending?(threadId: string): void
 }
 
 export { APPROVALS_REFUSED_MESSAGE, QUESTIONS_REFUSED_MESSAGE } from '../../../shared/harness/types'
@@ -110,9 +105,6 @@ export function refusingPrompter(): PermissionPrompter {
 
 export function questionsPrompter(questions: UserQuestionService): PermissionPrompter {
   return {
-    rejectPending(threadId) {
-      questions.autoRejectPendingForThread(threadId)
-    },
     async choose({ threadId, title, options, approval }, wait) {
       const answers = await questions.requestAnswers([{
         id: 'permission', prompt: title,
@@ -133,9 +125,6 @@ export function questionsPrompter(questions: UserQuestionService): PermissionPro
     }
   }
 }
-
-/** The run's approvals policy; a preset that has a launch flag for it maps it there. Permission modes decide what is asked. */
-export type PermissionApprovals = 'ask' | 'grants' | 'never'
 
 /**
  * `session/request_permission`, under the turn's permission mode. Full access answers with the

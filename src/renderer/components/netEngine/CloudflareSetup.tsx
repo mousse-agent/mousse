@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import type { NetEngineCloudflare, NetEngineWayReadiness } from '../../../shared/netEngine/local'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import type { NetEngineCloudflare, NetEngineReach, NetEngineWayReadiness } from '../../../shared/netEngine/local'
 import { useDaemonCall } from '../devices/useDaemonCall'
+import { CopyButton } from '../settings/IconButtons'
 import { SettingsRow } from '../settings/SettingsRow'
 import { ChoiceRow } from './pairingParts'
-import { wayReason } from './ways'
+import { tunnelUrl, wayReason } from './ways'
 
 const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
   off: 'Disconnected',
@@ -16,22 +17,22 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
 }
 
 /**
- * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
- * or use a tunnel they already run (its address is pasted in Reach this computer).
+ * This computer → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
+ * or use a tunnel they already run (paste its address here, then Make link).
  */
 export function CloudflareSetup({
   connection,
-  readiness,
-  onMake,
-  onOwnTunnel
+  reach,
+  ready,
+  onMake
 }: {
   connection: NetEngineCloudflare | undefined
-  /** Whether the helper reports the tunnel way ready, asked of it once the tunnel runs. */
-  readiness: boolean
+  /** Reach this computer as saved: the own tunnel's address and the local origin it points at. */
+  reach: NetEngineReach | undefined
+  /** The helper runs, so it can say which ways carry a link. */
+  ready: boolean
   /** The tunnel runs and the helper carries it: make a code for it. */
   onMake: () => void
-  /** Use my own tunnel: Reach this computer takes its address. */
-  onOwnTunnel: () => void
 }) {
   const { busy, error, call } = useDaemonCall()
   const [own, setOwn] = useState(false)
@@ -47,7 +48,7 @@ export function CloudflareSetup({
   const [tunnelWay, setTunnelWay] = useState<NetEngineWayReadiness>()
   useEffect(() => {
     setTunnelWay(undefined)
-    if (!running || !readiness) return
+    if (!running) return
     let live = true
     void call<{ ways: NetEngineWayReadiness[] }>('netEngine.routes.available', {}).then((answer) => {
       if (live && answer) setTunnelWay(answer.value.ways.find((item) => item.way === 'tunnel'))
@@ -55,11 +56,11 @@ export function CloudflareSetup({
     return () => {
       live = false
     }
-  }, [running, readiness, connection?.hostname, call])
-  if (!connection) return <p role="status" className="settings-muted">Waiting for networking…</p>
-  const { state, hostname, message, canForget } = connection
-  const notCarried = readiness && tunnelWay && tunnelWay.state !== 'ready' ? tunnelWay : undefined
-  const canMake = state === 'connected' && (!readiness || tunnelWay?.state === 'ready')
+  }, [running, connection?.hostname, call])
+  // Use my own tunnel needs no Cloudflare connection, so its step stays while the helper restarts.
+  const { state = 'off', hostname, message, canForget } = connection ?? ({} as Partial<NetEngineCloudflare>)
+  const notCarried = tunnelWay && tunnelWay.state !== 'ready' ? tunnelWay : undefined
+  const canMake = state === 'connected' && tunnelWay?.state === 'ready'
   return (
     <div className="engine-choices">
       <div className="engine-choice-list" role="radiogroup" aria-label="Cloudflare Tunnel">
@@ -77,11 +78,9 @@ export function CloudflareSetup({
         />
       </div>
       {own ? (
-        <div className="devices-dialog-actions">
-          <button type="button" className="settings-btn ui-btn-primary" title="In Reach this computer" onClick={onOwnTunnel}>
-            Paste address
-          </button>
-        </div>
+        <OwnTunnel reach={reach} ready={ready} onMake={onMake} />
+      ) : !connection ? (
+        <p role="status" className="settings-muted">Waiting for networking…</p>
       ) : (
         <>
           {state === 'connected' ? (
@@ -119,6 +118,105 @@ export function CloudflareSetup({
         </>
       )}
     </div>
+  )
+}
+
+/**
+ * Use my own tunnel: its https:// address, saved as a tunnel in Reach this computer, and the local origin to point
+ * it at. Make link saves a changed address first, then makes the link once the helper carries the tunnel. Saving the
+ * first tunnel restarts the helper; the link then waits until it answers again.
+ */
+function OwnTunnel({
+  reach,
+  ready,
+  onMake
+}: {
+  reach: NetEngineReach | undefined
+  ready: boolean
+  onMake: () => void
+}) {
+  const { busy, error, call } = useDaemonCall()
+  // Reach goes while the helper restarts: the field and the origin keep what it last said.
+  const known = useRef(reach)
+  if (reach) known.current = reach
+  const saved = known.current?.tunnels[0] ? tunnelUrl(known.current.tunnels[0]) : ''
+  const [address, setAddress] = useState(saved)
+  useEffect(() => setAddress(saved), [saved])
+  const [notCarried, setNotCarried] = useState<NetEngineWayReadiness>()
+  const [restarting, setRestarting] = useState(false)
+  const origin = known.current?.wsPort ? `http://127.0.0.1:${known.current.wsPort}` : undefined
+  const make = useRef(onMake)
+  make.current = onMake
+  const carried = (ways: NetEngineWayReadiness[]) => {
+    const way = ways.find((item) => item.way === 'tunnel')
+    if (way?.state === 'ready') make.current()
+    else setNotCarried(way)
+  }
+  // After a restart, each status while the helper runs asks again (reach is read anew with each one) until it answers.
+  useEffect(() => {
+    if (!restarting || !ready) return
+    let live = true
+    void window.mousse.platformRequest
+      .request<{ ways: NetEngineWayReadiness[] }>('netEngine.routes.available', {})
+      .then((answer) => {
+        if (!live) return
+        setRestarting(false)
+        carried(answer.ways)
+      })
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [restarting, ready, reach])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    const value = address.trim()
+    setNotCarried(undefined)
+    if (value !== saved) {
+      const answer = await call<{ restarted?: boolean }>('netEngine.routes.config', { tunnels: [value] })
+      if (!answer) return
+      if (answer.value?.restarted) return setRestarting(true)
+    }
+    const answer = await call<{ ways: NetEngineWayReadiness[] }>('netEngine.routes.available', {})
+    if (answer) carried(answer.value.ways)
+  }
+  return (
+    <form className="engine-choices" onSubmit={(event) => void submit(event)}>
+      <input
+        className="settings-input"
+        value={address}
+        placeholder="https://name.example.com"
+        aria-label="Tunnel address"
+        autoFocus
+        onChange={(event) => {
+          setAddress(event.target.value)
+          setNotCarried(undefined)
+        }}
+      />
+      {origin && (
+        <span className="engine-row-line settings-muted">
+          Point it at <code>{origin}</code>
+          <CopyButton text={origin} label="Copy local origin" />
+        </span>
+      )}
+      {restarting ? (
+        <p role="status" className="settings-muted">
+          Restarting networking…
+        </p>
+      ) : (
+        notCarried && (
+          <p role="status" className="settings-muted">
+            {wayReason('tunnel', notCarried.reason)}
+          </p>
+        )
+      )}
+      {error && <p role="alert" className="chat-error">{error}</p>}
+      <div className="devices-dialog-actions">
+        <button type="submit" className="settings-btn ui-btn-primary" disabled={busy || restarting || !address.trim()}>
+          Make link
+        </button>
+      </div>
+    </form>
   )
 }
 

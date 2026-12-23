@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url'
 import {
   USAGE_AGENT_LABELS,
   type UsageAgentId, type UsageHistoryAgent, type UsageHistoryModelRow, type UsageHistoryRequest,
-  type UsageHistoryResponse, type UsageHistorySource, type UsageProjectRow, type UsageSessionRow, type UsageTokens
+  type UsageHistoryResponse, type UsageHistorySource, type UsageProjectRow, type UsageProjectSessionRow, type UsageSessionRow, type UsageTokens
 } from '../../shared/usageHistory'
 import { LOG_SOURCES, openCodeRoots, type LineParser, type LogRecord, type LogSource } from './logParsers'
 import { costOf, priceFor } from './pricing'
@@ -463,6 +463,7 @@ export function aggregate(result: ScanResult, request: UsageHistoryRequest, now:
   const costBySpeed = { fast: 0, standard: 0, unknown: 0 }
   const projects = new Map<string, UsageProjectRow & { sessionSet: Set<string> }>()
   const sessionRows = new Map<string, UsageSessionRow & { modelCost: Map<string, number> }>()
+  const projectSessionRows = new Map<string, UsageProjectSessionRow>()
   let costUsd = 0
   let cacheSavingsUsd = 0
   const allSessions = new Set<string>()
@@ -519,6 +520,11 @@ export function aggregate(result: ScanResult, request: UsageHistoryRequest, now:
     projectRow.sessionSet.add(session)
     projects.set(cwd, projectRow)
     const sessionId = entry.sessions[sessionIndex] ?? ''
+    const projectSessionKey = `${agent}\u0000${sessionId}\u0000${cwd}`
+    const projectSessionRow = projectSessionRows.get(projectSessionKey) ?? { agent, session: sessionId, cwd, tokens: 0, costUsd: 0 }
+    projectSessionRow.tokens += tokens
+    projectSessionRow.costUsd += cost
+    projectSessionRows.set(projectSessionKey, projectSessionRow)
     if (sessionId) {
       const sessionRow = sessionRows.get(session) ?? { agent, session: sessionId, model, project: cwd, tokens: 0, costUsd: 0, firstAt: ts, lastAt: ts, modelCost: new Map<string, number>() }
       sessionRow.tokens += tokens
@@ -553,6 +559,7 @@ export function aggregate(result: ScanResult, request: UsageHistoryRequest, now:
     costBySpeed: { fast: cents(costBySpeed.fast), standard: cents(costBySpeed.standard), unknown: cents(costBySpeed.unknown) },
     projects: [...projects.values()].map(({ sessionSet, ...row }) => ({ ...row, costUsd: cents(row.costUsd), sessions: sessionSet.size }))
       .sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens),
+    localProjectSessions: [...projectSessionRows.values()],
     // The priciest five, each named by the model that cost it most.
     topSessions: [...sessionRows.values()].sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens).slice(0, 5)
       .map(({ modelCost, ...row }) => ({ ...row, model: [...modelCost].sort((a, b) => b[1] - a[1])[0]?.[0] ?? row.model, costUsd: cents(row.costUsd) })),

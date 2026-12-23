@@ -1,644 +1,255 @@
 // @vitest-environment jsdom
 /**
- * Settings → Devices with Mousse ID (Phase 4, M16 and M17): sign-in with email or Google on the Plus website,
- * the plan and what is used, the Plus relay per class with copies paused by a line and never a prompt, the
- * used-up and outage lines, and "Remove on all my hosts" with each host's state (design D.1, D.3). The daemon is
- * stubbed at `platformRequest`.
+ * The Mousse ID of Settings → Devices: the page a sign-in opens, the code pasted back, signing out, signing in while
+ * networking is off, how much of the Mousse relay is used, and changing the account's picture and username. The daemon
+ * is stubbed at `platformRequest`.
  */
 import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type {
-  NetEngineDevice,
-  NetEnginePlus,
-  NetEngineRemoval,
-  NetEngineStatus
-} from '../../src/shared/netEngine/local'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { NetEnginePlus } from '../../src/shared/netEngine/local'
+import { button, click, daemon, flush, mount, part, render, text, type, unmount } from './devicesHarness'
 
-;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
+const { closestUse, planLine, plusDevices, plusUse, percentUsed } = await import('../../src/renderer/components/netEngine/plusRows')
 
-const { EngineDevicesSection } = await import(
-  '../../src/renderer/components/netEngine/EngineDevicesSection'
-)
-const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
-const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
+const page = () => createElement(EngineDevicesSection)
+const card = () => part('Mousse ID')!
+const win = () => document.querySelector('[role="dialog"][aria-label="Mousse ID"]')!
+const openTab = async (name: string) => {
+  await click(button('Manage Mousse ID'))
+  await click([...win().querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => text(tab) === name))
+}
+const alert = () => document.querySelector('[role="alert"]')?.textContent
+const fails = (message: string) => () => {
+  throw new Error(message)
+}
 
-const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
-const LINKED: NetEnginePlus = {
+const SIGNED_OUT: NetEnginePlus = { configured: true, state: 'unlinked' }
+const SIGNED_IN: NetEnginePlus = { configured: true, state: 'connected', plan: 'active', planId: 'plus' }
+const PAGE = 'https://dash.mousse.work/link/r/abc#v=verifier'
+const PENDING: NetEnginePlus = {
   configured: true,
-  linked: true,
-  plan: 'active',
-  planId: 'plus',
-  bulk: { allowance: 50 * 1024 ** 3, available: 20 * 1024 ** 3 },
-  interactive: { allowance: 1024 ** 3, available: 512 * 1024 ** 2 }
+  state: 'linking',
+  link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: PAGE }
 }
 
-function daemon(
-  initial: Partial<NetEngineStatus> = {},
-  /** What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). */
-  options: { signIn?: Record<string, unknown>; fails?: Record<string, Error> } = {}
-) {
-  const state: { status: NetEngineStatus } = {
-    status: {
-      enabled: true,
-      on: true,
-      helper: { state: 'running' },
-      identity: 'me',
-      devices: [phone],
-      approvals: [],
-      ...initial
-    }
-  }
-  const calls: Array<[string, any]> = []
-  const changed = new Set<(change: { profileId?: string }) => void>()
-  const request = vi.fn(async (method: string, params: any) => {
-    calls.push([method, params])
-    const fail = options.fails?.[method]
-    if (fail) throw fail
-    switch (method) {
-      case 'netEngine.plus.signIn':
-        return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
-      case 'netEngine.removeEverywhere.plan':
-        return {
-          hosts: [
-            { host: 'h1', name: 'Studio', grant: 4 },
-            { host: 'h2', name: 'Office', grant: 7 },
-            { host: 'h3', name: 'Laptop', grant: null }
-          ]
-        }
-      case 'bridge.nodes':
-        return { nodes: [] }
-      case 'net.status':
-        return { enabled: false }
-      default:
-        return state.status
-    }
-  })
-  const openLoginUrl = vi.fn(async () => ({ ok: true }))
-  ;(window as unknown as { mousse: unknown }).mousse = {
-    platformRequest: { request },
-    providers: { openLoginUrl },
-    netEngine: {
-      onChanged: (cb: (change: { profileId?: string }) => void) => {
-        changed.add(cb)
-        return () => changed.delete(cb)
-      }
-    }
-  }
-  return {
-    openLoginUrl,
-    called: (method: string) => calls.filter(([name]) => name === method).map(([, params]) => params),
-    change: async (next: Partial<NetEngineStatus>) => {
-      state.status = { ...state.status, ...next }
-      await act(async () => {
-        for (const cb of changed) cb({})
-      })
-      await flush()
-    }
-  }
-}
+afterEach(unmount)
 
-let root: Root
-let host: HTMLElement
-beforeEach(() => {
-  forgetPlusSignIn()
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  host.remove()
-  document.body.innerHTML = ''
+it('lists every computer of the account once, also two with the same name', () => {
+  const linked = { node: 'a', shortId: 'AA11', name: 'Windows PC', automaticComputer: true, online: true }
+  const status = {
+    devices: [linked],
+    account: { state: 'active', phones: [], computers: [{ endpoint: 'e1', name: 'Windows PC', device: 'aa11' }, { endpoint: 'e2', name: 'Windows PC', device: 'bb22' }] }
+  }
+  expect(plusDevices(status as never).map((device) => [device.id, device.online])).toEqual([
+    ['a', true],
+    ['e2', undefined]
+  ])
 })
 
-const flush = async () => {
-  for (let i = 0; i < 6; i++)
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-}
-const mount = async () => {
-  await act(async () => root.render(createElement(EngineDevicesSection)))
-  await flush()
-}
-const button = (name: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-    (item) => item.textContent?.trim() === name || item.getAttribute('aria-label') === name
-  )
-const click = async (target: HTMLElement | null | undefined) => {
-  expect(target).toBeTruthy()
-  await act(async () => target!.click())
-  await flush()
-}
-/** The chosen device's menu, where Remove on all my hosts sits. */
-const canUseActions = (name: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Actions for ${name}"]`)
-const menuItem = (label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === label)
-const text = () => (document.body.textContent ?? '').replace(/\s+/g, ' ')
-/** The removed device's row title, and whether it reads as a warning. */
-const removalTitle = () => {
-  const title = host.querySelector('[data-removal="x1"] .settings-item-title')
-  const span = title?.querySelector('span') ?? title
-  return { line: span?.textContent?.trim(), warn: !!span?.classList.contains('settings-status-warn') }
-}
-const statusLines = () => [...document.querySelectorAll('[role="status"]')].map((item) => item.textContent?.trim())
-
-/** The email field and its form on the sign-in card. */
-const emailField = () => document.querySelector<HTMLInputElement>('input[aria-label="Email"]')
-const typeEmail = async (value: string) => {
-  const input = emailField()!
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    setter.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-}
-/** The page the browser was sent to, last. */
-const opened = (d: ReturnType<typeof daemon>) => new URL(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never]))
-const PENDING = { configured: true, linked: false, link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 } }
-
-describe('Mousse ID in Settings → Devices', () => {
-  it('shows nothing for Plus in a build without a Plus address', async () => {
-    daemon({ plus: { configured: false, linked: false } })
-    await mount()
-    expect(button('Continue with email')).toBeUndefined()
-    expect(text()).not.toContain('Mousse ID')
-  })
-
-  it('on an older Plus, leads with Continue with email and Continue with Google, and keeps a self-hosted relay a quiet link', async () => {
-    forgetPlusSignIn(true)
-    daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
-    // Plus is the first thing on the page, above the devices.
-    expect(host.querySelector('[data-settings-anchor]')).toBe(card)
-    const controls = [...card.querySelectorAll('input, button')].map(
-      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim()
+describe('signing in', () => {
+  // The page's address holds the sign-in's secret: it opens exactly as Plus gave it, and nothing but a web page opens.
+  it.each([
+    ['the page Plus gave, unchanged', PAGE, [PAGE]],
+    ['nothing that is not a secure page', 'javascript:alert(1)', []],
+    ['nothing over plain http', 'http://plus.test/link', []]
+  ])('opens %s', async (_name, browserUrl, opened) => {
+    const d = daemon(
+      { plus: SIGNED_OUT },
+      { 'netEngine.plus.signIn': () => ({ userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl }) }
     )
-    expect(controls).toEqual(['Email', 'Continue with email', 'Continue with Google', 'Use a self-hosted relay'])
-    expect(button('Continue with email')!.classList.contains('primary')).toBe(true)
-    const relay = button('Use a self-hosted relay')!
-    expect(relay.className).toBe('plus-signin-alt')
-    expect(relay.classList.contains('settings-btn')).toBe(false)
-    expect(text()).not.toMatch(/top up|paid/i)
+    await mount(page())
+    await click(button('Sign in', card()))
+    expect(d.opened).toEqual(opened)
   })
 
-  it('signs in with email: the browser opens the Plus website with the code and email in the fragment, never the query', async () => {
-    forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await typeEmail(' ada@example.com ')
-    await click(button('Continue with email'))
-    expect(d.called('netEngine.plus.signIn')).toHaveLength(1)
-    const page = opened(d)
-    expect(page.origin + page.pathname).toBe('https://plus.test/link')
-    expect(page.search).toBe('')
-    expect(new URLSearchParams(page.hash.slice(1))).toEqual(new URLSearchParams({ code: 'WXYZ-1234', email: 'ada@example.com' }))
+  it('sends a pasted code trimmed; one that did not pass stays to fix, and its error goes once signed in', async () => {
+    const d = daemon({ plus: PENDING }, { 'netEngine.plus.code': fails('No sign-in is waiting for a code. Sign in again.') })
+    await mount(page())
+    await click(button('Paste code'))
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')
+    await type(field(), '  abcd-efgh ')
+    await click(button('Use code'))
+    expect(d.called('netEngine.plus.code')).toEqual([{ code: 'abcd-efgh' }])
+    expect(field()?.value).toBe('  abcd-efgh ')
+    expect(alert()).toBe('No sign-in is waiting for a code. Sign in again.')
+    await d.change({ plus: SIGNED_IN })
+    expect(alert()).toBeUndefined()
   })
 
-  it('asks for an email address before starting, and starts nothing for a bad one', async () => {
-    forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await typeEmail('ada')
-    await click(button('Continue with email'))
-    expect(d.called('netEngine.plus.signIn')).toHaveLength(0)
-    expect(d.openLoginUrl).not.toHaveBeenCalled()
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe('Enter your email address.')
-  })
-
-  it('signs in with Google: the fragment names the provider', async () => {
-    forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await click(button('Continue with Google'))
-    const page = opened(d)
-    expect(page.search).toBe('')
-    expect(Object.fromEntries(new URLSearchParams(page.hash.slice(1)))).toEqual({ code: 'WXYZ-1234', provider: 'google' })
-  })
-
-  it('shows Finish in your browser with the code while the helper waits, opens the same page again, and can cancel', async () => {
-    forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await click(button('Continue with Google'))
-    await d.change({ plus: PENDING })
-    expect(text()).toContain('Finish in your browser')
-    expect(host.querySelector('.engine-plus-code')?.textContent).toBe('WXYZ-1234')
-    expect(button('Continue with email')).toBeUndefined()
-    await click(button('Open the page again'))
-    expect(d.openLoginUrl).toHaveBeenCalledTimes(2)
-    expect(opened(d).hash).toBe('#code=WXYZ-1234&provider=google')
-    await click(button('Cancel sign-in'))
-    expect(d.called('netEngine.plus.cancel')).toHaveLength(1)
-  })
-
-  it('opens the same page again after Settings switched sections and back', async () => {
-    forgetPlusSignIn(true)
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await typeEmail('ada@example.com')
-    await click(button('Continue with email'))
-    await d.change({ plus: PENDING })
-    // The card is rendered afresh, as after leaving Devices and coming back.
-    act(() => root.unmount())
-    root = createRoot(host)
-    await mount()
-    await click(button('Open the page again'))
-    expect(opened(d).hash).toBe('#code=WXYZ-1234&email=ada%40example.com')
-  })
-
-  it('turns back to the sign-in card when the code expires', async () => {
+  it('a sign-in whose time ran out offers Sign in again by itself', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     try {
-      const expiresAt = Math.floor(Date.now() / 1000) + 60
-      daemon({ plus: { ...PENDING, link: { ...PENDING.link, expiresAt } } })
-      await act(async () => root.render(createElement(EngineDevicesSection)))
+      daemon({ plus: { ...PENDING, link: { ...PENDING.link!, expiresAt: Math.floor(Date.now() / 1000) + 60 } } })
+      await render(page())
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
-      expect(text()).toContain('Finish in your browser')
-      expect(text()).toContain('1:00 left')
+      expect(button('Sign in')).toBeUndefined()
       await act(async () => vi.advanceTimersByTime(61_000))
-      expect(text()).not.toContain('WXYZ-1234')
-      expect(text()).toContain('The code expired. Sign in again.')
-      expect(button('Continue with email')).toBeTruthy()
+      expect(text(card())).toContain('The code expired. Sign in again.')
+      expect(button('Sign in')).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
   })
+})
+
+describe('signing in while networking is off', () => {
+  const OFF = { on: false, enabled: false, helper: { state: 'off' } as never }
+  /** Turning networking on brings Mousse ID up, signed out. */
+  const enable = (d: ReturnType<typeof daemon>) => () =>
+    (d.state.status = { ...d.state.status, on: true, enabled: true, helper: { state: 'running' }, plus: SIGNED_OUT })
+
+  it('turns networking on first, then signs in; a failure stays until dismissed although the card changed', async () => {
+    const answers: Record<string, () => unknown> = { 'netEngine.plus.signIn': fails("The Mousse ID request didn't go through.") }
+    const d = daemon(OFF, answers)
+    answers['netEngine.enable'] = enable(d)
+    await mount(page())
+    await click(button('Sign in', card()))
+    expect(d.called('netEngine.enable')).toHaveLength(1)
+    expect(d.called('netEngine.plus.signIn')).toHaveLength(1)
+    expect(d.state.status.on).toBe(true)
+    expect(alert()).toContain("The Mousse ID request didn't go through.")
+    await click(button('Dismiss'))
+    expect(alert()).toBeUndefined()
+  })
 
   it.each([
-    ['denied', 'Sign-in was declined.'],
-    ['expired', 'The code expired. Sign in again.'],
-    ['gone', 'Sign-in ended. Sign in again.']
-  ])('says how a sign-in that did not finish ended: %s', async (linkResult, line) => {
-    daemon({ plus: { configured: true, linked: false, linkResult } })
-    await mount()
-    expect(text()).toContain(line)
-    expect(button('Sign in with Mousse ID')).toBeTruthy()
+    ['Mousse ID is switched off in this build', { ...OFF, plusOff: true }],
+    ['this build has no networking', { ...OFF, helper: { state: 'not_in_build', text: 'Not in this build' } as never }]
+  ])('is not offered when %s', async (_name, status) => {
+    daemon(status)
+    await mount(page())
+    expect(button('Sign in')).toBeUndefined()
+  })
+})
+
+describe('signed in', () => {
+  it('keeps the account’s email off the page', async () => {
+    daemon({ plus: { ...SIGNED_IN, linkedAccount: 'ada@example.com' } })
+    await mount(page())
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+    await openTab('Account')
+    expect(win().querySelector('.hidden-email')).toBeTruthy()
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
   })
 
-  it('shows the account once the helper says the sign-in was approved', async () => {
-    const d = daemon({ plus: PENDING })
-    await mount()
-    await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
-    expect(text()).not.toContain('Finish in your browser')
-    expect(text()).toContain('Mousse ID')
-    expect(text()).toContain('Connected')
-    expect(button('Sign out')).toBeTruthy()
-  })
-
-  it('shows what is used of typing and copies separately, the reset date, and turns amber from 80%', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        plan: 'none',
-        usageResetsAt: Date.UTC(2027, 0, 1, 12) / 1000,
-        interactive: { allowance: 1024 ** 3, used: 512 * 1024 ** 2, available: 512 * 1024 ** 2 },
-        bulk: { allowance: 10 * 1024 ** 3, used: 8 * 1024 ** 3, available: 2 * 1024 ** 3 }
-      }
-    })
-    await mount()
-    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    expect(text()).toContain(`Free · ${reset} · Connected`)
-    const typing = host.querySelector('[data-plus-usage="typing"]')!
-    const copies = host.querySelector('[data-plus-usage="copies"]')!
-    expect(typing.textContent).toBe('512.0 MB of 1.00 GB used')
-    expect(typing.classList.contains('settings-status-warn')).toBe(false)
-    expect(copies.textContent).toBe('8.00 GB of 10.00 GB used')
-    expect(copies.classList.contains('settings-status-warn')).toBe(true)
-  })
-
-  it('shows a free account as Free, never Plus or a renewal, although its free period is active', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        planId: 'free',
-        periodEndsAt: Date.UTC(2027, 0, 1, 12) / 1000,
-        usageResetsAt: Date.UTC(2027, 0, 1, 12) / 1000
-      }
-    })
-    await mount()
-    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    expect(text()).toContain(`Free · ${reset} · Connected`)
-    expect(text()).not.toContain('renews')
-    expect(text()).not.toMatch(/\bPlus ·/)
-  })
-
-  it('shows the plan, and the hosted relay per class with its remaining time', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        relay: {
-          interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
-          bulk: { state: 'funded', bytesLeft: 1000, lastsSecs: 300 }
-        }
-      }
-    })
-    await mount()
-    expect(text()).toContain('Plus · Connected')
-    // With no use sent, only what is left shows, and never a warning.
-    const typing = host.querySelector('[data-plus-usage="typing"]')!
-    expect(typing.textContent).toBe('512.0 MB of 1.00 GB left')
-    expect(typing.classList.contains('settings-status-warn')).toBe(false)
-    expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: about 5m left')
-    expect(statusLines()).toEqual([])
-  })
-
-  it('pauses copies over the hosted relay with a line, never a prompt, while typing goes on', async () => {
-    const d = daemon({
-      plus: {
-        ...LINKED,
-        relay: {
-          interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
-          bulk: { state: 'funded', bytesLeft: 0 }
-        }
-      }
-    })
-    await mount()
-    await d.change({
-      plus: {
-        ...LINKED,
-        relay: {
-          interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
-          bulk: { state: 'paused', bytesLeft: 0, refillError: 'allowance_used' }
-        }
-      }
-    })
-    expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: paused')
-    expect(statusLines()).toEqual([
-      'Copy allowance used up for this period.',
-      'Copies over the hosted relay are paused.'
-    ])
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    // Resumed on its own: the line goes.
-    await d.change({
-      plus: { ...LINKED, relay: { bulk: { state: 'funded', bytesLeft: 9000, lastsSecs: 60 } } }
-    })
-    expect(statusLines()).toEqual([])
-  })
-
-  it('says the typing allowance is used up, with no top-up, and the outage line while Plus is down', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        unreachableSince: 1_700_000_000,
-        relay: { interactive: { state: 'unfunded', bytesLeft: 0, refillError: 'balance_empty' } }
-      }
-    })
-    await mount()
-    expect(statusLines()).toEqual([
-      'Typing allowance used up for this period.',
-      "Mousse ID can't be reached. Showing what was last known."
-    ])
-    expect(text()).not.toMatch(/top up|paid/i)
-    // What was last known still shows.
-    expect(text()).toContain('Plus · Connected')
-  })
-
-  it('says the linked account first, and opens the Plus dashboard from Manage in dashboard', async () => {
-    const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com' } })
-    await mount()
-    const line = host.querySelector('[data-settings-anchor="account-mousse-plus"] .settings-item-desc')?.textContent
-    expect(line?.startsWith('Linked to ada@example.com · ')).toBe(true)
-    await click(button('Manage in dashboard'))
-    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
-  })
-
-  it('refreshes, and signs out of Mousse ID through the helper', async () => {
-    const d = daemon({ plus: LINKED })
-    await mount()
-    await click(button('Refresh'))
-    await click(button('Sign out'))
-    expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
+  it('signs out only on the second click', async () => {
+    const d = daemon({ plus: SIGNED_IN })
+    await mount(page())
+    await openTab('Account')
+    await click(button('Sign out', win()))
+    expect(d.called('netEngine.plus.signOut')).toEqual([])
+    await click(button('Sign out', win()))
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
   })
 })
 
-describe('Remove on all my hosts', () => {
-  it('lists each host with the grant it named, says which hosts do not know the device, and removes on the chosen ones', async () => {
-    const d = daemon()
-    await mount()
-    await click(canUseActions('Phone'))
-    await click(menuItem('Remove on all my hosts…'))
-    expect(d.called('netEngine.removeEverywhere.plan')).toEqual([{ node: 'n1' }])
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('Not known on Laptop')
-    const office = dialog.querySelector<HTMLInputElement>('[data-host="h2"] input')!
-    expect(office.checked).toBe(true)
-    expect(dialog.querySelector('[data-host="h3"] input')).toBeNull()
-    await click(office)
-    await click(
-      [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === 'Remove')
-    )
-    expect(d.called('netEngine.removeEverywhere')).toEqual([{ node: 'n1', hosts: [{ host: 'h1', grant: 4 }] }])
+describe('how much of the Mousse relay is used', () => {
+  const GB = 1024 ** 3
+  // Copies and typing can't pay for each other: the bar shows the one that runs out first, never their sum.
+  it.each([
+    ['nothing used: the whole allowance', { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: 0, available: 10 * GB } }, 'Threads and typing', '0%'],
+    ['copies closer to running out', { interactive: { allowance: GB, used: GB / 2, available: GB / 2 }, bulk: { allowance: 10 * GB, used: 8 * GB, available: 2 * GB } }, 'File copies', '80%'],
+    ['typing closer to running out', { interactive: { allowance: GB, used: 0.875 * GB, available: 0.125 * GB }, bulk: { allowance: 10 * GB, used: GB, available: 9 * GB } }, 'Threads and typing', '88%'],
+    ['the reported use counts, not what open transfers hold', { bulk: { allowance: 10 * GB, used: GB, available: 7 * GB } }, 'File copies', '10%'],
+    ['copies used up', { interactive: { allowance: GB, available: GB }, bulk: { allowance: 10 * GB, used: 10 * GB, available: 0 } }, 'File copies', '100%'],
+    ['a little never reads as nothing, nor nearly all as all of it', { interactive: { allowance: GB, used: 1024, available: GB }, bulk: { allowance: 0, used: 0, available: 0 } }, 'Threads and typing', '<1%'],
+    ['nearly all', { bulk: { allowance: 10 * GB, used: 9.999 * GB, available: 0.001 * GB } }, 'File copies', '99%']
+  ])('%s', (_name, pools, name, percent) => {
+    const use = closestUse(plusUse({ ...SIGNED_IN, ...pools } as NetEnginePlus))!
+    expect([use.name, percentUsed(use.share)]).toEqual([name, percent])
   })
 
-  it('offers it only once the helper has said who this computer is', async () => {
-    daemon({ identity: undefined })
-    await mount()
-    await click(canUseActions('Phone'))
-    expect(menuItem('Remove on all my hosts…')).toBeUndefined()
-    expect(menuItem('Remove…')).toBeTruthy()
-  })
-
-  // Every state of design D.3, and the host named by its name here or the start of its id.
-  const removal = (fields: Partial<NetEngineRemoval>): NetEngineRemoval => ({
-    id: 'r1',
-    host: 'h1aaaaaaaaaa',
-    hostName: 'Studio',
-    removed: 'x1',
-    name: 'Phone',
-    grant: 4,
-    state: 'waiting',
-    ...fields
-  })
-  it.each<[string, Partial<NetEngineRemoval>, string, boolean]>([
-    ['applied', { state: 'done', result: 'applied' }, 'Removed', false],
-    // A newer pairing of the device keeps its access on that host.
-    ['stale', { state: 'done', result: 'stale' }, 'Already replaced by a newer pairing', true],
-    ['refused', { state: 'done', result: 'refused' }, 'Refused', true],
-    ['sent by mail', { state: 'sent' }, 'Waiting (sent)', false],
-    ['fetched by the host', { state: 'delivered' }, 'Delivered, not confirmed', false],
-    ['inbox full', { state: 'quota' }, 'Waiting for Studio to collect its mail', false],
-    ['kept here', { state: 'waiting' }, 'Waits until this device reaches Studio', false],
-    ['kept here, host unknown here', { state: 'waiting', hostName: undefined }, 'Waits until this device reaches h1aaaaaa', false],
-    ['too old', { state: 'expired' }, "Couldn't remove from Studio; remove it there", true]
-  ])('%s', (_name, fields, line, warn) => {
-    const view = removalText(removal(fields))
-    expect(view.line).toBe(line)
-    expect(!!view.warn).toBe(warn)
-  })
-
-  it("shows each host's state under the removed device", async () => {
-    daemon({
-      removals: [
-        removal({ id: 'r1', state: 'done', result: 'applied' }),
-        removal({ id: 'r2', host: 'h2', hostName: 'Office', state: 'quota' })
-      ]
-    })
-    await mount()
-    expect(host.querySelector('[data-removal="x1"]')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      'Studio: Removed · Office: Waiting for Office to collect its mail'
-    )
-    expect(removalTitle()).toEqual({ line: 'Removing Phone on my hosts', warn: false })
-  })
-
-  it.each<[string, Array<Partial<NetEngineRemoval>>, string, boolean]>([
-    ['every host removed it', [{ state: 'done', result: 'applied' }, { state: 'done', result: 'applied' }], 'Phone removed on my hosts', false],
-    ['one host refused', [{ state: 'done', result: 'applied' }, { state: 'done', result: 'refused' }], 'Phone not removed on every host', true],
-    ['one host keeps a newer pairing', [{ state: 'done', result: 'applied' }, { state: 'done', result: 'stale' }], 'Phone not removed on every host', true],
-    ['one host never answered in time', [{ state: 'sent' }, { state: 'expired' }], 'Phone not removed on every host', true]
-  ])('titles the removal by its hosts’ states: %s', async (_name, states, line, warn) => {
-    daemon({
-      removals: states.map((fields, index) => removal({ id: `r${index}`, host: `h${index}`, hostName: `Host ${index}`, ...fields }))
-    })
-    await mount()
-    expect(removalTitle()).toEqual({ line, warn })
-  })
-
-  it('asks again for a host that named the device later, and sends the answer', async () => {
-    const d = daemon({ removalAsks: [{ identity: 'x1', name: 'Phone', host: 'h3', hostName: 'Laptop', grant: 12 }] })
-    await mount()
-    expect(statusLines()).toContain('Phone is also on Laptop. Remove it there?RemoveKeep')
-    await click(button('Keep'))
-    expect(d.called('netEngine.removeEverywhere.answer')).toEqual([
-      { identity: 'x1', host: 'h3', grant: 12, yes: false }
-    ])
+  it('a free account never reads as Plus or as renewing, although its period is active', () => {
+    const periodEndsAt = Date.UTC(2027, 0, 1, 12) / 1000
+    expect(planLine({ ...SIGNED_IN, planId: 'free', periodEndsAt })).toBe('Free')
+    expect(planLine({ ...SIGNED_IN, periodEndsAt })).toContain('Plus · renews')
+    // No plan named: the row claims none.
+    expect(planLine({ ...SIGNED_IN, planId: undefined })).toBe('Signed in')
   })
 })
 
-describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
-  const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
-  const BROWSER_PENDING: NetEnginePlus = {
-    configured: true,
-    linked: false,
-    link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL }
-  }
-  const typeCode = async (value: string) => {
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')!
+describe('choosing the Mousse ID picture', () => {
+  const PICTURES = ['lilac', 'sorbet', 'lagoon', 'pistachio'].map((id) => ({ id, url: `https://plus.test/v1/avatars/${id}.webp` }))
+  const PROFILED: NetEnginePlus = { ...SIGNED_IN, profile: { username: 'ada', avatarUrl: PICTURES[2]!.url, revision: 3 } }
+  const marked = () => document.querySelector('.plus-picture-grid [role="radio"][aria-checked="true"]')?.getAttribute('aria-label')
+  const press = async (key: string) => {
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(input, value)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
     })
+    await flush()
   }
-  const useCode = () => click(button('Use code'))
-
-  it('offers one Sign in with Mousse ID button, with no email or Google in the app', async () => {
-    daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
-    const controls = [...card.querySelectorAll('input, button')].map(
-      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim()
-    )
-    expect(controls).toEqual(['Sign in with Mousse ID', 'Use a self-hosted relay'])
-    expect(button('Sign in with Mousse ID')!.classList.contains('primary')).toBe(true)
-  })
-
-  it('on an older Plus (no browser page), opens its page with the code, then offers email and Google', async () => {
-    const d = daemon({ plus: { configured: true, linked: false } })
-    await mount()
-    await click(button('Sign in with Mousse ID'))
-    expect(opened(d).hash).toBe('#code=WXYZ-1234')
-    await d.change({ plus: { configured: true, linked: false, linkResult: 'expired' } })
-    expect(button('Sign in with Mousse ID')).toBeUndefined()
-    expect(button('Continue with email')).toBeTruthy()
-    expect(button('Continue with Google')).toBeTruthy()
-  })
-
-  it('opens the page Plus gave as it is, with no code added, and shows Finish in your browser with no code to check', async () => {
+  /** The daemon that saves a picture and answers with the new profile; `once` fails the first save, `offered` is every later list. */
+  const open = async ({ once, offered = PICTURES }: { once?: string; offered?: typeof PICTURES } = {}) => {
+    let lists = 0
     const d = daemon(
-      { plus: { configured: true, linked: false } },
-      { signIn: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL } }
+      { plus: PROFILED },
+      {
+        'netEngine.plus.pictures': () => ({ pictures: lists++ ? offered : PICTURES }),
+        'netEngine.plus.setPicture': ({ id }: { id: string }) => {
+          const fail = once
+          once = undefined
+          if (fail) throw new Error(fail)
+          const avatarUrl = PICTURES.find((picture) => picture.id === id)!.url
+          return (d.state.status = { ...d.state.status, plus: { ...PROFILED, profile: { ...PROFILED.profile!, avatarUrl, revision: 4 } } })
+        }
+      }
     )
-    await mount()
-    await click(button('Sign in with Mousse ID'))
-    expect(d.openLoginUrl).toHaveBeenCalledTimes(1)
-    expect(String(d.openLoginUrl.mock.calls[0]?.[0 as never])).toBe(BROWSER_URL)
-    await d.change({ plus: BROWSER_PENDING })
-    expect(text()).toContain('Finish in your browser…')
-    expect(host.querySelector('.engine-plus-code')).toBeNull()
-    expect(button('Paste code')).toBeTruthy()
-    await click(button('Open the page again'))
-    expect(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never])).toBe(BROWSER_URL)
-    await click(button('Cancel'))
-    expect(d.called('netEngine.plus.cancel')).toHaveLength(1)
+    await mount(page())
+    await openTab('Profile')
+    await act(async () => document.querySelector<HTMLElement>('.plus-picture-grid [aria-checked="true"]')!.focus())
+    expect(marked()).toBe('Lagoon')
+    return d
+  }
+
+  it('the arrow keys move without saving; Enter saves the one they are on', async () => {
+    const d = await open()
+    await press('ArrowRight')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([])
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }])
+    expect(marked()).toBe('Pistachio')
   })
 
-  it('never opens a browser page that is not https', async () => {
-    const d = daemon(
-      { plus: { configured: true, linked: false } },
-      { signIn: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'javascript:alert(1)' } }
-    )
-    await mount()
-    await click(button('Sign in with Mousse ID'))
-    expect(d.openLoginUrl).not.toHaveBeenCalled()
-  })
+  it('a pick no longer known (Mousse restarted) is read again once and saved; one really gone says so', async () => {
+    const gone = "That picture isn't offered any more. Pick another."
+    const again = await open({ once: gone })
+    await press('ArrowRight')
+    await press('Enter')
+    expect(again.called('netEngine.plus.setPicture')).toEqual([{ id: 'pistachio' }, { id: 'pistachio' }])
+    expect(marked()).toBe('Pistachio')
+    expect(alert()).toBeUndefined()
+    unmount()
 
-  it('keeps a code that did not pass in the field, and drops its error once signed in', async () => {
-    const d = daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error('No sign-in is waiting for a code. Sign in again.') } })
-    await mount()
-    await click(button('Paste code'))
-    await typeCode('ABCD-EFGH')
-    await useCode()
-    expect(document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')?.value).toBe('ABCD-EFGH')
-    expect(document.querySelector('[role="alert"]')).toBeTruthy()
-    await d.change({ plus: LINKED })
-    expect(document.querySelector('[role="alert"]')).toBeNull()
+    const d = await open({ once: gone, offered: PICTURES.slice(0, 3) })
+    await press('ArrowRight')
+    await press('Enter')
+    expect(d.called('netEngine.plus.setPicture')).toHaveLength(1)
+    expect(alert()).toBe(gone)
+    expect(marked()).toBe('Lagoon')
   })
+})
 
-  it('sends a pasted code to the helper, trimmed', async () => {
-    const d = daemon({ plus: BROWSER_PENDING })
-    await mount()
-    await click(button('Paste code'))
-    await typeCode('  abcd-efgh ')
-    await useCode()
-    expect(d.called('netEngine.plus.code')).toEqual([{ code: 'abcd-efgh' }])
-  })
+describe('changing the Mousse ID username', () => {
+  const PROFILED: NetEnginePlus = { ...SIGNED_IN, profile: { username: 'ada', avatarUrl: 'https://plus.test/v1/avatars/lagoon.webp', revision: 3 } }
+  const rest = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 400))))
+  const field = () => win().querySelector<HTMLInputElement>('input[maxlength="24"]')
 
-  it.each([
-    ['bad_code', "That isn't a sign-in code. Copy it from the Mousse ID page and try again."],
-    ['no_link', 'No sign-in is waiting for a code. Sign in again.'],
-    ['code_rejected', "Mousse ID didn't accept that code. Show a new code on the Mousse ID page and paste it."]
-  ])('says a pasted code that did not pass (%s) in a plain line', async (_code, line) => {
-    daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error(line) } })
-    await mount()
-    await click(button('Paste code'))
-    await typeCode('ABCD-EFGH')
-    await useCode()
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
-  })
-
-  it('says when Plus refused a code the browser handed back, and the sign-in goes on', async () => {
-    const d = daemon({ plus: BROWSER_PENDING })
-    await mount()
-    await d.change({ plus: { ...BROWSER_PENDING, codeRejected: true } })
-    expect(text()).toContain("Mousse ID didn't accept that code. Show a new code on the Mousse ID page and paste it.")
-    expect(button('Paste code')).toBeTruthy()
-  })
-
-  it('keeps the typed-code card for an older Plus that gives no browser page', async () => {
-    daemon({ plus: PENDING })
-    await mount()
-    expect(host.querySelector('.engine-plus-code')?.textContent).toBe('WXYZ-1234')
-    expect(button('Paste code')).toBeUndefined()
-  })
-
-  it('says which account it linked to once approved', async () => {
-    const d = daemon({ plus: BROWSER_PENDING })
-    await mount()
-    await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
-    expect(text()).toContain('Linked to ada@example.com')
-    await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
-    expect(text()).not.toContain('Linked to')
-  })
-
-  it("shows the keyring line for a Plus key this computer couldn't save", async () => {
-    const line = "Couldn't save the Mousse ID key in the system keyring. Try again."
-    daemon({ plus: { configured: true, linked: false } }, { fails: { 'netEngine.plus.signIn': new Error(line) } })
-    await mount()
-    await click(button('Sign in with Mousse ID'))
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
+  it('offers Save only for the name Mousse ID called free, never for one typed since', async () => {
+    const d = daemon({ plus: PROFILED }, { 'netEngine.plus.checkUsername': ({ username }) => ({ available: username === 'grace' }) })
+    await mount(page())
+    await openTab('Profile')
+    await type(field(), 'grace')
+    await rest()
+    expect(button('Save', win())).toBeTruthy()
+    await type(field(), 'gracie')
+    expect(button('Save', win())).toBeUndefined()
+    await rest()
+    expect(button('Save', win())).toBeUndefined()
+    expect(text(win())).toContain('That username is taken.')
+    await type(field(), 'grace')
+    await rest()
+    await click(button('Save', win()))
+    expect(d.called('netEngine.plus.setUsername')).toEqual([{ username: 'grace' }])
   })
 })

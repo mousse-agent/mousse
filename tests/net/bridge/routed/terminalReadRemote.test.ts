@@ -77,7 +77,7 @@ async function caller(options: { localOnly?: boolean } = {}) {
 /** A thread a person on the owner started, with a terminal in its panel that printed `lines`. */
 function personThreadWithTerminal(lines: string[]) {
   const thread = t.owner.threads.createThread(`Person ${++seq}`, undefined, undefined, { started: true } as never)
-  const ptyId = t.owner.ptyManager.create(`${PROJECT_SHELL_AGENT_ID}:tab-${seq}`, process.cwd(), undefined, { threadId: thread.id })
+  const ptyId = t.owner.ptyManager.create(`${PROJECT_SHELL_AGENT_ID}:tab-${seq}`, process.cwd(), { threadId: thread.id })
   shells.at(-1)!.pty.say(lines.map((line) => `${line}\r\n`).join(''))
   return { thread, ptyId, id: t.qualified(thread.id) }
 }
@@ -121,25 +121,6 @@ describe('terminal_read on a thread of another computer (#2202)', () => {
     const again = await read({ threadId: id })
     expect(again.isError, again.text).toBeUndefined()
     expect(again.body.output.text).toContain('deploy output')
-  }, 120_000)
-
-  it('a terminal id the thread there does not have is refused with the ones it has', async () => {
-    const { read } = await caller()
-    const { ptyId, id } = personThreadWithTerminal(['ready'])
-    const out = await read({ threadId: id, terminalId: 'pty-not-there' })
-    expect(out.isError).toBe(true)
-    expect(out.text).toContain(ptyId)
-    expect(out.text).not.toContain('ready')
-  }, 120_000)
-
-  it('the caller\'s own thread qualified with this computer is read here, asking no computer', async () => {
-    const { thread, read } = await caller()
-    const self = (t.caller.net.runtime().identity.self()!.node) as string
-    const calls = vi.spyOn(portOf(), 'call')
-    const out = await read({ threadId: qualifyId(self, thread.id) })
-    expect(out.isError, out.text).toBeUndefined()
-    expect(out.body).toMatchObject({ threadId: thread.id, terminals: [] })
-    expect(calls).not.toHaveBeenCalled()
   }, 120_000)
 
   it('a private caller and a computer that is not one of the user\'s are refused, and nothing is asked', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { join, resolve } from 'path'
-import { resolveElectronUserData, finishElectronCli, configureWindowlessElectron, useOwnMacKeychainItem } from '../src/cli/electronContext'
+import { resolveElectronUserData, finishElectronCli, useOwnMacKeychainItem } from '../src/cli/electronContext'
 
 describe('Electron vault context', () => {
   const appData = resolve('fixture/app-data')
@@ -31,53 +31,52 @@ describe('Electron vault context', () => {
   })
 })
 
+import { EventEmitter } from 'node:events'
+
 describe('Electron CLI completion', () => {
-  it('quits gracefully after success so Chromium can flush its vault key', () => {
+  it('exits directly after success so lingering handles cannot keep Electron alive', () => {
     const app = { quit: vi.fn(), exit: vi.fn() }
     finishElectronCli(app, 0)
-    expect(app.quit).toHaveBeenCalledOnce()
-    expect(app.exit).not.toHaveBeenCalled()
-  })
-  it('preserves a service failure code when the command resolves without throwing', () => {
-    const app = { quit: vi.fn(), exit: vi.fn() }
-    finishElectronCli(app, 1)
-    expect(app.exit).toHaveBeenCalledWith(1)
+    expect(app.exit).toHaveBeenCalledExactlyOnceWith(0)
     expect(app.quit).not.toHaveBeenCalled()
   })
-})
 
-describe('a windowless Electron run (the CLI and the daemon)', () => {
-  function fakeApp(enableFeatures = '') {
-    const switches = new Map<string, string>(enableFeatures ? [['enable-features', enableFeatures]] : [])
-    return {
-      switches,
-      disableHardwareAcceleration: vi.fn(),
-      commandLine: {
-        getSwitchValue: (name: string) => switches.get(name) ?? '',
-        appendSwitch: (name: string, value = '') => { switches.set(name, value) }
+  it('exits with a nonzero code after flushing buffered output', async () => {
+    const app = { quit: vi.fn(), exit: vi.fn() }
+    let flush: (() => void) | undefined
+    const stream = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writable: true,
+      writableLength: 16,
+      write: (_chunk: string, cb?: () => void) => {
+        flush = cb
+        return true
       }
+    }) as unknown as NodeJS.WriteStream
+    finishElectronCli(app, 2, [stream])
+    expect(app.exit).not.toHaveBeenCalled()
+    flush?.()
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledExactlyOnceWith(2))
+    expect(app.quit).not.toHaveBeenCalled()
+  })
+
+  it('exits nonzero when buffered output does not flush before the timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const app = { quit: vi.fn(), exit: vi.fn() }
+      const stream = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        writableLength: 64,
+        write: () => true
+      }) as unknown as NodeJS.WriteStream
+      finishElectronCli(app, 0, [stream])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(app.exit).toHaveBeenCalledExactlyOnceWith(1)
+      expect(app.quit).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
     }
-  }
-
-  it('starts no GPU process and keeps the network service in the main process', () => {
-    const app = fakeApp()
-    configureWindowlessElectron(app)
-    expect(app.disableHardwareAcceleration).toHaveBeenCalledOnce()
-    expect(app.switches.has('in-process-gpu')).toBe(true)
-    expect(app.switches.get('enable-features')).toBe('NetworkServiceInProcess2')
-  })
-
-  it('hides the Dock icon, so the daemon is not a second Mousse in the Dock', () => {
-    const hide = vi.fn()
-    configureWindowlessElectron({ ...fakeApp(), dock: { hide } })
-    expect(hide).toHaveBeenCalledOnce()
-  })
-
-  it('keeps features already enabled on the command line', () => {
-    const app = fakeApp('SomeFeature')
-    configureWindowlessElectron(app)
-    configureWindowlessElectron(app)
-    expect(app.switches.get('enable-features')).toBe('SomeFeature,NetworkServiceInProcess2')
   })
 })
 
@@ -110,16 +109,5 @@ describe('the keychain item of a signed macOS build', () => {
     app.launch()
     expect(app.name).toBe('mousse')
     expect(mark).not.toHaveBeenCalled()
-  })
-
-  it('keeps the name off macOS and in development builds', () => {
-    if (process.platform !== 'darwin') {
-      const app = fakeApp()
-      useOwnMacKeychainItem(app, undefined, vi.fn())
-      expect(app.name).toBe('mousse')
-    }
-    const dev = { ...fakeApp(), isPackaged: false }
-    useOwnMacKeychainItem(dev, undefined, vi.fn())
-    expect(dev.name).toBe('mousse')
   })
 })

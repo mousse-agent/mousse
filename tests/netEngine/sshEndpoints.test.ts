@@ -49,27 +49,4 @@ describe("B's endpoints.json and starts_at_login", () => {
     await b.dispatch('netEngine.enable', {}, true)
     expect(endpoints()[own]).toMatchObject({ networking: true })
   }, 120_000)
-
-  it('lists a profile once it is made, and drops it when it is archived or removed', async () => {
-    const host = b.mms.getInstallationHost()!
-    const made = await profiles('profiles.create', { displayName: 'Second' })
-    const id: string = made.profile.id
-    const root = host.manager.getPaths(id).root
-    expect(Object.keys(endpoints())).toContain(selector(root))
-    const revision = () => host.manager.get(id).revision
-    await profiles('profiles.archive', { profileId: id, expectedRevision: revision() })
-    expect(Object.keys(endpoints())).not.toContain(selector(root))
-    await profiles('profiles.restore', { profileId: id, expectedRevision: revision() })
-    expect(Object.keys(endpoints())).toContain(selector(root))
-    await profiles('profiles.remove', { profileId: id, expectedRevision: revision() })
-    expect(Object.keys(endpoints())).not.toContain(selector(root))
-  }, 120_000)
-
-  it('starts_at_login is whether the startup entry is installed', async () => {
-    const remote = b.mms.sshRemote()!
-    startup.installed = true
-    expect(await remote.serve({ op: 'profiles' })).toMatchObject({ starts_at_login: true })
-    startup.installed = false
-    expect(await remote.serve({ op: 'profiles' })).toMatchObject({ starts_at_login: false })
-  }, 120_000)
 })

@@ -4,6 +4,7 @@ import { RunStoreError } from './db/RunStoreError'
 import { wakeThreads, type AwaitsAnswer, type CapabilitiesFor, type WakeReport } from './delegation/wake'
 import type { EffectOutbox } from './EffectOutbox'
 import type { RunStore } from './RunStore'
+import { isRunAdmissionStale } from './stopGeneration'
 import { strandedQueuedRuns } from './strandedRuns'
 import { writeTerminalRun } from './terminal'
 import type { ToolInvocations } from './ToolInvocations'
@@ -286,8 +287,8 @@ export class Reconciler {
    * the dead effect stored the send, a fresh `turn.start` (next effect ordinal) is enqueued with that
    * payload (`reconcile.restarted_queued_run`; image data is not stored, so images arrive empty);
    * without one (a pre-Phase-2b run) the run ends `cancelled` with `NO_TURN_PAYLOAD_ERROR`
-   * (`reconcile.cancelled_stranded_run`). Queue items and wake or integration runs are left to
-   * their own recovery (`strandedQueuedRuns`).
+   * (`reconcile.cancelled_stranded_run`), and so does one a Stop came after, which ends without a restart too.
+   * Queue items and wake runs are left to their own recovery (`strandedQueuedRuns`).
    */
   private queuedStarts(
     now: string,
@@ -296,7 +297,8 @@ export class Reconciler {
     const queuedStarts: string[] = []
     const strandedCancelled: string[] = []
     for (const { run, effectId, payload } of strandedQueuedRuns(this.store, this.outbox, nonTerminal)) {
-      if (payload) {
+      const stopped = isRunAdmissionStale(this.store, run.runId)
+      if (payload && !stopped) {
         try {
           this.store.db.transaction(() => {
             const effect = this.outbox.enqueue({
@@ -320,7 +322,7 @@ export class Reconciler {
         continue
       }
       const done = this.repairRun(run, 'reconcile.cancelled_stranded_run', { effectId }, () =>
-        writeTerminalRun(this.store, run, run.epoch, 'cancelled', { error: NO_TURN_PAYLOAD_ERROR }, now)
+        writeTerminalRun(this.store, run, run.epoch, 'cancelled', { error: stopped ? 'cancelled_before_start' : NO_TURN_PAYLOAD_ERROR }, now)
       )
       if (done) strandedCancelled.push(run.runId)
     }

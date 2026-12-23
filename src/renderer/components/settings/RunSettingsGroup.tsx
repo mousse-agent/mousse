@@ -20,7 +20,8 @@ function capLabel(cap: number): string {
 
 /**
  * Settings → General → Threads: whether a run paused by a usage limit continues by itself, and how often in a row,
- * whether the computer stays awake while runs work, and when new private threads archive themselves. Resuming is one select: Off, or how many times in a row. Off keeps the
+ * whether work a restart cut off carries on by itself, whether the computer stays awake while runs work, and when new
+ * private threads archive themselves. Resuming is one select: Off, or how many times in a row. Off keeps the
  * saved count, so turning it back on offers the same one.
  */
 export function RunSettingsGroup({ runs, onUpdate }: { runs: MousseSettings['runs']; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
@@ -52,6 +53,18 @@ export function RunSettingsGroup({ runs, onUpdate }: { runs: MousseSettings['run
         }
       />
       <SettingsRow
+        title="Carry on after a restart"
+        anchor="general-resume-restart"
+        description={<span title="After an update, a restart or a crash, threads, subagents and background work that were cut off carry on by themselves, with a note that Mousse restarted. After you quit Mousse, they wait for you to press Continue.">Work cut off by an update or crash continues by itself.</span>}
+        control={
+          <Switch
+            label="Carry on after a restart"
+            checked={runs.resumeAfterRestart}
+            onChange={(resumeAfterRestart) => void onUpdate({ runs: { ...runs, resumeAfterRestart } })}
+          />
+        }
+      />
+      <SettingsRow
         title="Keep computer awake"
         anchor="general-keep-awake"
         description={<span title="While a thread, subagent or bot is working, and for 90 seconds after the last one ends, the computer does not go to sleep. The screen can still turn off. Waiting for a reminder or schedule does not keep it awake.">While agents or bots are working.</span>}
@@ -60,18 +73,6 @@ export function RunSettingsGroup({ runs, onUpdate }: { runs: MousseSettings['run
             label="Keep computer awake"
             checked={runs.keepAwake}
             onChange={(keepAwake) => void onUpdate({ runs: { ...runs, keepAwake } })}
-          />
-        }
-      />
-      <SettingsRow
-        title="Pick a project for new threads"
-        anchor="general-new-thread-picker"
-        description={<span title="On: the title bar's New thread opens a grid of your projects, the last one picked highlighted. Off: it opens a blank thread in the last project at once, as Ctrl+N does.">New thread asks which project first.</span>}
-        control={
-          <Switch
-            checked={runs.newThreadPicker !== false}
-            label="Pick a project for new threads"
-            onChange={(newThreadPicker) => void onUpdate({ runs: { ...runs, newThreadPicker } })}
           />
         }
       />

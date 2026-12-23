@@ -5,7 +5,7 @@ import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { RpcMethod } from './contracts'
 import type { NodePolicy } from './store/nodePolicy'
 
-/** The refusal of a device this computer lets view threads only (its bot level is separate). */
+/** The refusal of a device this computer lets view threads only. Chatting with bots is not work. */
 export const workOff = (): NetError =>
   new NetError('forbidden', undefined, { details: { reason: 'work_off' } })
 
@@ -43,6 +43,6 @@ export function checkNodePolicy(
       throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
   }
   // "Work on threads from this device" off: the device views threads, and every call that would start, change or
-  // stop work is refused, in every family, a saved result's lookup included. Bot calls follow the bot level instead.
+  // stop work is refused, in every family, a saved result's lookup included. Bot calls have their own gate (`botLevelOf`).
   if (needsWork(methodAccess(method.method)) && !policy.get(node).work) throw workOff()
 }

@@ -11,10 +11,7 @@ import type {
 } from '../../../shared/integrations'
 import { ProfilePathError } from '../../../shared/profiles/errors'
 import { getSkillRootPaths } from '../../data/paths'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { getManagedSkillRevisionRoot, getManagedSkillStatePath, getNativeSkillRootCandidates, getProjectIdentityAsync } from '../nativePaths'
 import { sha256Bytes, shortHash } from '../revision'
 import { importSkillPath, skillPackageRevision } from './skillImport'
@@ -87,12 +84,9 @@ export class SkillsRegistry {
   private scansPublished = new Map<string, number>()
   private static readonly DISCOVERY_TTL_MS = 30_000
   static readonly MAX_DISCOVERY_ENTRIES = 16
-  private readonly context: IntegrationRuntimeContext
   private extensionSkills?: ExtensionSkillProvider
 
-  constructor(context?: IntegrationRuntimeContext) {
-    this.context = context ?? createLegacySingleProfileContext()
-  }
+  constructor(readonly context: IntegrationRuntimeContext) {}
 
   setExtensionSkillProvider(provider: ExtensionSkillProvider | undefined): void {
     this.extensionSkills = provider

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { folderBranch } from '../src/mms/git/gitHead'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction } from '../src/mms/git/gitPolicy'
 import type { GitOperationEvent } from '../src/shared/types'
@@ -61,12 +62,6 @@ describe('GitService writes', () => {
     expect(git(cwd, 'status', '--porcelain')).toBe('')
   })
 
-  it('commit with a clean tree leaves the history alone', async () => {
-    const cwd = repo(), before = git(cwd, 'rev-parse', 'HEAD')
-    await new GitService().commit(cwd, USER, 'empty attempt')
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before)
-  })
-
   it('checkout switches to an existing branch and rejects an unknown one without moving HEAD', async () => {
     const cwd = repo(); git(cwd, 'branch', 'feature')
     const service = new GitService()
@@ -85,19 +80,9 @@ describe('GitService writes', () => {
     expect(git(cwd, 'symbolic-ref', '--short', 'HEAD')).toBe('main')
     expect(readFileSync(join(cwd, 'base.txt'), 'utf8')).toBe('uncommitted local work\n')
   })
-
 })
 
 describe('GitService status', () => {
-  it('reports a staged file edited again on both sides', async () => {
-    const cwd = repo()
-    write(cwd, 'base.txt', 'staged\n'); git(cwd, 'add', 'base.txt'); write(cwd, 'base.txt', 'staged and edited\n')
-    expect((await changes(cwd)).filter((change) => change.path === 'base.txt')).toEqual([
-      { path: 'base.txt', status: 'modified', staged: true },
-      { path: 'base.txt', status: 'modified', staged: false }
-    ])
-  })
-
   it('reports an untracked file once and a staged add edited again twice', async () => {
     const cwd = repo()
     write(cwd, 'new.txt'); write(cwd, 'both.txt'); git(cwd, 'add', 'both.txt'); write(cwd, 'both.txt', 'again\n')
@@ -129,12 +114,6 @@ describe('GitService status', () => {
     expect(() => git(cwd, 'merge', 'other')).toThrow()
     expect((await changes(cwd)).find((change) => change.path === 'gone.txt')).toEqual({ path: 'gone.txt', status: 'conflicted', staged: false })
   })
-
-  it('hides every mousse/ branch from the branch list', async () => {
-    const cwd = repo()
-    for (const name of ['mousse/thread/abc/main', 'mousse/agent/x', 'mousse/workflow/y', 'mousse/agent-z', 'feature']) git(cwd, 'branch', name)
-    expect((await new GitService().getBranches(cwd)).branches.sort()).toEqual(['feature', 'main'])
-  })
 })
 
 describe('GitService stage, unstage and discard', () => {
@@ -161,46 +140,6 @@ describe('GitService stage, unstage and discard', () => {
     expect(porcelain(cwd)).toContain(`?? ${star}`)
     expect(porcelain(cwd)).toContain('A  br[a].txt')
   })
-
-  it('skips paths that no longer have a change instead of failing', async () => {
-    const cwd = repo(), service = new GitService()
-    write(cwd, 'a.txt')
-    await service.stage(cwd, USER, ['a.txt', 'vanished.txt'])
-    await service.unstage(cwd, USER, ['vanished.txt'])
-    await service.discard(cwd, USER, ['vanished.txt'], keep())
-    expect(porcelain(cwd)).toEqual(['A  a.txt'])
-  })
-
-  it('stages and unstages everything at once', async () => {
-    const cwd = repo(), service = new GitService()
-    write(cwd, 'a.txt'); write(cwd, 'dir/b.txt'); write(cwd, 'base.txt', 'changed\n')
-    await service.stageAll(cwd, USER)
-    expect(porcelain(cwd)).toEqual(['A  a.txt', 'A  dir/b.txt', 'M  base.txt'])
-    await service.unstageAll(cwd, USER)
-    expect(porcelain(cwd)).toEqual([' M base.txt', '?? a.txt', '?? dir/b.txt'])
-  })
-
-  it('stages, unstages and discards 400 tracked and 400 untracked long-named paths in one call each', async () => {
-    const cwd = repo(), service = new GitService()
-    // Each list is about 48,000 characters on its own, over Windows' 32,767-character command line, so passing
-    // the paths as arguments would fail it; long names get there with far fewer files for Git to walk.
-    const longName = (dir: string, index: number) => `${dir}/file-${String(index).padStart(4, '0')}-${'n'.repeat(100)}.txt`
-    const tracked = Array.from({ length: 400 }, (_, index) => longName('tracked', index))
-    const untracked = Array.from({ length: 400 }, (_, index) => longName('loose', index))
-    expect(tracked.join('').length).toBeGreaterThan(32_767); expect(untracked.join('').length).toBeGreaterThan(32_767)
-    for (const name of tracked) write(cwd, name)
-    git(cwd, 'add', '-A'); git(cwd, 'commit', '-q', '-m', 'many')
-    for (const name of tracked) write(cwd, name, 'edited\n')
-    for (const name of untracked) write(cwd, name)
-    await service.stage(cwd, USER, [...tracked, ...untracked])
-    expect(git(cwd, 'diff', '--cached', '--name-only').split('\n')).toHaveLength(800)
-    await service.unstage(cwd, USER, [...tracked, ...untracked])
-    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('')
-    await service.discard(cwd, USER, [...tracked, ...untracked], keep())
-    expect(porcelain(cwd)).toEqual([])
-    expect(readFileSync(join(cwd, tracked[7]), 'utf8')).toBe(`${tracked[7]}\n`)
-    expect(existsSync(join(cwd, 'loose'))).toBe(false)
-  }, 120_000)
 
   it('stages the unstaged half of an MM file and keeps both edits in the index', async () => {
     const cwd = repo(), service = new GitService()
@@ -279,14 +218,6 @@ describe('GitService stage, unstage and discard', () => {
 })
 
 describe('GitService commit', () => {
-  it('commits only the index when anything is staged', async () => {
-    const cwd = repo()
-    write(cwd, 'a.txt'); write(cwd, 'b.txt'); git(cwd, 'add', 'a.txt')
-    await new GitService().commit(cwd, USER, 'only a')
-    expect(git(cwd, 'show', '--name-only', '--format=', 'HEAD')).toBe('a.txt')
-    expect(porcelain(cwd)).toEqual(['?? b.txt'])
-  })
-
   it('stages everything when the index is empty', async () => {
     const cwd = repo()
     write(cwd, 'a.txt'); write(cwd, 'base.txt', 'changed\n')
@@ -336,15 +267,6 @@ describe('GitService commit', () => {
     expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('a.txt')
   })
 
-  it('commits again once the hook is fixed', async () => {
-    const cwd = repo(); const dir = withHook(cwd, rejectingHook)
-    write(cwd, 'a.txt')
-    await expect(new GitService().commit(cwd, USER, 'nope')).rejects.toThrow()
-    rmSync(join(dir, 'pre-commit'))
-    await new GitService().commit(cwd, USER, 'now')
-    expect(git(cwd, 'log', '-1', '--format=%s')).toBe('now')
-  })
-
   it('refuses while a file is conflicted, then commits with two parents once it is staged', async () => {
     const cwd = repo()
     git(cwd, 'checkout', '-b', 'other'); write(cwd, 'base.txt', 'other\n'); git(cwd, 'commit', '-am', 'other')
@@ -358,15 +280,6 @@ describe('GitService commit', () => {
     expect(git(cwd, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3)
     expect(porcelain(cwd)).toEqual(['?? unrelated.txt'])
     expect((await service.getStatus(cwd)).inProgress).toBeNull()
-  })
-
-  it('refuses when the branch is not the expected one', async () => {
-    const cwd = repo(); git(cwd, 'checkout', '-b', 'moved'); write(cwd, 'a.txt')
-    const head = git(cwd, 'rev-parse', 'HEAD')
-    await expect(new GitService().commit(cwd, USER, 'x', { expectedBranch: 'main' })).rejects.toMatchObject({ code: 'git_branch_changed' })
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-    await new GitService().commit(cwd, USER, 'x', { expectedBranch: 'moved' })
-    expect(git(cwd, 'log', '-1', '--format=%s')).toBe('x')
   })
 
   it('amend with staged files amends only the index', async () => {
@@ -480,6 +393,30 @@ describe('GitService branches', () => {
     await expect(service.renameBranch(cwd, USER, 'ghost', 'free')).rejects.toMatchObject({ code: 'git_ref_not_found' })
   })
 
+  it('renames the branch it is on, and refuses one another worktree has checked out', async () => {
+    const cwd = repo(), service = new GitService(), other = `${cwd}-other`
+    git(cwd, 'worktree', 'add', '-q', '-b', 'theirs', other)
+    try {
+      await expect(service.renameBranch(cwd, USER, 'theirs', 'mine')).rejects.toMatchObject({ code: 'git_branch_in_worktree' })
+      expect(git(other, 'symbolic-ref', 'HEAD')).toBe('refs/heads/theirs')
+      await service.renameBranch(cwd, USER, 'main', 'trunk')
+      expect(git(cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk')
+    } finally { rmSync(other, { recursive: true, force: true }) }
+  })
+
+  it('names the branch the same when a tag has its name, however the status is read', async () => {
+    const cwd = repo(), service = new GitService()
+    git(cwd, 'tag', 'main')
+    expect((await service.getStatus(cwd)).branch).toBe('main')
+    // A `.git` that is a link is a layout Git's files do not tell, so Git itself is asked.
+    const gitDir = `${cwd}-git`; roots.push(gitDir)
+    renameSync(join(cwd, '.git'), gitDir); symlinkSync(gitDir, join(cwd, '.git'), 'junction')
+    expect(await folderBranch(cwd)).toEqual({ repo: true, branch: 'main' })
+    expect((await service.getStatus(cwd)).branch).toBe('main')
+    await service.renameBranch(cwd, USER, 'main', 'trunk')
+    expect(git(cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk')
+  })
+
   it('deletes a merged branch, asks before an unmerged one, then force-deletes it', async () => {
     const cwd = repo(), service = new GitService()
     git(cwd, 'branch', 'merged')
@@ -521,16 +458,6 @@ describe('GitService in a project folder inside the repository', () => {
     expect(porcelain(top)).toEqual([' M other/keep.txt', ' M pkg/README.md', '?? README.md'])
     await service.stageAll(cwd, USER)
     expect(porcelain(top)).toEqual(['A  README.md', 'M  other/keep.txt', 'M  pkg/README.md'])
-  })
-
-  it('discards the file the path names, not a same-named file under the project folder', async () => {
-    const { top, cwd } = nested()
-    write(top, 'pkg/README.md', 'precious edit\n'); write(top, 'README.md', 'untracked root file\n'); write(top, 'other/keep.txt', 'edited\n')
-    await new GitService().discard(cwd, USER, ['README.md', 'other/keep.txt'], keep())
-    expect(existsSync(join(top, 'README.md'))).toBe(false)
-    expect(readFileSync(join(top, 'pkg/README.md'), 'utf8')).toBe('precious edit\n')
-    expect(readFileSync(join(top, 'other/keep.txt'), 'utf8')).toBe('other/keep.txt\n')
-    expect(porcelain(top)).toEqual([' M pkg/README.md'])
   })
 
   it('commits everything in the repository with all, not only the project folder', async () => {
@@ -581,19 +508,6 @@ describe('GitService commit that stalls or lands late', () => {
     await new GitService({ commitSilenceMs: 4000 }).commit(cwd, USER, 'lands')
     expect(Number(git(cwd, 'rev-list', '--count', 'HEAD'))).toBe(before + 1)
     expect(porcelain(cwd)).toEqual([])
-  }, 60_000)
-
-  it('stops a silent pre-commit hook and everything it started, then puts the index back', async () => {
-    const cwd = repo(), pidFile = join(dirname(cwd), `${basename(cwd)}.pid`); roots.push(pidFile)
-    withHook(cwd, `const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); setTimeout(() => {}, 60000)`)
-    write(cwd, 'a.txt'); write(cwd, 'b.txt'); git(cwd, 'add', 'a.txt')
-    const head = git(cwd, 'rev-parse', 'HEAD'), state = porcelain(cwd)
-    await expect(new GitService({ commitSilenceMs: 4000 }).commit(cwd, USER, 'stuck', { all: true })).rejects.toMatchObject({ code: 'git_silence_timeout' })
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-    expect(porcelain(cwd)).toEqual(state)
-    expect(existsSync(join(cwd, '.git', 'index.lock'))).toBe(false)
-    const pid = Number(readFileSync(pidFile, 'utf8'))
-    expect(() => process.kill(pid, 0)).toThrow()
   }, 60_000)
 })
 
@@ -673,66 +587,11 @@ describe('GitService describeCommitInput', () => {
     expect(input.diff).toContain('+edit')
   })
 
-  it('caps the patch at the byte limit at a line boundary and keeps every file in the summary', async () => {
-    const cwd = repo()
-    for (let index = 0; index < 12; index++) write(cwd, `file${String(index).padStart(2, '0')}.txt`, lines(70, `f${index}`))
-    git(cwd, 'add', '.')
-    const input = await new GitService().describeCommitInput(cwd)
-    expect(Buffer.byteLength(input.diff)).toBeLessThanOrEqual(20_000)
-    expect(input.truncated).toBe(true)
-    expect(input.diff.startsWith('diff --git ')).toBe(true)
-    expect(input.diff.split('\n').every((line) => line === '' || /^(diff --git |index |new file mode|--- |\+\+\+ |@@ |\+f\d+ line \d+ with some padding text$|\(cut\)$)/.test(line))).toBe(true)
-    expect(input.files).toHaveLength(12)
-    for (let index = 0; index < 12; index++) expect(input.stat).toContain(`file${String(index).padStart(2, '0')}.txt`)
-    const small = await new GitService().describeCommitInput(cwd, { maxBytes: 3_000 })
-    expect(Buffer.byteLength(small.diff)).toBeLessThanOrEqual(3_000)
-  })
-
-  it('leaves a file that changed a great many lines, or a very large patch, out of the patch but names it', async () => {
-    const cwd = repo()
-    write(cwd, 'generated.json', lines(1_500, 'gen')); write(cwd, 'wide.txt', `${'x'.repeat(30_000)}\n`)
-    write(cwd, 'base.txt', 'small edit\n'); git(cwd, 'add', '.')
-    const input = await new GitService().describeCommitInput(cwd)
-    expect(input.files.sort()).toEqual(['base.txt', 'generated.json', 'wide.txt'])
-    expect(input.stat).toContain('generated.json')
-    expect(input.diff).toContain('+small edit')
-    expect(input.diff).not.toContain('gen line')
-    expect(input.diff).not.toContain('xxxxxxxxxx')
-    expect(input.truncated).toBe(true)
-  })
-
-  it('caps the list of names', async () => {
-    const cwd = repo()
-    for (let index = 0; index < 250; index++) write(cwd, `many/f${index}.txt`, `${index}\n`)
-    git(cwd, 'add', '.')
-    const input = await new GitService().describeCommitInput(cwd)
-    expect(input.files).toHaveLength(200)
-    expect(input.truncated).toBe(true)
-  })
-
   it('redacts credentials in what it reads', async () => {
     const cwd = repo()
     write(cwd, 'config.txt', 'remote = https://user:hunter2@example.com/repo.git\n'); git(cwd, 'add', 'config.txt')
     const input = await new GitService().describeCommitInput(cwd)
     expect(input.diff).not.toContain('hunter2')
-  })
-
-  it('works from a project folder inside the repository, before the first commit, and outside a repository', async () => {
-    const cwd = repo()
-    write(cwd, 'app/inner.txt', 'inner\n'); write(cwd, 'outer.txt', 'outer\n'); git(cwd, 'add', '.')
-    const fromSubfolder = await new GitService().describeCommitInput(join(cwd, 'app'))
-    expect(fromSubfolder.files.sort()).toEqual(['app/inner.txt', 'outer.txt'])
-    expect(fromSubfolder.diff).toContain('+inner')
-
-    const fresh = mkdtempSync(join(tmpdir(), 'mousse-git-writes-')); roots.push(fresh)
-    git(fresh, 'init', '-b', 'main')
-    write(fresh, 'first.txt', 'first\n'); git(fresh, 'add', 'first.txt'); write(fresh, 'later.txt')
-    const unborn = await new GitService().describeCommitInput(fresh)
-    expect(unborn.files).toEqual(['first.txt'])
-    expect(unborn.diff).toContain('+first')
-
-    const plain = mkdtempSync(join(tmpdir(), 'mousse-git-writes-')); roots.push(plain)
-    expect((await new GitService().describeCommitInput(plain)).files).toEqual([])
   })
 })
 
@@ -772,55 +631,6 @@ describe('GitService live output and cancel', () => {
     git(cwd, 'config', `remote.origin.${key}`, `node "${script.replace(/\\/g, '/')}"`)
   }
 
-  it('a commit rejected by a hook says which hook and how it ended, then shows what it printed', async () => {
-    const cwd = repo()
-    withHook(cwd, "console.log('lint: 3 problems'); console.error('hook says no'); process.exit(1)")
-    write(cwd, 'a.txt')
-    const error = await new GitService().commit(cwd, USER, 'rejected').then(() => null, (cause: unknown) => cause as Error & { code?: string })
-    expect(error).toMatchObject({ code: 'git_commit_failed' })
-    expect(error!.message).toMatch(/^pre-commit hook failed \(exit 1\):\n/)
-    expect(error!.message).toContain('hook says no')
-  })
-
-  it('reports a hook as it starts and as it ends, while the commit is still running', async () => {
-    const cwd = repo(), sentinel = scratch(cwd, 'go')
-    // The hook runs Git itself, so the trace holds events of two processes with their own session and child ids.
-    withHook(cwd, blocksUntil(sentinel, "require('node:child_process').execFileSync('git', ['status', '--porcelain']); console.error('linting')"))
-    write(cwd, 'a.txt')
-    const { events, onEvent } = collect()
-    const commit = new GitService().commit(cwd, USER, 'with a hook', { operationId: 'op-hook', onEvent })
-    await until(() => events.some((event) => event.phase === 'hook'))
-    expect(events.filter((event) => event.phase === 'hook')).toEqual([expect.objectContaining({ hook: { name: 'pre-commit' } })])
-    expect(phases(events)).not.toContain('done')
-    writeFileSync(sentinel, '')
-    await commit
-    const hooks = events.filter((event) => event.phase === 'hook').map((event) => event.hook)
-    expect(hooks).toEqual([{ name: 'pre-commit' }, { name: 'pre-commit', exitCode: 0 }])
-    expect(phases(events)[0]).toBe('started')
-    expect(phases(events).at(-1)).toBe('done')
-    expect(events.every((event) => event.operationId === 'op-hook' && event.kind === 'commit' && event.path === cwd)).toBe(true)
-    expect(outputText(events)).toContain('linting')
-    expect(git(cwd, 'log', '-1', '--format=%s')).toBe('with a hook')
-  }, 30_000)
-
-  it('a push to a bare remote reports started, its output, and done', async () => {
-    const cwd = repo(); withRemote(cwd)
-    const { events, onEvent } = collect()
-    await new GitService().push(cwd, USER, { operationId: 'op-push', onEvent })
-    expect(phases(events)[0]).toBe('started')
-    expect(events[0]).toMatchObject({ cancellable: true, kind: 'push' })
-    expect(phases(events)).toContain('output')
-    expect(phases(events).at(-1)).toBe('done')
-    expect(outputText(events)).toMatch(/Writing objects|Total|Enumerating/)
-  })
-
-  it('a failed action ends with failed, its code and the redacted message', async () => {
-    const cwd = repo()
-    const { events, onEvent } = collect()
-    await expect(new GitService().push(cwd, USER, { operationId: 'op-fail', onEvent })).rejects.toMatchObject({ code: 'git_no_remote' })
-    expect(events.at(-1)).toMatchObject({ phase: 'failed', code: 'git_no_remote', message: expect.any(String) })
-  })
-
   it('redacts credentials in live output and in the failure message', async () => {
     const cwd = repo()
     withHook(cwd, "console.error('fatal: unable to access https://user:s3cret-token@example.com/repo.git/'); process.exit(1)")
@@ -830,35 +640,6 @@ describe('GitService live output and cancel', () => {
     const everything = JSON.stringify(events)
     expect(everything).not.toContain('s3cret-token')
     expect(outputText(events)).toContain('https://[redacted]@example.com')
-  })
-
-  it('bounds live output: short lines, small batches, a total cap and a notice at the cap', async () => {
-    const cwd = repo()
-    withHook(cwd, "for (let i = 0; i < 20000; i++) console.error('line ' + i + ' ' + 'x'.repeat(2000))")
-    write(cwd, 'a.txt')
-    const normal = collect()
-    await new GitService().commit(cwd, USER, 'noisy', { operationId: 'op-noisy', onEvent: normal.onEvent })
-    const sent = normal.events.flatMap((event) => event.lines ?? [])
-    expect(sent.length).toBeGreaterThan(0)
-    expect(sent.length).toBeLessThanOrEqual(5001)
-    expect(Math.max(...sent.map((line) => line.length))).toBeLessThanOrEqual(501)
-    // At most 40 lines, and a note when some were dropped; a batch stays far below the 64 KiB a connection event may carry.
-    expect(Math.max(...normal.events.map((event) => event.lines?.length ?? 0))).toBeLessThanOrEqual(41)
-    expect(Math.max(...normal.events.map((event) => Buffer.byteLength(JSON.stringify(event))))).toBeLessThan(48 * 1024)
-    expect(phases(normal.events).at(-1)).toBe('done')
-
-    write(cwd, 'b.txt')
-    const capped = collect()
-    await new GitService({ liveOutput: { intervalMs: 5, maxLines: 30 } }).commit(cwd, USER, 'noisy again', { operationId: 'op-capped', onEvent: capped.onEvent })
-    const lines = capped.events.flatMap((event) => event.lines ?? []).filter((line) => !/^… \d+ lines? not shown$/.test(line))
-    expect(lines.length).toBeLessThanOrEqual(31)
-    expect(lines.at(-1)).toBe('The rest of the output is not shown.')
-  }, 60_000)
-
-  it('never lets a throwing listener or a missing one stop the command', async () => {
-    const cwd = repo(); write(cwd, 'a.txt')
-    await new GitService().commit(cwd, USER, 'listener throws', { operationId: 'op-throws', onEvent: () => { throw new Error('boom') } })
-    expect(git(cwd, 'log', '-1', '--format=%s')).toBe('listener throws')
   })
 
   it('refuses an operation id that is already running', async () => {

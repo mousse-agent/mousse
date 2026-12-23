@@ -71,11 +71,6 @@ export function reportError(source: ErrorReportInput): void {
   useBugReportStore.getState().openReport(source)
 }
 
-/** Whether errors show a Report button now. */
-export function useReportEnabled(): boolean {
-  return useBugReportStore((state) => state.settings.enabled)
-}
-
 /** How often a window asks for agent drafts while reports are on. */
 const PENDING_POLL_MS = 5_000
 

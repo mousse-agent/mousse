@@ -5,28 +5,20 @@ export const ROOT_HELP = `${CLI_NAME} — headless Mousse orchestrator CLI
 Usage:
   mousse-cli [options] [message...]          Interactive orchestrator chat (TTY) or one-shot
   mousse-cli chat "/<workflow> --arg value"   Invoke a published workflow from chat
-  mousse-cli automation <subcommand>         Manage automations (alias: schedule)
+  mousse-cli automation <subcommand>         Manage automations
   mousse-cli approvals [answer <id> <option>|rules <thread>|reset <thread>] List or answer approval requests, list or revoke a thread's "always" rules
   mousse-cli workflow <subcommand>          Run and inspect durable workflows
-  mousse-cli browser <status|install|cancel> Manage browser automation setup
   mousse-cli agents <subcommand>             Spawn/list/stop background CLI agents
   mousse-cli threads get <thread>            Read a thread by its reference, link or id
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
   mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
-  mousse-cli storage export-json             Write threads back as JSON before a downgrade
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
   mousse-cli net-engine <subcommand>        Devices, pairing and routes of the new networking
   mousse-cli bridge <subcommand>            Link and control my devices
-  mousse-cli spaces <subcommand>            Shared channels, membership and durable posts
-  mousse-cli bots <subcommand>              Owner-local bot configuration and controls
-  mousse-cli control <subcommand>            Retired Control Protocol 2.0 command
-  mousse-cli connections <subcommand>        Retired mobile pairing command
-  mousse-cli login                           Retired Control Protocol 2.0 login
-  mousse-cli logout                          Retired Mousse ID sign-out command
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
   mousse-cli undo|redo --session <id>         Compensate the latest thread action
@@ -39,7 +31,7 @@ Global options:
   -p, --print                 Print response and exit (non-interactive / automation)
   --mode <text|json>          Output format (default: text)
   --json                     JSON output (workflow progress uses one event per line)
-  --provider <id>             Override orchestrator LLM provider
+  --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
                               (shared by every profile on this device). Add one with config providers
@@ -94,7 +86,7 @@ Examples:
   mousse-cli service run
 `
 
-export const AUTOMATION_HELP = `Usage ("schedule" is an alias of "automation"):
+export const AUTOMATION_HELP = `Usage:
   mousse-cli automation list
   mousse-cli automation add --name <name> --prompt <text> --every <minutes>
   mousse-cli automation add --name <name> --prompt <text> --cron <expr>
@@ -152,7 +144,7 @@ Run waits by default. --no-wait returns after durable admission. The daemon pins
 the published revision atomically; --revision selects an exact published version.
 Draft execution requires the exact saved draft hash. Inputs are JSON, never shell code.
 Keep the printed request ID and identical arguments when retrying a lost acknowledgement.
-The workflows command is an alias of workflow. Provider overrides are not accepted.
+Provider overrides are unavailable.
 
 Wait exit codes: 0 succeeded; 1 execution failed; 2 invalid request/dependency or
 connection failure; 3 human input/approval required; 4 cancelled; 5 recovery required.
@@ -191,12 +183,15 @@ token is read from MOUSSE_MCP_TOKEN unless --token is given.
 export const THREAD_ACTION_HELP = `Usage:
   mousse-cli workspace --session <thread>
   mousse-cli publish --session <thread> --target <branch>
-  mousse-cli undo --session <thread>
+  mousse-cli undo --session <thread> [--confirm <diffSha>]
   mousse-cli redo --session <thread>
-  mousse-cli revert-code --session <thread> --action <action>
+  mousse-cli revert-code --session <thread> --action <action> [--confirm <diffSha>]
   mousse-cli fork --session <thread> --action <action> [--name <name>]
   mousse-cli operation abort <operation> --session <thread>
   mousse-cli operation recover --session <thread>
+
+undo and revert-code first list the files they would change, with a diffSha.
+Run the command again with --confirm <diffSha> to do it.
 
 A thread on another of your computers is named <computer id>:<thread id>; that computer does the
 action, with its own checks.
@@ -207,14 +202,6 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config get <dotted.path>
   mousse-cli config set <dotted.path> <json-value>
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
-`
-
-export const STORAGE_HELP = `Usage:
-  mousse-cli storage export-json [--thread <id>]
-                                      Write threads kept in thread.db back as the JSON
-                                      files older versions read. Run it before going
-                                      back to an older version; the database is kept
-                                      beside the files.
 `
 
 export const DIAGNOSTICS_HELP = `The service samples memory only while the profiler is on (Settings > Labs).
@@ -260,27 +247,11 @@ release's SHA256SUMS. On Windows the command ends once the switch is handed off;
 shows how it ended. Other computers update this one through Update everywhere the same way.
 `
 
-export const CONTROL_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
-export const CONNECTIONS_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
-export const LOGIN_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
-export const LOGOUT_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
 export function commandHelp(command: string): string | null {
   switch (command) {
-    case 'browser':
-      return BROWSER_HELP
     case 'workflow':
-    case 'workflows':
       return WORKFLOW_HELP
     case 'automation':
-    case 'schedule':
       return AUTOMATION_HELP
     case 'approvals':
       return APPROVALS_HELP
@@ -292,8 +263,6 @@ export function commandHelp(command: string): string | null {
       return ENGINE_HELP
     case 'config':
       return CONFIG_HELP
-    case 'storage':
-      return STORAGE_HELP
     case 'diagnostics':
       return DIAGNOSTICS_HELP
     case 'service':
@@ -308,18 +277,6 @@ export function commandHelp(command: string): string | null {
       return NET_ENGINE_HELP
     case 'bridge':
       return BRIDGE_HELP + '\n' + BRIDGE_HUB_HELP
-    case 'spaces':
-      return SPACES_HELP
-    case 'bots':
-      return BOTS_HELP
-    case 'control':
-      return CONTROL_HELP
-    case 'connections':
-      return CONNECTIONS_HELP
-    case 'login':
-      return LOGIN_HELP
-    case 'logout':
-      return LOGOUT_HELP
     case 'workspace':
     case 'publish':
     case 'undo':
@@ -352,46 +309,6 @@ Without --thread, only this computer's requests are listed and answered. For a t
 your computers, give --thread <computer id>:<thread id>: that computer lists and answers them.
 `
 
-export const BOTS_HELP = `Usage:
-  mousse-cli bots add <space-id> <name> --id <rpc-id> [--profile-kind chat|reader]
-      [--visibility public|private] [--steer owner|everyone|roles] [--roles owner,admin,member]
-  mousse-cli bots list [--limit <count>] [--after-space <space-id> --after-bot <bot-id>]
-  mousse-cli bots configure <space-id> <bot-id> --adapter <id> --profile-kind chat|reader|operator
-      --definition-revision <revision> --profile-digest <digest> --daily-budget <units>
-      --run-ceiling <units> --max-concurrent <count> --runs-per-member-hour <count> [--project-id <id>]
-  mousse-cli bots qualify <space-id> <bot-id> --definition-revision <revision> --profile-digest <digest>
-  mousse-cli bots stop <space-id> <bot-id>
-  mousse-cli bots resume <space-id> <bot-id>
-  mousse-cli bots grant <stream-id> <request-id> --approve|--deny
-  mousse-cli bots presence <space-id> <bot-id> <channel-stream-id>
-
-Use --profile <profile> to bind the local daemon profile. Configure requires an
-existing owner-signed bot placement and local keys. Reader project IDs identify
-projects already registered in this profile. Qualification requires independently
-installed adapter evidence; the default production native adapter is inactive.
-Grant signs the exact private owner decision and returns its actual delivery state.
-Resume does not qualify a runtime. Add requires an unlocked protected root-authority
-profile; retain --id to recover the original registration after an unknown response.
-`
-
-export const BROWSER_HELP = `Usage:
-  mousse-cli browser status
-  mousse-cli browser install [--wait | --no-wait]
-  mousse-cli browser cancel <operation-id>
-
-Installs official Stable Chrome for Testing into the daemon-owned managed
-browser root. The command is an explicit user action; tool execution never
-auto-installs. In-app browser tabs do not need this download.
-
-status reports availability and any shared install operation. install starts
-the daemon-owned download and returns an operation id immediately; --wait
-(the default) polls that same operation. cancel requires the exact operation
-id. Disconnecting or Ctrl+C during --wait stops monitoring only — it does not
-cancel the install.
-
-No --channel, --version, --url, --path, or --hash flags are accepted.
-`
-
 export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>
   mousse-cli bridge threads <node-id> [--project <project-id>]
   mousse-cli bridge get <node-id> <thread-id>
@@ -415,7 +332,7 @@ arguments are rejected.
 export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
-  mousse-cli net-engine invite
+  mousse-cli net-engine invite --way lan|tailnet|public|tunnel|relay
   mousse-cli net-engine join <link> [--both] [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
@@ -430,8 +347,10 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
-join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
+you to confirm. --way is how that computer finds this one now (same network, Tailscale, port forward,
+tunnel or relay); once paired it may use every way that is on. It waits until the pairing finishes, the
+code expires or you press Ctrl+C, which ends the invitation.
+join opens a link from Add a device: it shows the other computer's name (as the link gives it) and id, and asks
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
 checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
@@ -518,7 +437,7 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge connect <node-id>
   mousse-cli bridge disconnect <node-id>
   mousse-cli bridge limits <node-id> [--max-mode ask|accept_edits|auto|full] [--terminal on|off]
-    [--editor on|off] [--bots off|use|full] [--agent-reach none|launched|all] [--work on|off]
+    [--editor on|off] [--agent-reach none|launched|all] [--work on|off]
   mousse-cli bridge caps <node-id> --caps read,chat,write,settings
   mousse-cli bridge kind <node-id> computer|phone
   mousse-cli bridge threads [on|off]
@@ -544,11 +463,9 @@ threads turns on (or off) whether your other computers may work on this computer
 without an argument it shows the setting. It is on by default and only changes this computer.
 Only the current authority can invite, revoke or rename nodes, change capabilities or set a
 device's kind. block, unblock and limits act on this computer only, on any computer: a blocked
-device is refused every Bridge call and stream here until unblocked. limits --bots sets one
-device's reach to the personal bots on this computer: off reaches none, use chats with them,
-answers their questions, stops them and reads their chat, memory, browser and applets, and full
-also renames, sets up, pauses, deletes and makes them. limits --work off lets one device view
-threads only: it can't start, send to, change or stop threads here.
+device is refused every Bridge call and stream here until unblocked. limits --work off lets one
+device view threads only: it can't start, send to, change or stop threads here. Each bot's Devices
+says which devices use it; a device with --work on and --max-mode full also sets bots up here.
 connect and disconnect also act on this computer only: a device of your list that is not
 connected here gets nothing from it, and two computers open no session until each connected the
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.
@@ -575,43 +492,6 @@ reverse SSH tunnel); the inviter's pinned key is still checked. An unfinished pr
 profile cannot be initialized as a fresh authority.
 Use --profile <profile> to choose the daemon profile.
 `
-
-export const SPACE_ARCHIVE_HELP = `
-  mousse-cli spaces freeze <space-id> <reason>
-  mousse-cli spaces export <space-id> <archive-directory>
-  mousse-cli spaces retire <space-id>
-  mousse-cli spaces import <archive-directory> [--archive-mode restore|move]
-  mousse-cli spaces activate <space-id>
-  mousse-cli spaces archive-status [space-id] [--after <space-id>] [--limit <count>]
-
-Archive operations are owner-local and require the protected root-authority
-profile. Freeze stops new work; export requires actual jobs and streams drained.
-Import keeps history hidden until explicit higher-epoch activation. Move requires
-retirement.json beside the archive. Retire removes the selected local authority.
-Private activation creates fresh keys and controls; a foreign controller or
-missing current recipient evidence is unsupported. Provider receipt histories
-remain unsupported by this archive front door.
-`
-
-export const SPACES_HELP = `Usage:
-  mousse-cli spaces create <name> [--channel <name>]
-  mousse-cli spaces invite <space-id> [--role member|admin] [--uses <count>] [--ttl 1d] [--joiner <user-id>]
-  mousse-cli spaces join [sj1_<payload>] [--name <name>]
-  mousse-cli spaces list
-  mousse-cli spaces channels <space-id> [--name <new-channel-name>]
-  mousse-cli spaces post <stream-id> <text> [--mentions <bot-id,bot-id>]
-  mousse-cli spaces tail <stream-id> [--after <epoch:seq>] [--limit <count>] [--follow]
-  mousse-cli spaces members <space-id>
-  mousse-cli spaces leave <space-id>
-  mousse-cli spaces outbox <stream-id> [--id <event-id> | --after <local-cursor>] [--limit <count>]
-
-Use --profile <profile> for the local daemon profile. Initialize and protect each
-profile before joining. Invite output is a secret; join without an argument reads
-hidden or piped stdin. Posts retain their original event IDs and delivery states.
-Offline posts stay queued. Leave fences new writes and retains local history;
-its receipt shows whether the signed leave was delivered. Tail --follow polls
-bounded verified public history until interrupted.
-${SPACE_ARCHIVE_HELP}`
 
 export const RELAY_HELP = `Usage:
   mousse-cli relay serve --database <path> [options]

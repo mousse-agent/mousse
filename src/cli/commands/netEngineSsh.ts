@@ -70,7 +70,6 @@ export async function runNetEngineCommand(
     process.exitCode = 2
     return
   }
-  const { engineControl } = await import('../../mms/netEngine/limits')
   await runNetEngineSsh({
     stdin: io.stdin,
     stdout: io.stdout,
@@ -79,7 +78,7 @@ export async function runNetEngineCommand(
       try {
         client = await connect({
           homeDir: args.globals.homeDir || undefined,
-          disableAutoStart: !engineControl('remote-autostart')
+          disableAutoStart: true
         })
       } catch {
         return undefined

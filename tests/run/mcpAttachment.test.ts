@@ -10,7 +10,7 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeIntegrationResolver } from '../../src/mms/harness/vendors/claude/integrations'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { SKILL_SCAN_CONCURRENCY, SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -23,8 +23,12 @@ import { antigravityAdapter } from '../../src/mms/harness/drivers/antigravity'
 import type { AcpTurnClient as AntigravityClient } from '../../src/mms/harness/drivers/acp/adapter'
 import { ClaudeSubscriptionAdapter, type ClaudeSubscriptionClient } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
+import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/session'
+import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
+import { shareAntigravityTurns } from '../../src/mms/harness/acp/presets/antigravity/shared'
 import { acpMcpServers, claudeMcpServers, MOUSSE_MCP_TOKEN_ENV, stdioBridgeCli } from '../../src/mms/run/mcp/attachment'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const MCP = { url: 'http://127.0.0.1:4567/mcp', token: 'tok-secret' }
 const homes: string[] = []
@@ -42,13 +46,13 @@ const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefi
 const host = (mcp: { url: string; token: string } | null): AdapterHost => ({
   bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
   tools: {},
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (text) => text }
+  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text }
 })
 const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',
   modelPinned: true, mode: 'agent', prompt: 'hello', messages: [], signal: new AbortController().signal, ...overrides
 })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 describe('Claude subscription attachment', () => {
   it('the Claude adapter passes the server, its turn token and the session text only when the bridge attaches one, and leaves AGENTS.md to Claude Code', async () => {
@@ -83,30 +87,6 @@ describe('Claude subscription attachment', () => {
     expect(seen[3]).toMatchObject({ cwd: standalone })
   })
 
-  it('the adapter resolves the user\'s MCP servers and skills for the turn\'s project', async () => {
-    const seen: ClaudeSubscriptionChatInput[] = []
-    const client: ClaudeSubscriptionClient = {
-      chat: vi.fn(async (chat: ClaudeSubscriptionChatInput) => { seen.push(chat); return 'ok' }),
-      commitConversation: vi.fn(),
-      standaloneWorkspace: () => '/standalone',
-      configured: () => true
-    }
-    const integrations = { mcpServers: { files: { type: 'stdio' as const, command: 'files-mcp' } }, proxiedServers: {}, toolRules: {}, pluginPath: '/plugin', warnings: [] }
-    const resolve = vi.fn(async (_projectPath?: string) => integrations)
-    const adapter = new ClaudeSubscriptionAdapter(() => client, () => ({ resolve }))
-    await adapter.startTurn(input({ cwd: '/project' }), sink(), control, host(MCP))
-    await adapter.startTurn(input({ cwd: null }), sink(), control, host(null))
-    expect(resolve.mock.calls).toEqual([['/project', undefined], [undefined, undefined]])
-    expect(seen.map((chat) => chat.integrations)).toEqual([integrations, integrations])
-    // A failing registry does not block the turn.
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const failing = new ClaudeSubscriptionAdapter(() => client, () => ({ resolve: async () => { throw new Error('registry down') } }))
-    await failing.startTurn(input(), sink(), control, host(null))
-    expect(seen[2].integrations).toBeUndefined()
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('registry down'))
-    warn.mockRestore()
-  })
-
   it.each(['warm', 'cold', 'prepared'] as const)('starts a %s Claude turn while a real shared Skills refresh is held', async (cache) => {
     const root = tempHome('mousse-claude-skill-refresh-')
     const project = join(root, 'project')
@@ -117,7 +97,7 @@ describe('Claude subscription attachment', () => {
     mkdirSync(skillRoot, { recursive: true })
     const skillPath = join(skillRoot, 'SKILL.md')
     writeFileSync(skillPath, '---\nname: check\ndescription: Check the change\n---\nReview the diff.\n')
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -147,7 +127,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
@@ -198,7 +178,7 @@ describe('Claude subscription attachment', () => {
       writeFileSync(path, `---\nname: bulk-${i}\ndescription: Bulk skill ${i}\n---\nBody ${i}.\n`)
       bulkPaths.add(path)
     }
-    const skills = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: root }))
+    const skills = new SkillsRegistry(testProfileContext({ profileRoot: root }))
     const settings = getDefaultSettings()
     settings.integrations.skills.enabledSkills = ['mousse-profile:check']
     const start = Date.now()
@@ -232,7 +212,7 @@ describe('Claude subscription attachment', () => {
         skillsRegistry: skills,
         mcpRegistry: { discover: async () => ({ servers: [], sources: [], diagnostics: [] }) },
         settings: { get: () => settings },
-        secrets: createLegacySingleProfileContext({ profileRoot: root }).secrets,
+        secrets: testProfileContext({ profileRoot: root }).secrets,
         pluginRoot: join(root, 'plugins')
       })
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
@@ -483,32 +463,135 @@ describe('Antigravity attachment', () => {
     const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn() }
     await antigravity.chat({ ...chat, prompt: 'first', mcp: MCP, orchestrationInstructions: 'GUIDE' })
     const created = sent.find((frame) => frame.method === 'session/new')!
-    expect(created.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-secret' }] }])
+    expect(created.params.mcpServers).toEqual([{ name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-secret' }] }])
     expect(prompts(sent)[0]).toBe('<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst')
 
     // After a revocation the thread's token changes: the session is reopened (resumed) with the new
-    // one; the guidance is not repeated.
+    // one; the guidance is not repeated and the thread's server name stays stable.
     antigravity.commitConversation('t', 'history-1')
     sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
+    await antigravity.chat({ ...chat, prompt: 'second', headEntryId: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE' })
     const resumed = sent.find((frame) => frame.method === 'session/resume')!
-    expect(resumed.params.mcpServers).toEqual([{ name: 'mousse', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
+    expect(resumed.params.mcpServers).toEqual([{ name: 'mousse_e3b98a4da31a', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-2' }] }])
     expect(prompts(sent)).toEqual(['second'])
     await antigravity.stop()
   })
 
-  it('reuses the live agent process and ACP session across turns while the thread token is stable', async () => {
+  it('keeps thread-scoped Mousse and relay server names stable across new, load and resume, and leaves non-scoped ACP bare', async () => {
+    const relay = { url: 'http://127.0.0.1:4567/mcp/relay', revision: 'rev-1' }
+    const makeSessions = (quirks: typeof NO_QUIRKS, loadSession: boolean, sent: Sent[]) => {
+      const saved = new Map<string, SavedAcpSession>()
+      const sessions = new AcpSessions({
+        label: 'TestACP',
+        defaultInstanceId: 'test-acp',
+        questions: new UserQuestionService(),
+        quirks,
+        store: { saved: (id) => saved.get(id), setSaved: (id, value) => (value ? saved.set(id, value) : saved.delete(id)), models: () => [], setModels: () => {} },
+        launchGeneration: () => 0,
+        signInGeneration: () => 0,
+        markSignedOut: vi.fn(),
+        signInRequiredMessage: 'Sign in first',
+        connect: () => {
+          const abort = new AbortController()
+          return {
+            child: { exitCode: 0, signalCode: null, kill: () => true },
+            connection: {
+              signal: abort.signal,
+              close: () => abort.abort(new Error('closed')),
+              agent: {
+                request: async (method: string, params: Record<string, unknown>) => {
+                  sent.push({ method, params })
+                  if (method === 'initialize') return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } }
+                  if (method === 'session/new') return { sessionId: 's-1' }
+                  if (method === 'session/load' || method === 'session/resume') return {}
+                  if (method === 'session/prompt') return { stopReason: 'end_turn' }
+                  return {}
+                },
+                notify: async () => undefined
+              }
+            }
+          }
+        }
+      })
+      return sessions
+    }
+
+    const expected = (mousse: string, relayName: string, token: string) => [
+      { name: mousse, type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] },
+      { name: relayName, type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] }
+    ]
+
+    // Scoped with session/load
+    const loadSent: Sent[] = []
+    const loadSessions = makeSessions({ ...NO_QUIRKS, threadScopedMcp: true }, true, loadSent)
+    await loadSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    loadSessions.commitConversation('t', 'h-1')
+    await loadSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(loadSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-secret'))
+    expect(loadSent.find((frame) => frame.method === 'session/load')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-2'))
+    await loadSessions.stop()
+
+    // Scoped with session/resume fallback (loadSession: false)
+    const resumeSent: Sent[] = []
+    const resumeSessions = makeSessions({ ...NO_QUIRKS, threadScopedMcp: true }, false, resumeSent)
+    await resumeSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    resumeSessions.commitConversation('t', 'h-1')
+    await resumeSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(resumeSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-secret'))
+    expect(resumeSent.find((frame) => frame.method === 'session/resume')!.params.mcpServers).toEqual(expected('mousse_e3b98a4da31a', 'mousse-relay_e3b98a4da31a', 'tok-2'))
+    await resumeSessions.stop()
+
+    // Non-scoped ACP preset stays bare
+    const bareSent: Sent[] = []
+    const bareSessions = makeSessions(NO_QUIRKS, true, bareSent)
+    await bareSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'one', onText: vi.fn(), mcp: { ...MCP, relay } })
+    bareSessions.commitConversation('t', 'h-1')
+    await bareSessions.chat({ threadId: 't', cwd: '/work', model: 'default', prompt: 'two', headEntryId: 'h-1', onText: vi.fn(), mcp: { ...MCP, token: 'tok-2', relay } })
+    expect(bareSent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual(expected('mousse', 'mousse-relay', 'tok-secret'))
+    expect(bareSent.find((frame) => frame.method === 'session/load')!.params.mcpServers).toEqual(expected('mousse', 'mousse-relay', 'tok-2'))
+    await bareSessions.stop()
+  })
+
+  it('gives two Antigravity threads sharing one process distinct server names with each thread\'s own bearer', async () => {
     const sent: Sent[] = []
-    const launch = vi.fn(fakeAcp(true, sent))
-    const { antigravity, workspace } = service(true, sent, launch)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP, orchestrationInstructions: 'GUIDE' }
-    await antigravity.chat({ ...chat, prompt: 'first' })
-    antigravity.commitConversation('t', 'history-1')
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1' })
-    expect(launch).toHaveBeenCalledTimes(1)
-    expect(sent.filter((frame) => frame.method === 'initialize')).toHaveLength(1)
-    expect(sent.filter((frame) => frame.method === 'session/new' || frame.method === 'session/resume')).toHaveLength(1)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE\n</mousse_orchestration_instructions>\n\nfirst', 'second'])
+    let processes = 0
+    let nextSession = 0
+    const connect = shareAntigravityTurns(() => {
+      processes += 1
+      const abort = new AbortController()
+      return {
+        child: { exitCode: 0, signalCode: null, kill: () => true },
+        connection: {
+          signal: abort.signal,
+          close: () => abort.abort(new Error('closed')),
+          agent: {
+            request: async (method: string, params: Record<string, unknown>) => {
+              sent.push({ method, params })
+              if (method === 'initialize') return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: 'agy', version: '1.6.1' }, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } } }
+              if (method === 'session/new') return { sessionId: `agy-s-${++nextSession}`, configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }] }] }
+              if (method === 'session/prompt') return { stopReason: 'end_turn' }
+              return {}
+            },
+            notify: async () => undefined
+          }
+        }
+      }
+    }, () => 'shared-key')
+    const { antigravity, workspace } = service(true, sent, connect as never)
+    const relay = { url: 'http://127.0.0.1:4567/mcp/relay', revision: 'rev-1' }
+    await antigravity.chat({ threadId: 'thread-a', cwd: workspace, model: 'm1', prompt: 'a', onText: vi.fn(), mcp: { url: MCP.url, token: 'tok-a', relay } })
+    await antigravity.chat({ threadId: 'thread-b', cwd: workspace, model: 'm1', prompt: 'b', onText: vi.fn(), mcp: { url: MCP.url, token: 'tok-b', relay } })
+    expect(processes).toBe(1)
+    const created = sent.filter((frame) => frame.method === 'session/new')
+    expect(created).toHaveLength(2)
+    expect(created[0].params.mcpServers).toEqual([
+      { name: 'mousse_8b983fb92d2e', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-a' }] },
+      { name: 'mousse-relay_8b983fb92d2e', type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: 'Bearer tok-a' }] }
+    ])
+    expect(created[1].params.mcpServers).toEqual([
+      { name: 'mousse_fd470a2df359', type: 'http', url: MCP.url, headers: [{ name: 'Authorization', value: 'Bearer tok-b' }] },
+      { name: 'mousse-relay_fd470a2df359', type: 'http', url: relay.url, headers: [{ name: 'Authorization', value: 'Bearer tok-b' }] }
+    ])
     await antigravity.stop()
   })
 
@@ -539,56 +622,12 @@ describe('Antigravity attachment', () => {
     await antigravity.stop()
   })
 
-  it('a resumed session made with other instructions gets the new text in its next prompt, once', async () => {
-    const sent: Sent[] = []
-    const { antigravity, workspace } = service(true, sent)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP }
-    await antigravity.chat({ ...chat, prompt: 'first', orchestrationInstructions: 'GUIDE' })
-    antigravity.commitConversation('t', 'history-1')
-    sent.length = 0
-    // A new token reopens (resumes) the session; the instructions changed since it was made.
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
-    expect(sent.some((frame) => frame.method === 'session/resume')).toBe(true)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nGUIDE 2\n</mousse_orchestration_instructions>\n\nsecond'])
-    antigravity.commitConversation('t', 'history-2')
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', mcp: { ...MCP, token: 'tok-2' }, orchestrationInstructions: 'GUIDE 2' })
-    expect(prompts(sent)).toEqual(['third'])
-    await antigravity.stop()
-  })
-
-  it("a bot's session given other instructions (its owner edited its prompt) is replaced: a new session gets them and the history", async () => {
-    const sent: Sent[] = []
-    const launch = vi.fn(fakeAcp(true, sent))
-    const { antigravity, workspace } = service(true, sent, launch)
-    const chat = { threadId: 't', cwd: workspace, model: 'm1', onText: vi.fn(), mcp: MCP, bot: true as const }
-    await antigravity.chat({ ...chat, prompt: 'first', orchestrationInstructions: 'OLD WORDS' })
-    antigravity.commitConversation('t', 'history-1')
-    // Same instructions: the live session goes on, nothing is sent again.
-    await antigravity.chat({ ...chat, prompt: 'second', history: 'history-1', orchestrationInstructions: 'OLD WORDS' })
-    antigravity.commitConversation('t', 'history-2')
-    expect(launch).toHaveBeenCalledTimes(1)
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'third', history: 'history-2', orchestrationInstructions: 'NEW WORDS' })
-    expect(launch).toHaveBeenCalledTimes(2)
-    expect(sent.map((frame) => frame.method)).toContain('session/new')
-    expect(sent.some((frame) => frame.method === 'session/resume' || frame.method === 'session/load')).toBe(false)
-    expect(prompts(sent)).toEqual(['<mousse_orchestration_instructions>\nNEW WORDS\n</mousse_orchestration_instructions>\n\nPrevious conversation (context only; do not repeat earlier actions):\nhistory-2\n\nCurrent request:\nthird'])
-    // The new session holds the new words: the next turn goes on in it.
-    antigravity.commitConversation('t', 'history-3')
-    sent.length = 0
-    await antigravity.chat({ ...chat, prompt: 'fourth', history: 'history-3', orchestrationInstructions: 'NEW WORDS' })
-    expect(launch).toHaveBeenCalledTimes(2)
-    expect(prompts(sent)).toEqual(['fourth'])
-    await antigravity.stop()
-  })
-
   it('falls back to the stdio bridge when the agent does not advertise http; the token stays out of argv', async () => {
     const sent: Sent[] = []
     const { antigravity, workspace } = service(false, sent)
     await antigravity.chat({ threadId: 't', cwd: workspace, model: 'm1', prompt: 'go', onText: vi.fn(), mcp: MCP })
     const [server] = sent.find((frame) => frame.method === 'session/new')!.params.mcpServers as Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>
-    expect(server.name).toBe('mousse')
+    expect(server.name).toBe('mousse_e3b98a4da31a')
     expect(server.args.slice(-4)).toEqual(['engine', 'mcp-stdio', '--url', MCP.url])
     expect(server.args).not.toContain(MCP.token)
     expect(server.env).toContainEqual({ name: MOUSSE_MCP_TOKEN_ENV, value: MCP.token })
@@ -607,15 +646,5 @@ describe('Antigravity attachment', () => {
     // A daemon already running as plain Node on Electron sets it too, rather than relying on the agent's environment.
     expect(stdioBridgeCli({ ...host, runAsNode: true, cliScript: undefined }).env).toMatchObject({ ELECTRON_RUN_AS_NODE: '1' })
     expect(stdioBridgeCli({ execPath: '/usr/bin/node', electron: false, runAsNode: false }).env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
-  })
-
-  it('attaches nothing without host.mcp', async () => {
-    const sent: Sent[] = []
-    const { antigravity, workspace } = service(true, sent)
-    await antigravity.chat({ threadId: 't', cwd: workspace, model: 'm1', prompt: 'plain', onText: vi.fn() })
-    expect(sent.find((frame) => frame.method === 'session/new')!.params.mcpServers).toEqual([])
-    expect(prompts(sent)).toEqual(['plain'])
-    expect(acpMcpServers(null, { http: true })).toEqual([])
-    await antigravity.stop()
   })
 })

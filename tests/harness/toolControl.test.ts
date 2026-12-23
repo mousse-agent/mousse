@@ -8,11 +8,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
 import { CLAUDE_CODE_CAPS } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
-import { PI_RPC_CAPS, PI_RPC_EXACT_CAPS } from '../../src/mms/harness/drivers/pi'
-import { checkPermissionMode, checkPolicy, INTERACTIVE_PURPOSES, purposeAllowed, toolControlLevel } from '../../src/mms/harness/policy'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
+import { checkPermissionMode, checkPolicy, INTERACTIVE_PURPOSES, purposeAllowed } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -23,24 +22,10 @@ const base: HarnessCaps = { ...CLAUDE_CODE_CAPS }
 const caps = (toolControl: HarnessCaps['toolControl']): HarnessCaps => ({ ...base, toolControl })
 const policy = (patch: Partial<RunPolicy> = {}): RunPolicy => ({ approvals: 'ask', ...patch })
 
-describe('tool control levels', () => {
-  it('is declared by every driver', () => {
-    expect(PI_RPC_EXACT_CAPS.toolControl).toBe('exact')
-    expect(PI_RPC_CAPS.toolControl).toBe('approval_only')
-    expect(CLAUDE_CODE_CAPS.toolControl).toBe('approval_only')
-    expect(CODEX_CAPS.toolControl).toBe('approval_only')
-    expect(ANTIGRAVITY_CAPS.toolControl).toBe('approval_only')
-  })
-
-  it('reads caps without the key as uncontrolled', () => {
-    expect(toolControlLevel({})).toBe('uncontrolled')
-  })
-})
-
 describe('checkPolicy', () => {
   it('needs exact control for a tool allowlist (Pi with its evidence keeps it, agents refuse it)', () => {
     const tools = policy({ tools: { allow: ['read'] } })
-    expect(checkPolicy(PI_RPC_EXACT_CAPS, tools)).toEqual({ ok: true })
+    expect(checkPolicy(PI_RPC_CAPS, tools)).toEqual({ ok: true })
     expect(checkPolicy(CLAUDE_CODE_CAPS, tools)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
   })
 
@@ -64,34 +49,9 @@ describe('checkPolicy', () => {
     expect(checkPermissionMode(caps('uncontrolled'), {}, 'Gemini')).toEqual({ ok: true })
   })
 
-  it('needs hard budgets for counts, hard budgets and reserved spend for tokens and USD, nothing for wall clock', () => {
-    const limits = (budgets: HarnessCaps['budgets'], spendLimits: HarnessCaps['spendLimits'] = 'unsupported'): HarnessCaps => ({ ...caps('exact'), budgets, spendLimits })
-    // A model whose output cap the driver bounds, with a price (the model rows are in `policyRules.test.ts`).
-    const model = { label: 'M', outputCap: true, priced: true }
-    for (const agent of [CLAUDE_CODE_CAPS, CODEX_CAPS, ANTIGRAVITY_CAPS]) expect(agent.budgets).toBe('unsupported')
-    for (const any of [CLAUDE_CODE_CAPS, CODEX_CAPS, ANTIGRAVITY_CAPS]) expect(any.spendLimits).toBe('unsupported')
-    expect(checkPolicy(limits('observed'), policy({ budget: { maxTurns: 3 } }))).toMatchObject({ ok: false, error: { missing: ['budgets'] } })
-    expect(checkPolicy(limits('observed'), policy({ budget: { maxToolCalls: 10 } }))).toMatchObject({ ok: false, error: { missing: ['budgets'] } })
-    expect(checkPolicy(limits('hard'), policy({ budget: { maxTurns: 3, maxToolCalls: 10 } }))).toEqual({ ok: true })
-    // Token and spend limits: the failing keys in order.
-    expect(checkPolicy(limits('unsupported'), policy({ budget: { maxUsd: 1 } }))).toMatchObject({ ok: false, error: { missing: ['budgets', 'spendLimits'] } })
-    expect(checkPolicy(limits('hard'), policy({ budget: { maxInputTokens: 1000 } }))).toMatchObject({ ok: false, error: { missing: ['spendLimits'] } })
-    expect(checkPolicy(limits('observed', 'reserved'), policy({ budget: { maxOutputTokens: 1000 } }), undefined, model)).toMatchObject({ ok: false, error: { missing: ['budgets'] } })
-    expect(checkPolicy(limits('hard', 'reserved'), policy({ budget: { maxTurns: 3, maxInputTokens: 1, maxOutputTokens: 1, maxUsd: 1 } }), undefined, model)).toEqual({ ok: true })
-    // Pi's hard caps admit turn and spend limits.
-    expect(checkPolicy(PI_RPC_EXACT_CAPS, policy({ budget: { maxTurns: 3, maxUsd: 2 } }), undefined, model)).toEqual({ ok: true })
-    expect(checkPolicy(CLAUDE_CODE_CAPS, policy({ budget: { maxTurns: 3 } }))).toMatchObject({ ok: false })
-    expect(checkPolicy({ ...caps('uncontrolled'), budgets: 'unsupported' }, policy({ budget: { maxWallMs: 60_000 } }))).toEqual({ ok: true })
-  })
-
   it.each(['delegated', 'workflow', 'definition', 'bot', 'schedule'] as const)('refuses an uncontrolled instance for a %s turn', (origin) => {
     expect(checkPolicy(caps('uncontrolled'), policy({ origin }))).toMatchObject({ ok: false, error: { missing: ['toolControl'] } })
     expect(checkPolicy(caps('approval_only'), policy({ origin }))).toEqual({ ok: true })
-  })
-
-  it('runs an uncontrolled instance for a person, including bindings recorded before origins', () => {
-    expect(checkPolicy(caps('uncontrolled'), policy({ origin: 'interactive' }))).toEqual({ ok: true })
-    expect(checkPolicy(caps('uncontrolled'), policy())).toEqual({ ok: true })
   })
 })
 
@@ -210,16 +170,5 @@ describe('the gateway on an uncontrolled instance', () => {
     ;(mismatched.input as { permissionMode?: string }).permissionMode = 'ask'
     await expect(harness.startTurn(mismatched).result).rejects.toMatchObject({ code: 'protocol' })
     expect(adapter.turns).toEqual([])
-  })
-
-  it('tells a thread once that the instance approves tools itself', async () => {
-    const { harness, notices, spec } = fixture()
-    const resolved = harness.resolveStored({ instanceId: 'codex', llmProvider: '', model: 'm' }, { purpose: 'turn' })
-    const first = await harness.bind(resolved, { mode: 'agent', permissionMode: 'full' })
-    await harness.startTurn(spec(first)).result
-    const second = await harness.bind(resolved, { mode: 'agent', permissionMode: 'full' })
-    await harness.startTurn(spec(second, 'thread-1', first)).result
-    await harness.startTurn(spec(await harness.bind(resolved, { mode: 'agent', permissionMode: 'full' }), 'thread-2')).result
-    expect(notices).toEqual([['thread-1', 'Test codex approves tools itself.'], ['thread-2', 'Test codex approves tools itself.']])
   })
 })

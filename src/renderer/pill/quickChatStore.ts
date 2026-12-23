@@ -489,6 +489,17 @@ function onQuestions(pending: PendingUserQuestions): void {
   })
 }
 
+/** The pill caught up with the service: a question closed meanwhile goes away. */
+async function dropClosedQuestion(): Promise<void> {
+  const { threadId, toast } = quick()
+  const requestId = toast?.ask?.requestId
+  if (!threadId || !requestId) return
+  const waiting = await window.mousse.orchestrator.pendingQuestions(threadId)
+  if (waiting.some((entry) => entry.requestId === requestId) || quick().toast?.ask?.requestId !== requestId) return
+  patchToast({ ask: undefined })
+  afterToastChange()
+}
+
 /**
  * Connects Quick chat: the `quick-chat` action (the global shortcut and `mousse --pill=quick-chat`), the pill's
  * thread's events as main forwards them, and the pill's bot, whose change ends an open Quick chat. Returns a stop
@@ -519,6 +530,9 @@ export function startQuickChat(): () => void {
       if (quick().toast?.ask?.requestId !== requestId) return
       patchToast({ ask: undefined })
       afterToastChange()
+    }),
+    orchestrator.onOpenQuestionsChanged((change) => {
+      if (!change.threadId) void dropClosedQuestion().catch(report('read its open questions again'))
     }),
     // Another bot for the pill (its bot list, Settings, or the bot deleted) ends an open Quick chat; the next one is
     // answered as the new bot.

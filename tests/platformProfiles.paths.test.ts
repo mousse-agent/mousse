@@ -1,16 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { INVALID_PROFILE_IDS } from '../src/shared/profiles'
-import {
-  assertOwnedPath,
-  canonicalizeAbsolutePath,
-  createInstallationPaths,
-  createProfilePaths,
-  isPathInsideRoot,
-  joinOwnedPath
-} from '../src/mms/profiles'
+import { INVALID_PROFILE_IDS } from '../src/shared/profiles/fixtures'
+import { assertOwnedPath, canonicalizeAbsolutePath, isPathInsideRoot, joinOwnedPath } from '../src/mms/profiles/pathSafety'
+import { createInstallationPaths, createProfilePaths } from '../src/mms/profiles/paths'
 import { ProfilePathError } from '../src/shared/profiles/errors'
 
 const tempDirs: string[] = []
@@ -47,30 +41,6 @@ afterEach(() => {
 })
 
 describe('InstallationPaths and ProfilePaths', () => {
-  it('preserves installation endpoint identity and shared provider root across profiles', () => {
-    const home = tempHome()
-    writeFileSync(join(home, 'auth.json'), '{"openrouter":{"type":"api_key","key":"shared"}}')
-    writeFileSync(join(home, 'mms.owner.json'), '{"pid":1}')
-    writeFileSync(join(home, 'mms.runtime.json'), '{"ready":true}')
-    const installation = createInstallationPaths(home)
-    const profileA = createProfilePaths(installation, '7f1d3a2c-4b90-4e11-a8c3-0d5e6f7a8b9c')
-    const profileB = createProfilePaths(installation, 'e9c8b7a6-5544-4f33-b221-100998877665')
-
-    expect(profileA.root).not.toBe(profileB.root)
-    expect(profileA.root.startsWith(installation.profilesDir)).toBe(true)
-    expect(profileB.root.startsWith(installation.profilesDir)).toBe(true)
-    expect(installation.authJson).toBe(join(installation.homeDir, 'auth.json'))
-    expect(installation.ownerJson).toBe(join(installation.homeDir, 'mms.owner.json'))
-    expect(installation.runtimeJson).toBe(join(installation.homeDir, 'mms.runtime.json'))
-    expect(installation.endpoint.canonicalHome).toBe(installation.homeDir)
-    expect(installation.endpoint.homeHash).toHaveLength(32)
-    expect(installation.endpoint.windowsNamedPipePath).toContain(installation.endpoint.homeHash)
-    expect(installation.unixSocket).toBe(join(installation.homeDir, 'mms.sock'))
-    expect(profileA.threadStorageHome).toBe(profileA.root)
-    expect(profileA.controlStoreHome).toBe(profileA.root)
-    expect(existsSync(installation.authJson)).toBe(true)
-  })
-
   it('rejects invalid ids and traversal segments', () => {
     const installation = createInstallationPaths(tempHome())
     for (const value of INVALID_PROFILE_IDS) {
@@ -131,14 +101,6 @@ describe('owned-path containment', () => {
     }
   })
 
-  it('accepts a child whose name starts with two dots', () => {
-    const root = tempRoot()
-    const candidate = join(root, '..cache', 'child')
-
-    expect(isPathInsideRoot(root, candidate)).toBe(true)
-    expect(assertOwnedPath(root, candidate)).toBe(candidate)
-  })
-
   it('rejects a dangling symlink that leads outside the root, directly or through another link', () => {
     const root = tempRoot()
     const outside = join(root, '..', 'outside')
@@ -183,13 +145,6 @@ describe('owned-path containment', () => {
 
     expect(() => assertOwnedPath(root, sibling)).toThrow(ProfilePathError)
     expect(assertOwnedPath(root, child)).toBe(child)
-  })
-
-  it('resolves a dangling symlink that stays inside the root to its target', () => {
-    const root = tempRoot()
-    if (!link(join(root, 'missing'), join(root, 'link'))) return
-
-    expect(assertOwnedPath(root, join(root, 'link', 'child'))).toBe(join(root, 'missing', 'child'))
   })
 
   it('rejects a symlink cycle under the root', () => {

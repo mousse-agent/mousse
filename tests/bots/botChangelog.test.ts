@@ -9,13 +9,14 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BOT_CHANGELOG, BOT_CHANGELOG_LATEST, BOT_CHANGELOG_PACK_ENTRIES } from '../../src/mms/bots/changelog'
 import { BotChatProjection } from '../../src/mms/bots/chat/projection'
-import { BOT_BASE_INSTRUCTIONS, BOT_CHAT_INSTRUCTIONS, BOT_RUN_INSTRUCTIONS, BOT_SUBAGENT_INSTRUCTIONS } from '../../src/mms/bots/instructions'
+import { BOT_BASE_COMPACT, BOT_BASE_INSTRUCTIONS, BOT_CHAT_COMPACT, BOT_CHAT_INSTRUCTIONS, BOT_RUN_COMPACT, BOT_RUN_INSTRUCTIONS, BOT_SUBAGENT_INSTRUCTIONS, botPowerNotes, compactBotPowerNotes } from '../../src/mms/bots/instructions'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotJournal } from '../../src/mms/bots/memory/capture'
 import { BOT_MEMORY_PROTOCOL, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_TOOLS } from '../../src/mms/run/mcp/appTools/bots'
 import { BOT_MEMORY_TOOL_DEFINITIONS } from '../../src/mms/run/mcp/appTools/botMemory'
+import { botCatalogueGroups } from '../../src/shared/bots/personal/catalogue'
 
 const HEADER = 'Mousse changed since you last ran.'
 const FIX = 'replace each memory entry these contradict with memory_save'
@@ -111,7 +112,13 @@ describe('the bot changelog entries', () => {
       chat: BOT_CHAT_INSTRUCTIONS,
       run: BOT_RUN_INSTRUCTIONS,
       subagent: BOT_SUBAGENT_INSTRUCTIONS,
+      baseCompact: BOT_BASE_COMPACT,
+      chatCompact: BOT_CHAT_COMPACT,
+      runCompact: BOT_RUN_COMPACT,
+      powers: botPowerNotes(),
+      powersCompact: compactBotPowerNotes(),
       memoryProtocol: BOT_MEMORY_PROTOCOL,
+      ...Object.fromEntries((['full', 'compact'] as const).flatMap((profile) => botCatalogueGroups(profile).map((group) => [`${profile} group ${group.id}`, `${group.line}\n${group.guidance}`]))),
       ...Object.fromEntries(BOT_TOOLS.map((tool) => [`tool ${tool.name}`, JSON.stringify(tool)])),
       ...Object.fromEntries(Object.values(BOT_MEMORY_TOOL_DEFINITIONS).map((tool) => [`tool ${tool.name}`, JSON.stringify(tool)]))
     }
@@ -161,38 +168,6 @@ it('C6 support rollback omits the switch-on advice and still delivers it after r
     await settled(restarted, 'c6-on')
     const next = await restarted.chatPreamble({ botId: 'ada', activationId: 'c6-after' })
     expect(next).not.toContain('Tools that send or change things now ask your owner first')
-  } finally { undo() }
-})
-
-it('C6 support rollback shows entries 29 and 30 while E1 entry 28 stays pending, then delivers 28 once', async () => {
-  // The pack as it was at entry 39: later entries push 28 out of its window (`changelogUpTo`).
-  const undo = changelogUpTo(39)
-  try {
-    existingBot()
-    memory.write(() => memory.setState('ada', 'changelog_seen', 27))
-    const e1 = BOT_CHANGELOG.find(entry => entry.id === 28)!
-    const bindingAdvice = BOT_CHANGELOG.find(entry => entry.id === 29)!
-    // The experimental support switch withholds E1. The contiguous cursor must wait at 27.
-    const provider = createBotContextProvider({ store: memory, journal: { syncThread: async () => {} }, asksFirstEnabled: () => false })
-    for (let turn = 0; turn < 3; turn++) {
-      const activationId = `c6-seen-off-${turn}`
-      const off = await provider.chatPreamble({ botId: 'ada', activationId })
-      expect(off).toContain(bindingAdvice.text)
-      expect(off).not.toContain(e1.text)
-      await settled(provider, activationId)
-      expect(memory.getState<number>('ada', 'changelog_seen')).toBe(27)
-    }
-    const on = createBotContextProvider({ store: memory, journal: { syncThread: async () => {} }, asksFirstEnabled: () => true })
-    const enabled = await on.chatPreamble({ botId: 'ada', activationId: 'c6-seen-on' })
-    expect(enabled).toContain(e1.text)
-    expect(enabled).toContain(bindingAdvice.text)
-    await settled(on, 'c6-seen-on')
-    expect(memory.getState<number>('ada', 'changelog_seen')).toBe(BOT_CHANGELOG.at(-1)!.id)
-    for (let turn = 0; turn < 3; turn++) {
-      const after = await on.chatPreamble({ botId: 'ada', activationId: `c6-seen-after-${turn}` })
-      expect(after).not.toContain(e1.text)
-      expect(after).not.toContain(bindingAdvice.text)
-    }
   } finally { undo() }
 })
 

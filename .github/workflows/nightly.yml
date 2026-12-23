@@ -1,8 +1,19 @@
 name: Nightly
 
-# Publishes a nightly prerelease of master once a day, only when master has new
-# commits since the last nightly and every check, the full suite and packaging pass.
+# Publishes a nightly prerelease of master once a day, only when master has new commits since the
+# last nightly. Linux comes first, and no platform waits for another one's machines:
+#
+# 1. "Publish nightly" creates the prerelease with the Linux x64 files as soon as they are built.
+# 2. Linux checks cover the code every platform shares. If they fail or are cancelled, the
+#    prerelease and its tag are deleted. Once they pass, Linux gets its update feed.
+# 3. Windows and macOS files, with their update feeds, are uploaded only once the Linux checks and
+#    that platform's own checks pass. If those fail or get no machine, that platform is left out.
+#    macOS is checked on the one Mac that builds it, so a nightly waits for a single Mac.
+#
 # Version: <next stable>-nightly.<UTC date>.<run number>, such as 0.1.2-nightly.20261022.17.
+#
+# There is no concurrency group: a run can wait hours for a Mac, and must not hold up the next one.
+# Runs never touch each other's release, because each release's tag ends in its own run's number.
 on:
   schedule:
     - cron: '30 21 * * *' # 03:00 IST
@@ -16,10 +27,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: nightly
-  cancel-in-progress: false
-
 env:
   GH_REPO: ${{ github.repository }}
   KEEP_NIGHTLIES: 10
@@ -30,6 +37,8 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       build: ${{ steps.decide.outputs.build }}
       version: ${{ steps.decide.outputs.version }}
@@ -48,26 +57,113 @@ jobs:
           FORCE: ${{ inputs.force || false }}
         run: node scripts/release-version.mjs nightly >> "$GITHUB_OUTPUT"
 
-  checks:
-    name: Checks
+  checks-linux:
+    name: Linux checks
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     uses: ./.github/workflows/ci.yml
     with:
+      platform: linux
       full-suite: true
 
-  package:
-    name: Package
+  checks-windows:
+    name: Windows checks
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      platform: windows
+
+  # Every package job starts right after resolve. Linux x64 creates the prerelease first (~6 min).
+  package-linux-x64:
+    name: Package Linux x64
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '["x64"]'
+      windows-targets: '[]'
+      mac: false
     secrets: inherit
 
+  package-linux-arm64:
+    name: Package Linux arm64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '["arm64"]'
+      windows-targets: '[]'
+      mac: false
+    secrets: inherit
+
+  package-windows-x64:
+    name: Package Windows x64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '[]'
+      windows-targets: '["app-x64"]'
+      mac: false
+    secrets: inherit
+
+  package-windows-arm64:
+    name: Package Windows arm64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '[]'
+      windows-targets: '["app-arm64"]'
+      mac: false
+    secrets: inherit
+
+  package-windows-cli-x64:
+    name: Package Windows CLI x64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '[]'
+      windows-targets: '["cli-x64"]'
+      mac: false
+    secrets: inherit
+
+  package-windows-cli-arm64:
+    name: Package Windows CLI arm64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '[]'
+      windows-targets: '["cli-arm64"]'
+      mac: false
+    secrets: inherit
+
+  package-mac-arm64:
+    name: Package macOS arm64
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      linux-arches: '[]'
+      windows-targets: '[]'
+      mac: true
+      mac-feed: false
+    secrets: inherit
+
+  # Creates the prerelease with the Linux x64 files only. Their update feed waits for the Linux checks.
   publish:
     name: Publish nightly
-    needs: [resolve, checks, package]
+    needs: [resolve, package-linux-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,18 +175,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: mousse-linux
           path: dist
-          # Release files only: the per-architecture macOS feeds (mac-feed-*) are joined into mousse-mac-feed.
-          pattern: mousse-*
-          merge-multiple: true
+      - name: Hold back the update feed until the Linux checks pass
+        run: rm -f dist/nightly*.yml
       - name: Write checksums
         working-directory: dist
-        run: sha256sum -- * > "SHA256SUMS-$VERSION.txt" && cat "SHA256SUMS-$VERSION.txt"
+        run: LC_ALL=C sha256sum -- * > "SHA256SUMS-$VERSION.txt" && cat "SHA256SUMS-$VERSION.txt"
       - name: Create the prerelease
         run: |
-          notes="Nightly build of ${GITHUB_SHA::12}. Unsigned and not tested by hand; use a stable release for daily work."
+          notes="Nightly build of ${GITHUB_SHA::12}. Unsigned and not tested by hand; use a stable release for daily work. Linux comes first; Windows and macOS are added once their own checks pass."
           args=(--prerelease --latest=false --target "$GITHUB_SHA" --title "Mousse $VERSION" --notes "$notes" --generate-notes)
-          if [ -n "$PREVIOUS" ]; then args+=(--notes-start-tag "$PREVIOUS"); fi
+          # The previous nightly may still have been running when this one started, and been deleted since.
+          if [ -n "$PREVIOUS" ] && gh api "repos/$GH_REPO/git/ref/tags/$PREVIOUS" --silent; then args+=(--notes-start-tag "$PREVIOUS"); fi
           gh release create "v$VERSION" "${args[@]}" dist/*
       - name: Keep the newest ${{ env.KEEP_NIGHTLIES }} nightlies
         run: |
@@ -98,5 +195,278 @@ jobs:
             --jq '[.[] | select(.tagName | test("-nightly\\."))] | sort_by(.createdAt) | reverse | .['"$KEEP_NIGHTLIES"':][].tagName' |
           while read -r tag; do
             echo "Deleting $tag"
-            gh release delete "$tag" --yes
+            # Another nightly may have deleted it just now.
+            gh release delete "$tag" --yes || echo "::warning::Could not delete $tag"
           done
+
+  # The Linux checks cover the code every platform shares: without them no file of this run stays published.
+  cleanup-failed-checks:
+    name: Delete failed nightly release
+    needs: [resolve, checks-linux, publish]
+    # A publish that failed or timed out may have created the release already.
+    if: always() && needs.publish.result != 'skipped' && needs.checks-linux.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - run: node scripts/nightly-release-assets.mjs delete-release --tag "v$VERSION" --version "$VERSION"
+
+  # Linux x64's update feed: published on its own once the Linux checks pass, as its files are already up.
+  publish-feed-linux-x64:
+    name: Publish Linux x64 feed
+    needs: [resolve, checks-linux, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-linux
+          path: dist
+      - run: |
+          required="Mousse-$VERSION.AppImage,mousse-cli-$VERSION-linux-x86_64.AppImage"
+          node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
+
+  # The other uploads: each waits for its own build, the Linux checks and its own platform's checks, then
+  # uploads its files and after them its update feed, if it has one (Windows on arm64 and the CLIs do not).
+  publish-linux-arm64:
+    name: Upload Linux arm64
+    needs: [resolve, publish, checks-linux, package-linux-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-linux-arm64
+          path: dist
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  publish-windows-x64:
+    name: Upload Windows x64
+    needs: [resolve, publish, checks-linux, checks-windows, package-windows-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-app
+          path: dist
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  publish-windows-arm64:
+    name: Upload Windows arm64
+    needs: [resolve, publish, checks-linux, checks-windows, package-windows-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-arm64-app
+          path: dist
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  publish-windows-cli-x64:
+    name: Upload Windows CLI x64
+    needs: [resolve, publish, checks-linux, checks-windows, package-windows-cli-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-cli
+          path: dist
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  publish-windows-cli-arm64:
+    name: Upload Windows CLI arm64
+    needs: [resolve, publish, checks-linux, checks-windows, package-windows-cli-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-arm64-cli
+          path: dist
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  publish-mac-arm64:
+    name: Upload macOS arm64
+    needs: [resolve, publish, checks-linux, package-mac-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/mac-update-feed.mjs
+            scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-mac-arm64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-feed-arm64
+          path: feed
+      - run: node scripts/mac-update-feed.mjs release dist/nightly-mac.yml feed/mac-feed-arm64.json
+      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist
+
+  # Runs once every other job has settled: writes the final checksum file and says how each platform ended.
+  # A platform that got no machine is left out without failing the run.
+  publish-checksums:
+    name: Finalize release
+    needs:
+      - resolve
+      - checks-linux
+      - checks-windows
+      - publish
+      - cleanup-failed-checks
+      - package-linux-x64
+      - package-linux-arm64
+      - package-windows-x64
+      - package-windows-arm64
+      - package-windows-cli-x64
+      - package-windows-cli-arm64
+      - package-mac-arm64
+      - publish-feed-linux-x64
+      - publish-linux-arm64
+      - publish-windows-x64
+      - publish-windows-arm64
+      - publish-windows-cli-x64
+      - publish-windows-cli-arm64
+      - publish-mac-arm64
+    if: always() && needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # To tell a job that got no machine from one that ran and failed.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/nightly-release-assets.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - name: Sync final SHA256SUMS
+        if: needs.publish.result == 'success' && needs.checks-linux.result == 'success'
+        run: node scripts/nightly-release-assets.mjs sync-checksums --tag "v$VERSION" --version "$VERSION"
+      - name: Report each platform
+        if: always()
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/nightly-release-assets.mjs report --tag "v$VERSION" --version "$VERSION"

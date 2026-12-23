@@ -23,7 +23,7 @@ function profileOf(p: Record<string, unknown>): void {
 export function quickActionChangeOf(value: unknown): QuickActionChange {
   const p = domainObject(value ?? {}, ['profileId', 'change'])
   profileOf(p)
-  const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions', 'removed'])
+  const change = domainObject(p.change ?? {}, ['op', 'action', 'id'])
   switch (change.op) {
     case 'save':
     case 'edit':
@@ -32,14 +32,8 @@ export function quickActionChangeOf(value: unknown): QuickActionChange {
     case 'remove':
       if (typeof change.id !== 'string' || !change.id || change.id.length > 256) throw new DomainRpcError('invalid_params', 'change.id names the action')
       return { op: 'remove', id: change.id }
-    case 'adopt':
-      if (!Array.isArray(change.actions) || change.actions.length > 10_000) throw new DomainRpcError('invalid_params', 'change.actions is the window\'s list')
-      if (change.removed !== undefined && (!Array.isArray(change.removed) || change.removed.length > 100 ||
-          change.removed.some((id) => typeof id !== 'string' || !id || id.length > 256)))
-        throw new DomainRpcError('invalid_params', 'change.removed names the built-in actions the window\'s list lacks')
-      return { op: 'adopt', actions: change.actions as QuickAction[], ...(change.removed ? { removed: change.removed as string[] } : {}) }
     default:
-      throw new DomainRpcError('invalid_params', 'change.op is save, edit, remove or adopt')
+      throw new DomainRpcError('invalid_params', 'change.op is save, edit or remove')
   }
 }
 
@@ -78,7 +72,6 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
       fromWindow(context)
       const { snapshot, changed } = (await projectsFor(binding!.profileId)).quickActions.change(change)
       if (changed) context.emitEvent?.(QUICK_ACTIONS_UPDATED_EVENT, { version: snapshot.version })
-      // Answered once applied: for `adopt`, the window's list is merged in, so the window may let go of its copy.
       return snapshot
     }
   })

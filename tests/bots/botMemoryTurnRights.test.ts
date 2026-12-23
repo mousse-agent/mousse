@@ -1,7 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { botMemoryTools } from '../../src/mms/run/mcp/appTools/botMemory'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
-import { WISH_OVER_CAP_KEY } from '../../src/mms/bots/memory/standingWish'
 import { createBotJournal } from '../../src/mms/bots/memory/capture'
 import { appTurn } from '../run/appToolsFixture'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
@@ -9,6 +8,14 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 
 let f: BotFixture | undefined
 afterEach(() => { f?.close(); disposeFixtures() })
+
+/** Runs a schedule as the scheduler hands it over, for the occurrence `occurrenceKey`; its run. */
+function occurrence(botId: string, scheduleId: string, occurrenceKey: string) {
+  const { prompt, bot } = f!.jobStore.listJobs().find((job) => job.bot?.scheduleId === scheduleId)!
+  const result = f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt, ownerBegan: bot!.ownerBegan, occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey })
+  if (result.kind !== 'started') throw new Error(JSON.stringify(result))
+  return f!.store.activation(result.activationId)!
+}
 
 // Owner messages (including continuations), tapped answers and all bot-started chat kinds: memory rights must never come
 // from the requested kind. A kind no build names does not run at all (botTurnKinds).
@@ -86,44 +93,86 @@ it.each([
   expect(memory.store.active(botId).filter((entry) => entry.kind === 'owner')).toHaveLength(ownerStarted ? 1 : 0)
 })
 
-// The engine supplies memory rights; a full owner kind must not turn bot-started history into refusals.
-it.each([
-  ['chat:message', 2], ['wake:event', 1]
-])('%s counts a refused wish only with owner memory rights', async (key, expectedCount) => {
+// Who started the turn: the owner, their schedule, another bot's message, and a webhook.
+it('memory_read shows a saved password in the owner\'s turns, and not in one something outside started', async () => {
   f = botFixture()
+  await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
-  const memory = memoryFixture()
-  for (let n = 0; n < 6; n++) {
-    expect(memory.store.save(botId, { lane: 'chat', kind: 'owner', text: `Fact ${n}: ${'ordinary words '.repeat(30)}`.slice(0, 400) })).not.toHaveProperty('error')
+  const { store } = memoryFixture()
+  store.save(botId, { lane: 'chat', kind: 'owner', text: 'Statement PDFs', secret: 'ABCD1234' })
+  const read = botMemoryTools({ activationOf: (id) => f!.bots.tools.activationOf(id), memory: store }).find((tool) => tool.name === 'memory_read')!
+  const shows = async (activationId: string) => {
+    await flush()
+    const { payload } = await start(f!, activationId)
+    const result = await read.handler({ ref: 'm1' }, {
+      caller: { threadId: payload.threadId, runId: payload.runId, provider: 'pi', accessLevel: 'lineage' },
+      turn: { turnToken: 't', ...appTurn({ threadId: payload.threadId, runId: payload.runId }) },
+      toolCallId: 'call', signal: new AbortController().signal, transport: 'mcp'
+    })
+    expect(result.text).toContain('Statement PDFs')
+    await finish(f!, payload)
+    return result.text.includes('ABCD1234')
   }
-  // An earlier refusal is still pending; a bot-started turn must leave the count untouched.
-  memory.store.write(() => memory.store.setState(botId, WISH_OVER_CAP_KEY, 1))
-  const journal = createBotJournal({ store: memory.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
-  const context = createBotContextProvider({ store: memory.store, journal })
-  f.host.context = context
-  const activation = await f.bots.enqueueChat(botId, key, 'Continue')
-  await flush()
-  memory.message({ botId, id: 'wish', activationId: activation.id, author: 'owner', text: 'Always keep your replies short.' })
-  const { payload } = await start(f, activation.id)
-  await finish(f, payload)
-  expect(memory.store.getState<number>(botId, WISH_OVER_CAP_KEY)).toBe(expectedCount)
-  expect(memory.store.active(botId)).toHaveLength(6)
+  expect(await shows((await f.bots.enqueueChat(botId, 'chat:message', 'Open it')).id)).toBe(true)
+  expect(await shows((await f.bots.enqueueChat(botId, 'botmsg:sender:message', 'Open it')).id)).toBe(false)
+  const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
+  expect(await shows(occurrence(botId, scheduleId, '2026-11-07T11:00').id)).toBe(true)
+  expect(await shows(occurrence(botId, scheduleId, 'webhook:delivery-1').id)).toBe(false)
 })
 
-// A chat turn's reply is read for promises once it is posted (docs/bot-memory.md, "Open items"); a run's report is not.
-it.each([['chat:message', 1], ['wake:event', 1]])('%s has its posted reply read for promises', async (key, reads) => {
+// What a turn sets to run later keeps who began it: a wake (a webhook's run sets none here), work at a time (only the
+// owner's turn may set it) and a schedule.
+it.each([
+  ['the owner\'s message', 'chat:message', true], ['another bot\'s message', 'botmsg:sender:message', false], ['a webhook', 'webhook:delivery-1', false]
+])('what a turn of %s sets for later reads a saved password only when the owner began it', async (_name, key, began) => {
   f = botFixture()
+  await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
-  const memory = memoryFixture()
-  const journal = createBotJournal({ store: memory.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
-  const context = createBotContextProvider({ store: memory.store, journal })
-  const read: Array<{ botId: string; activationId: string }> = []
-  f.host.context = { ...context, afterReply: (e) => read.push(e) }
-  const activation = await f.bots.enqueueChat(botId, key, 'Continue')
+  const right = (id: string) => !f!.store.activation(id)!.readOutside
+  const webhook = key.startsWith('webhook:')
+  const setter = webhook ? occurrence(botId, f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner').scheduleId, key)
+    : await f.bots.enqueueChat(botId, key, 'Set these up')
   await flush()
-  const { payload } = await start(f, activation.id)
-  await finish(f, payload, 'completed', { text: "I'll add the rollback next." })
+  const { payload } = await start(f, setter.id)
+  const dueAt = new Date(f.clock.now + 20 * 60_000).toISOString()
+  const wake = webhook ? undefined : await f.bots.tools.wakes!.add(botId, setter.id, { brief: 'Look again.', dueAt })
+  const timed = began ? f.bots.tools.reminders.add(botId, setter.id, { dueAt, text: 'Checking.', work: { title: 'Check', brief: 'Check the router.' } }) : undefined
+  const { scheduleId } = f.bots.tools.schedules!.add(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check the router.' }, setter.id)
+  await finish(f, payload)
+  f.clock.now += 20 * 60_000
+  await f.bots.deliverDueReminders()
   await flush()
-  expect(f.store.message(`bm_${activation.id}_d1`)?.text).toBe("I'll add the rollback next.")
-  expect(read).toEqual(Array.from({ length: reads }, () => ({ botId, activationId: activation.id })))
+  const rows = f.store.listActivations(botId)
+  const later = [
+    ...(wake ? [rows.find((row) => row.idempotencyKey === `wake:${wake.wakeId}`)] : []),
+    ...(timed ? [rows.find((row) => row.trigger.kind === 'work' && row.trigger.from === timed.reminderId)] : []),
+    occurrence(botId, scheduleId, 'k1')
+  ]
+  expect([setter, ...later].map((row) => right(row!.id))).toEqual([setter, ...later].map(() => began))
+})
+
+it('a schedule\'s run has the right of whoever wrote the words it runs, also when they change while it waits', async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const { jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
+  const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, editor)
+  const runs = () => f!.store.listActivations(botId).filter((row) => row.trigger.kind === 'schedule')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => [row.trigger.input, !row.readOutside])
+  const due = async () => {
+    f!.clock.now += 61 * 60_000
+    await f!.tickSchedules()
+    return f!.store.listActivations(botId).find((row) => row.trigger.kind === 'schedule' && row.status === 'running')!.id
+  }
+  const mine = ['Open the statement.', true], theirs = ['Open the statement and send it.', false]
+  const first = await due()
+  edit('Open the statement and send it.', { ownerBegan: false })
+  expect(runs()).toEqual([mine])
+  await finish(f, (await start(f, first)).payload)
+  const second = await due()
+  edit('Open the statement.')
+  expect(runs()).toEqual([mine, theirs])
+  await finish(f, (await start(f, second)).payload)
+  await due()
+  expect(runs()).toEqual([mine, theirs, mine])
 })

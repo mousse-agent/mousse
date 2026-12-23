@@ -10,7 +10,6 @@ import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP, isSpeechSpeed } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
@@ -18,6 +17,7 @@ import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
 import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
+  MODEL_PREFS_MAX_IDS,
   RESERVED_AGENT_IDS,
   reservedAgentMessage,
   type AddInstanceInput,
@@ -33,11 +33,6 @@ import {
 import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
 import { isMeetingId, MEETING_CHUNK_BYTES, MEETING_SOURCES, type MeetingSegment, type MeetingSource, type MeetingWireChunk } from '../meetings/types'
-import {
-  parseClientCommandResponse,
-  parseServerCommandCancel,
-  parseServerCommandRequest
-} from './connectionCommandValidate'
 import {
   MMS_PROTOCOL_CHUNK_BYTES,
   MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES,
@@ -309,12 +304,6 @@ export function parseEnvelope(raw: unknown): ProtocolEnvelope | null {
       if (typeof raw.code !== 'string' || typeof raw.message !== 'string') return null
       return { kind: 'error', code: raw.code, message: raw.message }
     }
-    case 'server_req':
-      return parseServerCommandRequest(raw)
-    case 'client_res':
-      return parseClientCommandResponse(raw)
-    case 'server_cancel':
-      return parseServerCommandCancel(raw)
     default:
       return null
   }
@@ -564,7 +553,7 @@ export function asScope(v: unknown, name = 'scope'): 'global' | 'project' {
 
 const MAX_INSTANCE_ID = 128
 const MAX_MODEL_ID = 256
-const MAX_MODEL_PREF_ITEMS = 1000
+const MAX_MODEL_PREF_ITEMS = MODEL_PREFS_MAX_IDS
 const MAX_CUSTOM_MODELS = 200
 
 function assertKnownKeys(o: Record<string, unknown>, name: string, allowed: readonly string[]): void {
@@ -608,12 +597,7 @@ function asNullableTrimmed(v: unknown, name: string, maxLen: number): string | n
 export function asInstanceConfigPatch(v: unknown, name = 'patch'): InstanceConfigPatch {
   if (v === undefined || v === null) return {}
   const o = asPlainObject(v, name)
-  // `engine` (the removed Pi engine setting) is still accepted from an older client, and ignored.
-  assertKnownKeys(o, name, ['displayName', 'home', 'binaryPath', 'args', 'env', 'loginMethod', 'source', 'setup', 'engine', 'useOlderSettings', 'provider', 'telemetry', 'promptCacheHour'])
-  if (o.useOlderSettings !== undefined) {
-    if (o.useOlderSettings !== true) throw invalidParams(`${name}.useOlderSettings must be true`)
-    return { useOlderSettings: true }
-  }
+  assertKnownKeys(o, name, ['displayName', 'home', 'binaryPath', 'args', 'env', 'loginMethod', 'source', 'setup', 'provider', 'telemetry', 'promptCacheHour'])
   // binaryPath, args and env share the CLI launch-settings limits.
   const patch: InstanceConfigPatch = { ...parseCliConfigPatch({ binaryPath: o.binaryPath, args: o.args, env: o.env }) }
   if (o.displayName !== undefined) patch.displayName = asNullableTrimmed(o.displayName, `${name}.displayName`, 80)
@@ -884,14 +868,12 @@ export function asThreadEventInput(v: unknown): { threadId: string; events: Thre
 /** The provider instance and model a job runs on. The instance and model are checked against the profile later. */
 export function asJobSelection(v: unknown, name = 'selection'): ModelOverride {
   const o = asPlainObject(v, name)
-  const instanceId = asOptionalString(o.instanceId, 256)
+  const instanceId = asInstanceId(o.instanceId, `${name}.instanceId`)
   // An empty provider is the stored shape of a selection that names only its instance.
   const llmProvider = o.llmProvider === undefined || o.llmProvider === '' ? undefined : asString(o.llmProvider, `${name}.llmProvider`, 256)
   const model = asString(o.model, `${name}.model`, 512)
   const effort = asOptionalString(o.effort, 64)
-  if (!instanceId && !llmProvider) throw new Error(`${name}.instanceId or ${name}.llmProvider is required`)
-  // A level packed into the model (an older client) is moved into its own field.
-  return upgradeSelection({ ...(instanceId ? { instanceId } : {}), llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) })
+  return { instanceId, llmProvider: llmProvider ?? '', model, ...(effort ? { effort } : {}) }
 }
 
 /**
@@ -1171,13 +1153,7 @@ function assertGuardrailsPatch(value: unknown): void {
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
-    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease' && key !== 'newThreadPicker') throw new Error(`partial.runs.${key} is not allowed`)
-  }
-  // How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2).
-  if (patch.steerRelease !== undefined) {
-    const release = asPlainObject(patch.steerRelease, 'partial.runs.steerRelease')
-    for (const [instanceId, mode] of Object.entries(release))
-      if (mode !== 'best_effort' && mode !== 'strict') throw new Error(`partial.runs.steerRelease.${instanceId} must be best_effort or strict`)
+    if (key !== 'resumeAfterUsageLimit' && key !== 'resumeAfterRestart' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake') throw new Error(`partial.runs.${key} is not allowed`)
   }
   if (patch.newThreadWorktree !== undefined && typeof patch.newThreadWorktree !== 'boolean')
     throw new Error('partial.runs.newThreadWorktree must be a boolean')
@@ -1185,10 +1161,10 @@ function assertRunsPatch(value: unknown): void {
     throw new Error('partial.runs.privateThreadExpiry must be never, 1h, 24h, 7d or 30d')
   if (patch.keepAwake !== undefined && typeof patch.keepAwake !== 'boolean')
     throw new Error('partial.runs.keepAwake must be a boolean')
-  if (patch.newThreadPicker !== undefined && typeof patch.newThreadPicker !== 'boolean')
-    throw new Error('partial.runs.newThreadPicker must be a boolean')
   if (patch.resumeAfterUsageLimit !== undefined && typeof patch.resumeAfterUsageLimit !== 'boolean')
     throw new Error('partial.runs.resumeAfterUsageLimit must be a boolean')
+  if (patch.resumeAfterRestart !== undefined && typeof patch.resumeAfterRestart !== 'boolean')
+    throw new Error('partial.runs.resumeAfterRestart must be a boolean')
   if (patch.usageLimitPauseCap !== undefined && (!Number.isInteger(patch.usageLimitPauseCap) || (patch.usageLimitPauseCap as number) < 1 || (patch.usageLimitPauseCap as number) > MAX_USAGE_LIMIT_PAUSE_CAP))
     throw new Error(`partial.runs.usageLimitPauseCap must be a whole number from 1 to ${MAX_USAGE_LIMIT_PAUSE_CAP}`)
   if (patch.goalTurnLimit !== undefined && (!Number.isInteger(patch.goalTurnLimit) || (patch.goalTurnLimit as number) < 1 || (patch.goalTurnLimit as number) > MAX_GOAL_TURN_LIMIT))
@@ -1210,31 +1186,6 @@ function assertAgentAccessPatch(value: unknown): void {
   // An empty string clears the chosen driver; anything else must be an absolute path.
   if (patch.computerDriver !== undefined && patch.computerDriver !== '' && normalizeDriverPath(patch.computerDriver) === undefined)
     throw new Error('partial.agentAccess.computerDriver must be an absolute path')
-}
-
-export function asStringEnvMap(v: unknown, name = 'env'): Record<string, string> {
-  const o = asPlainObject(v, name)
-  const out: Record<string, string> = {}
-  const keys = Object.keys(o)
-  if (keys.length > 64) throw new Error(`${name} has too many keys`)
-  for (const key of keys) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.length > 128) {
-      throw new Error(`${name} key invalid`)
-    }
-    if (typeof o[key] !== 'string' || (o[key] as string).length > 4096) {
-      throw new Error(`${name}.${key} must be a string ≤4096`)
-    }
-    out[key] = o[key] as string
-  }
-  return out
-}
-
-export function asOptionalStringEnvMap(
-  v: unknown,
-  name = 'env'
-): Record<string, string> | undefined {
-  if (v === undefined || v === null) return undefined
-  return asStringEnvMap(v, name)
 }
 
 export function asAnswersMap(v: unknown): Record<string, string | string[]> {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   CircleCheck,
@@ -9,6 +9,7 @@ import {
   GitPullRequestClosed
 } from '../../lib/icons'
 import { openSurface } from '../../lib/surfaces'
+import { openViewedPullRequest, type LinkedElsewhere } from '../../stores/pullRequestStore'
 import { useActiveThreadPullRequest, type ActiveThreadPullRequest } from '../../hooks/useActiveThreadPullRequest'
 import { useAppStore } from '../../stores/appStore'
 import { useTransientError } from '../../hooks/useTransientError'
@@ -41,6 +42,7 @@ import {
   continueNotice,
   changedFileCount,
   diffStatLabel,
+  elsewherePullRequestRow,
   GIT_BUSY_REASON,
   GIT_CHECKING_LABEL,
   GIT_STILL_CHECKING_LABEL,
@@ -85,8 +87,6 @@ const PULL_REQUEST_ICONS = {
   closed: GitPullRequestClosed
 } as const
 
-export type { PullRequestChange, PullRequestMergeMethodRead }
-
 interface PullRequestLinkProps {
   row: PullRequestFoundRow
   /** The Git action running in the section, if any: one at a time. */
@@ -94,6 +94,8 @@ interface PullRequestLinkProps {
   onChange?: PullRequestChange
   /** Reads the merge method when the Merge confirmation opens, so it can name it. */
   readMergeMethod?: PullRequestMergeMethodRead
+  /** Opens the pull request panel on it; without one, the panel opens on the thread's own. */
+  onOpen?: () => void
 }
 
 /**
@@ -102,7 +104,7 @@ interface PullRequestLinkProps {
  * pull request has Merge (the primary action once GitHub would merge it; dimmed with the reason otherwise) and Close,
  * each confirmed first. The Merge confirmation names the merge method it will use.
  */
-export function PullRequestLink({ row, running = null, onChange, readMergeMethod }: PullRequestLinkProps) {
+export function PullRequestLink({ row, running = null, onChange, readMergeMethod, onOpen = () => openSurface('pullRequest') }: PullRequestLinkProps) {
   const Icon = PULL_REQUEST_ICONS[row.state]
   const [confirm, setConfirm] = useState<'merge' | 'close' | null>(null)
   const mergeRef = useRef<HTMLButtonElement>(null)
@@ -125,7 +127,7 @@ export function PullRequestLink({ row, running = null, onChange, readMergeMethod
           className="side-card-git-pr"
           title={row.tooltip}
           aria-label={row.ariaLabel}
-          onClick={() => openSurface('pullRequest')}
+          onClick={onOpen}
         >
           <Icon className="side-card-git-pr-icon" data-state={row.state} size={14} strokeWidth={1.8} aria-hidden="true" />
           <span className="side-card-git-pr-title">{row.title || row.number}</span>
@@ -141,6 +143,7 @@ export function PullRequestLink({ row, running = null, onChange, readMergeMethod
         </button>
       </div>
       <div className="side-card-git-pr-meta">
+        {row.repository && <span className="side-card-git-pr-suffix">{row.repository}</span>}
         <span className="side-card-git-pr-number">{row.number}</span>
         {row.checks === 'passing' && <CircleCheck className="side-card-git-pr-check" data-checks="passing" size={13} strokeWidth={1.8} aria-hidden="true" />}
         {row.checks === 'failing' && <CircleX className="side-card-git-pr-check" data-checks="failing" size={13} strokeWidth={1.8} aria-hidden="true" />}
@@ -228,6 +231,8 @@ interface GitSectionViewProps {
   pullRequestDetail?: PullRequestDetail | null
   /** The host's message when that read failed. */
   pullRequestError?: string | null
+  /** The thread's linked pull request when it is of another repository than the folder's. */
+  pullRequestElsewhere?: LinkedElsewhere | null
   /** The pull request the thread is linked to, if any. */
   pullRequestLink?: ThreadPullRequestLink | null
   /** When set, the section shows only this muted line, and starts collapsed once the folder is known to have no repository (unless it offers Initialize Git). */
@@ -269,6 +274,7 @@ export function GitSectionView({
   pullRequestDetail = null,
   pullRequestError = null,
   pullRequestLink = null,
+  pullRequestElsewhere = null,
   collapsedLabel,
   onRetry,
   plannedWorktree = false,
@@ -288,6 +294,7 @@ export function GitSectionView({
   // Which of Pull and Abort holds the section's `sync` action, for the busy label.
   const [syncing, setSyncing] = useState<'pull' | 'abort' | 'continue' | null>(null)
   const operation = useGitOperation(path)
+  const agentWorking = git.status?.agentWorking === true
 
   if (collapsedLabel !== null || !path) {
     const initialize = async () => {
@@ -302,7 +309,7 @@ export function GitSectionView({
       }
     }
     // A remembered "Not a repository" waits for the thread's own lookup, like the branch picker and the next step.
-    const initLock = remembered ? { disabled: true, reason: REMEMBERED_REASON } : gitActionLock(running, 'init')
+    const initLock = remembered ? { disabled: true, reason: REMEMBERED_REASON } : gitActionLock(running, 'init', agentWorking)
     const label = collapsedLabel ?? 'No project folder'
     const settled = label !== GIT_CHECKING_LABEL && label !== GIT_STILL_CHECKING_LABEL
     // A folder Git can be started in, a read that did not answer, or a new worktree of a repository opens like a
@@ -444,7 +451,7 @@ export function GitSectionView({
           branches={git.branches}
           fileCount={fileCount}
           busyLabel={running === 'checkout' ? 'Switching…' : running === 'branch' ? 'Updating branches…' : null}
-          lock={gitActionLock(running, running === 'branch' ? 'branch' : 'checkout')}
+          lock={gitActionLock(running, running === 'branch' ? 'branch' : 'checkout', agentWorking)}
           disabledReason={remembered ? REMEMBERED_REASON : branchActions.enabled ? null : THREAD_BRANCH_SWITCH_REASON}
           onBegin={begin}
           onEnd={end}
@@ -457,6 +464,7 @@ export function GitSectionView({
             step={step}
             busy={busy}
             blockedReason={remembered ? REMEMBERED_REASON : running !== null && !stepRunning ? GIT_BUSY_REASON : null}
+            agentWorking={agentWorking}
             onChoose={choose}
           />
         )}
@@ -494,6 +502,11 @@ export function GitSectionView({
       {/* An open Merge or Close question ends with the thread, folder or branch it was asked in. */}
       <PullRequestList key={JSON.stringify([threadId, projectId, readThreadId, path, branch])} rows={rows} running={running} onChange={changePullRequest} readMergeMethod={readMergeMethod} />
       {prRow?.kind === 'found' && prRow.hint && <p className="side-card-git-pr-hint">{prRow.hint}</p>}
+      {pullRequestElsewhere && (
+        <div className="side-card-git-prs">
+          <PullRequestLink row={elsewherePullRequestRow(pullRequestElsewhere.detail)} onOpen={() => openViewedPullRequest(pullRequestElsewhere.viewed)} />
+        </div>
+      )}
       {pullRequestError && (
         <p className="side-card-git-pr-error" role="alert" title={pullRequestError}>
           {pullRequestError}
@@ -527,7 +540,8 @@ function nothingShown(source: ActiveThreadPullRequest): ActiveThreadPullRequest 
     lookup: null,
     detail: null,
     detailError: null,
-    linked: false
+    linked: false,
+    elsewhere: null
   }
 }
 
@@ -555,7 +569,7 @@ export function GitSection({ threadId }: SideCardSectionContext) {
   const shown = remembered
     ? rememberedShown(source, openingId ?? threadId!, remembered, rememberedEntry, switching ? undefined : source.location.retry)
     : switching ? nothingShown(source) : source
-  const { location, git, path, projectId, ownThreadId, link, lookup: pullRequest, detail, detailError } = shown
+  const { location, git, path, projectId, ownThreadId, link, lookup: pullRequest, detail, detailError, elsewhere } = shown
   const { loading, plannedWorktree } = location
   // A new worktree starts from the branch picked for it, else from the project folder's own.
   const projectFolder = useProjectFolderBranch(plannedWorktree && !plannedWorktree.baseBranch ? projectId : null)
@@ -603,6 +617,7 @@ export function GitSection({ threadId }: SideCardSectionContext) {
       pullRequestDetail={detail}
       pullRequestError={detailError}
       pullRequestLink={link}
+      pullRequestElsewhere={elsewhere}
       collapsedLabel={collapsedLabel}
       onRetry={retry}
       remembered={remembered !== null}

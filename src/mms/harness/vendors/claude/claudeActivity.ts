@@ -12,6 +12,7 @@ import {
 } from '../../../../shared/agentActivity'
 import { subagentToolName } from '../../../../shared/subagentTools'
 import { classifyCuaCall, guardedInput, isGuardedCall } from '../../../../shared/cuaActivity'
+import { claudeWorkflowLaunch, claudeWorkflowMeta } from './claudeWorkflow'
 
 /**
  * What Claude Code's tool calls say about the work, as typed activity fields. `claudeActivityStart`
@@ -130,16 +131,6 @@ function changeFromHunks(path: string, change: ActivityFileChange['change'], bui
   }
 }
 
-function joinedEdits(edits: unknown): { oldText: string; newText: string } | undefined {
-  if (!Array.isArray(edits)) return undefined
-  const list = edits.map(record).filter((edit): edit is Record<string, unknown> => Boolean(edit))
-  if (list.length === 0) return undefined
-  return {
-    oldText: list.map((edit) => str(edit.old_string) ?? str(edit.oldText) ?? '').join('\n'),
-    newText: list.map((edit) => str(edit.new_string) ?? str(edit.newText) ?? '').join('\n')
-  }
-}
-
 function fileChangePatch(name: string, args: Record<string, unknown>): ActivityPatch | undefined {
   switch (name) {
     case 'Edit':
@@ -179,7 +170,7 @@ export function claudeActivityStart(name: string, input: unknown, isRoot: boolea
   if (subagentToolName(name, input)) return undefined
   const args = record(input)
   const isAgent = name === 'Agent' || name === 'Task'
-  if (!args) return isAgent ? { kind: 'subagent' } : undefined
+  if (!args) return isAgent ? { kind: 'subagent' } : name === 'Workflow' ? { kind: 'agent_workflow' } : undefined
   switch (name) {
     // Claude Code's PowerShell tool (on Windows) takes its command the way Bash does.
     case 'Bash':
@@ -220,6 +211,11 @@ export function claudeActivityStart(name: string, input: unknown, isRoot: boolea
       const items = todosOf(args.todos)
       if (items && isRoot) return { kind: 'todo', items }
       break
+    }
+    case 'Workflow': {
+      // The run's name and phases, when the script's `meta` is a literal; a call by `scriptPath` learns its name from the result.
+      const meta = claudeWorkflowMeta(args.script)
+      return { kind: 'agent_workflow', ...meta }
     }
     case 'Agent':
     case 'Task': {
@@ -444,6 +440,8 @@ export function claudeActivityComplete(
       const agentId = str(result?.agentId) ?? str(result?.taskId)
       const duration = num(result?.totalDurationMs)
       const agentType = str(result?.agentType)
+      // A background agent's transcript, written as it works: its page reads it there once its turn is over.
+      const outputFile = launched ? str(result?.outputFile) : undefined
       return {
         // A launch placeholder is not the agent's result: the row stays open for its notification.
         handedOff: !isError && (launched || detached),
@@ -451,8 +449,26 @@ export function claudeActivityComplete(
           kind: 'subagent',
           ...(launched || detached ? { background: true } : {}),
           ...(agentId ? { nativeId: agentId } : {}),
+          ...(outputFile ? { outputFile } : {}),
           ...(duration !== undefined ? { durationMs: duration } : {}),
           ...(agentType ? { agentType } : {}),
+          ...status
+        } as ActivityPatch
+      }
+    }
+    case 'agent_workflow': {
+      // The call only launches the run; its row stays open for the run's end, and the run is read from where it writes.
+      const launch = claudeWorkflowLaunch(result, resultText)
+      const launched = !isError && (result?.status === 'async_launched' || launch.dir !== undefined)
+      return {
+        handedOff: launched,
+        activity: {
+          kind: 'agent_workflow',
+          ...(launch.name ? { name: launch.name } : {}),
+          ...(launch.description ? { description: launch.description } : {}),
+          ...(launch.runId ? { workflowRunId: launch.runId } : {}),
+          ...(launch.taskId ? { nativeId: launch.taskId } : {}),
+          ...(launch.dir ? { dir: launch.dir } : {}),
           ...status
         } as ActivityPatch
       }

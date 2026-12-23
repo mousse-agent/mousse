@@ -3,6 +3,8 @@ import { stopThreadNow } from '../../lib/stopThread'
 import { isRunningSubagent } from '../../../shared/subagents'
 import { useSubagents } from '../../hooks/useSubagents'
 import { useNativeSubagents } from '../../hooks/useNativeSubagents'
+import { useAgentWorkflows } from '../../hooks/useAgentWorkflows'
+import { isAgentWorkflowOver } from '../../chat/adapters/agentWorkflows'
 import { ChevronRight } from '../../lib/icons'
 import { openSubagentThread } from '../../lib/sideThreadActions'
 import { useProviderSnapshotsStore } from '../../lib/providerSnapshots'
@@ -27,19 +29,20 @@ import {
   stopAllSubagents
 } from './lineageLogic'
 import { SideCardSection, type SideCardSectionContext } from './SideCardSection'
+import { WorkflowNode } from './WorkflowNest'
 import './lineage.css'
 
 /** Relative labels are minutes-coarse, so a slow tick keeps them fresh without churn. */
 const LINEAGE_TICK_MS = 30_000
 
-function useLineageNow(enabled: boolean): number {
+function useLineageNow(enabled: boolean, tickMs = LINEAGE_TICK_MS): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!enabled) return
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), LINEAGE_TICK_MS)
+    const timer = window.setInterval(() => setNow(Date.now()), tickMs)
     return () => window.clearInterval(timer)
-  }, [enabled])
+  }, [enabled, tickMs])
   return now
 }
 
@@ -92,14 +95,13 @@ function LineageRow({ subagent, now, inheritedProvider, onOpen, onReveal, onStop
         className={`lineage-row${running ? ' is-working' : ''}`}
         title={name}
         {...refMenu.bind}
-        // A remote subagent opens on its computer, where its turns run and its questions are answered.
-        onClick={() => (subagent.native ? onReveal?.(subagent.childThreadId) : onOpen(subagent.computer?.ref ?? subagent.childThreadId))}
+        onClick={() => (subagent.native ? onReveal?.(subagent.childThreadId) : onOpen(subagent.childThreadId))}
       >
-        <SubagentAvatar providerId={subagentIconId(subagent.provider, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
+        <SubagentAvatar providerId={subagentIconId(subagent, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
         <span className="lineage-text">
           <span className="lineage-name">{name}</span>
           {model && <span className="lineage-model">{model}</span>}
-          {subagent.computer && (
+          {subagent.computer && !subagent.computer.local && (
             <ComputerBadgeView
               name={subagent.computer.name}
               // Offline is how the computer is now, not how the subagent ended: it may still be working there.
@@ -184,6 +186,8 @@ export function LineageSection({ threadId }: SideCardSectionContext) {
   const subagents = useSubagents(threadId)
   const native = useNativeSubagents(threadId)
   const entries = useMemo<LineageEntry[]>(() => (native.length ? [...subagents, ...native.map(nativeLineageEntry)] : subagents), [subagents, native])
+  const workflows = useAgentWorkflows(threadId)
+  const workflowRunning = workflows.filter((run) => !isAgentWorkflowOver(run))
   const inheritedProvider = useThreadProviderId(threadId)
   // Model names come from the providers' lists: a list that loads later renames the rows.
   useProviderSnapshotsStore((state) => state.scopes)
@@ -192,10 +196,12 @@ export function LineageSection({ threadId }: SideCardSectionContext) {
   const [openState, setOpenState] = useState<{ threadId: string | null; parts: LineageOpenParts }>({ threadId: null, parts: LINEAGE_CLOSED })
   const open = threadId !== null && openState.threadId === threadId ? openState.parts : LINEAGE_CLOSED
 
-  const now = useLineageNow(entries.length > 0)
+  // A running workflow's agents show their running time in seconds.
+  const now = useLineageNow(entries.length > 0 || workflows.length > 0, workflowRunning.length ? 1000 : LINEAGE_TICK_MS)
+  const runningAgents = workflowRunning.reduce((sum, run) => sum + run.counts.running, 0)
 
   // With nothing to list the section is one quiet line without a heading, like Git without a repository.
-  if (entries.length === 0) {
+  if (entries.length === 0 && workflows.length === 0) {
     return (
       <div className="side-card-section lineage-collapsed" data-thread-id={threadId ?? undefined}>
         <p className="lineage-empty">No subagents started yet</p>
@@ -205,7 +211,8 @@ export function LineageSection({ threadId }: SideCardSectionContext) {
 
   return (
     <SideCardSection
-      title={lineageTitle(entries)}
+      // A running workflow's agents count as running work.
+      title={runningAgents ? `Nest · ${countRunningSubagents(entries) + runningAgents} running` : lineageTitle(entries)}
       // The section was called Lineage; its saved collapse choice keeps that key.
       collapseKey="Lineage"
       threadId={threadId}
@@ -225,6 +232,11 @@ export function LineageSection({ threadId }: SideCardSectionContext) {
         ) : undefined
       }
     >
+      {threadId !== null && workflows.length > 0 && (
+        <ul className="lineage-list" aria-label="Workflows">
+          {workflows.map((run) => <WorkflowNode key={`${threadId}:${run.id}`} run={run} threadId={threadId} inheritedProvider={inheritedProvider} now={now} />)}
+        </ul>
+      )}
       <LineageList
         // A thread switch starts a fresh list, so the finished group's reset to closed does not animate.
         key={threadId ?? ''}

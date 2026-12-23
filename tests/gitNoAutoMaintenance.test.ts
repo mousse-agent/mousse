@@ -210,13 +210,11 @@ describe('Starting the worktree service creates nothing in the repository', () =
     const before = { files: fileList(cwd), status: git(cwd, 'status', '--porcelain', '--ignored', '--untracked-files=all') }
     const manager = new WorktreeManager(cwd)
     await manager.init()
-    const report = await manager.scanOrphanWorktrees([])
     expect({ files: fileList(cwd), status: git(cwd, 'status', '--porcelain', '--ignored', '--untracked-files=all') }).toEqual(before)
     expect(existsSync(join(cwd, '.mousse-worktrees'))).toBe(false)
-    expect(report).toMatchObject({ knownAgentDirs: [], ghostDirectories: [], staleGitWorktrees: [], recoverableKnown: [] })
   })
 
-  it('an existing .mousse-worktrees folder is still scanned and left as it is', async () => {
+  it('an existing .mousse-worktrees folder is left as it is', async () => {
     const cwd = repo(join(scratch('mousse-init-existing-'), 'project'))
     const ghost = join(cwd, '.mousse-worktrees', 'agent-deadbeef')
     mkdirSync(ghost, { recursive: true })
@@ -224,8 +222,6 @@ describe('Starting the worktree service creates nothing in the repository', () =
     const before = fileList(cwd)
     const manager = new WorktreeManager(cwd)
     await manager.init()
-    const report = await manager.scanOrphanWorktrees([])
-    expect(report.ghostDirectories.map((entry) => entry.path)).toEqual([ghost])
     expect(fileList(cwd)).toEqual(before)
     expect(readFileSync(join(ghost, 'notes.txt'), 'utf8')).toBe('progress only\n')
   })

@@ -67,26 +67,22 @@ describe('monitor notices', () => {
     expect(text).toContain('3 more events')
   })
 
-  it.each([
-    [{ reason: 'exit', code: 3 }, 'command', /exited with code 3/],
-    [{ reason: 'closed', code: 1011, detail: 'going away' }, 'url', /closed with code 1011 \(going away\)/],
-    [{ reason: 'failed', message: 'spawn sh ENOENT' }, 'command', /could not run: spawn sh ENOENT/],
-    [{ reason: 'timeout', minutes: 10 }, 'command', /time limit of 10 minutes.*Start it again with monitor_start/],
-    [{ reason: 'timeout', minutes: 30 }, 'background', /ran out of time after 30 minutes/],
-    [{ reason: 'timeout', minutes: 360 }, 'keep_working', /Call keep_working again/],
-    [{ reason: 'chatty', limit: 'more than 600 events in a minute' }, 'command', /reported too much \(more than 600 events in a minute\).*filter/],
-    [{ reason: 'stopped' }, 'command', /The user stopped it/],
-    [{ reason: 'thread_stopped' }, 'url', /the thread was stopped/],
-    [{ reason: 'restart' }, 'background', /Mousse restarted\. Start it again/]
-  ] as const)('end %j of a %s says why', (end, monitorKind, expected) => {
-    const text = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind, end }) } as never]).text
-    expect(text).toMatch(expected)
+  it('a command nearly out of time says how to give it more, with its last output', () => {
+    const text = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorId: 'bg-1', monitorKind: 'background', minutesLeft: 5, tail: 'test 40 of 90' }) } as never]).text
+    expect(text).toContain('background_extend (id bg-1)')
+    expect(text).toContain('5 minutes')
+    expect(text).toMatch(/<quoted from="command output">\ntest 40 of 90\n/)
   })
 
-  it('a background command\'s end notice quotes the end of its output, or says it printed nothing', () => {
-    const withTail = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind: 'background', end: { reason: 'exit', code: 1 }, tail: '1 test failed' }) } as never]).text
-    expect(withTail).toMatch(/<quoted from="command output">\n1 test failed\n<\/quoted>/)
-    const silent = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorKind: 'background', end: { reason: 'exit', code: 0 } }) } as never]).text
-    expect(silent).toContain('It printed nothing.')
+  it('a warning read late says the time left now, and offers no more time once the command ended', () => {
+    const rows = [{ kind: 'reconcile_notice', payload: event({ monitorId: 'bg-1', monitorKind: 'background', minutesLeft: 5, tail: 'test 40 of 90' }) } as never]
+    const later = planWakeNotice(rows, { minutesLeft: (id) => (id === 'bg-1' ? 2 : undefined) })
+    expect(later.text).toContain('about 2 minutes')
+    expect(later.items[0]!.monitor).toMatchObject({ minutesLeft: 2 })
+
+    const ended = planWakeNotice(rows, { minutesLeft: () => undefined })
+    expect(ended.text).toContain('ended')
+    expect(ended.text).not.toMatch(/background_extend|minutes/)
+    expect(ended.items[0]!.monitor).not.toHaveProperty('minutesLeft')
   })
 })

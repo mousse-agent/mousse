@@ -32,8 +32,8 @@ import { stopServiceForQuit } from '../src/main/mms/stopServiceForQuit'
 import { createServiceTray } from '../src/main/serviceTray'
 import { createTrayQuit, type QuitWindow } from '../src/main/trayQuit'
 import { runDaemonForeground } from '../src/cli/commands/service'
-import { getMmsRuntimePath, MMS_STOP_REQUEST_FILENAME, readStopRequest } from '../src/cli/mmsRuntime'
-import { acquireMmsOwnerLease, createOwnerToken, readOwnerRecord, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
+import { getMmsStopRequestPath, readStopRequest } from '../src/cli/mmsRuntime'
+import { acquireMmsOwnerLease, createOwnerToken, readOwnerRecord, runningService } from '../src/mms/ownership/MmsOwnerLease'
 
 function senderWindow(id: number): WebContents {
   return Object.assign(new EventEmitter(), { id, isDestroyed: () => false }) as unknown as WebContents
@@ -118,7 +118,8 @@ describe('Quit from the tray', () => {
     const gui = new GuiMmsController({ homeDir: home, reconnectBaseMs: 5 })
     const spawn = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<unknown> }, 'spawnDaemon').mockRejectedValue(new Error('spawned'))
     try {
-      await vi.waitFor(() => expect(resolveOwnerStatus(home).owned).toBe(true), { timeout: 20_000 })
+      await vi.waitFor(() => expect(runningService(home)).not.toBeNull(), { timeout: 20_000 })
+      const token = runningService(home)!.token
       // The window client waits for the service to become ready, as it does at launch.
       const connecting = gui.start()
       connecting.catch(() => undefined)
@@ -137,16 +138,15 @@ describe('Quit from the tray', () => {
       expect(window.closed).toBe(true)
       expect(tray.destroyed).toBe(true)
       await expect(connecting).rejects.toThrow()
-      expect(existsSync(getMmsRuntimePath(home))).toBe(false)
+      expect(readOwnerRecord(home)?.endpoint).toBeUndefined()
 
-      // The service reads the stop (fenced by its token) while still starting, ends there, and gives the home back.
-      await vi.waitFor(() => expect(logs.join('')).toContain('Shutting down MMS (stop-request)'), { timeout: 5_000 })
+      // The service reads the stop (fenced by its token) as a quit while still starting, ends there, and gives the home back.
+      await vi.waitFor(() => expect(logs.join('')).toContain('Shutting down MMS (gui-quit)'), { timeout: 5_000 })
       releaseCreation()
       await service
-      // The stop also went in the shared file earlier versions read: nothing is left there for later services to read.
-      expect(existsSync(join(home, MMS_STOP_REQUEST_FILENAME))).toBe(false)
+      expect(existsSync(getMmsStopRequestPath(home, token))).toBe(false)
       expect(serviceStart).not.toHaveBeenCalled()
-      expect(resolveOwnerStatus(home).owned).toBe(false)
+      expect(runningService(home)).toBeNull()
 
       // With the service gone, a window's request does not start a new one.
       await expect(gui.runWithSender(senderWindow(51), () => gui.request('threads.list'))).rejects.toThrow()
@@ -198,14 +198,14 @@ describe('Quit from the tray', () => {
     await stopServiceForQuit(controller, home)
 
     // Meanwhile `service start` brought up another service, which takes the home first.
-    const other = acquireMmsOwnerLease(home, { kind: 'daemon' })
+    const other = await acquireMmsOwnerLease(home, { kind: 'daemon' })
     try {
       expect(readStopRequest(home, other.owner.token)).toBeNull()
       // The service this run started reads its stop and never takes the home.
       const logs: string[] = []
       const state = await runDaemonForeground({ homeDir: home, ownerToken: spawnedToken, skipSignals: true, onLog: (msg) => logs.push(msg) })
       expect(state.shuttingDown).toBe(true)
-      expect(logs.join('')).toContain('Shutting down MMS (stop-request)')
+      expect(logs.join('')).toContain('Shutting down MMS (gui-quit)')
       expect(readOwnerRecord(home)?.token).toBe(other.owner.token)
       expect(readStopRequest(home, spawnedToken)).toBeNull()
     } finally {

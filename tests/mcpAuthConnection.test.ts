@@ -10,7 +10,7 @@ import { INTEGRATION_CAPABILITY } from '../src/shared/integrationPlatform'
 
 it('delivers an authorization URL only to its initiating connection without replay and rejects a stale profile binding', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-mcp-auth-'))), home = join(root, 'home')
-  const main = await MousseMainService.create({ homeDir: home, repoRoot: root, headless: true, requireOwnership: false })
+  const main = await MousseMainService.create({ homeDir: home, repoRoot: root, headless: true })
   let emit: NonNullable<DomainConnectionContext['emitConnectionEvent']> | undefined
   main.domains.register({ refs: 'none', method: 'fixture.mcpAuth', scope: 'profile', requiredCapabilities: [INTEGRATION_CAPABILITY], validate: () => ({}), handle: async ctx => {
     emit = ctx.connection!.emitConnectionEvent!

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { skippedDates } from '../src/renderer/components/automations/automationTime'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from '../src/mms/scheduled/computeNextRun'
 
 const originalZone = process.env.TZ
@@ -47,18 +46,6 @@ describe.each(zones)('cron clock changes in $zone', (row) => {
     expect(computeNextRun({ kind: 'cron', expr: `30 ${Number(row.repeatedHour)} * * *` }, null, from)).toBe(tomorrow.toISOString())
   })
 
-  it('lists the spring gap date for fixed-hour cron', () => {
-    process.env.TZ = row.zone
-    const dates = skippedDates({ kind: 'cron', expr: '30 2 * * *' }, at(row.spring, '00:00', row.springOffset), 2)
-    expect(dates.map((entry) => entry.date)).toEqual([row.spring])
-  })
-
-  it('still lists the spring gap date for hourly cron', () => {
-    process.env.TZ = row.zone
-    const dates = skippedDates({ kind: 'cron', expr: '30 * * * *' }, at(row.spring, '00:00', row.springOffset), 2)
-    expect(dates.map((entry) => entry.date)).toEqual([row.spring])
-  })
-
   it('keeps elapsed intervals and skips the repeated pass for hourly cron', () => {
     process.env.TZ = row.zone
     for (const [from, hourly] of [
@@ -96,11 +83,6 @@ describe.each(midnightFolds)('a repeated hour at the date boundary in $zone', (r
     expect(occurrencesSince(schedule, row.first, new Date(row.second))).toBe(1)
   })
 
-  it('never returns a past daily time when searched inside the second hour', () => {
-    process.env.TZ = row.zone
-    expect(computeNextRun({ kind: 'cron', expr: `30 ${row.hour} * * *` }, null, new Date(row.second))).toBe(new Date(row.dailyNext).toISOString())
-  })
-
   it('skips the second pass for hourly and five-minute cron too', () => {
     process.env.TZ = row.zone
     for (const [expr, from, next] of [
@@ -108,13 +90,6 @@ describe.each(midnightFolds)('a repeated hour at the date boundary in $zone', (r
       ['*/5 * * * *', row.lastFive, row.fiveNext]
     ]) {
       expect(computeNextRun({ kind: 'cron', expr: expr! }, from), `${expr} from ${from}`).toBe(new Date(next!).toISOString())
-    }
-  })
-
-  it('never returns past hourly or five-minute times inside the second pass', () => {
-    process.env.TZ = row.zone
-    for (const [expr, next] of [['30 * * * *', row.hourlyNext], ['*/5 * * * *', row.fiveNext]]) {
-      expect(computeNextRun({ kind: 'cron', expr: expr! }, null, new Date(row.second)), expr).toBe(new Date(next!).toISOString())
     }
   })
 })

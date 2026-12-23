@@ -13,6 +13,7 @@ import { answerNoticeTone, answerStillWaits, describeAnswerOutcome } from '../Co
 import { personalBotsEvents } from '../../services/personalBotsClient'
 import { useAppStore } from '../../stores/appStore'
 import { launchedThreadBlock, useComputersStore } from '../../lib/computers'
+import { NeedsYouItem } from './BotNeedsYouSlot'
 
 interface Worker {
   threadId: string
@@ -20,7 +21,8 @@ interface Worker {
 }
 
 /**
- * Read through the same owner route as an open thread, including for a worker on another computer. A worker on a
+ * The approvals the threads a bot started wait on, each one an item of its chat's needs-you slot, drawn by the thread's
+ * own approval row. Read through the same owner route as an open thread, including for a worker on another computer. A worker on a
  * computer this one can't reach (one a bot of another computer started there) has nothing to answer from here, and one
  * on a further computer is not read until this computer has read its computers (`launchedThreadBlock`).
  */
@@ -45,9 +47,9 @@ export function BotThreadApprovals({ botId, threads }: { botId: string; threads:
     return [...workers.values()]
   }, [botId, threads, inventory, activity, computers])
 
-  return <div className="bot-thread-approvals">
+  return <>
     {waiting.map((worker) => <WorkerApprovals key={worker.threadId} botId={botId} {...worker} />)}
-  </div>
+  </>
 }
 
 type WorkerRequest = { pending: PendingUserQuestions; options: PermissionOptions }
@@ -89,17 +91,22 @@ function WorkerApprovals({ botId, threadId, title }: Worker & { botId: string })
     }
   }, [botId, threadId])
 
-  if (!requests.length) return null
-  return <section className="bot-thread-approval-group" aria-label={`Approvals for ${title}`}>
-    <div className="bot-thread-approval-title">{title}</div>
+  return <>
     {requests.map(({ pending, options }) => (
-      <WorkerApproval key={pending.requestId} threadId={threadId} pending={pending} options={options}
-        onSettled={() => {
-          settled.current.add(pending.requestId)
-          setRequests((current) => current.filter((entry) => entry.pending.requestId !== pending.requestId))
-        }} />
+      <NeedsYouItem key={pending.requestId} itemKey={`approval:${pending.requestId}`}>
+        <div className="bot-thread-approvals">
+          <section className="bot-thread-approval-group" aria-label={`Approvals for ${title}`}>
+            <div className="bot-thread-approval-title">{title}</div>
+            <WorkerApproval threadId={threadId} pending={pending} options={options}
+              onSettled={() => {
+                settled.current.add(pending.requestId)
+                setRequests((current) => current.filter((entry) => entry.pending.requestId !== pending.requestId))
+              }} />
+          </section>
+        </div>
+      </NeedsYouItem>
     ))}
-  </section>
+  </>
 }
 
 function WorkerApproval({ threadId, pending, options, onSettled }: WorkerRequest & { threadId: string; onSettled(): void }) {

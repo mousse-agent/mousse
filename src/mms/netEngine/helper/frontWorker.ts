@@ -16,6 +16,7 @@ export type FrontCommand =
 export type FrontUpdate =
   | { type: 'request'; id: number; op: string; fields?: Fields }
   | { type: 'bound'; answer: Fields; port: number | undefined }
+  | { type: 'lanHealth'; blockedLinks: Array<{ link: string; code: string }> }
   | { type: 'log'; line: string }
   | { type: 'attached' }
 
@@ -44,6 +45,7 @@ export class WorkerLanFront {
     private readonly options: {
       log: (line: string) => void
       onBound: (answer: Fields, port: number | undefined) => void
+      onLanHealth?: (blockedLinks: Array<{ link: string; code: string }>) => void
       onFailure: () => void
       script?: string
       pid?: number
@@ -114,6 +116,9 @@ export class WorkerLanFront {
         break
       case 'bound':
         this.options.onBound(message.answer, message.port)
+        break
+      case 'lanHealth':
+        this.options.onLanHealth?.(message.blockedLinks)
         break
       case 'log':
         this.options.log(message.line)

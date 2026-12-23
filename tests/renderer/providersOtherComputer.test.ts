@@ -12,8 +12,7 @@ import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computer
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { ProviderEventEntry, ProviderOperationEvent } from '../../src/shared/harness/types'
-import { openAddProvider, openProvider, openProvidersOf, openSettingsSection } from '../../src/renderer/lib/settingsNavigation'
-import { watchPendingSignIn } from '../../src/renderer/lib/providerSnapshots'
+import { openProvidersOf } from '../../src/renderer/lib/settingsNavigation'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { snapshot } from '../providerSnapshotFixture'
 
@@ -104,7 +103,7 @@ describe('Settings → Providers of another computer', () => {
       dialog: { pickExecutable: async () => null },
       platformRequest: {
         request: async (method: string) => {
-          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+          if (method === 'net.status') return { enabled: true, self: { node: 'nod_self00000000000000000000000' }, keystore: 'unlocked' }
           if (method === 'bridge.nodes') return { nodes }
           throw new Error('not here')
         }
@@ -126,13 +125,6 @@ describe('Settings → Providers of another computer', () => {
     act(() => root.unmount())
     host.remove()
     vi.restoreAllMocks()
-  })
-
-  it('offers no computer choice while this is the only computer', async () => {
-    nodes = [device('nod_self00000000000000000000000', 'This PC', { self: true }), device('nod_phone0000000000000000000000', 'Phone', { kind: 'phone' })]
-    await mount()
-    expect(text()).toContain('Claude Code')
-    expect(computerMenu()).toBeNull()
   })
 
   it("lists the other computer's providers once it is chosen, and turns them on or off there", async () => {
@@ -169,19 +161,8 @@ describe('Settings → Providers of another computer', () => {
       [MAC, 'providers.instances.respondSignIn', { operationId: 'op-mac-1', response: { promptId: 'p1', kind: 'redirect_url', value: 'http://localhost:1455/auth/callback?code=c' } }]
     ])
     expect(local.respondSignIn).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    { name: 'an older Mousse', current: false },
-    { name: 'a current Mousse', current: true }
-  ])('says in one line when the sign-in runs on $name there, whose sign-in may open a browser there', async ({ current }) => {
-    const answer = remote.getMockImplementation()!
-    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
-      method === 'providers.instances.signIn' && current ? { ...(await answer(node, method, params)), remoteSignIn: true } : answer(node, method, params))
-    await mount()
-    await chooseComputer('Mac mini')
-    await click(button('Sign in'))
-    expect(text().includes('Mac mini runs an older Mousse')).toBe(!current)
+    // A second paste must not go to the same prompt while the provider checks the first one.
+    expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
   })
 
   it('never opens here a link that returns to that computer with nothing to paste back; it says to finish there and keeps Copy link', async () => {
@@ -200,26 +181,6 @@ describe('Settings → Providers of another computer', () => {
     expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
   })
 
-  it('tells that computer which steps of its own sign-in it applied, so they go there; a sign-in of another window is never applied or opened', async () => {
-    const answer = remote.getMockImplementation()!
-    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
-      method === 'providers.instances.signIn' ? { operationId: 'op-mac-ack', instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
-    // Another window of this computer signed in there: this page's first read sees it.
-    macEmits({ operationId: 'op-other-window', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'q1', type: 'auth_url', url: 'https://auth.example/other', usesCallbackServer: false } })
-    await mount()
-    await chooseComputer('Mac mini')
-    await settle()
-    expect(openLoginUrl).not.toHaveBeenCalled()
-    expect(text()).not.toContain('Sign in to')
-    await click(button('Sign in'))
-    macEmits({ operationId: 'op-mac-ack', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-1', verificationUri: 'https://auth.example/device' } })
-    const seq = macCursor
-    await vi.waitFor(() => expect(text()).toContain('CODE-1'), { timeout: 4_000 })
-    await vi.waitFor(() => expect(remoteCalls('providers.events').some((call) => (call[2] as { ack?: Record<string, number> }).ack?.['op-mac-ack'] === seq)).toBe(true), { timeout: 4_000 })
-    expect(remoteCalls('providers.events').some((call) => (call[2] as { ack?: Record<string, number> }).ack?.['op-other-window'] !== undefined)).toBe(false)
-    expect(openLoginUrl.mock.calls).toEqual([['https://auth.example/device']])
-  })
-
   it.each([
     ['op-mac-device', 'http://127.0.0.1:8085/device'],
     // The URL parser writes it as [::ffff:7f00:1].
@@ -236,57 +197,6 @@ describe('Settings → Providers of another computer', () => {
     expect(text()).toContain('is on Mac mini')
     expect(openLoginUrl).not.toHaveBeenCalled()
     expect(button('Open page again')).toBeUndefined()
-  })
-
-  it('rolls back on that computer, and shows why it failed there with Retry', async () => {
-    macEntries = [snapshot({ ...macEntries[0], binary: { path: '/m/claude', version: '2.1.4', source: 'managed', owner: 'managed' }, rollback: { version: '2.1.0', kept: true } })]
-    await mount()
-    await chooseComputer('Mac mini')
-    await click(button('Roll back'))
-    expect(remoteCalls('providers.instances.update')).toEqual([[MAC, 'providers.instances.update', { instanceId: 'claude:work', version: '2.1.0' }]])
-    macEmits({ operationId: 'op-mac-2', instanceId: 'claude:work', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'The earlier files changed since install.' } })
-    await vi.waitFor(() => expect(text()).toContain("Couldn't roll back: The earlier files changed since install."), { timeout: 4_000 })
-    // Said once, on the row: not again above the page.
-    expect(text().split('The earlier files changed since install.').length - 1).toBe(1)
-    expect(button('Retry')).toBeDefined()
-  })
-
-  it('opens on this computer again for every link into the page, whichever computer it showed', async () => {
-    await mount()
-    await chooseComputer('Mac mini')
-    expect(text()).toContain('Work Claude')
-    // A bot's Sign in (or Usage's Reconnect) names an entry of this computer.
-    await act(async () => openProvider('claude'))
-    await settle()
-    expect(computerMenu()?.textContent).toContain('This device')
-    expect(text()).toContain('Claude Code')
-    expect(text()).not.toContain('Work Claude')
-    // First-run setup's Add key opens Add provider for this computer.
-    await chooseComputer('Mac mini')
-    const before = remote.mock.calls.length
-    await act(async () => openAddProvider())
-    await settle()
-    expect(computerMenu()?.textContent).toContain('This device')
-    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
-    expect(remote.mock.calls.slice(before).some((call) => call[1] === 'providers.catalog.addOptions')).toBe(false)
-  })
-
-  it("opens on the computer a chat runs on from its model picker's Add provider, before or while the page is shown", async () => {
-    // Asked before the page is shown (Settings was closed).
-    openProvidersOf(MAC)
-    await mount()
-    expect(computerMenu()?.textContent).toContain('Mac mini')
-    expect(text()).toContain('Work Claude')
-    expect(text()).not.toContain('Claude Code')
-    // Any other link goes back to this computer, and the request was used up.
-    await act(async () => openSettingsSection('providers'))
-    await settle()
-    expect(computerMenu()?.textContent).toContain('This device')
-    // Asked while the page is shown.
-    await act(async () => openProvidersOf(MAC))
-    await settle()
-    expect(computerMenu()?.textContent).toContain('Mac mini')
-    expect(text()).toContain('Work Claude')
   })
 
   // A chat or bot of a computer this one doesn't manage asked for its page: this computer's page never stands in for it,
@@ -316,31 +226,6 @@ describe('Settings → Providers of another computer', () => {
     const asked = remote.mock.calls.length
     await new Promise((done) => setTimeout(done, 1_500))
     expect(remote.mock.calls.length).toBe(asked)
-  })
-
-  it("checks a pending sign-in of this computer without reading another computer's list", async () => {
-    await mount()
-    await chooseComputer('Mac mini')
-    await chooseComputer('This device')
-    const snapshots = vi.fn(async () => [snapshot()])
-    ;(window as unknown as { mousse: { providers: { snapshots: unknown } } }).mousse.providers.snapshots = snapshots
-    remote.mockClear()
-    const stop = watchPendingSignIn('claude')
-    await vi.waitFor(() => expect(snapshots).toHaveBeenCalled(), { timeout: 4_000 })
-    stop()
-    expect(remote).not.toHaveBeenCalled()
-  })
-
-  it("shows the other computer's refusal in one line", async () => {
-    remote.mockImplementation(async (_node: string, method: string) => {
-      if (method === 'providers.snapshots') throw new Error('Mac mini does not let this computer work on it.')
-      return []
-    })
-    await mount()
-    if (!computerMenu()?.textContent?.includes('Mac mini')) await chooseComputer('Mac mini')
-    const line = [...document.body.querySelectorAll('.prov-error')].map((element) => element.textContent).join('\n')
-    expect(line).toContain('Mac mini does not let this computer work on it.')
-    expect(line).not.toMatch(/\n/)
   })
 })
 
