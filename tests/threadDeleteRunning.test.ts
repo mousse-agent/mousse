@@ -44,6 +44,8 @@ class SlowAdapter implements ProviderAdapter {
     let stop = () => {}
     const stopped = new Promise<void>((resolve) => { stop = resolve })
     set.add(stop)
+    // As a real provider does: the shutdown at the end of a test ends a queued message's turn too.
+    input.signal.addEventListener('abort', stop, { once: true })
     try {
       sink.text({ phase: 'delta', content: 'working', contentIndex: 0 })
       if (input.prompt.includes('@@ASK')) this.ask?.(input.threadId, input.signal)

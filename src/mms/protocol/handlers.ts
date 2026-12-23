@@ -29,7 +29,7 @@ import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { waitAcquireExecutionLease, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
+import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
@@ -791,7 +791,7 @@ const THREAD_BUSY_TEXT = 'The current turn is still running. Try again once it f
 
 /** Another holder of the thread's execution lease (a turn, a sweep) refused this action after its wait. */
 function isLeaseBusy(error: unknown): boolean {
-  return /execution lease busy/i.test(error instanceof Error ? error.message : String(error))
+  return error instanceof LeaseBusyError
 }
 
 /** Recovery and Abort wait for no turn: a running one is said at once, instead of after the lease wait times out. */
@@ -1487,8 +1487,8 @@ function branchNameSource(ctx: HandlerContext, threadId: string): string | undef
   return first ?? ctx.mms.threads.getThread(threadId)?.name
 }
 
-/** How often the lease is asked for (every 50 ms) while a worktree is made or brought back: two minutes, as a large one can take. */
-const WORKSPACE_WAIT_ATTEMPTS = 2_400
+/** How long the lease is waited for while a worktree is made or brought back: two minutes, as a large one can take. */
+const WORKSPACE_WAIT_MS = 2 * 60_000
 
 /**
  * Makes sure a thread that works in its own worktree has one before a file write, terminal or Git action uses it.
@@ -1517,7 +1517,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       try {
         if (await worksInPlace(directory, manager, project)) return
         if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
-        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
+        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, waitMs: WORKSPACE_WAIT_MS })
       } catch (error) {
         if (settled.signal.aborted) continue
         throw error
@@ -3972,7 +3972,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Prefer mid-turn steer; fall back to external enqueue when no local turn.
       const limit = deviceLimit(ctx)
-      const result = ctx.mms.orchestrator.steerThreadOrEnqueueExternal(threadId, text, {
+      const result = ctx.mms.orchestrator.steerThreadOrEnqueue(threadId, text, {
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),

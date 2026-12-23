@@ -334,6 +334,7 @@ const PHRASES: Record<string, Phrase> = {
   'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,
+  'sourceControl.cancelClone': OPERATION,
   'sourceControl.connect': SOURCE_CONTROL,
   'sourceControl.cancel': SOURCE_CONTROL,
   'scheduled.create': AUTOMATION,

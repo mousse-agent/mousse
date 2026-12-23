@@ -187,7 +187,8 @@ export function runStanding(
   const own = waiting.findIndex((item) => item.runId === run.runId)
   if (started === 'ended') return own >= 0 ? 'held' : 'never'
   if (waiting[own]?.heldAfterStop) return 'held'
-  const ahead = own >= 0 ? waiting.slice(0, own) : waiting
+  // What a Stop holds is passed over (`listTurnMessages`).
+  const ahead = (own >= 0 ? waiting.slice(0, own) : waiting).filter((item) => !item.heldAfterStop)
   return ahead.some((item) => item.runId !== undefined && startOf(engine, item.runId) === 'ended') ? 'held' : 'waits'
 }
 

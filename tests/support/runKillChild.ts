@@ -203,7 +203,7 @@ async function first(): Promise<void> {
   if (scenario === 'approval' || scenario === 'question') await waitFor(() => d.questions.listPendingForThread(thread.id).length === 1, 'the pending question')
   if (scenario === 'steer-held-device') {
     // A device's limited steer: no queue item of its own when it is sent. The turn may not take it: it waits as a turn.
-    if (!d.orch.steerThreadOrEnqueueExternal(thread.id, 'next', { permissionMode: 'ask' }).steered) throw new Error('the steer was refused')
+    if (!d.orch.steerThreadOrEnqueue(thread.id, 'next', { permissionMode: 'ask' }).steered) throw new Error('the steer was refused')
     await waitFor(() => d.engine.queue.list(thread.id).some((item) => item.content === 'next' && item.intent !== 'steer' && item.state === 'pending'), 'the steer queued as a turn')
     await new Promise<void>((resolve) => setTimeout(resolve, 200))
     d.save(thread.id)

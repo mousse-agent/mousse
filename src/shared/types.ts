@@ -1,5 +1,6 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
+import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
@@ -1273,7 +1274,7 @@ export type QueuedMessageState = 'pending' | 'steering' | 'claimed' | 'uncertain
  * Sufficient to identify the owner and claim time; not a broad workflow state machine.
  */
 /** What a pending message waits for (`QueuedMessage.waitsFor`). */
-export type QueuedMessageWait = 'finish' | 'setup'
+export type QueuedMessageWait = 'finish' | 'setup' | 'lease'
 
 export interface QueuedMessageClaim {
   ownerPid: number
@@ -1350,22 +1351,15 @@ export interface QueuedMessage {
   stopGeneration?: number
   /**
    * A Stop left this item waiting: it runs when the person sends it (Send now) or the thread runs a turn again,
-   * never on its own. Saved so that a restart holds it too (startup recovery skips a held queue). Cleared from
-   * every item of the queue when the next turn of the thread starts.
+   * never on its own: the queue passes over it. Saved so that a restart holds it too. Cleared from every item of the
+   * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
   /**
-   * The item was queued only because the thread's execution lease was held (a git operation, a workspace restore,
-   * work in another process) and waits for it to be free. Saved so that a restart into a queue a Stop held runs it
-   * first, as the running app would have, and leaves what was only added after the Stop waiting for the person. Kept
-   * on a pending item only: claiming it, or a Stop holding it, clears it. Older builds drop it, which leaves the item
-   * waiting for Send now after such a restart.
-   */
-  waitsForLease?: true
-  /**
    * Why a pending message waits right now, beyond its place in the queue: the last turn's reply is shown complete but
-   * the turn is still finishing (its end checkpoint), or the next turn is being set up. Set only on the lists the
-   * service sends (never saved), and sent again whenever it changes.
+   * the turn is still finishing (its end checkpoint), the next turn is being set up, or other work holds the thread's
+   * execution lease (a git operation, a workspace restore). Set only on the lists the service sends (never saved), and
+   * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
   /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */
@@ -2770,9 +2764,9 @@ export type GitUpstreamCheck =
   | { state: 'unreachable'; branch: string; head: string; reason: 'signed-out' | 'offline' | 'gone'; checkedAt: number }
   | { state: 'none' }
 
-export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout'
+export type GitOperationKind = 'push' | 'pull' | 'fetch' | 'commit' | 'checkout' | 'clone'
 
-export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'done' | 'failed' | 'cancelled'
+export type GitOperationPhase = 'started' | 'integrating' | 'hook' | 'output' | 'progress' | 'done' | 'failed' | 'cancelled'
 
 /**
  * What a long Git action reports while it runs. Sent only to the client that started it,
@@ -2791,6 +2785,8 @@ export interface GitOperationEvent {
   lines?: string[]
   /** On `hook`: a hook has started, or has ended with `exitCode`. */
   hook?: { name: string; exitCode?: number }
+  /** On `progress`: where a clone is. */
+  progress?: CloneProgress
   /** On `failed`: Git's message, redacted. */
   message?: string
   /** On `failed`: the error code the request rejects with. */

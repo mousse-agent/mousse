@@ -57,7 +57,7 @@ afterAll(async () => {
 
 async function profile(): Promise<{ mms: MousseMainService; home: string }> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'engine-spike-')))
-  const mms = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
+  const mms = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
   cleanups.push(
     () => {
       try {

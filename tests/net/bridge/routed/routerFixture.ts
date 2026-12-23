@@ -61,7 +61,6 @@ async function profile(startDaemon: boolean): Promise<MousseMainService> {
     homeDir: home,
     repoRoot: home,
     headless: true,
-    requireOwnership: false
   })
   homeOf.set(mms, home)
   cleanups.push(

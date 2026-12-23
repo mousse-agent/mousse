@@ -3,11 +3,11 @@
  * continued run, opens the turn with a system line, replays on a repeated `continue:<runId>`
  * request, and needs `acknowledgeUncertain` for an `uncertain` run.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getExecutionLeasePath, isLeaseHeldByLivePeer } from '../../src/mms/queue/ThreadExecutionLease'
+import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { sliceRecentExchanges } from '../../src/mms/orchestrator/sliceRecentExchanges'
 import { ThreadSession } from '../../src/mms/orchestrator/ThreadSession'
 import { Reconciler } from '../../src/mms/run/Reconciler'
@@ -132,61 +132,6 @@ describe('continue after restart (SPEC §16.4)', () => {
       return session
     }
     const statusIn = (messages: ChatMessage[], id: string) => messages.find((message) => message.id === id)?.activity?.status
-    /** A live foreign process (this test's parent) owns the thread's execution lease. */
-    const peerLease = (d: Phase6Daemon, threadId: string) => {
-      const path = getExecutionLeasePath(d.store.getThreadDir(threadId))
-      const stamp = new Date().toISOString()
-      writeFileSync(path, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
-      expect(isLeaseHeldByLivePeer(d.store.getThreadDir(threadId)).held).toBe(true)
-      return () => rmSync(path, { force: true })
-    }
-
-    it('a thread another live process holds the lease of is left alone, then swept once it is free', async () => {
-      const dir = setupHome()
-      const { threadId, pi } = await crashWithWork(dir)
-      const second = phase6Daemon(dir, [pi], { pid: 2 })
-      daemons.push(second)
-      const saves = vi.spyOn(second.store, 'mutateThreadData')
-      const release = peerLease(second, threadId)
-      try {
-        const session = loaded(second, threadId)
-        sweep(second, session)
-        expect(statusIn(session.messages, 'cmd')).toBe('running')
-        expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('running')
-        expect(saves).not.toHaveBeenCalled()
-        // Opening the thread the way production does leaves it running too.
-        second.orch.getOrCreateSession(threadId)
-        expect(saves).not.toHaveBeenCalled()
-      } finally {
-        release()
-      }
-      sweep(second, loaded(second, threadId))
-      expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('interrupted')
-      expect(saves).toHaveBeenCalledTimes(1)
-    })
-
-    it('a lease taken between the read and the write stops the write, and the session keeps what the disk has', async () => {
-      const dir = setupHome()
-      const { threadId, pi } = await crashWithWork(dir)
-      const second = phase6Daemon(dir, [pi], { pid: 2 })
-      daemons.push(second)
-      const original = second.store.mutateThreadData.bind(second.store)
-      let release = () => {}
-      vi.spyOn(second.store, 'mutateThreadData').mockImplementation((id, mutator) => {
-        // The peer starts a turn after the check that let the sweep proceed.
-        release = peerLease(second, id)
-        return original(id, mutator)
-      })
-      try {
-        const session = loaded(second, threadId)
-        sweep(second, session)
-        expect(statusIn(session.messages, 'cmd')).toBe('running')
-        expect(statusIn(second.store.loadThreadData(threadId).messages, 'cmd')).toBe('running')
-      } finally {
-        release()
-      }
-    })
-
     it('a stale snapshot never overrides a row another process finished: the session takes the saved row', async () => {
       const dir = setupHome()
       const { threadId, pi } = await crashWithWork(dir)
@@ -311,16 +256,13 @@ describe('continue after restart (SPEC §16.4)', () => {
       first.orch.setThreadModelOverride(thread.id, PI)
       const content = 'Set it up'
       const runId = await claimStart(first, thread.id, content)
-      const threadDir = first.store.getThreadDir(thread.id)
       await first.crash()
-      // Another process holds the thread at the second boot, and a later turn runs there meanwhile.
-      const lease = getExecutionLeasePath(threadDir)
-      const stamp = new Date().toISOString()
-      writeFileSync(lease, JSON.stringify({ pid: process.ppid, token: 'peer-token', processInstanceId: 'peer-instance', acquiredAt: stamp, heartbeatAt: stamp, source: 'cli' }))
+      // The second boot cannot write the thread, and a later turn runs before the next one can.
+      const write = vi.spyOn(ThreadDataStore.prototype, 'mutateThreadData').mockImplementationOnce(() => { throw new Error('disk full') })
       const booted = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true, runs: { resumeAfterRestart: false } })
       daemons.push(booted)
       expect(booted.engine.pendingRestartTranscripts().map((run) => run.runId)).toEqual([runId])
-      rmSync(lease, { force: true })
+      write.mockRestore()
       const later = await booted.orch.send(content, false, { threadId: thread.id, clientRequestId: 'later-1' })
       expect(later.runId).toBeTruthy()
       const beforeSlice = sliceRecentExchanges({ messages: booted.orch.getMessagesForPersistence(thread.id), budgetChars: 100_000 }).promptBlock

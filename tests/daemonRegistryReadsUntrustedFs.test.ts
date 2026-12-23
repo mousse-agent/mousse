@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -11,7 +11,6 @@ import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdm
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
 import { sameFileIdentity } from '../src/mms/data/FileSignature'
 import { withFileLock } from '../src/mms/scheduled/fileLock'
-import { getThreadDataMutationLockPath, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 
 /**
  * How `stat` reports files to the code under test:
@@ -161,20 +160,6 @@ describe('releasing a lock', () => {
     fsView.mode = 'no-identity'
     store.withGate('task', () => undefined)
     expect(readdirSync(join(home, 'lifecycle', 'gates', 'task'))).toEqual([])
-  })
-
-  it('keeps a thread save lock open until it is removed', () => {
-    const thread = tempDir('mousse-release-thread-')
-    withThreadDataMutationLock(thread, () => undefined)
-    expectClosedAfterRemoval(getThreadDataMutationLockPath(thread))
-    withThreadDataMutationLock(thread, () => undefined)
-  })
-
-  it('removes a thread save lock on a file system without file identities', () => {
-    const thread = tempDir('mousse-release-thread-')
-    fsView.mode = 'no-identity'
-    withThreadDataMutationLock(thread, () => undefined)
-    expect(existsSync(getThreadDataMutationLockPath(thread))).toBe(false)
   })
 
   it('an open file and its path report the same identity on this file system', () => {

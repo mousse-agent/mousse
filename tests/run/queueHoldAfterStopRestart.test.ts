@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { Reconciler } from '../../src/mms/run/Reconciler'
+import { holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -109,6 +110,39 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(prompts(adapter)).toEqual(['A', 'B'])
   })
 
+  // It was sent straight from the window: no queue row, and the worker has not taken its start yet.
+  it.each(['a crash', 'a shutdown', 'a shutdown while it is set up'])('a message stopped before its turn began does not run after %s', async (how) => {
+    const w = setup([])
+    const letGo = holdTurnStarts(w.d.engine, w.thread.id)
+    void w.send('first').catch(() => undefined)
+    const run = (d: Phase6Daemon) => d.engine.listRuns(w.thread.id)[0]
+    await waitFor(() => run(w.d) !== undefined, 'the message to be saved')
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    let answer = () => {}
+    if (how === 'a shutdown while it is set up') {
+      const drive = vi.spyOn(w.d.orch, 'waitForThreadFolders').mockImplementation(async () => {
+        await new Promise<void>((resolve) => { answer = resolve })
+        return 'aborted'
+      })
+      letGo()
+      w.d.worker.notify()
+      await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    }
+    if (how !== 'a crash') {
+      const down = w.d.shutdown()
+      answer()
+      await down
+    }
+
+    const { d, adapter } = await restart(w.dir, w.d)
+    new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
+    d.orch.recoverAndDrainPendingQueues()
+    d.worker.notify()
+    await settle()
+    expect(prompts(adapter)).toEqual([])
+    expect(run(d)).toMatchObject({ status: 'cancelled' })
+  })
+
   /** Marks `id` in the saved queue as queued by the owner's bot b1. */
   const queuedByBot = (w: ReturnType<typeof setup>, id: string) => w.d.engine.queue.mutate(w.thread.id, (items) => items.map((item) => item.id === id
     ? { ...item, origin: { kind: 'agent' as const, threadId: 'bot-chat', runId: 'bot-run', bot: { id: 'b1', name: 'alpha' } } }
@@ -116,18 +150,59 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
   const botStop = (w: ReturnType<typeof setup>) =>
     w.d.orch.stopThread(w.thread.id, 'agent', { actor: { kind: 'agent', threadId: 'bot-chat', runId: 'bot-run', toolCallId: 'stop-1' }, releaseQueuedOfBot: 'b1' })
   const saved = (d: Phase6Daemon, threadId: string) =>
-    d.engine.queue.list(threadId).map((item) => [item.content, Boolean(item.heldAfterStop), Boolean(item.waitsForLease)])
+    d.engine.queue.list(threadId).map((item) => [item.content, Boolean(item.heldAfterStop)])
 
   it('a bot\'s own Stop saves what that bot queued as released and first, and the rest held; it runs once the stopped turn ends', async () => {
     const w = setup(['first'], { slowStop: true })
     const { first, b } = await queuedBehindTurn(w)
     queuedByBot(w, b.id)
     await botStop(w)
-    // Saved as startup reads it while the stopped turn still ends: B first, waiting for the thread to be free; A held.
-    expect(saved(w.d, w.thread.id)).toEqual([['B', false, true], ['A', true, false]])
+    // Saved as startup reads it while the stopped turn still ends: B first and free to run; A held.
+    expect(saved(w.d, w.thread.id)).toEqual([['B', false], ['A', true]])
     w.release('first')
     await first.catch(() => undefined)
     await idle(w.d, w.thread.id, 'the queue to drain')
     expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
+  })
+
+  it('Send now while the stopped turn still ends lets go of that message alone; it runs once the turn ends, then the rest', async () => {
+    const w = setup(['first'], { slowStop: true })
+    const { first, b } = await queuedBehindTurn(w)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    expect(w.d.orch.promoteQueueItem(w.thread.id, b.id)).toEqual({ ok: true })
+    // Saved so that a restart now runs it too, and holds the rest.
+    expect(saved(w.d, w.thread.id)).toEqual([['B', false], ['A', true]])
+    expect(prompts(w.adapter)).toEqual(['first'])
+    w.release('first')
+    await first.catch(() => undefined)
+    await idle(w.d, w.thread.id, 'the queue to drain')
+    expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
+  })
+
+  it('a message stopped while its turn is set up does not run after a crash: it waits, uncertain, until the person resends it', async () => {
+    const w = setup()
+    const { first } = await queuedBehindTurn(w)
+    await stop(w, first)
+    let answer = () => {}
+    const drive = vi.spyOn(w.d.orch, 'waitForThreadFolders').mockImplementation(async () => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return 'aborted'
+    })
+    w.d.orch.enqueueAndDrain(w.thread.id, 'new', 'remote')
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    await w.d.orch.stopThread(w.thread.id, 'user')
+
+    // The process is gone before the turn ends.
+    vi.spyOn(w.d.orch as unknown as { endTurnBeforeStart: () => unknown }, 'endTurnBeforeStart').mockReturnValue({ message: '', actions: [], queued: true })
+    const restarted = restart(w.dir, w.d)
+    answer()
+    const { d, adapter } = await restarted
+    expect(prompts(adapter)).toEqual([])
+    const [a, b, sent] = d.engine.queue.list(w.thread.id)
+    expect([a, b, sent].map((item) => [item!.content, item!.state])).toEqual([['A', 'pending'], ['B', 'pending'], ['new', 'uncertain']])
+
+    d.orch.resolveUncertainQueueItem(w.thread.id, sent!.id, 'resend', 'resend-1')
+    await idle(d, w.thread.id, 'the queue to drain')
+    expect(prompts(adapter)).toEqual(['new', 'A', 'B'])
   })
 })
