@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { MonitorKind } from "../../../../../shared/backgroundWork";
 import type { BackgroundTaskNoticeItem, SubagentNoticeItem } from "../../../../../shared/subagents";
 import { settleNoticeName, settleNoticeOutcome, type ShownSettleItem } from "../../../adapters/settleNotice";
@@ -9,6 +9,7 @@ import { ThreadChip } from "../../../../components/ThreadChip";
 import { ThreadModelIcon } from "../../../../components/ThreadRowDetails";
 import { useAppStore } from "../../../../stores/appStore";
 import { Activity, Bell, Bot, Clock, IconChevronDown, MessageSquare, Terminal, type IconComponent } from "../../../../lib/icons";
+import { FIND_REVEAL_EVENT } from "../find/reveal";
 import "./subagent-card.css";
 
 /** Most results a notice lists; a wake that reports more says how many it left out. */
@@ -23,7 +24,7 @@ const MONITOR_ICONS: Record<MonitorKind, IconComponent> = {
 };
 
 /** A row's leading mark: what kind of notice it is, tinted when it failed or asks for something. */
-function NoticeMark({ icon: Icon, tone }: { icon: IconComponent; tone: string }) {
+export function NoticeMark({ icon: Icon, tone }: { icon: IconComponent; tone: string }) {
   return <Icon size={13} strokeWidth={2} className="subagent-notice-icon" data-tone={tone} aria-hidden="true" />;
 }
 
@@ -108,26 +109,60 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
         ...(item.monitor?.tail ? [item.monitor.tail.replace(/\s+$/, "")] : []),
       ].join("\n");
   return (
-    <div className="subagent-notice-openable">
-      <button
-        type="button"
-        className="subagent-notice-row"
-        aria-expanded={words ? open : undefined}
-        disabled={!words}
-        title={words ? (open ? "Hide" : "Show") : undefined}
-        onClick={() => setOpen((value) => !value)}
-      >
+    <OpenableRow
+      mark={(
         <NoticeMark
           icon={item.event === "monitor" ? MONITOR_ICONS[item.monitor?.kind ?? "command"] : item.event === "wake" ? Bell : MessageSquare}
           tone={line.tone}
         />
-        <span className="subagent-notice-name">{line.name}</span>
-        <span className="subagent-notice-detail">{line.detail}</span>
-        <Repeats count={item.repeats} />
-      </button>
+      )}
+      name={line.name}
+      detail={line.detail}
+      after={<Repeats count={item.repeats} />}
+      open={open}
+      onToggle={words ? () => setOpen((value) => !value) : undefined}
+    >
       {open && words && (item.event === "note" || item.event === "wake"
         ? <div className="subagent-notice-words" data-kind="note">{words}</div>
         : <pre className="subagent-notice-words" data-kind="monitor">{words}</pre>)}
+    </OpenableRow>
+  );
+}
+
+/**
+ * The quiet row that opens in place on what it stands for (`children`): a note, a monitor's report, an agent's message.
+ * A click anywhere on it opens it, except on a link in its name. Without `onToggle` there is nothing to open.
+ */
+export function OpenableRow({ mark, name, detail, after, open, onToggle, children }: {
+  mark: ReactNode;
+  name: ReactNode;
+  detail: ReactNode;
+  after?: ReactNode;
+  open: boolean;
+  onToggle?: () => void;
+  children?: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="subagent-notice-openable">
+      <div className="subagent-notice-row" data-openable={onToggle ? "" : undefined}>
+        {mark}
+        <span id={`${id}-name`} className="subagent-notice-name">{name}</span>
+        <button
+          type="button"
+          id={`${id}-detail`}
+          className="subagent-notice-detail subagent-notice-toggle"
+          aria-expanded={onToggle ? open : undefined}
+          aria-labelledby={`${id}-name ${id}-detail`}
+          disabled={!onToggle}
+          title={onToggle ? (open ? "Hide" : "Show") : undefined}
+          onClick={onToggle}
+        >
+          {detail}
+        </button>
+        {after}
+      </div>
+      {children}
     </div>
   );
 }
@@ -178,17 +213,36 @@ export function NoticeGroup({ kind, notices }: {
   }
 
   return (
-    <details className="subagent-notice wake-notice-group">
-      <summary className="subagent-notice-row">
-        <NoticeMark icon={icon} tone={tone} />
-        <span className="subagent-notice-name">{label}</span>
-        <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
-      </summary>
+    <NoticeGroupRow mark={<NoticeMark icon={icon} tone={tone} />} label={label}>
       {notices.map(({ id, items }) => (
         <div key={id} data-notice-id={id} className="wake-notice-group-items">
           {items.map((item, index) => <OpenableNoticeRow key={`${item.delegationId}:${index}`} item={item} />)}
         </div>
       ))}
+    </NoticeGroupRow>
+  );
+}
+
+/** One row that several consecutive ones fold behind: what they are, and a click to show each. Find opens it on a match. */
+export function NoticeGroupRow({ mark, label, initiallyOpen = false, children }: { mark: ReactNode; label: ReactNode; initiallyOpen?: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    // Its own state from here on: the browser opens and closes it.
+    if (initiallyOpen) element.open = true;
+    const reveal = () => { element.open = true; };
+    element.addEventListener(FIND_REVEAL_EVENT, reveal);
+    return () => element.removeEventListener(FIND_REVEAL_EVENT, reveal);
+  }, [initiallyOpen]);
+  return (
+    <details ref={ref} className="subagent-notice wake-notice-group">
+      <summary className="subagent-notice-row">
+        {mark}
+        <span className="subagent-notice-name">{label}</span>
+        <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
+      </summary>
+      {children}
     </details>
   );
 }

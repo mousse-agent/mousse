@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
 import { isRecord, isTextPart, isV5ToolPart } from "../utils/assistant-blocks";
+import { agentOriginOfMessage } from "../../../adapters/agentOrigin";
 import type { FollowMode } from "./follow-mode";
 
 /**
@@ -531,7 +532,9 @@ function assistantTextHeight(text: string): number {
 export function estimateTurnHeight(turn: TurnLike, joined = false): number {
   let height = joined ? BUBBLE_PADDING : BASE_TURN_HEIGHT;
   let userChars = 0;
-  for (const part of turn.userMsg?.parts ?? []) {
+  // An agent's message is one row until it is opened, whatever its length.
+  const agentRow = turn.userMsg !== undefined && agentOriginOfMessage(turn.userMsg) !== undefined;
+  for (const part of agentRow ? [] : turn.userMsg?.parts ?? []) {
     if (isTextPart(part)) userChars += part.text.length;
     else if (isImagePart(part)) height += IMAGE_ROW;
   }
