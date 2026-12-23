@@ -71,13 +71,21 @@ export interface PtySession {
   lastOutputAt?: number
   /** Its width now, where long lines wrap. */
   columns: number
+  rows: number
+  /** The size each screen that shows it has for it, by device (`HERE`: this computer's windows). The last is in use. */
+  sizes: Map<string, { cols: number; rows: number }>
 }
+
+/** This computer's windows, as a screen of a terminal; any other screen is a device's id. */
+const HERE = ''
 
 export interface PtyCreateOptions {
   threadId?: string
   /** The size of the view that shows it; a program draws its first screen for this size. */
   cols?: number
   rows?: number
+  /** The device that shows it; this computer's windows when absent. */
+  screen?: string
   /** The quick action that opened the terminal, told to agents with what runs in it (`RunningRegistry`). */
   label?: string
 }
@@ -212,8 +220,8 @@ export class PtyManager extends EventEmitter {
     const resolvedCwd = resolve(cwd || process.env.HOME || process.cwd())
     const env = terminalEnvironment()
     const { shell, args } = personShell(env)
-    const cols = options.cols ?? 120
-    const instance = this.spawnPty(shell, args, { name: 'xterm-256color', cols, rows: options.rows ?? 30, cwd: resolvedCwd, env })
+    const { cols = 120, rows = 30 } = options
+    const instance = this.spawnPty(shell, args, { name: 'xterm-256color', cols, rows, cwd: resolvedCwd, env })
 
     const handle = new WorkerHandle(ptyId, agentId, 'pty')
     const session: PtySession = {
@@ -231,7 +239,9 @@ export class PtyManager extends EventEmitter {
       shell,
       cwd: resolvedCwd,
       startedAt: Date.now(),
-      columns: cols
+      columns: cols,
+      rows,
+      sizes: new Map(options.cols === undefined ? [] : [[options.screen ?? HERE, { cols, rows }]])
     }
     this.sessions.set(ptyId, session)
     this.scrollbacks.set(ptyId, '')
@@ -376,11 +386,30 @@ export class PtyManager extends EventEmitter {
     }
   }
 
-  resize(ptyId: string, cols: number, rows: number): void {
+  /** `screen` shows the terminal at this size and is the one in use: the shell has its size until another is used. */
+  resize(ptyId: string, cols: number, rows: number, screen = HERE): void {
     this.lifecycle.assertAdmits('resize')
     const session = this.sessions.get(ptyId)
-    session?.pty.resize(cols, rows)
-    if (session) session.columns = cols
+    if (!session) return
+    session.sizes.delete(screen)
+    session.sizes.set(screen, { cols, rows })
+    this.sizeForLast(session)
+  }
+
+  /** `screen` no longer shows the terminal: the shell gets back the size of the one used before it. */
+  left(ptyId: string, screen: string): void {
+    const session = this.sessions.get(ptyId)
+    if (!session?.sizes.delete(screen)) return
+    try { this.sizeForLast(session) } catch { /* the shell is ending */ }
+  }
+
+  private sizeForLast(session: PtySession): void {
+    const size = [...session.sizes.values()].at(-1)
+    if (!size || (size.cols === session.columns && size.rows === session.rows)) return
+    session.pty.resize(size.cols, size.rows)
+    session.columns = size.cols
+    session.rows = size.rows
+    this.emit('size', { ptyId: session.id, agentId: session.agentId, threadId: session.threadId, ...size })
   }
 
   kill(ptyId: string): void {

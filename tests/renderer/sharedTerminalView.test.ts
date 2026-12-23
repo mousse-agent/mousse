@@ -29,6 +29,7 @@ const initialStore = useAppStore.getState()
 interface Printed { ptyId: string; data: string; sequence: number; pieces?: number[]; replay?: boolean }
 const dataListeners = new Set<(p: Printed) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
+const sizeListeners = new Set<(p: { ptyId: string; cols: number; rows: number }) => void>()
 let sequence = 0
 const emit = (ptyId: string, data: string, at = ++sequence) => act(() => { for (const cb of dataListeners) cb({ ptyId, data, sequence: at }) })
 /** What a shell printed before a view asks. */
@@ -56,6 +57,7 @@ const pty = {
   outputSince: vi.fn(async () => past),
   onData: (cb: (p: Printed) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
   onExit: (cb: (p: { ptyId: string; agentId: string }) => void) => { exitListeners.add(cb); return () => exitListeners.delete(cb) },
+  onSize: (cb: (p: { ptyId: string; cols: number; rows: number }) => void) => { sizeListeners.add(cb); return () => sizeListeners.delete(cb) },
   bot
 }
 
@@ -285,6 +287,29 @@ describe('what a view shows of its shell', () => {
     fitSize.current = { cols: 100, rows: 30 }
     made.fit()
     expect(found.resize).toHaveBeenLastCalledWith(100, 30)
+    made.dispose()
+  })
+
+  it.each(['pointerdown', 'keydown'])('takes its size back on %s after another screen gave the shell one, and never by itself', async (used) => {
+    const made = view(), shell = shellFor('p')
+    const size = (cols: number, rows: number) => act(() => { for (const cb of sizeListeners) cb({ ptyId: 'p', cols, rows }) })
+    const use = () => made.wrapper.dispatchEvent(new Event(used))
+    made.connect(shell)
+    expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24]])
+    size(80, 24)
+    use()
+    size(45, 40)
+    // Laid out again, at the size it had.
+    made.fit()
+    expect(shell.resize).not.toHaveBeenCalled()
+    use()
+    use()
+    expect(shell.resize.mock.calls.splice(0)).toEqual([[80, 24]])
+    // The other screen left, and the shell has this one's size again.
+    size(45, 40)
+    size(80, 24)
+    use()
+    expect(shell.resize).not.toHaveBeenCalled()
     made.dispose()
   })
 

@@ -127,8 +127,10 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   let disposed = false
   let shell: TerminalShell | undefined
   let unroute: (() => void) | undefined
-  /** The size the shell has. */
+  /** The size this view last gave the shell. */
   let told: TerminalSize | undefined
+  /** Another screen (a phone, another window) gave the shell a size since. */
+  let taken = false
   /** How many writes of old output are still being drawn. */
   let replaying = 0
   live++
@@ -155,6 +157,16 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
     return size
   }
 
+  // The shell has one size, that of the screen used last. Used again here, it gets this one's back; while another is used
+  // this one changes nothing, so the two never resize it in turn.
+  const use = (): void => {
+    if (!taken) return
+    told = undefined
+    view.fit()
+  }
+  wrapper.addEventListener('pointerdown', use, true)
+  wrapper.addEventListener('keydown', use, true)
+
   const view: TerminalView = {
     wrapper,
     get disposed() { return disposed },
@@ -179,6 +191,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       // The shell already has this size: telling it again is needless work on both ends.
       if (!size || !shell || (told && told.cols === size.cols && told.rows === size.rows)) return
       told = size
+      taken = false
       // The terminal may already have exited; a failed resize needs no report.
       void shell.resize(size.cols, size.rows).catch(() => {})
     },
@@ -214,7 +227,8 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       }
       unroute = routePty(next.ptyId, {
         data: (chunk) => { if (early) early.push(chunk); else showChunk(chunk) },
-        exit: () => { if (early) ended = true; else next.onExit() }
+        exit: () => { if (early) ended = true; else next.onExit() },
+        size: (now) => { taken = !told || told.cols !== now.cols || told.rows !== now.rows }
       })
       void next.outputSince(0).catch(() => undefined).then((past) => {
         if (shell !== next || !early) return
@@ -263,6 +277,7 @@ interface PtyChunk {
 interface PtySink {
   data(chunk: PtyChunk): void
   exit(): void
+  size(size: TerminalSize): void
 }
 
 const sinks = new Map<string, PtySink>()
@@ -274,7 +289,8 @@ function routePty(ptyId: string, sink: PtySink): () => void {
   if (!unlisten) {
     const offData = window.mousse.pty.onData((chunk) => sinks.get(chunk.ptyId)?.data(chunk))
     const offExit = window.mousse.pty.onExit(({ ptyId: id }) => sinks.get(id)?.exit())
-    unlisten = () => { offData(); offExit(); unlisten = undefined }
+    const offSize = window.mousse.pty.onSize(({ ptyId: id, cols, rows }) => sinks.get(id)?.size({ cols, rows }))
+    unlisten = () => { offData(); offExit(); offSize(); unlisten = undefined }
   }
   return () => {
     if (sinks.get(ptyId) !== sink) return

@@ -6,6 +6,8 @@ import { ViewStream } from './ViewStream'
 
 /** A view nobody reads is kept this long, so a device whose connection dropped continues where it was. */
 const IDLE_MS = 10 * 60_000
+/** How long a device whose connection dropped may take to read a view again before it counts as having left it. */
+const BACK_MS = 10_000
 /** Views nobody reads kept at most; the one let go longest ago goes first. */
 const IDLE_MAX = 32
 
@@ -17,7 +19,10 @@ export interface LiveViewsOptions {
   source(subject: LiveSubject, reader: NodeId): { source: LiveSource; key?: string; limits?: Partial<LiveViewLimits> }
   /** What only takes time to find out: whether a terminal belongs to the thread it is named with. */
   admit?(subject: LiveSubject, reader: NodeId): Promise<void>
+  /** `reader` left the subject: it let go of it, or its connection dropped and it did not come back. */
+  left?(subject: LiveSubject, reader: NodeId): void
   idleMs?: number
+  backMs?: number
 }
 
 interface Held {
@@ -66,9 +71,14 @@ export class LiveViews {
       reader,
       ...(after ? { after } : {}),
       check,
-      gone: () => {
+      gone: (dropped) => {
         this.streams.delete(stream)
         this.letGo(key, held)
+        const left = (): void => {
+          if (!this.readBy(reader).some((read) => subjectKey(read) === subjectKey(subject))) this.options.left?.(subject, reader)
+        }
+        if (dropped) setTimeout(left, this.options.backMs ?? BACK_MS).unref?.()
+        else left()
       }
     })
     this.streams.set(stream, { subject, reader })

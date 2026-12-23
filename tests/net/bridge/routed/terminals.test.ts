@@ -163,6 +163,32 @@ describe('input and resizes', () => {
     })
   }, 180_000)
 
+  it('give a terminal the size of the screen used last, and the size before that once a device leaves it', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const { ptyManager } = o.f.mms
+    const sizes = () => spawned[0].pty.resizes.splice(0)
+    const told: unknown[] = []
+    ptyManager.on('size', ({ cols, rows }) => told.push([cols, rows]))
+    let seq = 0
+    const phone = (cols: number, rows: number) => o.call('pty.resize', { threadId: t.id, ptyId, seq: ++seq, cols, rows })
+    await phone(45, 40)
+    // No other screen has shown it: it stays as it is.
+    ptyManager.left(ptyId, o.f.callerNode)
+    expect(sizes()).toEqual([[45, 40]])
+    ptyManager.resize(ptyId, 120, 30)
+    await phone(45, 40)
+    await phone(45, 20)
+    ptyManager.left(ptyId, o.f.callerNode)
+    expect(sizes()).toEqual([[120, 30], [45, 40], [45, 20], [120, 30]])
+    // Used here again while the device still shows it: its leaving changes nothing then.
+    await phone(45, 40)
+    ptyManager.resize(ptyId, 120, 30)
+    ptyManager.left(ptyId, o.f.callerNode)
+    expect(sizes()).toEqual([[45, 40], [120, 30]])
+    expect(told).toHaveLength(7)
+  }, 180_000)
+
   it('applies each number once: a resend is answered and not typed again, and an older one is a resend', async () => {
     const o = await routedOwner()
     const { spawned, t, ptyId } = await opened(o)

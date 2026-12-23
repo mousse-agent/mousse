@@ -40,9 +40,16 @@ export class TerminalSource implements LiveSource {
       if (payload.ptyId !== this.ptyId) return
       sink.change('exit', 'pty.exit', { ptyId: payload.ptyId, exitCode: payload.exitCode, signal: payload.signal ?? null })
     }
+    const size = (payload: { ptyId: string; cols: number; rows: number }): void => {
+      if (payload.ptyId !== this.ptyId) return
+      const { ptyId, cols, rows } = payload
+      sink.change('size', 'pty.size', { ptyId, cols, rows })
+    }
     ptyManager.on('data', data)
     ptyManager.on('exit', exit)
+    ptyManager.on('size', size)
     return () => {
+      ptyManager.off('size', size)
       ptyManager.off('data', data)
       ptyManager.off('exit', exit)
     }

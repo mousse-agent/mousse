@@ -4583,7 +4583,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
       // Linux: a shell started now belongs to the desktop as it is now, so what runs in it finds the clipboard and windows.
       await syncProcessGraphicalSession()
-      const options = { threadId, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
+      const options = { threadId, screen: ctx.connection?.bridgeCaller?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
@@ -4676,7 +4676,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const { cols, rows } = asTerminalSize(p)
-      ctx.mms.ptyManager.resize(ptyId, cols, rows)
+      ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node)
       return { ok: true }
     }
     case 'pty.kill': {
@@ -4742,7 +4742,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const folder = ctx.mms.botFilesFolder(botId)
       mkdirSync(folder, { recursive: true })
       await syncProcessGraphicalSession()
-      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), ...(p.cols === undefined ? {} : asTerminalSize(p)) })
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), screen: routed?.node, ...(p.cols === undefined ? {} : asTerminalSize(p)) })
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       return { ptyId, folder } satisfies BotTerminalCreated
@@ -4769,7 +4769,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       if (method === 'pty.bot.resize') {
         const { cols, rows } = asTerminalSize(p)
-        ctx.mms.ptyManager.resize(ptyId, cols, rows)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows, ctx.connection?.bridgeCaller?.node)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.

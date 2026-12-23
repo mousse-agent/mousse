@@ -57,7 +57,7 @@ interface Terminal {
 /**
  * The terminals this computer opened on others (or looked up there). Each is followed as a live view
  * (`docs/plans/live-views.md`), and what it says is turned into the events a local terminal would have given a window
- * (`pty.data`, `pty.exit`), with the thread named as windows here name it.
+ * (`pty.data`, `pty.exit`, `pty.size`), with the thread named as windows here name it.
  *
  * - **Output.** A chunk keeps the terminal's own sequence number, by which a window leaves out what it has, and one that
  *   was already delivered is not delivered again. Chunks that came together go to the windows as one event: with one
@@ -200,7 +200,8 @@ export class AttachedTerminals {
         if (data.sequence <= sequence) continue
         sequence = data.sequence
         chunks.push(data.data)
-      } else if (type === 'pty.exit') end = data
+      } else if (type === 'pty.size') this.push(term, 'pty.size', { cols: data.cols, rows: data.rows })
+      else if (type === 'pty.exit') end = data
     }
     this.deliver(term, sequence, chunks.join(''), chunks.map((chunk) => chunk.length))
     if (end) this.ended(term, typeof end.exitCode === 'number' ? end.exitCode : null, typeof end.signal === 'string' ? end.signal : null)
@@ -232,7 +233,7 @@ export class AttachedTerminals {
     this.push(term, 'pty.data', { ...output })
   }
 
-  private push(term: Terminal, type: 'pty.data' | 'pty.exit', data: Json): void {
+  private push(term: Terminal, type: 'pty.data' | 'pty.exit' | 'pty.size', data: Json): void {
     // A bot's terminal names no thread: windows find it by its id alone.
     const thread = term.qualified !== undefined ? { threadId: term.qualified } : {}
     this.options.services.events.emit({

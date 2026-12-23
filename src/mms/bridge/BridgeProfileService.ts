@@ -509,6 +509,9 @@ export class BridgeProfileService {
       source: liveSources(services, rt.policy),
       admit: async (subject, reader) => {
         if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
+      },
+      left: (subject, reader) => {
+        if (subject.kind === 'terminal') services.ptyManager.left(subject.ptyId!, reader)
       }
     })
     this.views = views

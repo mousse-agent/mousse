@@ -922,6 +922,13 @@ export class MmsProtocolServer {
     )
     onEmitter(
       pty,
+      'size',
+      (payload: { ptyId: string; agentId: string; threadId: string; cols: number; rows: number }) => {
+        emitToSubscribers(this.ring.push('pty.size', payload, payload.threadId))
+      }
+    )
+    onEmitter(
+      pty,
       'created',
       (payload: { ptyId: string; agentId: string; threadId: string }) => {
         emitToSubscribers(this.ring.push('pty.created', payload, payload.threadId))
