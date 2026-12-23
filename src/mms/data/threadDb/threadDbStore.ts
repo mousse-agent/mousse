@@ -24,7 +24,7 @@
  */
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { compose, decompose, TRANSCRIPT, type StoredThreadData } from './collections'
+import { compose, decompose, TRANSCRIPT, withoutWords, type StoredThreadData } from './collections'
 import { fromSkeleton, sameAsSkeleton, sameSkeleton, skeletonOf, type Skeleton } from './jsonSkeleton'
 import { ORD_STEP, THREAD_DB_FILE, type DbChanges, type DbInfo, type DbLoad, type SaveRequest, type SaveResult } from './threadDbEngine'
 import type { BackgroundWrite, ThreadDbClient } from './threadDbClient'
@@ -148,6 +148,8 @@ export class ThreadDbStore {
   private cachedBytes = 0
   /** The clock a use is stamped with; the idle sweep passes the same clock to `dropIdle`. */
   now: () => number = Date.now
+  /** Whether a thread folder keeps no words on disk (`Thread.unwritten`; set by the thread store). */
+  unwritten?: (dir: string) => boolean
   /** Whether a thread folder's data is held by a loaded session (set by the thread store). */
   pinned?: (dir: string) => boolean
 
@@ -488,7 +490,7 @@ export class ThreadDbStore {
   save(dir: string, change: ThreadDataChange): SaveStats {
     for (let attempt = 0; ; attempt++) {
       const entry = this.fresh(dir)
-      const plan = this.plan(entry, change)
+      const plan = this.plan(entry, this.toWrite(dir, change))
       const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
       if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
         // Nothing to write; unused blobs are still collected when that is due.
@@ -534,7 +536,7 @@ export class ThreadDbStore {
     const entry = this.fresh(dir, true)
     this.checkedInBackground.delete(dir)
     this.backgroundResults.delete(dir)
-    const plan = this.plan(entry, change)
+    const plan = this.plan(entry, this.toWrite(dir, change))
     const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
     if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
       // Nothing to write: the data is known by its rows, as `save` leaves it. The hourly collection of unused blobs goes
@@ -663,13 +665,19 @@ export class ThreadDbStore {
    * time (`updatedAt`) asks first.
    */
   unsaved(dir: string, change: ThreadDataChange): boolean {
-    const request = this.plan(this.fresh(dir), change).request
+    const request = this.plan(this.fresh(dir), this.toWrite(dir, change)).request
     return request.inserts.length > 0 || request.updates.length > 0 || request.deletes.length > 0 || request.state.length > 0
   }
 
   /** Whether the thread stores a state value under `key` (`context`: it has a model context). */
   hasState(dir: string, key: string): boolean {
     return this.fresh(dir).state.has(key)
+  }
+
+  /** Every save is worked out from this. */
+  private toWrite(dir: string, change: ThreadDataChange): ThreadDataChange {
+    if (!this.unwritten?.(dir)) return change
+    return change.messages === undefined ? {} : { messages: change.messages.map(withoutWords) as unknown as StoredThreadData['messages'] }
   }
 
   private plan(entry: Entry, change: ThreadDataChange): Plan {
