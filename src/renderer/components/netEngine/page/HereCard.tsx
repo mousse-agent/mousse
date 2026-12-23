@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
+import type { AgentReach, BridgeNodePolicy } from '../../../../shared/net/local'
+import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../../shared/permissionMode'
 import { WORKS_ON_THREADS } from '../../../lib/netDevices'
-import { ArrowLeft, ChevronRight, History, Settings, Sliders } from '../../../lib/icons'
+import { ChevronRight, Settings } from '../../../lib/icons'
 import { Switch } from '../../settings/SettingsRow'
 import { Select } from '../../ui/Select'
 import { useShownInvitation } from '../inviteAsks'
@@ -9,17 +11,44 @@ import { answerCall, answerFields, DEFAULT_ANSWER, type AskAnswer, type DeviceAs
 import type { DeviceView } from './deviceView'
 import { DeviceIcon } from './marks'
 import { usePage, type PageCall } from './pageApi'
-import { CardHead, IconButton, Line, TextButton } from './parts'
-import { botsWord, type DeviceBot } from './useDeviceBots'
+import { CardHead, Face, Faces, Fade, IconButton, Line, PageHead, Side, TextButton } from './parts'
+import { SET_DEVICE_BOTS, type DeviceBot } from './useDeviceBots'
 import { shortVersion } from './versions'
 
-/** What can open under the two cards. */
-export type PanelId = 'activity' | 'exact' | 'bots' | 'details'
+/** What this computer's card shows: everything a device may do here in short, its bots one by one, or the rare rest. */
+export type HerePage = 'home' | 'bots' | 'advanced'
 
 const SELECT = 'dp-select'
 
-/** The top of this computer's card, the same wherever it shows. */
-export function ThisComputerHead({ children }: { children?: ReactNode }) {
+/** What a device's agents may change here, in the order shown. */
+const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
+  { value: 'none', label: 'Nothing' },
+  { value: 'launched', label: 'Threads they started' },
+  { value: 'all', label: 'All threads' }
+]
+
+/** The top of a card, the same on this computer's and on another's page about itself. */
+const Head = ({ name, sub, children }: { name: string; sub?: string; children?: ReactNode }) => (
+  <div className="dp-page-head">
+    <span className="dp-head-text">
+      <b title={name}>{name}</b>
+      {sub && <small title={sub}>{sub}</small>}
+    </span>
+    {children}
+  </div>
+)
+
+const ThisHead = ({ children }: { children?: ReactNode }) => {
+  const { platform, current } = usePage()
+  return (
+    <Head name="This computer" sub={[platform, current && `Mousse ${shortVersion(current)}`].filter(Boolean).join(' · ')}>
+      {children}
+    </Head>
+  )
+}
+
+/** The top of this computer's card in Add a device. */
+export const ThisComputerHead = ({ children }: { children?: ReactNode }) => {
   const { platform, current } = usePage()
   return (
     <CardHead icon={<DeviceIcon phone={false} size={17} />} name="This computer" sub={[platform, current && `Mousse ${shortVersion(current)}`].filter(Boolean).join(' · ')}>
@@ -28,38 +57,71 @@ export function ThisComputerHead({ children }: { children?: ReactNode }) {
   )
 }
 
-const Cog = () => {
-  const page = usePage()
-  return (
-    <IconButton label="Settings for this computer" onClick={() => page.thisComputer()}>
-      <Settings size={15} />
-    </IconButton>
-  )
-}
-
 /** The left card: this computer, and what the device may do on it. Everything here is this owner's to change. */
 export function HereCard({
   view,
-  panel,
-  onPanel,
+  shown,
+  onShow,
   bots,
+  botsComing,
+  reloadBots,
+  onActivity,
   onWorksOnThreads,
   place
 }: {
   view: DeviceView
-  panel?: PanelId
-  onPanel: (panel: PanelId | undefined) => void
+  shown: HerePage
+  onShow: (page: HerePage) => void
   /** This computer's bots as the device gets them; none while they aren't read, or there are none. */
   bots?: readonly DeviceBot[]
+  /** They are being read: their row keeps its place. */
+  botsComing?: boolean
+  reloadBots?: () => void
+  /** Shows what the device did here lately. */
+  onActivity?: () => void
   /** A device of the old networking: its "Works on threads", where this computer can give it. */
   onWorksOnThreads?: (on: boolean) => void
-  /** Another computer's page, read from there: its name and card top, and why something can't be changed. */
-  place?: { name: string; head: ReactNode; note?: ReactNode }
+  /** Another computer's page, read from there: its name, and why something can't be changed. */
+  place?: { name: string; note?: ReactNode }
+}) {
+  const { policy, name } = view
+  const usable = view.inside === 'on' && !!policy
+  const at: HerePage = !usable || (shown === 'bots' && !bots?.length) ? 'home' : shown
+  const home = () => onShow('home')
+  return (
+    <Side id="here" label={`What ${name} can do on ${place?.name ?? 'this computer'}`}>
+      <div key={at} className="dp-page" data-move="here-page" data-move-as="swap">
+        {at === 'bots' ? (
+          <BotsPage view={view} bots={bots!} reload={() => reloadBots?.()} onBack={home} />
+        ) : at === 'advanced' ? (
+          <AdvancedPage view={view} policy={policy!} place={place?.name} onBack={home} onActivity={view.phone ? undefined : onActivity} />
+        ) : (
+          <HomePage view={view} bots={bots} botsComing={botsComing} onShow={onShow} onWorksOnThreads={onWorksOnThreads} place={place} />
+        )}
+        {place?.note}
+      </div>
+    </Side>
+  )
+}
+
+function HomePage({
+  view,
+  bots,
+  botsComing,
+  onShow,
+  onWorksOnThreads,
+  place
+}: {
+  view: DeviceView
+  bots?: readonly DeviceBot[]
+  botsComing?: boolean
+  onShow: (page: HerePage) => void
+  onWorksOnThreads?: (on: boolean) => void
+  place?: { name: string }
 }) {
   const page = usePage()
   const { name, phone, policy, node } = view
   const on = view.inside === 'on'
-  const toggle = (id: PanelId) => onPanel(panel === id ? undefined : id)
   const other = view.engine?.other
   const here = place?.name ?? 'this computer'
   const cannotLet = view.inside === 'never' && (other?.offer !== 'let' || !!other.blocked)
@@ -72,7 +134,7 @@ export function HereCard({
     void page.change(next ? `${name} can use ${here}` : `${name} can’t use ${here} any more`, call(!next), call(next))
   }
   const pick = (choice: AccessChoice) => {
-    if (choice === 'custom') return onPanel('exact')
+    if (choice === 'custom') return onShow('advanced')
     if (!policy) return
     const change = accessChange(choice)
     void page.change(
@@ -81,73 +143,63 @@ export function HereCard({
       { method: 'bridge.policy', params: { node, ...before(policy, change) } }
     )
   }
-  const threads = view.legacy?.caps.includes(WORKS_ON_THREADS)
+  const given = bots?.filter((bot) => bot.on)
   return (
-    <section className="dp-card" aria-label={`What ${name} can do on ${here}`}>
-      {place?.head ?? (
-        <ThisComputerHead>
-          {!phone && policy && (
-            <IconButton label={`What ${name} did here`} open={panel === 'activity'} onClick={() => toggle('activity')}>
-              <History size={15} />
-            </IconButton>
-          )}
-          <Cog />
-        </ThisComputerHead>
+    <>
+      {place ? (
+        <Head name={place.name} sub="The computer you’re changing" />
+      ) : (
+        <ThisHead>
+          <IconButton label="Settings for this computer" onClick={() => page.thisComputer()}>
+            <Settings size={15} />
+          </IconButton>
+        </ThisHead>
       )}
-      <Line
-        big
-        label={
-          <>
-            <ArrowLeft size={15} aria-hidden="true" /> {name} can use it
-          </>
-        }
-        title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : undefined}
-      >
+      <Line big label={<Fade text={`${name} can use it`} />} title={cannotLet ? (other?.blocked ?? `${name} needs to be connected first.`) : `${name} can use ${here}`}>
         <Switch checked={on} label={`${name} can use ${here}`} disabled={page.busy || cannotLet || (view.inside !== 'never' && !policy)} onChange={flip} />
       </Line>
       {on && view.engine?.inUnused && <p className="dp-muted">{`“You can use it” is off on ${name}, so it doesn’t use ${here} now.`}</p>}
       {on && policy ? (
         <>
           {onWorksOnThreads && (
-            <Line label="Works on threads" title={`It opens and changes this computer’s threads.`}>
-              <Switch checked={!!threads} label={`${name} works on threads here`} disabled={page.busy} onChange={onWorksOnThreads} />
+            <Line label="Works on threads" title="It opens and changes this computer’s threads.">
+              <Switch
+                checked={!!view.legacy?.caps.includes(WORKS_ON_THREADS)}
+                label={`${name} works on threads here`}
+                disabled={page.busy}
+                onChange={onWorksOnThreads}
+              />
             </Line>
           )}
           <Line label="Access">
-            <span className="dp-value">
-              {!phone && (
-                <IconButton label={`Choose exactly what ${name} can do`} open={panel === 'exact'} onClick={() => toggle('exact')}>
-                  <Sliders size={15} />
-                </IconButton>
-              )}
-              <Select<AccessChoice>
-                size="small"
-                align="end"
-                className={SELECT}
-                ariaLabel="Access"
-                value={accessChoice(policy, phone)}
-                options={accessOptions(phone, accessChoice(policy, phone))}
-                disabled={page.busy}
-                onChange={pick}
-              />
-            </span>
+            <Select<AccessChoice>
+              size="small"
+              align="end"
+              className={SELECT}
+              ariaLabel="Access"
+              value={accessChoice(policy, phone)}
+              options={accessOptions(phone, accessChoice(policy, phone))}
+              disabled={page.busy}
+              onChange={pick}
+            />
           </Line>
+          {botsComing && <Line label="Bots" />}
           {!!bots?.length && (
             <Line label="Bots">
               <button
                 type="button"
-                className={`dp-open${panel === 'bots' ? ' on' : ''}`}
-                aria-expanded={panel === 'bots'}
-                title={`Choose which bots ${name} can use`}
-                onClick={() => toggle('bots')}
+                className="dp-open"
+                title={`${given!.length} of ${bots.length} bots`}
+                aria-label={`Bots ${name} can use: ${given!.length} of ${bots.length}`}
+                onClick={() => onShow('bots')}
               >
-                {botsWord(bots)} <ChevronRight size={13} aria-hidden="true" />
+                {given!.length ? <Faces of="here" bots={given!.map((bot) => ({ id: bot.botId, look: bot.look }))} /> : <span>None</span>}
+                <ChevronRight size={13} aria-hidden="true" />
               </button>
             </Line>
           )}
           {page.status?.workOnThreads === false && (
-            <div className="dp-foot">
-              <span className="dp-warn">Work here is off</span>
+            <Line label={<span className="dp-warn">Work here is off</span>}>
               <TextButton
                 disabled={page.busy}
                 onClick={() =>
@@ -160,16 +212,120 @@ export function HereCard({
               >
                 Turn on
               </TextButton>
-            </div>
+            </Line>
+          )}
+          {!phone && (
+            <button type="button" className="dp-line dp-goto" data-move="here-advanced" onClick={() => onShow('advanced')}>
+              <span>Advanced</span>
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
           )}
         </>
       ) : (
-        <p className="dp-muted">
-          {view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}
-        </p>
+        <p className="dp-muted">{view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}</p>
       )}
-      {place?.note}
-    </section>
+    </>
+  )
+}
+
+/** Which of this computer's bots the device can use, one switch each. */
+function BotsPage({ view, bots, reload, onBack }: { view: DeviceView; bots: readonly DeviceBot[]; reload: () => void; onBack: () => void }) {
+  const page = usePage()
+  const { node, name, policy } = view
+  const on = bots.filter((bot) => bot.on).map((bot) => bot.botId)
+  const set = (botIds: string[], message: string) =>
+    void page
+      .change(message, { method: SET_DEVICE_BOTS, params: { node, botIds } }, { method: SET_DEVICE_BOTS, params: { node, botIds: on } })
+      .then(reload)
+  const all = on.length === bots.length
+  return (
+    <>
+      <PageHead title="Bots" sub={`for ${name}`} onBack={onBack}>
+        <TextButton
+          disabled={page.busy}
+          onClick={() => (all ? set([], `${name} can’t use your bots`) : set(bots.map((bot) => bot.botId), `${name} can use all your bots`))}
+        >
+          {all ? 'All off' : 'All on'}
+        </TextButton>
+      </PageHead>
+      <div
+        className="dp-bots"
+        title={policy && (policy.bots === 'full' ? 'With this access it can also set these bots up and make new ones.' : 'It chats with them. With Full control it can also set them up.')}
+      >
+        {bots.map((bot) => (
+          <div key={bot.botId} className={`dp-line dp-bot${bot.on ? '' : ' off'}`}>
+            <Face id={`here-${bot.botId}`} look={bot.look} size={24} />
+            <span className="dp-bot-name">
+              <b title={bot.name}>{bot.name}</b>
+              {bot.every && <small>On all your devices</small>}
+            </span>
+            <Switch
+              checked={bot.on}
+              label={`${name} can use ${bot.name}`}
+              disabled={page.busy}
+              onChange={(next) => set(next ? [...on, bot.botId] : on.filter((id) => id !== bot.botId), `${name} ${next ? 'can' : 'can’t'} use ${bot.name}`)}
+            />
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
+/** Every single thing Access sets, one by one, and what the device did here. Each change counts at once. */
+function AdvancedPage({ view, policy, place, onBack, onActivity }: { view: DeviceView; policy: BridgeNodePolicy; place?: string; onBack: () => void; onActivity?: () => void }) {
+  const page = usePage()
+  const { node, name } = view
+  const here = place ? `on ${place}` : 'here'
+  const set = (change: Partial<BridgeNodePolicy>, message: string) =>
+    void page.change(message, { method: 'bridge.policy', params: { node, ...change } }, { method: 'bridge.policy', params: { node, ...before(policy, change) } })
+  const flag = (key: 'work' | 'terminal' | 'editor', label: string, title: string) =>
+    policy[key] !== undefined && (
+      <Line label={label} title={title}>
+        <Switch checked={!!policy[key]} label={label} disabled={page.busy} onChange={(on) => set({ [key]: on }, `${label}: ${on ? 'on' : 'off'} for ${name}`)} />
+      </Line>
+    )
+  return (
+    <>
+      <PageHead title="Advanced" sub={`for ${name}`} onBack={onBack} />
+      <div data-mousse-guarded="">
+        {flag('work', 'Work on threads', `Starts, answers and stops threads ${here}. Private threads are never shared.`)}
+        {flag('terminal', 'Terminals', `Opens a shell ${here}, as you`)}
+        {flag('editor', 'Editor connections', `Its editor opens folders ${here}, as you`)}
+        <Line label="Permission limit" title={`The highest permission mode of threads it starts ${here}`}>
+          <Select<PermissionMode>
+            size="small"
+            align="end"
+            className={`${SELECT} tight`}
+            ariaLabel="Permission limit"
+            value={policy.maxPermissionMode}
+            options={PERMISSION_MODES.map((mode) => ({ value: mode, label: describePermissionMode(mode) }))}
+            disabled={page.busy}
+            onChange={(maxPermissionMode) => set({ maxPermissionMode }, `${name}: up to ${describePermissionMode(maxPermissionMode)}`)}
+          />
+        </Line>
+        {policy.agentReach !== undefined && (
+          <Line label="Its agents change" title={`What its agents can change ${here}`}>
+            <Select<AgentReach>
+              size="small"
+              align="end"
+              className={`${SELECT} tight`}
+              ariaLabel="Its agents change"
+              value={policy.agentReach}
+              options={AGENT_REACH_CHOICES}
+              disabled={page.busy}
+              onChange={(agentReach) => set({ agentReach }, `Changed what ${name}’s agents can do ${here}`)}
+            />
+          </Line>
+        )}
+      </div>
+      {onActivity && (
+        <button type="button" className="dp-line dp-goto" onClick={onActivity}>
+          <span>What it did here</span>
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      )}
+    </>
   )
 }
 
@@ -187,30 +343,32 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
   }
   const busy = page.busy || waiting
   return (
-    <section className="dp-card asking" aria-label="This computer" data-mousse-decision="">
-      <ThisComputerHead />
-      <p className="dp-ask">Let {ask.name} use this computer?</p>
-      <Line label="Access">
-        <Select<AccessChoice>
-          size="small"
-          align="end"
-          className={SELECT}
-          ariaLabel="Access"
-          value={answer}
-          options={accessOptions(phone, answer).filter((option) => option.value !== 'custom')}
-          disabled={busy}
-          onChange={(access) => access !== 'custom' && setAnswer(access)}
-        />
-      </Line>
-      <div className="dp-actions end">
-        <button type="button" className="settings-btn" disabled={busy} onClick={() => void send(false)}>
-          Don’t allow
-        </button>
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void send(true)}>
-          Allow
-        </button>
+    <Side id="here" label="This computer">
+      <div className="dp-page asking" data-move="here-page" data-move-as="swap" data-mousse-decision="">
+        <ThisHead />
+        <p className="dp-ask">Let {ask.name} use this computer?</p>
+        <Line label="Access">
+          <Select<AccessChoice>
+            size="small"
+            align="end"
+            className={SELECT}
+            ariaLabel="Access"
+            value={answer}
+            options={accessOptions(phone, answer).filter((option) => option.value !== 'custom')}
+            disabled={busy}
+            onChange={(access) => access !== 'custom' && setAnswer(access)}
+          />
+        </Line>
+        <div className="dp-actions end">
+          <button type="button" className="settings-btn" disabled={busy} onClick={() => void send(false)}>
+            Don’t allow
+          </button>
+          <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void send(true)}>
+            Allow
+          </button>
+        </div>
       </div>
-    </section>
+    </Side>
   )
 }
 
@@ -218,22 +376,19 @@ export function AskCard({ ask, phone }: { ask: DeviceAsk; phone: boolean }) {
 export function LettingCard({ ask }: { ask: DeviceAsk }) {
   const page = usePage()
   return (
-    <section className="dp-card" aria-label="This computer">
-      <ThisComputerHead />
-      <p className="dp-muted">You let {ask.name} in. It shows up as soon as it’s connected.</p>
-      {ask.invitation && (
-        <div className="dp-actions end">
-          <button
-            type="button"
-            className="settings-btn"
-            disabled={page.busy}
-            onClick={() => void page.act('netEngine.invite.cancel', { invitation: ask.invitation })}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-    </section>
+    <Side id="here" label="This computer">
+      <div className="dp-page" data-move="here-page" data-move-as="swap">
+        <ThisHead />
+        <p className="dp-muted">You let {ask.name} in. It shows up as soon as it’s connected.</p>
+        {ask.invitation && (
+          <div className="dp-actions end">
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => void page.act('netEngine.invite.cancel', { invitation: ask.invitation })}>
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    </Side>
   )
 }
 

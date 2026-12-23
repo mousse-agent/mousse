@@ -27,6 +27,8 @@ export interface PairWay {
   key?: string
   /** The owner picked this way by hand. */
   chosen?: true
+  /** The round trip over it, while it is in use or stands by, once one was measured. */
+  ms?: number
   /** Relay: the two talk directly now, over a path the relay set up. */
   straight?: true
   /** This computer finds the device this way by itself, so it can't be turned off (the service refuses it). */
@@ -86,6 +88,7 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, l
         ? 'Not on this network now'
         : undefined
   const address = outboundAddress(route, way, device)
+  const ms = live ? (device.rttMs ?? check?.ms) : state === 'ready' ? check?.ms : undefined
   const own = !!address && (way === 'tailnet' || way === 'public' || way === 'tunnel') && route.key.includes('://') && !device.reach?.addresses.includes(route.key)
   return {
     way,
@@ -96,6 +99,7 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, l
     ...(own ? { own: route.key } : {}),
     ...(check ? { key: route.key } : {}),
     ...(check && device.routeChoice?.preferred === route.key ? { chosen: true as const } : {}),
+    ...(ms !== undefined ? { ms: Math.round(ms) } : {}),
     ...(quic ? { straight: true as const } : {})
   }
 }
@@ -155,6 +159,7 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
       ...first,
       ...(first.address ? {} : second.address ? { address: second.address, ...(second.own ? { own: second.own } : {}) } : {}),
       ...(first.key ? {} : second.key ? { key: second.key } : {}),
+      ...(first.ms === undefined && first.state === 'live' && second.state === 'live' && second.ms !== undefined ? { ms: second.ms } : {}),
       ...(second.chosen ? { chosen: true as const } : {})
     })
   }
@@ -173,6 +178,7 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
       way,
       name: WAY_NAME[way],
       state: live ? 'live' : 'idle',
+      ...(live && device.rttMs !== undefined && (device.dialledThere || device.direction === 'in') ? { ms: Math.round(device.rttMs) } : {}),
       ...(granted === 'quic' ? { straight: true as const } : {})
     })
   }

@@ -594,6 +594,74 @@ describe('choosing the Mousse ID picture', () => {
       expect(plus.view().plus?.profile).toEqual(PROFILE)
     }
   })
+
+  it('takes a new username and shows it at once, unless this computer changed account meanwhile', async () => {
+    const saved = { profile: { ...PROFILE, username: 'grace', revision: 8 } }
+    const { h, call } = await picker({ 'plus.profile.set': saved })
+    const status = await call('netEngine.plus.setUsername', { username: 'grace' })
+    expect(h.sent('plus.profile.set')).toEqual([{ username: 'grace' }])
+    expect(status.plus?.profile).toMatchObject({ username: 'grace', revision: 8 })
+
+    let answer!: (reply: Json) => void
+    const late = await picker({}, (op) =>
+      op === 'plus.profile.set' ? new Promise<Json>((resolve) => { answer = resolve }) : undefined
+    )
+    const saving = late.call('netEngine.plus.setUsername', { username: 'grace' })
+    await settle()
+    late.h.emit({ ev: 'plus.status', configured: true, linked: false, url: 'https://plus.test' })
+    answer(saved)
+    await saving
+    expect(late.plus.view().plus?.profile).toBeUndefined()
+  })
+
+  it('says why a username is refused, and passes on only a free name Plus could take', async () => {
+    const { call } = await picker({ 'plus.profile.check': { available: false, reason: 'taken', suggestion: 'ada2' } })
+    expect(await call('netEngine.plus.checkUsername', { username: 'ada' })).toEqual({ available: false, reason: 'taken', suggestion: 'ada2' })
+    const odd = await picker({ 'plus.profile.check': { available: false, reason: 'because', suggestion: 'Not A Name' } })
+    expect(await odd.call('netEngine.plus.checkUsername', { username: 'ada' })).toEqual({ available: false })
+    for (const [details, line] of [
+      [{ helper: 'taken' }, 'That username is taken.'],
+      [{ helper: 'local', local: 'username_invalid' }, 'Use 3 to 24 letters, numbers, or single . _ - between them, starting with a letter.']
+    ] as const) {
+      const refused = await picker({ 'plus.profile.set': new NetError('internal', 'internal detail', { details }) })
+      await expect(refused.call('netEngine.plus.setUsername', { username: 'ada' })).rejects.toThrow(line)
+    }
+  })
+
+  it('uploads a photo whole, in parts the helper can read', async () => {
+    const photo = Buffer.from(Array.from({ length: 100_001 }, (_, i) => i % 251)).toString('base64')
+    const { h, call } = await picker({ 'plus.profile.avatar': { upload: 'u1' } })
+    await call('netEngine.plus.setPhoto', { data: photo })
+    const parts = h.sent('plus.profile.avatar') as Array<{ data: string; upload?: string; more?: boolean }>
+    expect(Buffer.concat(parts.map((part) => Buffer.from(part.data, 'base64'))).toString('base64')).toBe(photo)
+    expect(parts.map(({ upload, more }) => ({ upload, more }))).toEqual([
+      { upload: undefined, more: true },
+      { upload: 'u1', more: true },
+      { upload: 'u1', more: undefined }
+    ])
+    for (const part of parts) expect(part.data.length % 4 === 0 && part.data.length < 64 * 1024).toBe(true)
+    for (const data of ['', 'not base64!', 'abc', 'A'.repeat(2_000_004)])
+      await expect(call('netEngine.plus.setPhoto', { data })).rejects.toMatchObject({ code: 'bad_request' })
+  })
+
+  it('never finishes a photo on another account than it began with', async () => {
+    let answer!: (reply: Json) => void
+    const { h, call } = await picker({}, (op) =>
+      op === 'plus.profile.avatar' ? new Promise<Json>((resolve) => { answer = resolve }) : undefined
+    )
+    const sent: number[] = []
+    const request = h.stub.request.bind(h.stub)
+    ;(h.stub as unknown as { request: (op: string, fields?: Json) => Promise<Json> }).request = (op, fields) => {
+      if (op === 'plus.profile.avatar') sent.push(1)
+      return request(op, fields)
+    }
+    const uploading = call('netEngine.plus.setPhoto', { data: 'A'.repeat(120_000) })
+    await settle()
+    h.emit({ ev: 'plus.status', ...LINKED, linked_account: 'bob@example.com' })
+    answer({ upload: 'u1' })
+    await expect(uploading).rejects.toThrow("The Mousse ID request didn't go through.")
+    expect(sent).toHaveLength(1)
+  })
 })
 
 describe('EnginePlus linkGeneration', () => {

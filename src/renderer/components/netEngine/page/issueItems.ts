@@ -87,13 +87,12 @@ export function issueItems(context: IssueContext): IssueItem[] {
 function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, issue: DeviceIssue): IssueItem {
   const { name, node } = view
   const remove: IssueButton = { label: 'Remove…', quiet: true, run: () => page.remove(node) }
-  const row = (title: string, text: string | undefined, buttons: IssueButton[], detail?: string): IssueItem => ({
+  const row = (title: string, text: string, buttons: IssueButton[]): IssueItem => ({
     id: `${issue.kind}-${node}`,
     order: ISSUE_ORDER[issue.kind],
     node,
     title,
-    ...(text ? { text } : {}),
-    ...(detail ? { detail } : {}),
+    text,
     buttons
   })
   switch (issue.kind) {
@@ -104,20 +103,6 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
       ])
     case 'no_way':
       return row(`${name} has no way to connect`, 'Every way is off.', [{ label: 'Turn one on', run: () => open(node) }])
-    case 'broken':
-      return row(
-        view.line.text,
-        undefined,
-        view.line.again ? [{ label: 'Try again', run: () => void page.act('netEngine.retry', { node }) }] : [],
-        view.line.detail
-      )
-    case 'way':
-      return {
-        ...row(`${issue.way} to ${name} isn’t working`, `${issue.why}. It connects another way.`, [
-          { label: 'Try again', run: () => void page.act('netEngine.retry', { node }) }
-        ]),
-        id: `way-${node}-${issue.way}`
-      }
     case 'new':
       return row(`${name} is new`, 'Your Mousse ID linked it by itself.', [remove, { label: 'That’s mine', run: () => seen.know(view) }])
     case 'old_copy':

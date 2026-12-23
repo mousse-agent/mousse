@@ -1,5 +1,4 @@
-import type { NetEnginePlus } from '../../../shared/netEngine/local'
-import { formatBytes } from '../../../shared/storage'
+import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
 
 /** A host as the user knows it: its name here, else the start of its id. */
 export const hostLabel = (item: { host: string; hostName?: string }): string =>
@@ -73,35 +72,71 @@ export function plusStateWord(plus: NetEnginePlus): { text: string; ok: boolean;
   }
 }
 
-/** At this share of an allowance used, its line turns amber. */
+/** At this share of an allowance used, it turns amber. */
 export const USAGE_WARN_SHARE = 0.8
 
+/** One of the Mousse relay's monthly allowances, and how much of it is used. */
+export interface PlusUse {
+  id: 'interactive' | 'bulk'
+  name: string
+  used: number
+  total: number
+  /** 0 to 1. */
+  share: number
+}
+
 /**
- * The Mousse relay's one line: what is left this month of the allowance closer to running out, "3.2 GB of 5 GB
- * left · resets 1 Jan". Copies (bulk) and Typing (interactive) are separate pools that can't pay for each other, so
- * they are never added up; the one with the smaller share left shows, named only when it is Typing, and one used up
- * says so. Nothing used shows the whole allowance. No time: a block's lifetime is not a limit. Undefined without an
- * allowance.
+ * How much of each of the Mousse relay's allowances is used. They can't pay for each other, so they are never added up.
+ * Empty without an allowance.
  */
-export function mousseRelayLine(plus: NetEnginePlus): { line: string; warn: boolean } | undefined {
-  const pools = [
-    { name: 'Copies', pool: plus.bulk },
-    { name: 'Typing', pool: plus.interactive }
-  ].flatMap(({ name, pool }) => {
+export function plusUse(plus: NetEnginePlus): PlusUse[] {
+  return (
+    [
+      { id: 'interactive', name: 'Threads and typing' },
+      { id: 'bulk', name: 'File copies' }
+    ] as const
+  ).flatMap((item): PlusUse[] => {
+    const pool = plus[item.id]
     if (!pool?.allowance) return []
+    const total = pool.allowance
     // A reported use first; what is available is the fallback when Plus sends none.
-    const left = Math.max(0, pool.used !== undefined ? pool.allowance - pool.used : (pool.available ?? pool.allowance))
-    return [{ name, left, total: pool.allowance, share: left / pool.allowance }]
+    const used = Math.min(total, Math.max(0, pool.used ?? total - (pool.available ?? total)))
+    return [{ ...item, used, total, share: used / total }]
   })
-  if (!pools.length) return undefined
-  // Copies first, so it shows when both have the same share left.
-  const low = pools.reduce((a, b) => (b.share < a.share ? b : a))
-  const reset = plus.usageResetsAt ? ` · resets ${shortDate(plus.usageResetsAt)}` : ''
-  const words =
-    low.left === 0
-      ? `${low.name} used up`
-      : `${low.name === 'Typing' ? 'Typing: ' : ''}${formatBytes(low.left)} of ${formatBytes(low.total)} left`
-  return { line: `${words}${reset}`, warn: low.total - low.left >= low.total * USAGE_WARN_SHARE }
+}
+
+/** The allowance that runs out first. */
+export const closestUse = (use: readonly PlusUse[]): PlusUse | undefined =>
+  use.length ? use.reduce((a, b) => (b.share > a.share ? b : a)) : undefined
+
+/** "6%". Never 0% for a little, nor 100% while some is left. */
+export const usePercent = (share: number): string =>
+  share > 0 && share < 0.01 ? '<1%' : `${share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`
+
+/** "Starts again on 1 Jan.", when Plus said when. */
+export const usageReset = (plus: NetEnginePlus): string | undefined =>
+  plus.usageResetsAt ? `Starts again on ${shortDate(plus.usageResetsAt)}.` : undefined
+
+/** A device of the Mousse ID, as its list names it. */
+export interface PlusDevice {
+  id: string
+  name: string
+  phone: boolean
+  /** Connected with this computer now; undefined where this computer doesn't know it as a device. */
+  online?: boolean
+}
+
+/** The other devices of the Mousse ID: what the account lists, joined with what this computer is linked to. */
+export function plusDevices(status: NetEngineStatus): PlusDevice[] {
+  const linked = status.devices.filter((device) => device.fromAccount || device.automaticComputer)
+  const known = linked.map((device): PlusDevice => ({ id: device.node, name: device.name, phone: device.deviceKind === 'phone', online: device.online }))
+  const ids = new Set(linked.map((device) => device.shortId.toLowerCase()))
+  const names = new Set(known.map((device) => device.name))
+  // A computer of the account this one isn't linked to.
+  const others = (status.account?.computers ?? [])
+    .filter((computer) => !ids.has(computer.device.toLowerCase()) && !names.has(computer.name))
+    .map((computer): PlusDevice => ({ id: computer.endpoint, name: computer.name, phone: false }))
+  return [...known, ...others].sort((a, b) => Number(a.phone) - Number(b.phone))
 }
 
 /**

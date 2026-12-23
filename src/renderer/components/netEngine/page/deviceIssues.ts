@@ -6,10 +6,6 @@ export type DeviceIssue =
   | { kind: 'fix' }
   /** Every way to it is off. */
   | { kind: 'no_way' }
-  /** Its link is only half there, or its clock or SSH sign-in needs the owner; `view.line` says which. */
-  | { kind: 'broken' }
-  /** One way needs the owner while another carries the connection. */
-  | { kind: 'way'; way: string; why: string }
   /** The Mousse ID linked it and this owner hasn't said it's theirs. */
   | { kind: 'new' }
   /** Another device here has its name and is newer: this one may be what is left of it from before. */
@@ -20,8 +16,6 @@ export type DeviceIssue =
 export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Object.freeze({
   fix: 1,
   no_way: 1,
-  broken: 1,
-  way: 2,
   new: 2,
   old_copy: 2,
   stale: 3
@@ -29,7 +23,7 @@ export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Obj
 
 /**
  * What this owner should know or decide about one device. Only things a person can act on: a device that is merely
- * offline, or a way that didn't answer while another one works, is never listed.
+ * offline is never listed. A link that works badly is marked at the device itself (`problems`), not here.
  */
 export function deviceIssues(
   view: DeviceView,
@@ -41,12 +35,7 @@ export function deviceIssues(
   if (view.fix) return [{ kind: 'fix' }]
   const issues: DeviceIssue[] = []
   if (view.state?.kind === 'no_way') issues.push({ kind: 'no_way' })
-  else if (view.line.tone === 'warn') issues.push({ kind: 'broken' })
   else if (view.stale && !kept) issues.push({ kind: 'stale' })
-  // Only its owner can put an SSH sign-in right: every other way that fails is tried again by itself.
-  if (view.online)
-    for (const way of view.ways)
-      if (way.way === 'ssh' && way.state === 'failed') issues.push({ kind: 'way', way: way.name, why: way.why ?? 'It couldn’t connect' })
   if (isNew) issues.push({ kind: 'new' })
   return issues
 }

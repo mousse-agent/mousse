@@ -4,16 +4,17 @@ import { ExternalLink } from '../../../lib/icons'
 import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
+import { deliberate } from './parts'
 
 const list = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
- * computers of this owner have the device too, one tick takes it off them as well. Stopping only one direction is what
- * the two switches are for.
+ * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID is
+ * unlinked from that on the website. Stopping only one direction is what the two switches are for.
  */
-export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () => void }) {
+export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => void }) {
   const page = usePage()
   const { name, node } = view
   const hand = !!view.engine && !view.fromAccount
@@ -34,8 +35,8 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
 
   if (view.fromAccount)
     return (
-      <section className="dp-remove" aria-label={`Remove ${name}`}>
-        <h3>Remove {name}?</h3>
+      <>
+        <b>Unlink {name}?</b>
         <p className="dp-muted">It leaves your Mousse ID, so every computer drops it. To use it again, sign in on it again.</p>
         <div className="dp-actions end">
           <button type="button" className="settings-btn" onClick={onClose}>
@@ -44,15 +45,15 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
           <button
             type="button"
             className="settings-btn danger"
-            onClick={() => {
+            onClick={deliberate(() => {
               openPlusDevices(page.status?.plus)
               onClose()
-            }}
+            })}
           >
-            <ExternalLink size={14} aria-hidden="true" /> Remove on the website
+            <ExternalLink size={14} aria-hidden="true" /> Unlink on the website
           </button>
         </div>
-      </section>
+      </>
     )
 
   const remove = () => {
@@ -64,8 +65,8 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
     )
   }
   return (
-    <section className="dp-remove" aria-label={`Remove ${name}`}>
-      <h3>Remove {name}?</h3>
+    <>
+      <b>Remove {name}?</b>
       <p className="dp-muted">
         {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'} To use it again, pair it
         again.
@@ -80,10 +81,17 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
         <button type="button" className="settings-btn" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={remove}>
+        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(remove)}>
           Remove
         </button>
       </div>
-    </section>
+    </>
   )
 }
+
+/** The same on its own, for a device the page doesn't show beside this computer. */
+export const RemoveCard = ({ view, onClose }: { view: DeviceView; onClose: () => void }) => (
+  <section className="dp-remove" aria-label={`Remove ${view.name}`}>
+    <RemoveBox view={view} onClose={onClose} />
+  </section>
+)
