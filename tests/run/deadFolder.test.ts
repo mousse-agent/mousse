@@ -184,6 +184,20 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     expect(w.prompts().map((prompt) => /first|waited|from the phone/.exec(prompt)?.[0])).toEqual(['first', 'waited', 'from the phone'])
   })
 
+  it('Send now runs a waiting message past the one kept for Retry', async () => {
+    const w = world(worktree)
+    w.die()
+    await w.send('first')
+    await w.send('waited')
+    await w.send('sent now')
+    await waitFor(() => w.runs()[0] === 'failed', 'the failure')
+    w.back()
+    const item = w.d.orch.listQueue(w.thread.id).find((entry) => entry.content === 'sent now')!
+    expect(w.d.orch.promoteQueueItem(w.thread.id, item.id)).toEqual({ ok: true })
+    await waitFor(() => w.prompts().length === 2, 'both waiting messages')
+    expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now', 'waited'])
+  })
+
   it('a restart leaves the queue behind the message kept for Retry, which still goes first', async () => {
     const w = world(worktree)
     w.die()

@@ -14090,6 +14090,7 @@ export class OrchestratorService extends EventEmitter {
     }
     const toFront = (items: QueuedMessage[]): QueuedMessage[] => liftStopHold(move(items), new Set([itemId]))
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
+    session.sentNowItemId = itemId
     this.emitQueueUpdated(session.threadId, session.queue)
   }
 
@@ -19282,13 +19283,13 @@ export class OrchestratorService extends EventEmitter {
           // Steers no live turn takes any more are ordinary messages again, first in line.
           const demoted = demoteSteerItems(disk, this.orphanedSteerIds(session, disk), { toFront: true })
           // Read here, in the transaction the claim is written in.
-          const result = this.queueIsHeld(threadId, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
+          const result = this.queueIsHeld(session, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
           claimed = result.claimed
           return result.items
         })
       } else {
         const demoted = demoteSteerItems(session.queue, this.orphanedSteerIds(session, session.queue), { toFront: true })
-        const result = this.queueIsHeld(session.threadId, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
+        const result = this.queueIsHeld(session, demoted) ? { items: demoted, claimed: null } : claimNextNormal(demoted, claimOwner)
         session.queue = result.items
         claimed = result.claimed
       }
@@ -19463,8 +19464,9 @@ export class OrchestratorService extends EventEmitter {
    * Whether nothing queued may start on the thread now: it is paused (only the pause's continue message goes), a
    * compaction runs, a restart's continuation goes first, or a message waits for Retry.
    */
-  private queueIsHeld(threadId: string, items: QueuedMessage[]): boolean {
-    return this.pausedHoldsQueue(threadId, items) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId) || this.retryHoldsQueue(threadId)
+  private queueIsHeld(session: ThreadSession, items: QueuedMessage[]): boolean {
+    const { threadId } = session
+    return this.pausedHoldsQueue(threadId, items) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId) || this.retryHoldsQueue(session, items)
   }
 
   /**
@@ -19494,12 +19496,13 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, would fail the same way
-   * while its folder can't be set up, and would take the kept copy with it once it can. Retry or a new message goes
-   * first, and its turn's end lets the queue go on.
+   * while its folder can't be set up, and would take the kept copy with it once it can. Retry, a new message or Send now
+   * goes first, and its turn's end lets the queue go on.
    */
-  private retryHoldsQueue(threadId: string): boolean {
-    const threadDir = this.resolveThreadDir(threadId)
-    return Boolean(threadDir) && this.keepsMessageForRetry(threadId, threadDir!)
+  private retryHoldsQueue(session: ThreadSession, items: QueuedMessage[]): boolean {
+    const threadDir = this.resolveThreadDir(session.threadId)
+    if (!threadDir || !this.keepsMessageForRetry(session.threadId, threadDir)) return false
+    return !session.sentNowItemId || listTurnMessages(items)[0]?.id !== session.sentNowItemId
   }
 
   /**
@@ -19655,7 +19658,7 @@ export class OrchestratorService extends EventEmitter {
       const hasPendingNormal = listTurnMessages(session.queue).length > 0
       // A compaction a restart cut short holds nothing (its row was
       // settled as interrupted when the session loaded, and its saved hold is removed here).
-      if (!hasPendingNormal || this.queueIsHeld(threadId, session.queue)) return
+      if (!hasPendingNormal || this.queueIsHeld(session, session.queue)) return
       this.startupDrainScheduled.add(threadId)
       this.startupDrainPending.push(threadId)
     } catch (err) {
