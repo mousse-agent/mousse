@@ -204,8 +204,6 @@ export const fingerprintOf = (identity: string): string =>
  */
 export const shortDeviceId = (identity: string): string => fingerprintOf(identity).slice('sha256:'.length).slice(0, 16)
 
-/** What a pairing row is called before the other computer said its name. */
-
 /**
  * Pairing both ways (§5.1) and removal (§5.4) for one run of the engine: the host's invitations and approvals, the
  * joiner's journal (`consented` → `joined` → `granted` → `connected`), the host's `awaiting_pairback` rows, the
