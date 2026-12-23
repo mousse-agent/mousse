@@ -99,6 +99,7 @@ import {
   threadChipParts,
   threadChipRegistry
 } from '../lib/composerThreadChips'
+import { lastMessageFailure } from '../../shared/setupFailure'
 import { threadLinkStatus } from '../../shared/threadAttention'
 import { threadLink } from '../../shared/threadLink'
 import { parseRef } from '../../shared/ref'
@@ -2932,7 +2933,7 @@ function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: 
   const status = reach !== 'online'
     ? reach
     : thread
-      ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun)
+      ? threadLinkStatus(activity, lastPhase, false, lastMessageFailure(thread) !== undefined, thread.lastRun)
       : node || parseRef(threadId) ? 'quiet' : 'missing'
   const parts = threadChipParts(token)
   return (
