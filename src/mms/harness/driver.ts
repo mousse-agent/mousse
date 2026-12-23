@@ -93,6 +93,8 @@ export interface InstallProgress {
   fraction?: number
   receivedBytes?: number
   totalBytes?: number
+  /** It waits for something (running chats) before changing anything: cancelling it now is safe. */
+  waiting?: true
 }
 
 export interface InstallResult {
