@@ -39,6 +39,8 @@ export interface GroupBotBinding {
   mousseBotId: string
   /** Member IDs whose mentions invoke the bot. Anyone else's mention is read and skipped. */
   allowed: readonly string[]
+  /** What its owner lets it use there now: of its memory choices, only those of the account signed in (`BotBindings.current`). */
+  tools?: readonly string[]
 }
 
 /** A reply kept before it is handed to the client, until it has a final outcome. */
@@ -51,6 +53,8 @@ export interface PendingGroupReply {
   text?: string
   /** The text as the OS vault encrypted it. The only form of it on disk. */
   sealed?: string
+  /** What the answer rests on (`GroupBotTurns.mention`): dropped once its owner took that back. */
+  needs?: readonly string[]
   /** Written to the client: from now on it may have committed. Saved directly before the write, not while it waits. */
   dispatched: boolean
   /** An earlier write may have left it in the client's journal, which can then forget it as soon as it is posted. */
@@ -96,7 +100,12 @@ export interface GroupBotTurns {
     text: string
     /** The channel's messages before the mention, oldest first (read-only, at most a page). */
     recent?: { memberId: string; text: string }[]
-  }): Promise<{ reply?: string }>
+  }): Promise<{ reply?: string; /** The tool choices the answer rests on: never posted once one is taken back. */ needs?: readonly string[] }>
+}
+
+/** Whether every choice an answer rests on (`needs`) still stands in the binding as it is now. */
+export function stillHolds(needs: readonly string[] | undefined, now: Pick<GroupBotBinding, 'tools'>): boolean {
+  return !needs || needs.every((choice) => now.tools?.includes(choice))
 }
 
 /** What the bridge needs of the chat Group client (`GroupService`). */
@@ -492,7 +501,7 @@ export class GroupBotBridge {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
         const now = this.current ? this.current(binding) : binding
-        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && reply.mousseBotId === now.mousseBotId
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && reply.mousseBotId === now.mousseBotId && stillHolds(reply.needs, now)
       }
       const mark = (dispatched: boolean, saved = true) => {
         const before = state
@@ -636,7 +645,7 @@ export class GroupBotBridge {
         const still = recent.length ? await this.inChannel(binding, mention.channelId).catch(() => undefined) : true
         if (still === false) continue
         if (!still) recent = []
-        const { reply } = await this.turns.mention({
+        const { reply, needs } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
           groupBotId: binding.botId,
           groupId: binding.groupId,
@@ -647,15 +656,16 @@ export class GroupBotBridge {
           ...(recent.length ? { recent } : {})
         })
         const text = fitted(reply ?? '')
-        // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
+        // Unbound, or this person no longer allowed, or what the answer rests on taken back, while the bot was answering: nothing is posted.
         const after = this.current ? this.current(binding) : binding
-        if (!text || !after?.allowed.includes(mention.memberId)) continue
+        if (!text || !after?.allowed.includes(mention.memberId) || !stillHolds(needs, after)) continue
         const pending: PendingGroupReply = {
           opId: `group-reply-${mention.messageId}`,
           channelId: mention.channelId,
           memberId: mention.memberId,
           mousseBotId: binding.mousseBotId,
           text,
+          ...(needs ? { needs } : {}),
           dispatched: false
         }
         state = { ...state, pending: [...state.pending, pending] }
