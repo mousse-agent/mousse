@@ -36,10 +36,15 @@ export function keepTogether(kept: readonly KeptMessage[], failed: readonly Kept
   return all
 }
 
-/** Whether `message` is still what a Retry of `messages` sent: its words or mode can be edited while it waits in the queue. */
-export function isJoined(messages: readonly KeptMessage[], message: KeptMessage): boolean {
+/**
+ * What is kept when `message`, which a Retry of `messages` sent, fails too: each one as it was. It can be edited while it
+ * waits in the queue: a new mode is then the mode of each, and with new words it is one message.
+ */
+export function keptAgain(messages: readonly KeptMessage[], message: KeptMessage): KeptMessage[] {
   const joined = joinKept(messages)
-  return joined.content === message.content && isDeepStrictEqual(joined.mode, message.mode)
+  if (joined.content !== message.content) return [message]
+  if (isDeepStrictEqual(joined.mode, message.mode)) return [...messages]
+  return messages.map((one) => ({ ...one, mode: message.mode }))
 }
 
 /** The kept messages as the one that Retry sends, in the mode of the last. */

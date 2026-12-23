@@ -37,7 +37,7 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { addRetrySent, isJoined, joinKept, keepTogether, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
+import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
 import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
 import type { UserAction } from '../git/gitPolicy'
@@ -17636,9 +17636,8 @@ export class OrchestratorService extends EventEmitter {
       ...(opts?.fromComposer ? { returned: true } : {})
     }
     const recordSetupFailure = (threadDir: string, error: unknown): void => {
-      // Retry sends every kept message as one: when it fails too, each stays kept as it was, unless it was edited in the queue.
       const retried = this.takeRetried(session.threadId, opts?.runId)?.messages
-      const messages = retried && isJoined(retried, message) ? retried : [message]
+      const messages = retried ? keptAgain(retried, message) : [message]
       // What the queue carries besides a message (a notice, a continuation) goes back there, to go with a later turn.
       const staysQueued = Boolean(queueItemId) && (!displayUserMessage || Boolean(opts?.fromInbox || opts?.settleNotice?.length || opts?.backgroundNotice?.length))
       const kept = this.recordSetupFailure(session.threadId, threadDir, messages, error, {

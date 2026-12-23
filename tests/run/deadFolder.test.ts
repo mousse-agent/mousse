@@ -298,24 +298,24 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     await waitFor(() => !existsSync(join(dir, 'setup-retry-sent.json')), 'nothing left of them')
   })
 
-  it('a Retry whose mode was changed in the queue is kept in that mode when it fails', async () => {
+  it('a Retry whose mode was changed in the queue leaves each message as it was, in that mode, when it fails', async () => {
     const w = world(worktree)
-    w.die()
-    await w.send('kept', { mode: 'agent' })
-    await waitFor(() => w.runs()[0] === 'failed', 'the message')
+    await failsFromQueue(w, 'waited')
+    expect(await w.type('typed')).toBe('back')
     w.back()
     const lease = tryAcquireExecutionLease(w.d.store.getThreadDir(w.thread.id)!, { source: 'git-operation' })!
     await w.d.orch.retrySetup(w.thread.id)
     await waitFor(() => w.d.orch.listQueue(w.thread.id).length === 1, 'the Retry in the queue')
     const skill = { type: 'skill', skillId: 'write' }
-    await w.call('queue.edit', { threadId: w.thread.id, itemId: w.d.orch.listQueue(w.thread.id)[0]!.id, content: 'kept', mode: skill })
+    await w.call('queue.edit', { threadId: w.thread.id, itemId: w.d.orch.listQueue(w.thread.id)[0]!.id, mode: skill })
     w.die()
     releaseExecutionLeaseHandle(lease)
     await waitFor(() => w.failure() !== undefined, 'the Retry to fail')
     w.back()
+    expect(await w.type('typed')).toBe('ran')
     const sent = vi.spyOn(w.d.orch, 'send')
     await w.d.orch.retrySetup(w.thread.id)
-    expect(sent.mock.lastCall?.[0]).toEqual({ content: 'kept', mode: skill })
+    expect(sent.mock.lastCall?.[0]).toEqual({ content: 'waited', mode: skill })
   })
 
   it.each(['', ', also when Mousse quits right after'])('a Retry that is stopped before it starts is kept for the next one%s', async (quits) => {
