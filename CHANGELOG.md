@@ -51,6 +51,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
 - The older Spaces chat and the local agent group chats are gone from the Chats tab, with their commands. Groups and your bots stay as they are. Chats you made there stay on disk but no longer show.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
+- `mousse-cli update` now picks the newest version made for your computer, instead of failing when the latest one is not out for it.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
