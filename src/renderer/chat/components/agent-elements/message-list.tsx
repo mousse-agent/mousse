@@ -471,12 +471,7 @@ function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserM
           <CustomUserMessage message={prompt} className={userMessageClassName} enableImagePreview={enableImagePreview} />
           {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. An
               agent's row has its toolbar on its own line. */}
-          {agentOriginOfMessage(prompt) === undefined && (
-            <>
-              <div aria-hidden className="h-[28px]" />
-              <SendingClock />
-            </>
-          )}
+          {agentOriginOfMessage(prompt) === undefined && <div aria-hidden className="h-[28px]" />}
         </div>
       )}
       {working && (
@@ -491,11 +486,18 @@ function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserM
   );
 }
 
+/** A message sent from this window whose saved copy has not arrived yet. */
+const isSentCopy = (message: UIMessage): boolean => message.id.startsWith("optimistic:");
+
 /**
- * A prompt on its way, not saved yet: a small clock under its bubble's corner, where its time shows on hover, and gone
- * once the saved prompt takes its place. No words, no motion.
+ * A prompt on its way: a small clock under its bubble's corner, where its time shows on hover, and gone once the
+ * service has the message (`taken`) or its saved prompt takes its place. No words, no motion. Its place is kept until
+ * then, so nothing moves as the clock goes.
  */
-function SendingClock() {
+function SendingClock({ message }: { message: UIMessage }) {
+  if ((message.metadata as { taken?: unknown } | undefined)?.taken === true) {
+    return <span className="chat-user-sending invisible" aria-hidden><Clock size={10} strokeWidth={1.5} /></span>;
+  }
   return (
     <span className="chat-user-sending" role="img" aria-label="Sending" title="Sending">
       <Clock size={10} strokeWidth={1.5} />
@@ -3416,7 +3418,7 @@ const TurnRow = memo(function TurnRow({
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
-    if (steered.id.startsWith("optimistic:")) return <SendingClock />;
+    if (isSentCopy(steered)) return <SendingClock message={steered} />;
     const text = getTextFromParts(steered.parts ?? [], "");
     const key = `user-${steered.id}`;
     const createdAt = (steered as { createdAt?: Date | string }).createdAt;
@@ -3496,7 +3498,7 @@ const TurnRow = memo(function TurnRow({
               className={cn("group/user-message relative", joined && "joined-message", fromAgent && "agent-message-item")}
               data-prompt-id={turn.userMsg.id}
             >
-              {turn.userMsg.id.startsWith("optimistic:") && editingPromptId !== turn.userMsg.id && <SendingClock />}
+              {isSentCopy(turn.userMsg) && editingPromptId !== turn.userMsg.id && <SendingClock message={turn.userMsg} />}
               {editingPromptId === turn.userMsg.id && promptTurnId && editPrompt ? (
                 <PromptEditor
                   initial={text}
