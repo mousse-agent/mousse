@@ -12354,19 +12354,27 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** Bridge writes never fail a user's turn. A stale epoch stops further writes for that run. */
-  private markRun(runId: string | undefined, write: (engine: RunEngine, runId: string) => void): void {
+  /** How a turn's run ended, when saving that failed: `settleRunAfterTurn` saves it once more. */
+  private readonly unsavedRunEnds = new Map<string, (engine: RunEngine, runId: string) => void>()
+
+  /**
+   * Bridge writes never fail a user's turn. A stale epoch stops further writes for that run. False when the write
+   * failed and may be tried again.
+   */
+  private markRun(runId: string | undefined, write: (engine: RunEngine, runId: string) => void): boolean {
     const engine = this.runEngine
-    if (!runId || this.staleRuns.has(runId)) return
+    if (!runId || this.staleRuns.has(runId)) return true
     try {
       write(engine, runId)
+      return true
     } catch (error) {
       if (error instanceof RunStoreError && error.code === 'stale_write') {
         this.staleRuns.add(runId)
         console.warn('run engine stale write', { runId, error: error.message })
-        return
+        return true
       }
       console.warn('run engine write failed', { runId, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
   }
 
@@ -12623,10 +12631,13 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * After a turn returns or throws: a run handed to the turn must end terminal
-   * unless the turn put it back on the queue (lease race / released claim keep the runId).
+   * unless the turn put it back on the queue (lease race / released claim keep the runId). An end the turn gave it but
+   * could not save is saved now as it was: a stopped or failed run never becomes a completed one.
    */
   private settleRunAfterTurn(runId: string | undefined, requeued: boolean, failure: unknown, cutByShutdown = false): void {
     if (!runId) return
+    const unsavedEnd = this.unsavedRunEnds.get(runId)
+    this.unsavedRunEnds.delete(runId)
     this.markRun(runId, (engine, id) => {
       const run = engine.getRun(id)
       if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return
@@ -12635,7 +12646,9 @@ export class OrchestratorService extends EventEmitter {
       // A paused run waits for its limit to reset; only `endPause` ends it.
       if (run.status === 'paused') return
       if (run.status === 'queued' && requeued) return
-      if (failure !== undefined) {
+      if (unsavedEnd) {
+        unsavedEnd(engine, id)
+      } else if (failure !== undefined) {
         engine.markTerminal(id, 'failed', { error: failure instanceof Error ? failure.message : String(failure) })
       } else {
         engine.markTerminal(id, 'completed')
@@ -18103,7 +18116,8 @@ export class OrchestratorService extends EventEmitter {
       if (runTerminalMarked) return
       runTerminalMarked = true
       const kept = keptResult(resultText)
-      this.markRun(engineRunId, (engine, id) => engine.markTerminal(id, status, outcome, { resultText: kept }))
+      const end = (engine: RunEngine, id: string): void => { engine.markTerminal(id, status, outcome, { resultText: kept }) }
+      if (!this.markRun(engineRunId, end) && engineRunId) this.unsavedRunEnds.set(engineRunId, end)
       // The run's count record goes with it: no later attempt starts from fresh counts.
       this.harness.runSettled?.(engineRunId)
     }
