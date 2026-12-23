@@ -81,7 +81,7 @@ function noticeText(row: InboxRecord, context: NoticeContext, items: SubagentNot
       delegationId: '',
       childThreadId: row.threadId,
       title: null,
-      runStatus: payload.dismissed ? 'dismissed' : 'answered',
+      runStatus: payload.tabClosed ? 'closed' : payload.dismissed ? 'dismissed' : 'answered',
       fullyShown: true,
       event: 'answer',
       requestId: payload.requestId,
@@ -271,12 +271,14 @@ function questionNotice(payload: ChildQuestionPayload, context: NoticeContext): 
 }
 
 /**
- * What the agent is told when the person answers (or dismisses) a question it asked without waiting: a notice with the
+ * What the agent is told when the person answers (or dismisses) a question it asked without waiting, or its tab closed: a notice with the
  * question's id as its `ref`, then each question by its id, with what the person chose and typed as their own words
  * (`<mousse_message from="user">`).
  */
 function questionAnswerNotice(payload: QuestionAnswerPayload): string {
   const tab = payload.tabId
+  if (payload.tabClosed)
+    return notice({ kind: 'question_closed', ref: payload.requestId }, [`Browser tab ${tab}, where you asked the user for a step (${payload.requestId}), closed. The step may be done, as when a sign-in window closes itself, or a person closed the tab. Look at browser_tabs, and go on from what you see there.`])
   if (payload.dismissed && tab)
     return notice({ kind: 'question_dismissed', ref: payload.requestId }, [`The user closed your request ${payload.requestId} in browser tab ${tab} without saying the step is done. Go on without it, or tell them what you still need.`])
   if (payload.dismissed)
