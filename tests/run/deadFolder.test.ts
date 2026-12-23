@@ -180,7 +180,7 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     await w.send('waited')
     await waitFor(() => w.runs()[0] === 'failed', 'the failure')
     w.back()
-    w.d.orch.enqueueAndDrain(w.thread.id, 'from the phone', 'remote')
+    await w.d.orch.enqueueAndDrain(w.thread.id, 'from the phone', { source: 'remote' })
     await new Promise((resolve) => { setTimeout(resolve, 300) })
     expect(w.prompts()).toEqual([])
     await w.d.orch.retrySetup(w.thread.id)

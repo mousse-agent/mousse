@@ -304,6 +304,34 @@ describe('a routed call runs as a person on another computer', () => {
     expect(f.mms.orchestrator.listQueue(t.id)).toEqual([])
   }, 60_000)
 
+  it('brings an archived thread back when a message is added to its queue, and runs it', async () => {
+    const { ok, thread, f } = await owner({ maxMode: 'full' })
+    const t = thread()
+    const ran: string[] = []
+    scriptTurns(f.mms, async ({ prompt }) => { ran.push(prompt); return 'Done.' })
+    await f.mms.orchestrator.archiveThread(t.id, true)
+    await ok('queue.enqueue', { threadId: t.id, content: 'back to it' })
+    await vi.waitFor(() => expect(ran).toEqual(['back to it']), { timeout: 10_000 })
+    expect(f.mms.threads.getThread(t.id)!.archivedAt).toBeUndefined()
+  }, 60_000)
+
+  it.each([
+    ['a subagent on another computer', 'runs_on_other_computer', { runsOn: { node: 'n_far', computerName: 'Laptop' } }],
+    ['a helper its runtime runs', 'runtime_owned', {
+      native: { runtime: 'claude', instanceId: 'claude', sessionEpoch: 'e1', agentId: 'toolu_1', sendTo: 'helper-a', hostRunId: 'run-1', state: 'running' }
+    }]
+  ] as const)('queues nothing on the thread that stands in for %s: no turn of it runs here', async (_what, code, marks) => {
+    const { call, thread, f } = await owner({ maxMode: 'full' })
+    const parent = thread('Lead')
+    const relationship = 'native' in marks ? 'native' as const : 'subagent' as const
+    const t = f.mms.threads.createThread('Stand-in', undefined, undefined, { ...marks, lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship } })
+    const ran: string[] = []
+    scriptTurns(f.mms, async ({ prompt }) => { ran.push(prompt); return 'Done.' })
+    expect(await call('queue.enqueue', { threadId: t.id, content: 'run here' })).toMatchObject({ ok: false, error: { code } })
+    expect(f.mms.orchestrator.listQueue(t.id)).toEqual([])
+    expect(ran).toEqual([])
+  }, 60_000)
+
   it('is refused the things only a window of this computer may do', async () => {
     const { call, f } = await owner()
     // Nothing for a local window is reachable: not routed, so not registered.

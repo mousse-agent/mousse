@@ -4214,7 +4214,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), spoken: true }
         : prepared
       // A queued message from another computer carries that computer's limit: it runs later, at no more than that.
-      const item = ctx.mms.orchestrator.enqueueAndDrain(
+      const item = await ctx.mms.orchestrator.enqueueAndDrain(
         threadId,
         input,
         { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }

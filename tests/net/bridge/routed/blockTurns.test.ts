@@ -11,7 +11,7 @@ describe('the turns a device causes', () => {
   it('finishes the clean-up when Bridge starts, for a device blocked when no listener was there', async () => {
     const t = await linked()
     const thread = t.thread('Left behind')
-    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation((threadId, input, opts) =>
+    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(async (threadId, input, opts) =>
       t.owner.orchestrator.enqueueForThread(threadId, input, opts))
     await t.dispatch('queue.enqueue', { threadId: t.qualified(thread.id), content: 'left', requestId: 'left-1' })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
