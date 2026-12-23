@@ -1051,7 +1051,7 @@ export class MmsProfileServices {
         restoreArchived: (key) => {
           const id = executionThreadId(key)
           if (!this.threads.getThread(id)?.archivedAt) return false
-          this.threads.setThreadArchived(id, false)
+          this.threads.setThreadArchived(id, false, true)
           return true
         },
         threadState: (threadId) => {

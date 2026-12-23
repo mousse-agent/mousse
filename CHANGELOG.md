@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send or queue after a Stop no longer waits for ever when Mousse restarts right then, or when the workflow you stopped fails to start.
 - A message you stop before its turn has started no longer runs when Mousse restarts right after.
 - A workflow you start from your phone sends its result as soon as it is done, also while the thread is busy with another message.
+- A bot answers again when the file with a chat's details was damaged. Before, it stayed silent there for good.
 - A message another agent sends to a thread now shows as one small line you can click to read, not as a big message in your chat. While it waits it stays apart from your own queued messages.
 - Commands that Claude's subagents run in the background no longer fill the chat with "finished" rows and the line that Claude did not respond. The thread still shows Waiting while the subagents work.
 - Threads, pictures and files on another of your computers open and send again when the two connect through Mousse's relay. Before, that computer answered "refused this request" a minute after connecting, whatever you had allowed. Update both computers.

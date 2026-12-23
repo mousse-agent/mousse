@@ -39,7 +39,7 @@ const cleanups: Array<() => void> = []
 function archivedThreadsStay(f: BotFixture): void {
   const ensure = f.host.threads.ensureExecutionThread
   f.host.threads.ensureExecutionThread = (key, ...rest) => {
-    if (f.archived.includes(`thread:${key}`)) throw new Error('Execution thread identity or state changed')
+    if (f.archived.includes(`thread:${key}`)) throw Object.assign(new Error('Execution thread identity or state changed'), { code: 'execution_thread_archived' })
     return ensure(key, ...rest)
   }
   f.host.threads.restoreArchived = (key) => {
