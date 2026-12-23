@@ -161,6 +161,8 @@ export class AppChannel {
   >()
   private readonly eventListeners = new Set<(event: Json) => void>()
   private readonly closeListeners = new Set<(reason: string) => void>()
+  /** The events that wait, while `holdEvents` holds them. */
+  private held: Json[] | undefined
   /**
    * `stream.open` requests that ran out of time here, by id: a reply that still comes names a stream nobody here
    * reads, so it is reset at once instead of holding a place on the connection, here and on the other computer,
@@ -241,6 +243,15 @@ export class AppChannel {
   onEvent(listener: (event: Json) => void): () => void {
     this.eventListeners.add(listener)
     return () => this.eventListeners.delete(listener)
+  }
+
+  /** The helper's events wait from now on, in the order they came, until the returned call passes them on. */
+  holdEvents(): () => void {
+    const held: Json[] = (this.held = [])
+    return () => {
+      this.held = undefined
+      for (const event of held) this.told(event)
+    }
   }
 
   onClose(listener: (reason: string) => void): void {
@@ -495,15 +506,19 @@ export class AppChannel {
       }
       return
     }
-    if (typeof message.ev === 'string') {
-      if (message.ev === 'stream.reset' && typeof message.handle === 'number') {
-        const stream = this.receiving.get(message.handle)
-        this.forget(message.handle)
-        stream?.sink.reset(typeof message.code === 'string' ? message.code : 'reset')
-        return
-      }
-      for (const listener of [...this.eventListeners]) listener(message)
+    if (typeof message.ev !== 'string') return
+    if (this.held) this.held.push(message)
+    else this.told(message)
+  }
+
+  private told(event: Json): void {
+    if (event.ev === 'stream.reset' && typeof event.handle === 'number') {
+      const stream = this.receiving.get(event.handle)
+      this.forget(event.handle)
+      stream?.sink.reset(typeof event.code === 'string' ? event.code : 'reset')
+      return
     }
+    for (const listener of [...this.eventListeners]) listener(event)
   }
 
   /**

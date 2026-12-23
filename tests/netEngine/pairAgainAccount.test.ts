@@ -241,7 +241,8 @@ describe('typing the address and code of a computer the Mousse ID links', { time
   it('the access nobody gave stays none, until its owner lets it in by hand: then it is the default', async () => {
     const { desk, attic } = await linked('no-level', false)
     await eventually(() => expect(attic.mms.netEngine.online(nodeOf(attic, desk))).toBe(true))
-    await expect(opens(attic, desk)).rejects.toMatchObject({ code: 'policy_denied' })
+    await eventually(() => expect(device(attic, nodeOf(attic, desk))?.access.there).toMatchObject({ kind: 'level', level: 'none' }))
+    await expect(opens(attic, desk)).rejects.toMatchObject({ code: 'computer_forbidden' })
     await pairByAddress(attic, desk)
     await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeUndefined())
     expect(device(desk, nodeOf(desk, attic))?.access.here).toMatchObject({ level: 'none' })

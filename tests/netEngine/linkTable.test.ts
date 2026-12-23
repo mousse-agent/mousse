@@ -123,6 +123,7 @@ describe('every way a link is made and ends', () => {
     await eventually(() => expect(started.pairing.telling.size).toBe(0))
     started.peers.update(node, { telling: Date.now() })
     fabric.network.grant(there!.endpoint, here!.endpoint, (grants += 1), 'work')
+    fabric.network.dial(here!.fake!, there!.endpoint)
     await eventually(() => expect(started.pairing.telling.size).toBe(1))
     await sleep(300)
     expect(started.pairing.telling.size).toBe(1)

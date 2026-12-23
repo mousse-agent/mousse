@@ -692,7 +692,8 @@ export class DeviceRegistry {
   }
 
   /** The access saved for `node` gets no more than the default. What its owner gave less stays at that, and a block stays. */
-  private capLevel(node: NodeId): void {
+  capLevel(node: NodeId): void {
+    if (!this.hasAccess(node)) return
     const { fields } = accessPreset('work')
     const { maxPermissionMode, agentReach } = this.savedAccess(node)!
     this.db.database
@@ -1422,8 +1423,8 @@ export class DeviceRegistry {
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
         this.db.afterCommit(() => this.policyMoved?.())
       }
-      // One let in by an Allow keeps none of its own, and what its owner chose there is newer than what was kept before:
-      // that is over with a refusal, and gives no more than the default after a sign-out, which itself raises nothing.
+      // What the owner chose in an Allow is newer than what was kept before: that is over with a refusal, and gives no
+      // more than the default after a sign-out, which itself raises nothing (`dropAccountRow` narrows it by the Allow's).
       if (row && !keepAccess) this.forgetKeptLevel(row.endpoint)
       else if (row && phone) this.capKeptLevel(row.endpoint)
       this.dropRows(localId)
@@ -1527,16 +1528,19 @@ export class DeviceRegistry {
     })
   }
 
-  /** Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. */
-  private dropRows(localId: NodeId, keepPolicy = false): void {
+  /**
+   * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `stays`: its row
+   * goes on, under a new grant or as `ended`, so what belongs to the device stays: its access, and when it was last seen.
+   */
+  private dropRows(localId: NodeId, stays = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
     const streams = new Set<string>()
-    if (!keepPolicy && has('net_node_policy'))
+    if (!stays && has('net_node_policy'))
       database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
-    // What the pairing said of itself (its version, whether it updates itself).
-    if (has(ENGINE_PRESENCE_TABLE))
+    // When it was last seen, and what it said of itself (its version, whether it updates itself).
+    if (!stays && has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
     if (has('net_rpc_aliases'))
       database.prepare('DELETE FROM net_rpc_aliases WHERE caller=?').run(localId)

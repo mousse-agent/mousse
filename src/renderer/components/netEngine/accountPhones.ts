@@ -1,3 +1,4 @@
+import { isStandIn } from '../../../shared/netEngine/deviceNames'
 import { plusLinked, type NetEngineAccount, type NetEngineAccountApproval, type NetEngineAccountPhone, type NetEngineStatus } from '../../../shared/netEngine/local'
 
 /** How long a phone that joined stays marked New in the list. */
@@ -13,20 +14,21 @@ export function accountPhonesShown(status: NetEngineStatus | undefined): NetEngi
   return account && SHOWN_STATES.has(account.state) ? account : undefined
 }
 
-/** `Android`, `iOS`, or the platform as the app said it. */
+/** `Android`, `iOS`, or the system as the app said it, without its processor. */
 export function platformLabel(platform: string): string {
-  const p = platform.trim().toLowerCase()
-  if (p === 'android') return 'Android'
-  if (p === 'ios') return 'iOS'
-  return platform.trim()
+  const system = platform.trim().split(/\s+/)[0] ?? ''
+  if (system.toLowerCase() === 'android') return 'Android'
+  if (system.toLowerCase() === 'ios') return 'iOS'
+  return system
 }
 
-/** "Let <name> (<platform>) use this computer?", without repeating a name that is the platform. */
+/** "Let <name> (<system>) use this computer?"; a phone with no name yet is "this Android phone". */
 export function accountQuestion(approval: Pick<NetEngineAccountApproval, 'name' | 'platform'>): string {
-  const name = approval.name.trim() || 'This phone'
-  const platform = platformLabel(approval.platform)
-  const shown = platform && platform.toLowerCase() !== name.toLowerCase() ? `${name} (${platform})` : name
-  return `Let ${shown} use this computer?`
+  const name = approval.name.trim()
+  if (!name || name === 'Phone') return 'Let this phone use this computer?'
+  if (isStandIn(name)) return `Let this ${name} use this computer?`
+  const system = platformLabel(approval.platform)
+  return `Let ${system ? `${name} (${system})` : name} use this computer?`
 }
 
 /** Whether a phone joined lately enough to be marked New. */

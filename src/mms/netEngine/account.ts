@@ -8,6 +8,7 @@ import type {
   NetEngineAccountNotice,
   NetEngineAccountPhone
 } from '../../shared/netEngine/local'
+import { isStandIn, kindName } from '../../shared/netEngine/deviceNames'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
@@ -77,6 +78,8 @@ export interface AccountPort {
   reset?(identity: string): void
   /** Whether `identity` is a computer this one is paired with by hand. */
   paired?(identity: string): boolean
+  /** The name the device `identity` gave itself while it was here, now or before. */
+  saidName?(identity: string): string | undefined
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
   /** Called when `account.devices` reports display labels (`account.label`) for other computers on the account. */
@@ -96,15 +99,6 @@ export function accountLabel(name: string): string {
   return label.trim()
 }
 
-/** A computer's name from its platform, as the phone app names it: `Mac`, `Windows PC`, `Linux computer`. */
-export function accountComputerName(platform: string): string {
-  const p = platform.trim().toLowerCase()
-  if (p.startsWith('mac') || p.startsWith('darwin')) return 'Mac'
-  if (p.startsWith('win')) return 'Windows PC'
-  if (p.startsWith('linux')) return 'Linux computer'
-  return 'Computer'
-}
-
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
 /** An `approval` event (or `account.pending` row) of kind `account`, or undefined. */
@@ -121,16 +115,6 @@ function cardOf(value: unknown): NetEngineAccountApproval | undefined {
     endpoint: text(v.endpoint),
     since: typeof v.since === 'number' ? v.since : 0
   }
-}
-
-const PLATFORM_NAMES = new Map([
-  ['android', 'Android phone'],
-  ['ios', 'iPhone']
-])
-
-/** What a phone's row calls it, from its platform. */
-export function accountPhoneName(platform: string): string {
-  return PLATFORM_NAMES.get(platform.trim().toLowerCase()) ?? 'Phone'
 }
 
 /** An account computer as the last `account.devices` read named it. */
@@ -461,9 +445,15 @@ export class EngineAccount {
     }
   }
 
-  /** The name a phone's row and notices use: its row's, else its platform's. */
-  private phoneName(identity: string, platform = ''): string {
-    return this.phones.find((phone) => phone.id === identity)?.name ?? accountPhoneName(platform)
+  /** The name a phone's row and notices use: the one it said when it was here, else what it is. */
+  private phoneName(identity: string, platform = this.phones.find((phone) => phone.id === identity)?.platform ?? ''): string {
+    return this.port?.saidName?.(identity) ?? kindName(platform, true)
+  }
+
+  /** A waiting phone as its question shows it: under the name it said before, never the system text Plus lists. */
+  private card(value: unknown): NetEngineAccountApproval | undefined {
+    const card = cardOf(value)
+    return card && { ...card, name: card.name && !isStandIn(card.name) ? card.name : this.phoneName(card.identity, card.platform) }
   }
 
   /** Keeps a notice for a window to show (`claimNotice`), the newest `NOTICES_KEPT` at most. */
@@ -535,7 +525,7 @@ export class EngineAccount {
     }
     if (event.kind !== 'account') return
     if (event.ev === 'approval') {
-      const card = cardOf(event)
+      const card = this.card(event)
       if (!card) return
       this.ended.delete(card.request)
       this.cards.set(card.request, card)
@@ -644,7 +634,7 @@ export class EngineAccount {
     })
     if (labelled.length) this.port?.computerLabels?.(labelled)
     if (pending) {
-      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
+      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => this.card(item) ?? [])
       // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
       // succeeds (the first, or a retry after it failed); never one `approval.ended` closed meanwhile.
       if (this.restoreOwed && reading) {
@@ -689,7 +679,7 @@ export class EngineAccount {
       const waiting = this.waiting.find((item) => item.identity === client.id)?.request
       return {
         id: client.id,
-        name: accountPhoneName(client.platform),
+        name: this.phoneName(client.id, client.platform),
         platform: client.platform,
         ...(joinedAt !== undefined ? { joinedAt } : {}),
         ...(deviceId ? { deviceId } : {}),
@@ -706,7 +696,7 @@ export class EngineAccount {
 function computerView(computer: AccountComputer): NetEngineAccountComputer {
   return {
     endpoint: computer.endpoint,
-    name: computer.label ?? accountComputerName(computer.platform),
+    name: computer.label ?? kindName(computer.platform, false),
     device: computer.identity ? shortDeviceId(computer.identity) : ''
   }
 }

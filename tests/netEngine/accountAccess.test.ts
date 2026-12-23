@@ -1,0 +1,201 @@
+/**
+ * Two computers the Mousse ID links: each sees the other at once and may do nothing there. One asks for a level, only the
+ * other one's owner gives it, and the one that has it may lower it itself, never raise it. Two engines.
+ */
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
+import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
+import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
+import { Account, computer, device, fabricOf, sleep, stored } from './linkStateKit'
+
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150',
+    MOUSSE_NET_ENGINE_ACCESS_ASK_MS: '3000',
+    MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS: '300'
+  })
+})
+
+const eventually = (check: () => void) => waitFor(check, 10_000)
+const fabric = fabricOf()
+fabric.network.features.push('account-computers', 'account-access')
+const accounts: Account[] = []
+afterAll(async () => {
+  for (const account of accounts) account.end()
+  await fabric.close()
+}, 60_000)
+
+const nodeOf = (on: Computer, other: Computer) => rowFor(on, other)!.localId
+const there = (on: Computer, other: Computer) => device(on, nodeOf(on, other))?.access.there
+const here = (on: Computer, other: Computer) => device(on, nodeOf(on, other))?.access.here
+const opens = (from: Computer, on: Computer) => from.dispatch('projects.open', { node: nodeOf(from, on), path: fabric.folder() })
+const asks = (on: Computer) => on.mms.netEngine.status().accessAsks ?? []
+const ask = (from: Computer, on: Computer, level: AccessPresetId) => from.dispatch('netEngine.access.ask', { node: nodeOf(from, on), level }, true)
+const lower = (from: Computer, on: Computer, level: AccessLevel) => from.dispatch('netEngine.access.lower', { node: nodeOf(from, on), level }, true)
+const has = (on: Computer, other: Computer, level: AccessLevel) => eventually(() => expect(there(on, other)).toMatchObject({ kind: 'level', level }))
+
+/** The owner of `on` answers the one question `other` has there. */
+async function answers(on: Computer, other: Computer, yes: boolean) {
+  await eventually(() => expect(asks(on)).toHaveLength(1))
+  const { request, level } = asks(on)[0]!
+  await on.dispatch('netEngine.access.answer', { node: nodeOf(on, other), request, yes, ...(yes ? { access: accessPreset(level).fields } : {}) }, true)
+}
+
+async function signedIn(name: string): Promise<{ desk: Computer; attic: Computer; account: Account }> {
+  const desk = await computer(fabric, `${name}-desk`), attic = await computer(fabric, `${name}-attic`)
+  const account = new Account(fabric.network, [desk, attic])
+  accounts.push(account)
+  return { desk, attic, account }
+}
+
+async function linked(name: string): Promise<{ desk: Computer; attic: Computer; account: Account }> {
+  const { desk, attic, account } = await signedIn(name)
+  await eventually(() => {
+    for (const [on, other] of [[desk, attic], [attic, desk]] as const) {
+      expect(rowFor(on, other)).toMatchObject({ state: 'connected', source: 'account' })
+      expect(there(on, other)).toMatchObject({ kind: 'level', level: 'none', raise: ['view', 'work', 'full'] })
+      expect(here(on, other)).toMatchObject({ level: 'none', change: 'now' })
+    }
+  })
+  return { desk, attic, account }
+}
+
+/** `desk` may work on `attic`, which may do nothing on `desk`. */
+async function working(name: string) {
+  const pair = await linked(name)
+  await ask(pair.desk, pair.attic, 'work')
+  await answers(pair.attic, pair.desk, true)
+  await has(pair.desk, pair.attic, 'work')
+  return pair
+}
+
+describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
+  it('see each other, and neither does anything on the other until its owner allows it: one way is enough', async () => {
+    const { desk, attic } = await linked('first')
+    await expect(opens(desk, attic)).rejects.toBeDefined()
+    await expect(opens(attic, desk)).rejects.toBeDefined()
+    expect([...asks(desk), ...asks(attic)]).toEqual([])
+    await ask(desk, attic, 'work')
+    expect(there(desk, attic)).toMatchObject({ level: 'none', ask: { state: 'waiting', level: 'work' } })
+    await expect(opens(desk, attic)).rejects.toBeDefined()
+    await answers(attic, desk, true)
+    await has(desk, attic, 'work')
+    expect(there(desk, attic)?.ask).toEqual({ state: 'none' })
+    expect(asks(attic)).toEqual([])
+    expect(await opens(desk, attic)).toBeTruthy()
+    // The other way was not asked for, and is not needed.
+    expect(there(attic, desk)).toMatchObject({ level: 'none' })
+    await expect(opens(attic, desk)).rejects.toBeDefined()
+  })
+
+  it('lowers its own level by itself, and gets back up only through the other owner', async () => {
+    const { desk, attic } = await working('lower')
+    await lower(desk, attic, 'view')
+    await has(desk, attic, 'view')
+    expect(here(attic, desk)).toMatchObject({ level: 'view' })
+    expect(asks(attic)).toEqual([])
+    await expect(opens(desk, attic)).rejects.toBeDefined()
+    await expect(lower(desk, attic, 'work')).rejects.toBeDefined()
+    expect(here(attic, desk)).toMatchObject({ level: 'view' })
+    await ask(desk, attic, 'work')
+    await answers(attic, desk, true)
+    await has(desk, attic, 'work')
+    expect(await opens(desk, attic)).toBeTruthy()
+  })
+
+  it('that gave up all of its access is still listed, can ask again, and has it back with a yes', async () => {
+    const { desk, attic } = await working('none')
+    const node = nodeOf(desk, attic)
+    await lower(desk, attic, 'none')
+    await has(desk, attic, 'none')
+    await expect(opens(desk, attic)).rejects.toBeDefined()
+    await sleep(500)
+    expect(device(desk, node)).toMatchObject({ state: 'connected' })
+    expect(there(desk, attic)).toEqual({ kind: 'level', level: 'none', lower: [], raise: ['view', 'work', 'full'], ask: { state: 'none' } })
+    expect(here(attic, desk)).toMatchObject({ level: 'none', change: 'now' })
+    await ask(desk, attic, 'view')
+    await answers(attic, desk, true)
+    await has(desk, attic, 'view')
+  })
+
+  it('hears Not now, and no answer, and can ask again after either', async () => {
+    const { desk, attic } = await linked('no')
+    await ask(desk, attic, 'full')
+    await answers(attic, desk, false)
+    await eventually(() => expect(there(desk, attic)?.ask).toEqual({ state: 'declined', level: 'full' }))
+    await ask(desk, attic, 'view')
+    await eventually(() => expect(asks(attic)).toEqual([expect.objectContaining({ level: 'view' })]))
+    await eventually(() => expect(there(desk, attic)?.ask).toEqual({ state: 'expired', level: 'view' }))
+    await eventually(() => expect(asks(attic)).toEqual([]))
+    expect(there(desk, attic)).toMatchObject({ level: 'none', raise: ['view', 'work', 'full'] })
+    await ask(desk, attic, 'view')
+    await answers(attic, desk, true)
+    await has(desk, attic, 'view')
+  })
+
+  it('is raised, lowered or turned off by the other owner at any time, and says so at once', async () => {
+    const { desk, attic } = await working('owner')
+    const set = (change: Record<string, unknown>) => attic.dispatch('bridge.policy', { node: nodeOf(attic, desk), ...change }, true)
+    await set({ blocked: true })
+    await has(desk, attic, 'none')
+    expect(here(attic, desk)).toMatchObject({ level: 'none', kept: 'work' })
+    await set({ blocked: false })
+    await has(desk, attic, 'work')
+    // A request for what its owner gives without being asked is over.
+    await ask(desk, attic, 'full')
+    await eventually(() => expect(asks(attic)).toHaveLength(1))
+    await attic.dispatch('netEngine.access.let', { node: nodeOf(attic, desk), access: accessPreset('full').fields }, true)
+    await has(desk, attic, 'full')
+    await eventually(() => expect(there(desk, attic)?.ask).toEqual({ state: 'none' }))
+    expect(asks(attic)).toEqual([])
+  })
+
+  it('keeps its level through a restart of either computer; a request that waits ends with the one that asked', async () => {
+    const { desk, attic, account } = await working('restart')
+    await ask(attic, desk, 'view')
+    await eventually(() => expect(asks(desk)).toHaveLength(1))
+    await fabric.restartEngine(attic)
+    account.answers()
+    await has(desk, attic, 'work')
+    await has(attic, desk, 'none')
+    expect(there(attic, desk)?.ask).toEqual({ state: 'none' })
+    await eventually(() => expect(asks(desk)).toEqual([]))
+    await fabric.restartEngine(desk)
+    account.answers()
+    await has(desk, attic, 'work')
+    expect(await opens(desk, attic)).toBeTruthy()
+  })
+
+  it('is no computer to remove, or to stop using, while the Mousse ID links it', async () => {
+    const { desk, attic } = await working('managed')
+    const node = nodeOf(desk, attic)
+    for (const direction of [undefined, 'in', 'out'])
+      await expect(desk.dispatch('netEngine.remove', { node, ...(direction ? { direction } : {}) }, true))
+        .rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    expect(await opens(desk, attic)).toBeTruthy()
+  })
+
+  it.each(['here', 'there'] as const)('is gone once it signs out %s, and nothing calls it any more', async (where) => {
+    const { desk, attic, account } = await working(`out-${where}`)
+    const node = nodeOf(desk, attic)
+    account.signOut(where === 'here' ? desk : attic)
+    await eventually(() => {
+      expect(device(desk, node)).toBeUndefined()
+      // Its place says why, when that was not this owner's doing.
+      expect((desk.mms.netEngine.status().ended ?? []).map(({ why }) => why)).toEqual(where === 'here' ? [] : ['signed_out_there'])
+      expect(desk.mms.netEngine.online(node)).toBe(false)
+      expect(fabric.network.peersOf(desk.endpoint)).not.toContain(attic.endpoint)
+    })
+  })
+
+  it('let in by a yes of its owner before computers were linked by themselves, is used from here too', async () => {
+    const { desk, attic, account } = await signedIn('before')
+    account.allow(desk)
+    await eventually(() => {
+      expect(stored(desk, nodeOf(desk, attic))).toMatchObject({ source: 'account', state: 'connected' })
+      expect(stored(desk, nodeOf(desk, attic))?.computerBinding).toBeUndefined()
+      expect(stored(desk, nodeOf(desk, attic))?.ways).toBeUndefined()
+    })
+    await has(desk, attic, 'none')
+  })
+})

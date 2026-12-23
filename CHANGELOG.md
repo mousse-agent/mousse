@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
@@ -15,8 +16,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The Devices page has a new look. Each device has its own card, a phone looks like a phone, every way the two connect has its own row, and changes move smoothly.
 - The Mousse relay now shows in Devices whether it runs directly (QUIC) or over TCP, and how fast it is. Diagnostics explains a poor connection in plain words, with a report you can copy for your agent.
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
+- Devices still says when a computer from your Mousse ID was last seen after Mousse restarts. Before, that was lost if the computer was away.
 - "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
 - Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
+- Devices go by their real names. Before, one from your Mousse ID could stay "Windows x64" or "Android arm64".
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.
