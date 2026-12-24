@@ -277,6 +277,28 @@ it.each(['First answer.', ''])('a turn answered in its result alone ("%s") is no
   f.service.stop()
 })
 
+it('a missing session is still recovered from when a message cut the start short', async () => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  let offer: ((batch: never, trigger: never) => void) | undefined
+  const none = () => undefined
+  const delivery = { register: (port: { offer: typeof offer }) => { offer = port.offer; return none }, atBoundary: async () => undefined, taken: none, consumed: none, rejected: none, held: none, uncertain: none, providerOwned: none }
+  const gone = resultFrame({ error: `No conversation found with session ID: ${SESSION}` })
+  f.cli.reply = (message, process) => {
+    if (!process.options.resume) return process.answer(String(message.uuid), 'Recovered.')
+    // Sent now, before the model did anything: it interrupts the query that is about to be refused.
+    if (f.cli.processes.length === 2) offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'interrupt' as never)
+    process.emit({ type: 'system', subtype: 'init', session_id: SESSION }, gone)
+  }
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'again', delivery: delivery as never, replacement: () => ({ turnPreamble: 'Whole pack.', history: '' }) })).resolves.toBe('Recovered.')
+  expect(f.cli.last.text(0)).toContain('Whole pack.')
+  f.service.stop()
+})
+
 it('a turn stopped as Claude Code names another session is not started again', async () => {
   const f = fixture()
   const locked = lockedTurn()

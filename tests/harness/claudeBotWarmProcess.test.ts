@@ -13,7 +13,7 @@ import type { ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { NeutralTool } from '../../src/shared/harness/tools'
-import { FakeClaudeCli, resultFrame } from '../run/fakeClaudeCli'
+import { FakeClaudeCli, resultFrame, SESSION, textDelta } from '../run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
@@ -222,6 +222,30 @@ describe("a bot's warm chat process", () => {
     expect(cli.processes).toHaveLength(3)
     expect(cli.last.text(1)).toContain('Only what is new.')
     expect(replacement).toHaveBeenCalledOnce()
+  })
+
+  // The answer came in the result alone, and a message still waits in the process, which then names another session.
+  it('a warm process that answered never has its request sent again, whatever session it names after', async () => {
+    const { service, cli, lockedTurn, turn, root } = fixture()
+    await turn(lockedTurn())
+    service.releaseBotProcess('bot-home')
+    let offer: ((batch: never, trigger: never) => void) | undefined
+    const none = () => undefined
+    const delivery = { register: (port: { offer: typeof offer }) => { offer = port.offer; return none }, atBoundary: async () => undefined, taken: none, consumed: none, rejected: none, held: none, uncertain: none, providerOwned: none }
+    cli.reply = (message, process) => {
+      if (process.inputs.length > 1) return
+      const first = String(message.uuid)
+      offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'mid_turn' as never)
+      void vi.waitFor(() => expect(process.inputs).toHaveLength(2)).then(() => {
+        const second = String(process.inputs[1]!.uuid)
+        process.emit({ type: 'system', subtype: 'init', session_id: SESSION }, resultFrame({ uuids: [first], text: '', queued: 1 }))
+        process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' }, textDelta('Second answer.', second), resultFrame({ uuids: [second], text: 'Second answer.' }))
+      })
+    }
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+    await expect(service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'Do it once.', locked: lockedTurn(), headEntryId: 'h1', delivery: delivery as never, replacement, onText: vi.fn() })).resolves.toContain('Second answer.')
+    expect(cli.processes).toHaveLength(2)
+    expect(replacement).not.toHaveBeenCalled()
   })
 
   it('an older bot probe cannot use a process after status observes another account', async () => {
