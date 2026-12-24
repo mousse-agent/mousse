@@ -4,9 +4,10 @@ import type { InstallOwner } from '../../../shared/harness/status'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import type { ResolvedSettings } from '@anthropic-ai/claude-agent-sdk'
 import type { CliProviderConfigPatch } from '../../../shared/providerAuth'
-import type { StoredCliConfig } from '../cliConfig'
+import { cliLaunch, type StoredCliConfig } from '../cliConfig'
 import {
   claudeSubscriptionDir,
+  claudeSubscriptionEnvironment,
   ClaudeSubscriptionProviderService,
   type AuthProbe
 } from '../vendors/claude/ClaudeSubscriptionProviderService'
@@ -243,6 +244,15 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // The profile's own Claude service (the built-in entry), and an entry's own service: each also keeps the thread's session file.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].flatMap((base) => [threadWorkspaceFolder(base, threadId), savedSessionFile(base, threadId)]),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    // Any sign-in Claude Code reports counts, as on an entry that uses it. Signed out, it exits non-zero and prints the same JSON.
+    computerSignIn: async ({ env, findBinary, signal }) => {
+      const launch = cliLaunch(findBinary())
+      if (!launch) return 'not_installed'
+      const result = await runHarness({ ...env, env: claudeSubscriptionEnvironment(env.env) }, 'auth', launch.command, [...launch.args, 'auth', 'status'], { timeoutMs: 15_000, signal })
+      const { loggedIn } = JSON.parse(result.stdout) as { loggedIn?: unknown }
+      if (loggedIn === false) return 'signed_out'
+      return loggedIn === true && result.code === 0 ? 'signed_in' : 'unknown'
+    },
     // An API-key entry has a home of its own: the user's own Claude Code runs exactly as they set it up.
     privateHomeFor: (config) => (claudeRunsOnApiKey(config) ? 'required' : 'allowed'),
     caps: (_config, installedVersion) => claudeCodeCaps(installedVersion),

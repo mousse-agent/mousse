@@ -123,6 +123,7 @@ export function antigravityDriver(options: {
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    computerSignIn: async ({ env, findBinary, signal }) => options.builtIn().computerSignIn({ findUserAgy: findBinary, telemetryArgs: env.enforcedArgs, signal }),
     // The profile's own service (the built-in entry), and an added entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [antigravityProviderDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     // Listed by `agy acp --help`.

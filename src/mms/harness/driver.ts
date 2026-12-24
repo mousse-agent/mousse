@@ -1,7 +1,7 @@
 import { accessSync, constants, realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { AuthState, CredentialKind, InstallOwner, PromptCacheHour } from '../../shared/harness/status'
-import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, InstanceModel, RemoveInstallResult, RuntimeFacts, TelemetrySetting, BinaryFingerprint } from '../../shared/harness/types'
+import type { AddOptionMethod, ComputerSignInState, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, InstanceModel, RemoveInstallResult, RuntimeFacts, TelemetrySetting, BinaryFingerprint } from '../../shared/harness/types'
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
@@ -686,6 +686,12 @@ export interface HarnessDriver {
    * Mousse asks the agent first and uses the computer's sign-in while it works.
    */
   readonly sharedSignIn?: boolean
+  /**
+   * Whether the user's own copy of the agent is installed and signed in, asked of the agent itself for a page that
+   * offers it (`HarnessInstances.computerSignIns`). It uses no entry and no recorded sign-in, records nothing in the
+   * profile and never signs in. Ends when `signal` aborts; may throw when the agent does not answer.
+   */
+  computerSignIn?(input: { env: InstanceEnv; findBinary(): string | undefined; signal: AbortSignal }): Promise<ComputerSignInState>
   /**
    * The fixed id an added entry gets from its add input (`pi`: `pi:<provider>`), or a thrown
    * `unsupported` for an input it cannot add. With it, ids are unique per entry, not per driver

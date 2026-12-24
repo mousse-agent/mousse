@@ -2,6 +2,8 @@ import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } fro
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignIn,
+  ComputerSignInState,
   BinaryFingerprint,
   BindPolicy,
   CustomModel,
@@ -533,6 +535,12 @@ export interface HarnessInstances {
   setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
   /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
   addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
+  /**
+   * For each agent that can run on this computer's own sign-in (`HarnessDriver.computerSignIn`): whether it is
+   * installed and signed in here, whatever entries the profile has. Asked now, each time: it starts the agents, so
+   * only a page that shows the answer calls it. Nothing is added or recorded.
+   */
+  computerSignIns(): Promise<ComputerSignIn[]>
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -1160,6 +1168,7 @@ export class Harness implements HarnessGateway {
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
       addPreview: (input) => this.addPreview(input),
+      computerSignIns: () => this.computerSignIns(),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -2962,6 +2971,15 @@ export class Harness implements HarnessGateway {
   }
 
   /**
+   * Waits for the login shell's PATH. With `again` the stored PATH is also read again, so a CLI installed, moved or
+   * removed since Mousse started is seen as it is now.
+   */
+  private async currentSearchPath(again: boolean): Promise<void> {
+    await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+    if (again) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+  }
+
+  /**
    * Single-flight probe of one instance; a timeout keeps the last good values (stale). `handshake`
    * (Add, Recheck, after install) also runs the runtime's start-up check, which records its facts.
    */
@@ -2975,10 +2993,8 @@ export class Harness implements HarnessGateway {
     let detectedSignIn = false
     let listedModels = false
     const run = async () => {
-      await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
-      // A forced check (Recheck, after an install, before an update) reads the stored PATH again, so a CLI
-      // installed, moved or removed since Mousse started is seen as it is now.
-      if (force) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+      // A forced check: Recheck, after an install, before an update.
+      await this.currentSearchPath(force)
       if (this.stopped) return
       const record = this.record(instanceId, { allowDisabled: true })
       const override = record.config.binaryPath
@@ -3519,6 +3535,27 @@ export class Harness implements HarnessGateway {
       ([id, entry]) => entry.driver === driver.kind && this.settingsFileOf(driver, id, entry.config ?? {})?.path === planned.path
     )
     return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
+  }
+
+  private async computerSignIns(): Promise<ComputerSignIn[]> {
+    await this.currentSearchPath(true)
+    const checks = [...this.drivers.values()].map(async (driver): Promise<ComputerSignIn[]> => {
+      if (!driver.computerSignIn) return []
+      const enforced = telemetryEnforced(driver, driver.decodeConfig(undefined), undefined)
+      const env = instanceEnv({
+        instanceId: driver.kind,
+        driver: driver.kind,
+        configRevision: 0,
+        searchPath: this.searchPath,
+        ...(enforced?.env ? { enforced: enforced.env } : {}),
+        ...(enforced?.args ? { enforcedArgs: enforced.args } : {})
+      })
+      const findBinary = () => findOnPath(driver.binaryNames, { env: env.env, searchPath: env.searchPath })
+      const signal = AbortSignal.timeout(this.options.probeTimeouts?.authMs ?? PROBE_TIMEOUTS.authMs)
+      const state = await driver.computerSignIn({ env, findBinary, signal }).catch((): ComputerSignInState => 'unknown')
+      return [{ driver: driver.kind, state }]
+    })
+    return (await Promise.all(checks)).flat()
   }
 
   /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */

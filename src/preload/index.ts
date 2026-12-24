@@ -191,6 +191,7 @@ import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, Lo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignIn,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -1722,6 +1723,8 @@ const api = {
       /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
       addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
         invoke('providers:instances:addPreview', input),
+      /** Which agents this computer has installed and signed in on their own. Starts them to ask: call it only for a page that shows it. */
+      computerSignIns: (): Promise<ComputerSignIn[]> => invoke('providers:instances:computerSignIns'),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
