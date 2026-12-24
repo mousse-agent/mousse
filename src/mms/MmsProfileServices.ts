@@ -3435,6 +3435,8 @@ export class MmsProfileServices {
     const blocked = engine.situationLines(botId)
     // Questions its work waits on (#1123): the chat can talk about them and pass on an answer the owner gives there.
     const questions = engine.questionLines(botId)
+    // And the ones the chat asked that are still open: the owner's other messages leave them so.
+    const openQuestions = engine.openQuestionLines(botId)
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
     // Offered messages (issue #2490): what became of the bot's recent offers, and whether this turn's message came with
@@ -3442,7 +3444,7 @@ export class MmsProfileServices {
     const offered = engine.offerSituation(botId, activationId)
     return {
       ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
-      work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
+      work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}), ...(openQuestions ? { openQuestions } : {}),
       ...(slots.length ? { slots } : {}),
       ...(offered.allowed ? { offerAllowed: true as const } : {}), ...(offered.offers.length ? { offers: offered.offers } : {})
     }

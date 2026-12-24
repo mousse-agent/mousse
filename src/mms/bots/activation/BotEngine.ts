@@ -132,7 +132,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, openQuestionsBlock, questionStillOpenText, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { botTaskItems } from './botTasks'
@@ -14799,6 +14799,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (input.model) {
       const row = turnModelOf(this.published(botId).main, { lane: 'run', trigger })
       own = { mode: 'named', ...copyPick(input.model.pick) }
+  /**
+   * What a chat turn is told of the questions the chat asked that are still open (its situation), oldest first: the
+   * owner's messages leave them open, so no turn asks one again. A thread's question is told where it is answered
+   * (`relayAnsweringLine`), and a chat Group's is not this chat's.
+   */
+  openQuestionLines(botId: string): string | undefined {
+    return openQuestionsBlock(this.store.openChatQuestions(botId)
+      .filter((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? ''))
+      .map((question) => ({ questionId: question.id, question: question.spec.question, choices: plainChoices(question.spec),
+        ...(question.follow?.kind === 'default' && question.follow.default && question.nextAt ? { default: question.follow.default, defaultAt: clockTime(question.nextAt) } : {}) })))
+  }
+
       if (!samePick(row.pick, input.model.pick)) trigger.model = { ...input.model.name }
     }
     // Unfinished terminal attempts can be retried. Walk their durable keys so a retry's own replay (including
