@@ -25,7 +25,7 @@ const fake = vi.hoisted(() => ({ options: null as VoiceSessionOptions | null }))
 vi.mock('../../src/renderer/voice/VoiceSession', () => ({
   VoiceSession: class {
     constructor(options: VoiceSessionOptions) { fake.options = options }
-    async start() { fake.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
+    async start() { fake.options!.onChange({ state: 'listening', words: null, levels: null }); return true }
     end() {}
   }
 }))

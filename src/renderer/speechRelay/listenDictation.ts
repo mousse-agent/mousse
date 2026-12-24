@@ -23,7 +23,9 @@ export async function listenDictation(
       feed = onSamples
       return { flush: async () => undefined, close: () => undefined }
     },
-    onPartial: (text) => onPartial(text)
+    // The phone is told the words only once it asks for the text: passes over the open piece would be for nobody.
+    listenAgain: false,
+    onWords: (words) => { if (words) onPartial(words.settled) }
   })
   const decoder = createOpusStreamDecoder(model.sampleRate, (samples) => feed?.(samples))
   return {

@@ -55,7 +55,7 @@ export function useVoiceChat(source: VoiceChatSource | undefined): VoiceChat {
     const generation = ++generationRef.current
     shownErrorRef.current = undefined
     setError(null)
-    setSnapshot({ state: 'starting', partial: '', levels: null })
+    setSnapshot({ state: 'starting', words: null, levels: null })
     void (async () => {
       try {
         const [{ VoiceSession }, target, settings] = await Promise.all([

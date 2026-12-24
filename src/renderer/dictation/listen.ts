@@ -1,6 +1,7 @@
 import type { DictationSelection } from '../../shared/dictation'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
+import type { LiveWords } from './liveWords'
 import { transcribeWithLocalModel, warmLocalEngine } from './localEngine'
 import { transcribeWithProvider } from './providerEngine'
 
@@ -11,10 +12,14 @@ export function prepareToListen(model: DictationSelection): void {
   if (model.source === 'local') warmLocalEngine(model.modelId)
 }
 
-/** Listens while the person speaks; null when the model takes whole recordings only, or cannot start (`listen` then). */
-export async function listenLive(model: DictationSelection, stream: MediaStream): Promise<LiveTranscription | null> {
+/** Listens while the person speaks, and gives `onWords` all the words so far as they come; null when the model takes whole recordings only, or cannot start (`listen` then). */
+export async function listenLive(
+  model: DictationSelection,
+  stream: MediaStream,
+  onWords: (words: LiveWords | null) => void
+): Promise<LiveTranscription | null> {
   if (model.source !== 'local' || !voiceAbility(model).listen?.live) return null
-  return startLiveTranscription(model.modelId, stream).catch((error: unknown) => {
+  return startLiveTranscription(model.modelId, stream, { onWords }).catch((error: unknown) => {
     console.warn('[dictation] Live transcription is unavailable; transcribing after the stop.', error)
     return null
   })

@@ -26,14 +26,14 @@ import type { ChatMessage } from '../src/shared/types'
 
 const mocks = vi.hoisted(() => ({
   speech: undefined as unknown as (event: string) => void,
-  partial: undefined as unknown as (text: string) => void,
+  heard: undefined as unknown as (words: { settled: string; open: string }) => void,
   words: [] as string[],
   voice: undefined as unknown as (pieces: AsyncIterable<{ text: string }>, options: unknown) => Promise<void>
 }))
 vi.mock('../src/renderer/voice/voiceInput', () => ({
-  startVoiceInput: async ({ onSpeech, onPartial }: { onSpeech: (event: string) => void; onPartial: (text: string) => void }) => {
+  startVoiceInput: async ({ onSpeech, onWords }: { onSpeech: (event: string) => void; onWords: typeof mocks.heard }) => {
     mocks.speech = onSpeech
-    mocks.partial = onPartial
+    mocks.heard = onWords
     return { finishTurn: async () => mocks.words.shift() ?? '', capturing: () => false, settling: () => false, settle() {}, drop() {}, setEnabled() {}, close() {} }
   }
 }))
@@ -280,7 +280,7 @@ it('a reply that got its voice while the user spoke is read when what they said 
   show(writes('a1', FULL))
   ends('t1')
   await wait(2_000)
-  mocks.partial('What about the other server')
+  mocks.heard({ settled: 'What about the', open: ' other server' })
   mocks.words.push('What about the other server?')
   mocks.speech('ended')
   send.mockRejectedValue(new Error('Busy'))

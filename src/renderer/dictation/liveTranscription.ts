@@ -2,14 +2,23 @@ import { joinTranscriptParts } from './postProcess'
 import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
 import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChunker'
-import { transcribeLocalSamples } from './localEngine'
+import { agreedLength, type LiveWords } from './liveWords'
+import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
 import { errorText } from '../lib/errorText'
+
+/** Passes over the open piece start at least this far apart, and the first once it holds this much. */
+const PASS_SECONDS = 1
+/** Quiet this long means the speaker paused: a pass that starts now would only hold up the final text. */
+const PAUSE_SECONDS = 0.2
+/** A pause this long is worth one more pass when the last one did not hear the words before it. */
+const LONG_PAUSE_SECONDS = 1
 
 /**
  * Local dictation that transcribes while the user speaks: the microphone's raw audio is cut into
  * pieces at pauses (`liveChunker.ts`) and each piece goes to the model as soon as it ends, so
- * stopping only waits for the audio since the last pause.
+ * stopping only waits for the audio since the last pause. The piece still being spoken is heard
+ * again and again meanwhile, so its words show early; its final pass replaces them.
  */
 export interface LiveTranscription {
   /**
@@ -18,6 +27,8 @@ export interface LiveTranscription {
    * Later samples stay buffered for the next turn.
    */
   flush: (endSample?: number) => Promise<string>
+  /** The stop was asked and only its tail is still to come: the final text goes before any words on the way to it. */
+  ending: () => void
   /** Drops the current turn and its pending audio without closing the capture. */
   discard: () => void
   /**
@@ -30,8 +41,10 @@ export interface LiveTranscription {
 }
 
 export interface LiveTranscriptionOptions {
-  /** Receives the turn's text so far and whether that turn is still being recorded. */
-  onPartial?: (text: string, current: boolean) => void
+  /** Receives all of the turn's words so far, null for none, and whether that turn is still being recorded. */
+  onWords?: (words: LiveWords | null, current: boolean) => void
+  /** False reports words only as pieces end, for a listener that cannot show them sooner. */
+  listenAgain?: boolean
   /** Feeds the detector from the same capture that supplies the sample positions for flush. */
   onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
@@ -43,7 +56,7 @@ export interface LiveTranscriptionOptions {
 export async function startLiveTranscription(
   modelId: LocalSttModelId,
   stream: MediaStream,
-  { onPartial, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
+  { onWords, listenAgain = true, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
 ): Promise<LiveTranscription> {
   const model = findLocalSttModel(modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
@@ -53,36 +66,86 @@ export async function startLiveTranscription(
     maxSeconds: Math.min(chunks.maxSeconds, model.maxSegmentSeconds)
   })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
-  const freshTurn = () => ({ parts: [] as string[], failure: null as Error | null, discarded: false })
+  /** `heard` is the open piece's text by its last pass, `agreed` how much of it the pass before heard too. */
+  const freshTurn = () => ({ parts: [] as string[], heard: '', agreed: 0, failure: null as Error | null, discarded: false })
+  type Turn = ReturnType<typeof freshTurn>
   let current = freshTurn()
   let queue: Promise<void> = Promise.resolve()
   let listening = true
   let cancelled = false
   let recordedSamples = 0
   let pieces = 0
+  /** Finished pieces whose final pass is still to come or running. */
+  let waiting = 0
+  let passes = listenAgain && onWords !== undefined
+  let passing = false
+  /** How much of the open piece the last pass heard. */
+  let passedSamples = 0
+  /** The recording's length at which the next pass may start: the sound is the clock. */
+  let nextPass = 0
 
-  /** Queues a piece; pieces are transcribed one at a time, in order. */
+  const report = (turn: Turn): void => {
+    const settled = joinTranscriptParts([...turn.parts, turn.heard.slice(0, turn.agreed)])
+    const text = joinTranscriptParts([...turn.parts, turn.heard])
+    onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
+  }
+
+  /** Queues a finished piece for its final pass; pieces are transcribed one at a time, in order. */
   const send = (piece: Float32Array): void => {
+    passedSamples = 0
     if (piece.length < minSamples || isSilent(piece)) return
     const turn = current
     pieces++
+    waiting++
     queue = queue.then(async () => {
-      if (cancelled || turn.discarded || turn.failure) return
-      try {
-        const text = await transcribeLocalSamples(model.id, piece)
-        if (cancelled || turn.discarded || !text) return
-        turn.parts.push(text)
-        onPartial?.(joinTranscriptParts(turn.parts), turn === current)
-      } catch (error) {
-        turn.failure = error instanceof Error ? error : new Error(errorText(error))
-      }
-    })
+      if (cancelled || turn.discarded) return
+      const text = await transcribeLocalSamples(model.id, piece).catch((error: unknown) => {
+        turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
+        return turn.heard
+      })
+      if (cancelled || turn.discarded || (!text && !turn.heard)) return
+      if (text) turn.parts.push(text)
+      turn.heard = ''
+      turn.agreed = 0
+      report(turn)
+    }).finally(() => { waiting-- })
+  }
+
+  /**
+   * Hears the open piece again when there is something new in it and the model is free. After a pass the model rests as
+   * long as the pass took, so a slow model never works more than half of the time.
+   */
+  const passAgain = async (): Promise<void> => {
+    const { pendingSamples, soundEnd } = chunker
+    const pause = pendingSamples - soundEnd
+    if (!passes || passing || waiting > 0 || recordedSamples < nextPass || pendingSamples < PASS_SECONDS * model.sampleRate) return
+    if (soundEnd <= passedSamples || (pause >= PAUSE_SECONDS * model.sampleRate && pause < LONG_PAUSE_SECONDS * model.sampleRate)) return
+    if (localEngineState(model.id) !== 'ready') return
+    const turn = current
+    const started = recordedSamples
+    passing = true
+    passedSamples = pendingSamples
+    try {
+      const text = await transcribeLocalSamples(model.id, chunker.peek())
+      if (cancelled || turn.discarded) return
+      turn.agreed = agreedLength(turn.heard, text)
+      turn.heard = text
+      report(turn)
+    } catch (error) {
+      // The final passes go on and report what is wrong, if it still is.
+      passes = false
+      console.warn('[dictation] Words are shown only at pauses from here:', error)
+    } finally {
+      passing = false
+      nextPass = Math.max(started + PASS_SECONDS * model.sampleRate, 2 * recordedSamples - started)
+    }
   }
 
   const pcm: PcmCapture = await capture(stream, model.sampleRate, (samples) => {
     if (!listening) return
     recordedSamples += samples.length
     for (const piece of chunker.push(samples)) send(piece)
+    void passAgain()
     onSamples?.(samples)
   })
 
@@ -100,12 +163,15 @@ export async function startLiveTranscription(
       if (turn.failure) throw turn.failure
       return joinTranscriptParts(turn.parts)
     },
+    ending: () => { passes = false },
     discard: () => {
       current.discarded = true
       current = freshTurn()
+      passedSamples = 0
       chunker.finish()
     },
     finish: () => {
+      passes = false
       const stopped = performance.now()
       const captured = pcm.flush().then(() => {
         listening = false

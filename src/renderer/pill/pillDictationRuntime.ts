@@ -1,7 +1,8 @@
 import { useDictationStore } from '../dictation/dictationStore'
 import { listenLive, prepareToListen } from '../dictation/listen'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
-import { postProcessDictation, transcribeRecording, transcribeThere } from '../dictation/transcribe'
+import type { LiveWords } from '../dictation/liveWords'
+import { postProcessDictation, postProcessWords, transcribeRecording, transcribeThere } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { speechRoute, type DictationRoute } from '../speech/speechRoute'
@@ -49,12 +50,14 @@ export interface DictationCapture {
 
 /**
  * Opens the microphone and starts recording with `selection`. It owns `release` (the microphone claim) from here: every
- * way out lets it go, a failure to open included. `onError` hears of a recorder that fails while it records.
+ * way out lets it go, a failure to open included. `onError` hears of a recorder that fails while it records, and
+ * `onWords` gets all the words so far while a local model listens.
  */
 export async function openDictationCapture(
   selection: DictationRoute,
   release: () => void,
-  onError: (error: unknown) => void
+  onError: (error: unknown) => void,
+  onWords: (words: LiveWords | null) => void
 ): Promise<DictationCapture> {
   let device: Microphone | undefined
   let stopped = false
@@ -75,7 +78,7 @@ export async function openDictationCapture(
     device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
     const { levels, stream } = device
     if (selection.source !== 'remote') {
-      const live = await listenLive(selection, stream)
+      const live = await listenLive(selection, stream, (words) => onWords(postProcessWords(words, selection)))
       if (live) {
         const microphone = device
         let cancelled = false
@@ -83,13 +86,15 @@ export async function openDictationCapture(
           levels,
           // The tail after the stop and the audio still inside the microphone's processing come in first, then
           // the recording ends. A cancel meanwhile cuts the tail short.
-          finish: () =>
-            finishMicrophone(microphone, () => cancelled).then(() => {
+          finish: () => {
+            live.ending()
+            return finishMicrophone(microphone, () => cancelled).then(() => {
               if (cancelled) return ''
               const { captured, text } = live.finish()
               void captured.then(stop, stop)
               return text.then((raw) => postProcessDictation(raw, selection))
-            }),
+            })
+          },
           cancel: () => {
             cancelled = true
             live.cancel()

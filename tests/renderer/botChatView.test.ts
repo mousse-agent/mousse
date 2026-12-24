@@ -37,8 +37,8 @@ const voice = vi.hoisted(() => ({ options: null as import('../../src/renderer/vo
 vi.mock('../../src/renderer/voice/VoiceSession', () => ({
   VoiceSession: class {
     constructor(options: NonNullable<typeof voice.options>) { voice.options = options }
-    async start() { voice.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
-    end() { voice.options!.onChange({ state: 'ended', partial: '', levels: null }) }
+    async start() { voice.options!.onChange({ state: 'listening', words: null, levels: null }); return true }
+    end() { voice.options!.onChange({ state: 'ended', words: null, levels: null }) }
   }
 }))
 const markdown = vi.hoisted(() => ({ renders: 0 }))

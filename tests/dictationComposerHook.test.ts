@@ -23,6 +23,7 @@ vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscr
 vi.mock('../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
   postProcessDictation: mocks.postProcessDictation,
+  postProcessWords: (words: unknown) => words,
   transcribeThere: vi.fn()
 }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
@@ -103,7 +104,7 @@ describe('the composer microphone', () => {
   /** A local recording stopped and held in its tail: the tail ends only when the test says. */
   async function stopIntoTail() {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
-    const live = { finish: vi.fn(), cancel: vi.fn() }
+    const live = { ending: vi.fn(), finish: vi.fn(), cancel: vi.fn() }
     mocks.startLiveTranscription.mockResolvedValue(live)
     const tail = Promise.withResolvers<void>()
     let stopped: () => boolean = () => false
@@ -142,6 +143,22 @@ describe('the composer microphone', () => {
     root = createRoot(host)
   })
 
+  it('a recording that fails after the stop leaves the words heard so far in the box, and says it failed', async () => {
+    select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    const text = Promise.withResolvers<string>()
+    mocks.startLiveTranscription.mockResolvedValue({ ending: vi.fn(), finish: () => ({ captured: Promise.resolve(), text: text.promise }), cancel: vi.fn() })
+    await act(async () => dictation.start())
+    const { onWords } = mocks.startLiveTranscription.mock.calls[0]![2]
+    await act(async () => onWords({ settled: 'Two minutes of', open: ' talking' }))
+    expect(dictation.words).toEqual({ settled: 'Two minutes of', open: ' talking' })
+    expect(transcripts).toEqual([])
+    await act(async () => dictation.stop())
+    await act(async () => text.reject(new Error('The local speech engine was stopped')))
+    expect(transcripts).toEqual(['Two minutes of talking'])
+    expect(dictation.words).toBeNull()
+    expect(dictation.error).toBeDefined()
+  })
+
   it('records and transcribes after the stop when live transcription cannot start', async () => {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     mocks.startLiveTranscription.mockRejectedValue(new Error('AudioWorklet is unavailable'))
@@ -160,7 +177,7 @@ describe('the composer microphone', () => {
     if (source === 'local') select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     else select({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' })
     const finish = vi.fn(() => ({ captured: Promise.resolve(), text: Promise.resolve('All of it.') }))
-    mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
+    mocks.startLiveTranscription.mockResolvedValue({ ending: vi.fn(), finish, cancel: vi.fn() })
     mocks.transcribeRecording.mockResolvedValue('All of it.')
     const drained = Promise.withResolvers<void>()
     mocks.microphone.drain.mockReturnValueOnce(drained.promise)
@@ -177,7 +194,7 @@ describe('the composer microphone', () => {
     ['a local model, transcribing live', 'local'],
     ['a provider model, on the recorder', 'provider']
   ] as const)('Cancel throws away the recording of %s: no text, no notice, microphone closed', async (_name, source) => {
-    const live = { finish: vi.fn(), cancel: vi.fn() }
+    const live = { ending: vi.fn(), finish: vi.fn(), cancel: vi.fn() }
     if (source === 'local') {
       select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
       mocks.startLiveTranscription.mockResolvedValue(live)
