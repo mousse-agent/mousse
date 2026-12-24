@@ -133,12 +133,15 @@ export class Inbox {
       .map(toInbox)
   }
 
-  /** Every `child_question` row that is not acknowledged yet, oldest first (boot: their requests died with the process). */
+  /**
+   * Every `child_question` row that is not acknowledged yet, oldest first (boot: their requests died with the process).
+   * The open rows are found in the index: nearly every row is acknowledged, and reading them all took 1 s of a start.
+   */
   listOpenChildQuestions(): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM ${CURRENT_INBOX} WHERE kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question'
-           AND status <> 'acknowledged' ORDER BY created_at, rowid`
+        `SELECT * FROM ${CURRENT_INBOX} WHERE rowid IN (SELECT rowid FROM inbox WHERE status <> 'acknowledged')
+           AND kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question' ORDER BY created_at, rowid`
       )
       .all()
       .map(toInbox)
