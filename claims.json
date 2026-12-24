@@ -29,6 +29,17 @@
       "expiresAt": "2026-12-25T08:38:06.912Z"
     },
     {
+      "task": "issue-3996-after-stop",
+      "session": "pc-d706ba-fd92a5",
+      "machine": "pc-d706ba",
+      "branch": "issue-3996-after-stop",
+      "paths": [
+        "tests/spareLimits.test.ts"
+      ],
+      "claimedAt": "2026-12-24T13:22:31.020Z",
+      "expiresAt": "2026-12-24T14:22:31.020Z"
+    },
+    {
       "task": "known-mac-failures",
       "session": "pc-d706ba-34516d",
       "machine": "pc-d706ba",
