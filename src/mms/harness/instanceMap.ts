@@ -84,14 +84,13 @@ function builtinPiProviders(): ReadonlySet<string> {
 }
 
 /**
- * A profile's provider instances: the stored map extended with the seeds (vendor instances and
- * one `pi:<provider>` per credentialed pi-ai provider) and resolution of instance ids. Without a store the
- * map lives in memory (tests, single-process tools).
+ * A profile's provider instances: the stored map extended with the vendor seeds, and resolution of
+ * instance ids. Without a store the map lives in memory (tests, single-process tools).
  *
  * Removed instances are tombstoned (`removedInstances`): a tombstoned id is absent everywhere, even
- * when the stored map still holds an entry for it (an older Mousse may re-seed one from the shared
- * key). That entry is left on disk untouched; only an explicit add (`setEntry` with `revive`)
- * writes a fresh entry and clears the tombstone, in one write.
+ * when the stored map still holds an entry for it (an older Mousse seeds one per saved key). That
+ * entry is left on disk untouched; only an explicit add (`setEntry` with `revive`) writes a fresh
+ * entry and clears the tombstone, in one write.
  */
 export class ProviderInstanceService {
   /** Last state read from (or written to) the store; the working copy after a failed read. */
@@ -162,7 +161,7 @@ export class ProviderInstanceService {
 
   /**
    * Removes an entry and tombstones its id in the same write, so it stays removed: no seed brings
-   * it back (a credentialed `pi:<provider>` included) and nothing resolves it until it is added again.
+   * it back and nothing resolves it until it is added again.
    */
   removeEntry(instanceId: string): void {
     const { stored, readable } = this.readStored()
@@ -242,8 +241,7 @@ export class ProviderInstanceService {
    */
   private seed(stored: StoredProviderInstances): ReturnType<typeof seedProviderInstances> {
     const removed = new Set(removedIds(stored.removed))
-    const credentialed = this.credentialedPiProviders().filter((providerId) => !removed.has(piInstanceId(providerId)))
-    const seeded = seedProviderInstances(stored.instances, credentialed, stored.seedVersion)
+    const seeded = seedProviderInstances(stored.instances, stored.seedVersion)
     const added = seeded.added.filter((instanceId) => !removed.has(instanceId))
     for (const instanceId of seeded.added) if (removed.has(instanceId)) delete seeded.instances[instanceId]
     return { ...seeded, added }
@@ -265,17 +263,6 @@ export class ProviderInstanceService {
       return auth?.models?.getProviders().some((provider) => provider.id === providerId) ?? false
     } catch {
       return false
-    }
-  }
-
-  private credentialedPiProviders(): string[] {
-    const auth = this.options.providerAuth
-    try {
-      return (auth?.credentials?.listProviderIds() ?? [])
-        .filter((id) => !id.startsWith('web-tool:') && !EXCLUDED_PI_PROVIDER_IDS.has(id))
-        .filter((id) => auth?.has?.(id) ?? true)
-    } catch {
-      return []
     }
   }
 

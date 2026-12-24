@@ -10,7 +10,7 @@ Headless command-line interface for [Mousse Main Service (MMS)](ARCHITECTURE.md)
 
 ## Profiles, workflows, and browser setup
 
-Use `--profile <id|slug>` to bind personal commands. Provider credentials and model availability remain shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
+Use `--profile <id|slug>` to bind personal commands. Provider credentials are the profile's own too; only the model catalog is shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
 
 ```text
 mousse-cli --profile <id-or-slug> workflow list
@@ -76,7 +76,7 @@ mousse-cli --home /var/lib/mousse service run
 ## Quick start (VPS / headless)
 
 ```bash
-# Configure orchestrator provider (secrets -> ~/.mousse/auth.json)
+# Configure orchestrator provider (secrets -> the profile's auth.json)
 mousse-cli config providers --provider openrouter --api-key "$OPENROUTER_API_KEY"
 
 # One-shot orchestrator chat (starts daemon if needed)
@@ -128,7 +128,7 @@ mousse-cli service install --headless       # Linux: add ELECTRON_DISABLE_SANDBO
 | `--mode text\|json` | Output format (default: `text`) |
 | `--provider <id>` | Override orchestrator LLM provider for this run |
 | `--model <id>` | Override orchestrator model |
-| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in `auth.json`, shared by every profile on this device, never in `mousse.conf`. |
+| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in the profile's own `auth.json`, never in `mousse.conf`. |
 | `-c`, `--continue` | Continue the most recent thread session |
 | `--session <id>` | Use a specific thread/session id. A thread on another of your computers is named `<computer id>:<thread id>` ([Threads on another computer](#threads-on-another-computer)) |
 | `--home <dir>` | Set `MOUSSE_HOME` (default: `~/.mousse`) |
@@ -327,7 +327,7 @@ mousse-cli config providers --provider groq --api-key "$GROQ_API_KEY"
 - Cloud credentials (Amazon Bedrock, Google Vertex) take no key: `--provider amazon-bedrock` checks the environment's credentials and adds the provider only when they are found.
 
 - Provider and model preferences are stored in `mousse.conf` (`settings.provider`).
-- API keys and OAuth tokens are stored in `~/.mousse/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+- API keys and OAuth tokens are stored in `~/.mousse/profiles/<id>/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
 
 ## service
 
@@ -355,7 +355,7 @@ mousse-cli service install
 |---------|----------------|------------|
 | Core runtime | `MousseMainService` in main process | Same MMS, headless |
 | Config | `~/.mousse/mousse.conf` | Same file |
-| Secrets | `~/.mousse/auth.json` | Same file |
+| Secrets | `~/.mousse/profiles/<id>/auth.json` | Same file |
 | Orchestrator chat | Renderer UI | Interactive TUI (TTY) or `-p` one-shot |
 | Automations | Automations page (the inbox) | `automation` subcommands |
 | Agents | Delegated from a turn, terminals | `agents` subcommands |

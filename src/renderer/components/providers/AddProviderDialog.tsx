@@ -1108,7 +1108,7 @@ export function CustomCommandStep({
 
 /**
  * The one row under a chosen model API: what to enter or do, then the connect button. A credential
- * another profile saved on this device is used as it is; a pasted key replaces it.
+ * this profile saved already is used as it is; a pasted key replaces it.
  */
 export function ConnectStep({
   option,

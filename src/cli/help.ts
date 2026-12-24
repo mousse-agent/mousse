@@ -34,12 +34,12 @@ Global options:
   --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
-                              (shared by every profile on this device). Add one with config providers
+                              (of this profile only). Add one with config providers
   -c, --continue              Continue the most recent thread session
   --session <id>              Use a specific thread/session id. A thread on another of your
                               computers is named <computer id>:<thread id>
   --home <dir>                MOUSSE_HOME directory (default: ~/.mousse)
-  --profile <id|slug>         Bind this invocation to a profile (providers stay shared)
+  --profile <id|slug>         Bind this invocation to a profile, with its own providers and keys
   -v, --version               Show version (with --json, also contract versions)
   -h, --help                  Show help
 

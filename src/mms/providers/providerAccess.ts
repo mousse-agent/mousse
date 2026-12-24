@@ -7,7 +7,7 @@ import type { ProviderAuthService } from './ProviderAuthService'
 
 export const PROVIDER_REMOVED_CODE = 'provider_removed'
 
-/** A provider removed from this profile is used for nothing, even while another profile keeps its shared key. */
+/** A provider removed from this profile is used for nothing, even while a key for it is found (saved, or in the environment). */
 export class ProviderRemovedError extends AppError {
   constructor(label: string, readonly providerId: string) {
     super({
@@ -19,8 +19,8 @@ export class ProviderRemovedError extends AppError {
   }
 }
 
-/** The shared calls `providerAccess` guards; `ProviderAuthService` stays profile-free. */
-export type SharedProviderCalls = Pick<
+/** The calls `providerAccess` guards; `ProviderAuthService` knows keys, not which entries the profile lists. */
+export type ProviderCalls = Pick<
   ProviderAuthService,
   'synthesizeSpeech' | 'transcribeAudio' | 'getSubscriptionUsage' | 'getUsage' | 'getProviderDisplayName' | 'getConfiguredProviders'
 >
@@ -33,9 +33,9 @@ export interface ProfileInstances {
 }
 
 /**
- * A profile's one way to the shared speech and usage calls. Each call first checks that the
- * provider was not removed from this profile: the credentials are installation-wide, so without
- * this a provider removed here would still speak and report usage with another profile's key.
+ * A profile's one way to the speech and usage calls. Each call first checks that the provider was
+ * not removed from this profile: an API key in the environment would otherwise still speak and
+ * report usage for it.
  */
 export interface ProviderAccess {
   synthesizeSpeech(request: ProviderSpeechRequest): Promise<ProviderSpeechResult>
@@ -50,7 +50,7 @@ export interface ProviderAccess {
   usageFor(providerId: string): Promise<ProviderUsage | undefined>
 }
 
-export function createProviderAccess(auth: SharedProviderCalls, instances: ProfileInstances): ProviderAccess {
+export function createProviderAccess(auth: ProviderCalls, instances: ProfileInstances): ProviderAccess {
   const removed = (providerId: string): boolean => instances.isRemoved(piInstanceId(providerId))
   const disabled = (providerId: string): boolean => instances.isDisabled?.(piInstanceId(providerId)) ?? false
   const refuseRemoved = (providerId: string): void => {
@@ -69,7 +69,7 @@ export function createProviderAccess(auth: SharedProviderCalls, instances: Profi
       refuseRemoved(providerId.trim())
       return auth.getSubscriptionUsage(providerId)
     },
-    // A removed provider's usage is not read at all (no request with the shared key).
+    // A removed provider's usage is not read at all (no request is sent).
     usage: () => auth.getUsage((providerId) => !removed(providerId)),
     usageSlots: () => auth.getConfiguredProviders().filter((provider) => !removed(provider.id) && !disabled(provider.id)).map((provider) => ({ id: provider.id, label: provider.label, authType: provider.authType, instanceId: piInstanceId(provider.id) })),
     usageFor: async (providerId) => (removed(providerId) || disabled(providerId) ? undefined : (await auth.getUsage((id) => id === providerId)).providers[0])

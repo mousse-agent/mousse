@@ -36,6 +36,7 @@ import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSet
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
+import { withoutProviderKeys } from './harness/drivers/pi/environmentKeys'
 import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -377,8 +378,8 @@ export class MmsProfileServices {
   /** Provider instances of this profile: the agents callers pick by `{ instanceId, model }`. */
   readonly providerInstances: ProviderInstanceService
   /**
-   * The shared speech and usage calls as this profile may make them: a provider removed from the
-   * profile is refused, whatever key another profile saved. Every caller goes through it.
+   * The speech and usage calls: a provider removed from the profile is refused, whatever key is
+   * found for it. Every caller goes through it.
    */
   readonly providerAccess: ProviderAccess
   /** The harness gateway: the only way app code reaches agents and providers. */
@@ -748,12 +749,13 @@ export class MmsProfileServices {
     ownerHandle: MmsOwnerHandle | null,
     homeDir: string,
     shared: {
+      /** The profile's own keys; stopped with it. */
       providerAuth: ProviderAuthService
       domains: DomainHandlerRegistry
       installationHome: string
       personal?: boolean
       profileId?: string
-      /** The profile's integration secrets may fall back to the daemon's environment (the Default profile only). */
+      /** The profile's integration secrets and model APIs may use the daemon's environment (the Default profile only). */
       inheritProcessEnvironment?: boolean
       includeExternalCliConfigs?: boolean
       /** The installation's profiles: an agent install another profile uses counts only while it is listed. */
@@ -954,6 +956,7 @@ export class MmsProfileServices {
           rpc: piRpcProfileOptions({
             auth: () => this.providerAuth,
             runtime: findPiRuntime(),
+            env: this.providerAuth.environmentKeys === false ? withoutProviderKeys(process.env) : process.env,
             customModels: (instanceId) => decodeModelPrefs(config.getProvidersSection().modelPrefs?.[instanceId]).custom,
             registry: () => this.orchestrator.mcpToolRegistry(),
             // Mousse stays the only refresher of an OAuth sign-in; Pi gets the access token only.
@@ -982,8 +985,6 @@ export class MmsProfileServices {
       ],
       // Search, and the icons snapshots carry (cached under `<installationHome>/agents/icons`).
       registry: agentRegistry,
-      // A sign-in the profiles share (the pi-ai credentials) stays while another profile still uses it.
-      // With no host to ask, it is treated as in use: the credential is kept.
       questions: this.questions,
       prefs: {
         read: () => config.getProvidersSection().modelPrefs,
@@ -4205,7 +4206,7 @@ export class MmsProfileServices {
     await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current), { skip: () => !owed() })
   }
 
-  /** Stop personal services only. Installation retains shared providers and owner lease. */
+  /** Stop the profile's services, its keys' included. The installation keeps the owner lease. */
   stop({ timeoutMs = 30_000 }: { timeoutMs?: number } = {}): Promise<void> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
       return Promise.reject(new Error('Invalid shutdown timeout'))
@@ -4580,6 +4581,7 @@ export class MmsProfileServices {
     // What this profile chose for worktrees is no longer Mousse's to act on through it.
     forgetWorktreeFolders(this.homeDir)
     this.forgetBranchNamer?.()
+    this.providerAuth.stop?.()
     this.started = false
     this.stopped = true
   }

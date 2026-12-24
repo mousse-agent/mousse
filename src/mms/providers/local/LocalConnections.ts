@@ -25,9 +25,8 @@ import { isLoopbackHost, pinnedFetch, type LocalFetch, type LocalPin } from './h
 import { identifyServer, readResidency, readServer, readServerVoices, type IdentifyOutcome, type LocalModelRead, type ReadOptions } from './servers'
 
 /**
- * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside `auth.json` so every
- * profile of this installation sees the same servers, as with keys. A server's own key is in the credential store
- * under the connection's id; a keyless server has none, and pi-ai gets {@link LOCAL_PLACEHOLDER_KEY} in memory only
+ * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside the profile's `auth.json`.
+ * Another profile connects a server for itself. A server's own key is in the credential store under the connection's id; a keyless server has none, and pi-ai gets {@link LOCAL_PLACEHOLDER_KEY} in memory only
  * (it refuses an empty key before sending), which the pinned `fetch` never sends.
  *
  * Each record registers one pi-ai provider on the OpenAI chat completions API, with Pi's own llama.cpp compatibility

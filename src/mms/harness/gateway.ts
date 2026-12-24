@@ -3541,7 +3541,6 @@ export class Harness implements HarnessGateway {
       if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
       const instanceId = driver.instanceIdFor(patch)
       await this.removing.get(instanceId)
-      // Read before the check: the credential it saves seeds the entry on the next read.
       const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
       const verified = await driver.verifyAmbient(patch)
       if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
@@ -3600,9 +3599,16 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     if (!record.runtime.setSecret) return harnessFail('unsupported', `${this.displayName(record)} takes no API key.`, instanceId)
     await record.runtime.setSecret(value)
+    this.keepEntry(record)
     await this.credentialsChanged(instanceId)
     this.emitSnapshots({ kind: 'device' })
     return this.snapshot(instanceId, { kind: 'device' })
+  }
+
+  /** A model API someone signed in to by its id alone (`pi:<provider>`, never added) becomes an entry of the profile. */
+  private keepEntry(record: InstanceRecord): void {
+    if (Object.prototype.hasOwnProperty.call(this.instanceMap.list(), record.instanceId) || this.instanceMap.isRemoved(record.instanceId)) return
+    this.instanceMap.setEntry(record.instanceId, record.entry)
   }
 
   /**
@@ -3668,7 +3674,7 @@ export class Harness implements HarnessGateway {
         this.deleteRemoved()
       })]
     })
-    // Then the saved key of a model API is deleted (it is shared by the profiles). The entry stays
+    // Then the saved key of a model API is deleted. The entry stays
     // removed whatever happens; a failure is reported once the removal is done. An Add of the same
     // id meanwhile calls off the folder's deletion above.
     let signOutFailure: unknown
@@ -3818,11 +3824,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * The one check every dispatch passes (`bind`, every attempt in `admitTurn`, `oneShot`): the
-   * instance is not signed out in Mousse, and a program whose abilities were proven for one
-   * executable is still that executable.
+   * instance is not signed out in Mousse, and one this profile has no sign-in for starts nothing.
    */
   private admissionGate(record: InstanceRecord): void {
     this.refuseSignedOut(record)
+    if (record.runtime.notSignedIn?.())
+      harnessFail('signed_out', `${this.displayName(record)} is not signed in in this profile. Sign in in Settings → Providers.`, record.instanceId)
   }
 
   /** Stores the instance's config (one write) and keeps the record's copy in step with it. */
@@ -4511,6 +4518,7 @@ export class Harness implements HarnessGateway {
             // A sign-in Mousse owns clears a sign-out only once it succeeded.
             const current = this.recordOrUndefined(instanceId) ?? record
             if (this.isSignedOut(current)) this.storeConfig(current, { ...this.storedConfig(current), signedOutInMousse: false })
+            this.keepEntry(current)
             // A completed sign-in may be another account: sessions made before it are not resumed.
             this.counters.bumpAccount(instanceId)
             // Its verification (a `session/new`) may have listed the account's models and modes.

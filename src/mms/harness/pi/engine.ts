@@ -224,6 +224,8 @@ export interface PiRpcEngineOptions {
   localModel?: (modelId: string) => LocalModelFacts | undefined
   /** Reads a local server's models again at dispatch; `signal` ends its reads at the bound, its failure ignored. */
   refreshLocal?: (signal: AbortSignal) => Promise<unknown>
+  /** Where a process finds its provider's key when none is stored (`PiLaunchInput.ambient`). */
+  ambient?: NodeJS.ProcessEnv
   /** The stored key of the instance; it reaches Pi only in the factory's catalogue answer. */
   apiKey?: () => string | undefined
   /**
@@ -1266,6 +1268,7 @@ export class PiRpcEngine implements ProviderAdapter {
       ...(thread.ephemeral ? { ephemeral: true } : {}),
       ...(thread.bot ? { locked: thread.bot.locked } : {}),
       ...(extraEnv ? { extraEnv } : {}),
+      ...(this.options.ambient ? { ambient: this.options.ambient } : {}),
       engineEnv: { ...(this.options.testEnv ?? {}), [PI_BRIDGE_ENV]: JSON.stringify(registration.address) } as Record<`MOUSSE_PI_${string}`, string>,
       ...(this.options.host ? { host: this.options.host } : {})
     })

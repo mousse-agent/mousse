@@ -595,6 +595,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
+- Each profile now has its own API keys, sign-ins and local servers. Before, every profile could use them, and removing one removed it for all. With several profiles, a key you had goes to those that used it.
 - When you take control of a page from your phone while your computer shows it too, the phone now shows the whole page in its right shape. Before, it was squeezed into a corner, or part of it was cut off.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
 - A bot no longer answers one message twice when a command it started in the background ends while it is still writing its reply.

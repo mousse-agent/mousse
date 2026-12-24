@@ -114,7 +114,7 @@ describe('a key saved for an entry added back while its removal deletes the old 
     const dir = home()
     const credentials = new PiInstallationCredentials()
     credentials.keys.set('openrouter', 'fixture-old-key')
-    let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } }, seedVersion: 1 }
     const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
     const harness = testHarness({ profileHome: dir, instances, drivers: [piDriver({ credentials: () => credentials as never })] })
     cleanups.push(() => harness.stop())

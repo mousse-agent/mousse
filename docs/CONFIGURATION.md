@@ -2,7 +2,7 @@
 
 Mousse stores installation configuration at `$MOUSSE_HOME/mousse.conf` and personal configuration at `$MOUSSE_HOME/profiles/<profile-id>/mousse.conf`. MMS owns writes; GUI and CLI use the authenticated daemon protocol. The installation file owns `version`, `mms`, and rollout `features`. Profile files own `settings`, `providers` (personal selection), `agents`, and `scheduled`.
 
-Provider credentials in installation `auth.json` and the provider/model catalog are shared. Mousse Plus/control accounts, integration secrets, threads, projects, Agent/workflow definitions, runs, browser state, and preferences are personal. `installation.json` and each `profiles/<id>/profile.json` identify the installation and profiles. Do not copy shared provider credentials into profile roots.
+The provider/model catalog is shared. Provider credentials (`profiles/<id>/auth.json`), Mousse Plus/control accounts, integration secrets, threads, projects, Agent/workflow definitions, runs, browser state, and preferences are personal. `installation.json` and each `profiles/<id>/profile.json` identify the installation and profiles. To use an API key in two profiles, enter it in both; do not copy credential files between them.
 
 Electron encrypts provider credentials with its OS-backed vault. GUI and headless Electron use the same user-data directory for an installation, including an explicit `MOUSSE_ELECTRON_USER_DATA` override. An incompatible runtime, unavailable vault, invalid file or stale writer reports an error and preserves the original file. It never quarantines credentials on startup or silently replaces them with an empty/plaintext store. A fresh standalone Node installation may use plaintext credentials; it cannot open an Electron-encrypted store. Normal CLI clients can connect to the owning Electron daemon. See [credential recovery](PROVIDER_CREDENTIALS.md).
 
@@ -315,7 +315,7 @@ A `channels` section and a `channels/` folder left by builds that had Channels (
 
 | Path | Purpose |
 |------|---------|
-| `$MOUSSE_HOME/auth.json` | LLM provider credentials (pi-ai `FileCredentialStore`) |
+| `$MOUSSE_HOME/profiles/<id>/auth.json` | The profile's LLM provider credentials (pi-ai `FileCredentialStore`) |
 | `$MOUSSE_HOME/projects.json` | Project index |
 | `$MOUSSE_HOME/threads-index.json` | Thread metadata index |
 | `$MOUSSE_HOME/active-thread.json` | Last active thread |

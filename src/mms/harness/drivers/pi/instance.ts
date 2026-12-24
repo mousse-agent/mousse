@@ -13,7 +13,7 @@ import { piWorkerTransport, type StoredBedrockCredential } from './workerOneShot
 
 export type PiCredentials = Partial<Pick<ProviderAuthService,
   'getConfiguredProviders' | 'getConfiguredLlmProviders' | 'has' | 'logout' | 'runOAuthLogin' | 'runApiKeyLogin' | 'refreshDynamicModels' | 'getProviderDisplayName' | 'storedApiKey' | 'models'
-  | 'setApiKey' | 'verifyAmbientProvider' | 'getLoginOptions' | 'getAmbientProviderInfo' | 'local' | 'localChanged' | 'credentials'
+  | 'setApiKey' | 'verifyAmbientProvider' | 'getLoginOptions' | 'getAmbientProviderInfo' | 'local' | 'localChanged' | 'credentials' | 'environmentKeys'
 >>
 
 /** What a single request in Pi's worker (`pi:worker`) is started with: the entry's place, environment and worker entry. */
@@ -63,6 +63,8 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
   return {
     adapter,
     configured: signedIn,
+    // With the environment's keys, a provider without a saved one may still have its key there.
+    notSignedIn: () => credentials()?.environmentKeys === false && !signedIn(),
     configuredProvider,
     llmProvider,
     models: () => llmProvider()?.models ?? [],
@@ -94,7 +96,6 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
       return result
     },
     signOut: async () => void (await credentials()?.logout?.(providerId)),
-    // The key is installation-scoped, as the old Add dialog saved it: every profile with this entry uses it.
     setSecret: async (value) => {
       const auth = credentials()
       if (!auth?.setApiKey) throw new Error('Mousse has no provider credentials loaded yet.')

@@ -1,6 +1,6 @@
 # Provider sign-ins, keys and recovery
 
-Where each provider's sign-in and keys live, what Mousse does with them, and how to recover the shared credentials file. For how each agent is set up see [agent setup](providers/agent-setup.md); for which setups were tested see [the setup matrix](providers/setup-matrix.md).
+Where each provider's sign-in and keys live, what Mousse does with them, and how to recover a profile's credentials file. For how each agent is set up see [agent setup](providers/agent-setup.md); for which setups were tested see [the setup matrix](providers/setup-matrix.md).
 
 ## Where sign-ins and keys live
 
@@ -8,7 +8,8 @@ Where each provider's sign-in and keys live, what Mousse does with them, and how
 - **A home of its own (private home).** A second account of Claude Code or Codex gets its own folder, `<profile>/harness/<id>/home`, and every process of the entry runs there. Your own sign-in, keys and cloud routes in Mousse's environment are not passed to it. Removing the entry leaves the folder, and the sign-in in it, on disk; sign out first, or delete the folder afterwards.
 - **Claude for bots.** When you create a bot while your Claude Code entry is signed in on a Claude subscription, Mousse adds a "Claude for bots" entry (`claude:bots`) that runs only bots, in a home of its own. It starts signed out: sign in once on its card (a bot's Sign in opens it). Your own `~/.claude` sign-in is never copied into it. If you remove it, Mousse does not add it again.
 - **Keys Mousse keeps for one entry.** An API key saved on a Claude Code or Grok Build entry is kept in that entry's own `<profile>/harness/<id>/secrets.json`, encrypted with the operating system's vault in the app. Removing the entry deletes it.
-- **Model API keys (the Mousse agent).** Keys and sign-ins of model APIs (`pi:<provider>`) are kept in the installation's `auth.json`, so every profile on this device shares them. Removing an API provider deletes its saved key on this device. If another profile saves the key again, this profile still does not list it, use it for speech or show its usage until you add it again here.
+- **Model API keys (the Mousse agent).** Keys and sign-ins of model APIs (`pi:<provider>`) are kept in the profile's own `<profile>/auth.json`, with its web search keys. Its local servers and fetched model lists are beside it, in `local-connections.json` and `models-cache.json`. No other profile uses, sees or removes them. To use a key in two profiles, enter it in both. Removing an API provider deletes its key in this profile only.
+- **API keys in the environment.** A key in Mousse's own environment (`OPENROUTER_API_KEY` and the like) is used by the default profile only. Another profile can use the computer's cloud credentials (Amazon Bedrock, Google Vertex) once a person adds them there.
 - **ChatGPT in Mousse.** A Codex entry set up by Mousse signs in with ChatGPT inside Mousse. Its tokens are kept in `<profile>/harness/<id>/chatgpt.db`, sealed with the operating system's vault in the app, and are sent only to OpenAI's token and revocation addresses and to that entry's Codex.
 
 ## Signing in and out
@@ -38,9 +39,16 @@ The card's words, from `describeStatus` in `src/shared/harness/status.ts`:
 | "Installed · Sign-in unverified" | It runs, and Mousse cannot tell whether it is signed in. | "Sign in", or "Check again" |
 | "Signed in" | Ready, with the account or sign-in method after it. | None |
 
-## Shared credentials file
+## Keys saved before each profile had its own
 
-Provider identities and secrets belong to the installation `auth.json`, shared across personal profiles. A connection disappearing from every profile can therefore indicate a storage/runtime error rather than a profile switch.
+Until December 2026 every profile used one `auth.json` in the Mousse home. The first start of a version that keeps keys per profile gives them out once, before any profile starts (`moveKeysToProfiles`), and then writes `profile-keys.json`:
+
+- With one profile, everything goes to it.
+- With several, a key goes to each profile that used its provider in a chat or a bot, or chose it for a title, a bot, a project, an agent or a schedule. A key no profile is seen to have used goes to the default profile. So do the web search keys.
+- A sign-in whose token changes at every refresh (xAI, Kimi, Meta, Radius) can only be in one place: the default profile if it used it, else the last profile that ran it. The others show "Not signed in".
+- A provider removed in a profile stays removed there.
+
+The old files stay in the Mousse home for one release, so an older version still finds its keys. Removing or signing out a provider also deletes it from the old `auth.json`. A key added in the older version after going back must be added again after updating.
 
 ## Runtime and persistence contract
 
@@ -55,7 +63,7 @@ Provider identities and secrets belong to the installation `auth.json`, shared a
 
 Older versions renamed the active file to `auth.json.corrupt-<timestamp>` when any decryption attempt failed, including a valid encrypted file opened by Node. Another startup could then create an empty replacement. The suffix does not prove the contents are corrupt.
 
-Stop the owning daemon after checking that no work is active. Preserve the current file and candidate backups. Verify a candidate using the original OS account and vault context, without printing secret values; confirm the expected provider identities. Restore only that verified encrypted file using an atomic replacement, retain both backups, and restart with the corrected Electron host. Verify the configured provider IDs through the daemon. Do not blindly restore the newest timestamp, merge opaque ciphertext, copy secrets into profile directories, or automatically roll back live credentials.
+Stop the owning daemon after checking that no work is active. Preserve the current file and candidate backups. Verify a candidate using the original OS account and vault context, without printing secret values; confirm the expected provider identities. Restore only that verified encrypted file using an atomic replacement, retain both backups, and restart with the corrected Electron host. Verify the configured provider IDs through the daemon. Do not blindly restore the newest timestamp, merge opaque ciphertext, copy one profile's secrets into another's folder, or automatically roll back live credentials.
 
 ## Regression evidence
 
