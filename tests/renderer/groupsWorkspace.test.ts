@@ -115,6 +115,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     watch?: boolean
     full?: boolean
     covers?: string[]
+    /** A service from before `shown` and more than eight channels, which refuses both. */
+    old?: boolean
     /** What the watch says of the Group's revision; an older client says nothing. */
     revision?: () => string
     kept?: (input: { groupId: string; channelId: string }) => Promise<GroupCachedPage | null>
@@ -172,7 +174,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.capabilities' && options.watch) return { capabilities: [...(capabilities ?? ['groups.list']), 'groups.watch'] }
     if (live === 'groups.watch' && options.full) throw Object.assign(new Error(), { code: 'limit' })
     if (live === 'groups.watch') {
-      const watch = input as unknown as { groupId: string; channelIds: string[] }
+      const watch = input as unknown as { groupId: string; channelIds: string[]; shown?: true }
+      if (options.old && (watch.shown || watch.channelIds.length > 8)) throw Object.assign(new Error(), { code: 'invalid_params' })
       // The watch answers after the first read finished.
       await new Promise((resolve) => setTimeout(resolve, 5))
       const ids = options.covers ?? watch.channelIds
@@ -799,6 +802,34 @@ it.each(['stale_revision', 'access_denied'])('watches the channels a Group has n
     await act(async () => vi.advanceTimersByTimeAsync(3_600_000))
     expect(old()).toBe(before)
     expect(find('Open #design')).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('watches with a service that was not restarted since the update, asking it once the new way and never again', async () => {
+  vi.useFakeTimers()
+  try {
+    const { open, request, push } = profileClient(undefined, [], { watch: true, old: true })
+    await mount('profile')
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)))
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)))
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    const watches = () => request.mock.calls.filter(([m]) => (m as string) === 'groups.watch').map(([, input]) => input as { shown?: true })
+    expect(watches().filter((w) => w.shown)).toHaveLength(1)
+    const asked = request.mock.calls.length
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2 * 3_600_000)))
+    expect(request.mock.calls).toHaveLength(asked)
+    // It is live, and after a break it is watched again the way that worked.
+    const reads = open.mock.calls.length
+    await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
+    expect(open).toHaveBeenCalledTimes(reads + 1)
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)))
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(watches().filter((w) => w.shown)).toHaveLength(1)
   } finally {
     vi.useRealTimers()
   }

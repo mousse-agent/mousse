@@ -637,12 +637,31 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ notLive: next })
   }
+  // The service that refused what older ones do not know, until this window connects again (`generation`).
+  let plainFor: number | undefined
+  /**
+   * Asks for a watch. After an update the window can be newer than the service it runs with, which refuses `shown` and
+   * more than eight channels as malformed. It is then asked once the way it knows, with the channel on screen first.
+   */
+  async function askToWatch(groupId: string, channelIds: string[], shown?: true) {
+    const token = generation
+    const plain = () => request('groups.watch', { groupId, channelIds: channelIds.slice(0, 8) })
+    if (plainFor === token) return plain()
+    try {
+      return await request('groups.watch', { groupId, channelIds, ...(shown ? { shown } : {}) })
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== 'invalid_params' || token !== generation) throw error
+      const reply = await plain()
+      plainFor = token
+      return reply
+    }
+  }
   // The uncovered channel of the watched Group that its server was last asked to watch instead of another.
   let moved: string | undefined
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
     watch: async (groupId, channelIds) => {
-      const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
+      const reply = (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null
       noteCoverage(groupId, reply?.notLive)
       return reply
     },
@@ -745,7 +764,7 @@ export function profileGroups(profile: string) {
     const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)]
     const token = generation
     moved = open
-    request('groups.watch', { groupId: target, channelIds, shown: true }).then(
+    askToWatch(target, channelIds, true).then(
       (reply) => {
         if (token !== generation || watching !== target) return
         watchInFlight = false
