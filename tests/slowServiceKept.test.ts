@@ -141,7 +141,8 @@ linux('held as a whole and then running again: kept, and its running turn and ba
   const w = await world(300_000)
   const built = w.temp.child('built.txt')
   const go = w.temp.child('go')
-  const model = await madeUpModel(w.temp, `while [ ! -e '${go}' ]; do sleep 0.2; done; echo ok > '${built}'; echo the build is finished`)
+  // It ends with the test's folder too, so a failed run leaves no command behind.
+  const model = await madeUpModel(w.temp, `while [ -d '${w.home}' ] && [ ! -e '${go}' ]; do sleep 0.2; done; echo ok > '${built}'; echo the build is finished`)
   const { token, endpoint } = w.service.owner!
   const rpc = new LocalMmsClient({ homeDir: w.home, endpoint, ownerToken: token, clientType: 'gui', requestedCapabilities: ['profiles-v1'] })
   w.temp.defer(() => rpc.close())
