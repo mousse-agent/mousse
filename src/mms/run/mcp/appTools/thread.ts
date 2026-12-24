@@ -1826,11 +1826,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     const held = items.filter((item) => item.state === 'pending' && item.heldAfterStop === true)
     if (held.length === 0) return {}
+    // Held for good since the conversation changed (`heldForChangedHistory`): a turn there does not send those.
+    const forGood = held.filter((item) => item.heldForChangedHistory).length
+    const until = forGood === held.length ? 'a person sends it' : 'a person sends it or the thread runs a turn again'
+    const mixed = forGood > 0 && forGood < held.length ? ` ${forGood} of them ${forGood === 1 ? 'was' : 'were'} written before the conversation there changed: only a person sends ${forGood === 1 ? 'that one' : 'those'}.` : ''
     return {
       held: {
         count: held.length,
         items: held.slice(0, HELD_AFTER_STOP_LISTED).map((item) => ({ id: item.id, preview: oneLine(agentMessageWords(item.content, item.origin), HELD_PREVIEW_CHARS) })),
-        note: `The Stop held ${held.length === 1 ? 'this queued message' : `these ${held.length} queued messages`}: nothing runs it by itself until a person sends it or the thread runs a turn again.`
+        note: `The Stop held ${held.length === 1 ? 'this queued message' : `these ${held.length} queued messages`}: nothing runs it by itself until ${until}.${mixed}`
       }
     }
   }

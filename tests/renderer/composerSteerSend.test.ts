@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, Fragment } from 'react'
+import { createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubImageWorker, wholePng } from './imageWorkerStub'
 import type { OrchestratorResponse, OrchestratorSendRequest, QueuedMessage } from '../../src/shared/types'
 import { SERVICE_LOST_RECONNECT, SERVICE_LOST_TITLE } from '../../src/renderer/components/ServiceLostNotice'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -94,6 +95,9 @@ async function send(text: string, init: KeyboardEventInit = {}): Promise<void> {
   await act(async () => { composerInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init })) })
   await settle()
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat'); await import('../../src/renderer/components/TitleBar') }, 120_000)
 
 beforeEach(async () => {
   stubImageWorker()

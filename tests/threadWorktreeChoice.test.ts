@@ -20,7 +20,7 @@ describe('thread worktree choice', () => {
   const previousHome = process.env.MOUSSE_HOME
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'mousse-worktree-choice-'))
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-worktree-choice-')))
     repo = join(root, 'repo')
     mkdirSync(repo)
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })

@@ -35,6 +35,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/message-vault/main.ts',
   'tests/fixtures/native-tabs/background.ts',
   'tests/fixtures/native-tabs/browsing.ts',
+  'tests/fixtures/native-tabs/composer.ts',
   'tests/fixtures/native-tabs/focus.ts',
   'tests/fixtures/native-tabs/guards.ts',
   'tests/fixtures/native-tabs/host.ts',
@@ -72,61 +73,66 @@ const PRELOAD_SCRIPTS: string[] = []
 
 /**
  * Launches of the Electron binary whose target is computed (usually a bundle of an entry point in a temporary folder),
- * audited by hand: `file:line` of the launch call, and the listed entry point it starts. A launch with a target made
- * of string literals is checked against ENTRY_POINTS instead and needs no entry here.
+ * audited by hand: for each test file, the listed entry point each such launch starts, in the order they are in the file.
+ * A launch with a target made of string literals is checked against ENTRY_POINTS instead and needs no entry here.
  */
-const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
-  'tests/applet-preview-electron.test.ts:27': { starts: 'tests/fixtures/applet-preview/main.ts', how: 'esbuild bundle of tests/fixtures/applet-preview/main.ts (line 22) in a temporary folder; AppletPreviewService spawns the binary with it for each preview' },
-  'tests/applet-pictures-electron.test.ts:33': { starts: 'tests/fixtures/applet-pictures/main.ts', how: 'esbuild bundle of tests/fixtures/applet-pictures/main.ts (line 30) in a temporary folder' },
-  'tests/extension-panel-connections-electron.test.ts:33': { starts: 'tests/fixtures/extension-panel-connections/main.ts', how: 'esbuild bundle of tests/fixtures/extension-panel-connections/main.ts (line 29) in a temporary folder' },
-  'tests/applet-runtime-input-electron.test.ts:34': { starts: 'tests/fixtures/applet-runtime-input/main.ts', how: 'esbuild bundle of tests/fixtures/applet-runtime-input/main.ts (line 31) in a temporary folder' },
-  'tests/cliNoDisplay-electron.test.ts:27': { starts: 'tests/fixtures/cli-no-display/main.ts', how: 'esbuild bundle of tests/fixtures/cli-no-display/main.ts (line 41) in node_modules/.cache' },
-  'tests/clipboard-roundtrip-electron.test.ts:35': { starts: 'tests/fixtures/clipboard-roundtrip/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-roundtrip/main.ts (line 32) in a temporary folder' },
-  'tests/renderer/clipboard-original-electron.test.ts:24': { starts: 'tests/fixtures/clipboard-original/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-original/main.ts (line 21) in a temporary folder' },
-  'tests/chatUndoFullShell.test.ts:30': { starts: 'tests/fixtures/chat-undo-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' },
-  'tests/gitFoundationFullShell.test.ts:29': { starts: 'tests/fixtures/git-foundation-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' },
-  'tests/mms/groups/messageVaultElectron.test.ts:19': { starts: 'tests/fixtures/message-vault/main.ts', how: 'esbuild bundle of tests/fixtures/message-vault/main.ts (line 27) in a temporary folder' },
-  'tests/providerCredentialVaultRuntime.test.ts:48': { starts: 'tests/fixtures/provider-credentials/vault-probe-electron.ts', how: 'esbuild bundle of tests/fixtures/provider-credentials/vault-probe-electron.ts (line 46) in a temporary folder' },
-  'tests/providerCredentialVaultRuntime.test.ts:56': { starts: 'tests/fixtures/provider-credentials/vault-probe-electron.ts', how: 'esbuild bundle of tests/fixtures/provider-credentials/vault-probe-electron.ts (line 46) in a temporary folder' },
-  'tests/resourceLifecycleFullShell.test.ts:42': { starts: 'tests/fixtures/resource-lifecycle-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' },
-  'tests/renderer/bot-chat-find-electron.test.ts:36': { starts: 'tests/fixtures/bot-chat-find/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-find/main.ts (line 33) in a temporary folder' },
-  'tests/renderer/bot-chat-pin-electron.test.ts:36': { starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts (line 33) in a temporary folder' },
-  'tests/renderer/bot-chat-scroll-electron.test.ts:43': { starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts (line 40) in a temporary folder' },
-  'tests/renderer/bot-chat-width-electron.test.ts:48': { starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts (line 45) in a temporary folder' },
-  'tests/renderer/bot-html-card-electron.test.ts:68': { starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts (line 65) in a temporary folder' },
-  'tests/renderer/bot-reminder-rows-electron.test.ts:43': { starts: 'tests/fixtures/bot-reminder-rows/main.ts', how: 'esbuild bundle of tests/fixtures/bot-reminder-rows/main.ts (line 40) in a temporary folder' },
-  'tests/renderer/image-clipboard-electron.test.ts:52': { starts: 'tests/fixtures/image-clipboard/main.ts', how: 'esbuild bundle of tests/fixtures/image-clipboard/main.ts (line 48) in a temporary folder' },
-  'tests/renderer/archived-list-electron.test.ts:56': { starts: 'tests/fixtures/archived-list/main.ts', how: 'esbuild bundle of tests/fixtures/archived-list/main.ts (line 53) in a temporary folder' },
-  'tests/renderer/shell-scroll-electron.test.ts:34':{ starts: 'tests/fixtures/shell-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/shell-scroll/main.ts (line 31) in a temporary folder' },
-  'tests/renderer/sidebar-peek-electron.test.ts:29': { starts: 'tests/fixtures/sidebar-peek/main.ts', how: 'esbuild bundle of tests/fixtures/sidebar-peek/main.ts (line 26) in a temporary folder' },
-  'tests/renderer/wallpaper-electron.test.ts:27': { starts: 'tests/fixtures/wallpaper/main.ts', how: 'esbuild bundle of tests/fixtures/wallpaper/main.ts in a temporary folder' },
-  'tests/renderer/bot-list-electron.test.ts:59': { starts: 'tests/fixtures/bot-list/main.ts', how: 'esbuild bundle of tests/fixtures/bot-list/main.ts (line 56) in a temporary folder' },
-  'tests/renderer/code-block-copy-electron.test.ts:24': { starts: 'tests/fixtures/code-block-copy/main.ts', how: 'esbuild bundle of tests/fixtures/code-block-copy/main.ts (line 21) in a temporary folder' },
-  'tests/renderer/table-wrap-electron.test.ts:28': { starts: 'tests/fixtures/table-wrap/main.ts', how: 'esbuild bundle of tests/fixtures/table-wrap/main.ts (line 25) in a temporary folder' },
-  'tests/renderer/mermaid-size-electron.test.ts:33': { starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts (line 30) in a temporary folder' },
-  'tests/nativeTabs-electron.test.ts:521': { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host for the visible-text observe check' },
-  'tests/nativeTabs-electron.test.ts:334': { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
-  'tests/nativeTabs-electron.test.ts:170': { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
-  'tests/nativeTabs-electron.test.ts:66': { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
-  'tests/nativeTabs-electron.test.ts:18': { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, focus.ts or guards.ts in a temporary folder' },
-  'tests/renderer/island-notice-electron.test.ts:35': { starts: 'tests/fixtures/island-notice/main.ts', how: 'esbuild bundle of tests/fixtures/island-notice/main.ts (line 32) in a temporary folder' },
-  'tests/renderer/live-row-spacing-electron.test.ts:28': { starts: 'tests/fixtures/live-row-spacing/main.ts', how: 'esbuild bundle of tests/fixtures/live-row-spacing/main.ts (line 25) in a temporary folder' },
-  'tests/renderer/thread-card-title-electron.test.ts:48': { starts: 'tests/fixtures/thread-card-title/main.ts', how: 'esbuild bundle of tests/fixtures/thread-card-title/main.ts (line 45) in a temporary folder' },
-  'tests/renderer/style-recalc-scope-electron.test.ts:24': { starts: 'tests/fixtures/style-recalc-scope/main.ts', how: 'esbuild bundle of tests/fixtures/style-recalc-scope/main.ts (line 21) in a temporary folder' },
-  'tests/preloadIsolation-electron.test.ts:32': { starts: 'tests/fixtures/preload-isolation-electron.ts', how: 'esbuild bundle of tests/fixtures/preload-isolation-electron.ts (line 27) in a temporary folder' },
-  'tests/renderer/dialog-surface-electron.test.ts:32': { starts: 'tests/fixtures/dialog-surface/main.ts', how: 'esbuild bundle of tests/fixtures/dialog-surface/main.ts (line 29) in a temporary folder' },
-  'tests/renderer/file-viewer-keys-electron.test.ts:33': { starts: 'tests/fixtures/file-viewer-keys/main.ts', how: 'esbuild bundle of tests/fixtures/file-viewer-keys/main.ts (line 28) in a temporary folder' },
-  'tests/renderer/menu-shortcut-gate-electron.test.ts:26': { starts: 'tests/fixtures/menu-shortcuts/main.ts', how: 'esbuild bundle of tests/fixtures/menu-shortcuts/main.ts (line 16) in a temporary folder' },
-  'tests/renderer/profile-footer-electron.test.ts:18': { starts: 'tests/fixtures/profile-footer/main.ts', how: 'esbuild bundle of tests/fixtures/profile-footer/main.ts (line 15) in a temporary folder' },
-  'tests/renderer/profileReady-startup-electron.test.ts:43': { starts: 'tests/fixtures/renderer-startup/main.ts', how: 'esbuild bundle of tests/fixtures/renderer-startup/main.ts (line 40) in a temporary folder' },
-  'tests/renderer/prompt-rail-electron.test.ts:33': { starts: 'tests/fixtures/prompt-rail/main.ts', how: 'esbuild bundle of tests/fixtures/prompt-rail/main.ts (line 30) in a temporary folder' },
-  'tests/renderer/storage-settings-electron.test.ts:26': { starts: 'tests/fixtures/storage-settings/main.ts', how: 'esbuild bundle of tests/fixtures/storage-settings/main.ts (line 21) in a temporary folder' },
-  'tests/renderer/reply-fold-blank-electron.test.ts:26': { starts: 'tests/fixtures/reply-fold-blank/main.ts', how: 'esbuild bundle of tests/fixtures/reply-fold-blank/main.ts (line 23) in a temporary folder' },
-  'tests/renderer/steer-and-selection-actions-electron.test.ts:30': { starts: 'tests/fixtures/steer-and-selection-actions/main.ts', how: 'esbuild bundle of tests/fixtures/steer-and-selection-actions/main.ts in a temporary folder' },
-  'tests/renderer/theme-css-electron.test.ts:34': { starts: 'tests/fixtures/theme-css/main.ts', how: 'esbuild bundle of tests/fixtures/theme-css/main.ts in a temporary folder' },
-  'tests/renderer/thread-open-blank-electron.test.ts:27': { starts: 'tests/fixtures/thread-open-blank/main.ts', how: 'esbuild bundle of tests/fixtures/thread-open-blank/main.ts (line 24) in a temporary folder' },
-  'tests/renderer/turn-window-electron.test.ts:100': { starts: 'tests/fixtures/turn-window/main.ts', how: 'esbuild bundle of tests/fixtures/turn-window/main.ts in a temporary folder' },
-  'tests/renderer/warm-start-column-electron.test.ts:39': { starts: 'tests/fixtures/warm-start-column/main.ts', how: 'esbuild bundle of tests/fixtures/warm-start-column/main.ts (line 36) in a temporary folder' },
+const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> = {
+  'tests/applet-preview-electron.test.ts': [{ starts: 'tests/fixtures/applet-preview/main.ts', how: 'esbuild bundle of tests/fixtures/applet-preview/main.ts in a temporary folder; AppletPreviewService spawns the binary with it for each preview' }],
+  'tests/applet-pictures-electron.test.ts': [{ starts: 'tests/fixtures/applet-pictures/main.ts', how: 'esbuild bundle of tests/fixtures/applet-pictures/main.ts in a temporary folder' }],
+  'tests/extension-panel-connections-electron.test.ts': [{ starts: 'tests/fixtures/extension-panel-connections/main.ts', how: 'esbuild bundle of tests/fixtures/extension-panel-connections/main.ts in a temporary folder' }],
+  'tests/applet-runtime-input-electron.test.ts': [{ starts: 'tests/fixtures/applet-runtime-input/main.ts', how: 'esbuild bundle of tests/fixtures/applet-runtime-input/main.ts in a temporary folder' }],
+  'tests/cliNoDisplay-electron.test.ts': [{ starts: 'tests/fixtures/cli-no-display/main.ts', how: 'esbuild bundle of tests/fixtures/cli-no-display/main.ts in node_modules/.cache' }],
+  'tests/clipboard-roundtrip-electron.test.ts': [{ starts: 'tests/fixtures/clipboard-roundtrip/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-roundtrip/main.ts in a temporary folder' }],
+  'tests/renderer/clipboard-original-electron.test.ts': [{ starts: 'tests/fixtures/clipboard-original/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-original/main.ts in a temporary folder' }],
+  'tests/chatUndoFullShell.test.ts': [{ starts: 'tests/fixtures/chat-undo-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' }],
+  'tests/gitFoundationFullShell.test.ts': [{ starts: 'tests/fixtures/git-foundation-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' }],
+  'tests/mms/groups/messageVaultElectron.test.ts': [{ starts: 'tests/fixtures/message-vault/main.ts', how: 'esbuild bundle of tests/fixtures/message-vault/main.ts in a temporary folder' }],
+  'tests/providerCredentialVaultRuntime.test.ts': [
+    { starts: 'tests/fixtures/provider-credentials/vault-probe-electron.ts', how: 'esbuild bundle of tests/fixtures/provider-credentials/vault-probe-electron.ts in a temporary folder' },
+    { starts: 'tests/fixtures/provider-credentials/vault-probe-electron.ts', how: 'esbuild bundle of tests/fixtures/provider-credentials/vault-probe-electron.ts in a temporary folder' }
+  ],
+  'tests/resourceLifecycleFullShell.test.ts': [{ starts: 'tests/fixtures/resource-lifecycle-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' }],
+  'tests/renderer/bot-chat-find-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-find/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-find/main.ts in a temporary folder' }],
+  'tests/renderer/bot-chat-pin-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts in a temporary folder' }],
+  'tests/renderer/bot-chat-scroll-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts in a temporary folder' }],
+  'tests/renderer/bot-chat-width-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts in a temporary folder' }],
+  'tests/renderer/bot-html-card-electron.test.ts': [{ starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts in a temporary folder' }],
+  'tests/renderer/bot-reminder-rows-electron.test.ts': [{ starts: 'tests/fixtures/bot-reminder-rows/main.ts', how: 'esbuild bundle of tests/fixtures/bot-reminder-rows/main.ts in a temporary folder' }],
+  'tests/renderer/image-clipboard-electron.test.ts': [{ starts: 'tests/fixtures/image-clipboard/main.ts', how: 'esbuild bundle of tests/fixtures/image-clipboard/main.ts in a temporary folder' }],
+  'tests/renderer/archived-list-electron.test.ts': [{ starts: 'tests/fixtures/archived-list/main.ts', how: 'esbuild bundle of tests/fixtures/archived-list/main.ts in a temporary folder' }],
+  'tests/renderer/shell-scroll-electron.test.ts': [{ starts: 'tests/fixtures/shell-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/shell-scroll/main.ts in a temporary folder' }],
+  'tests/renderer/sidebar-peek-electron.test.ts': [{ starts: 'tests/fixtures/sidebar-peek/main.ts', how: 'esbuild bundle of tests/fixtures/sidebar-peek/main.ts in a temporary folder' }],
+  'tests/renderer/wallpaper-electron.test.ts': [{ starts: 'tests/fixtures/wallpaper/main.ts', how: 'esbuild bundle of tests/fixtures/wallpaper/main.ts in a temporary folder' }],
+  'tests/renderer/bot-list-electron.test.ts': [{ starts: 'tests/fixtures/bot-list/main.ts', how: 'esbuild bundle of tests/fixtures/bot-list/main.ts in a temporary folder' }],
+  'tests/renderer/code-block-copy-electron.test.ts': [{ starts: 'tests/fixtures/code-block-copy/main.ts', how: 'esbuild bundle of tests/fixtures/code-block-copy/main.ts in a temporary folder' }],
+  'tests/renderer/table-wrap-electron.test.ts': [{ starts: 'tests/fixtures/table-wrap/main.ts', how: 'esbuild bundle of tests/fixtures/table-wrap/main.ts in a temporary folder' }],
+  'tests/renderer/mermaid-size-electron.test.ts': [{ starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts in a temporary folder' }],
+  'tests/nativeTabs-electron.test.ts': [
+    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, focus.ts or guards.ts in a temporary folder' },
+    { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
+    { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
+    { starts: 'tests/fixtures/native-tabs/composer.ts', how: 'esbuild bundle on a private Xvfb display' },
+    { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
+    { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host for the visible-text observe check' }
+  ],
+  'tests/renderer/island-notice-electron.test.ts': [{ starts: 'tests/fixtures/island-notice/main.ts', how: 'esbuild bundle of tests/fixtures/island-notice/main.ts in a temporary folder' }],
+  'tests/renderer/live-row-spacing-electron.test.ts': [{ starts: 'tests/fixtures/live-row-spacing/main.ts', how: 'esbuild bundle of tests/fixtures/live-row-spacing/main.ts in a temporary folder' }],
+  'tests/renderer/thread-card-title-electron.test.ts': [{ starts: 'tests/fixtures/thread-card-title/main.ts', how: 'esbuild bundle of tests/fixtures/thread-card-title/main.ts in a temporary folder' }],
+  'tests/renderer/style-recalc-scope-electron.test.ts': [{ starts: 'tests/fixtures/style-recalc-scope/main.ts', how: 'esbuild bundle of tests/fixtures/style-recalc-scope/main.ts in a temporary folder' }],
+  'tests/preloadIsolation-electron.test.ts': [{ starts: 'tests/fixtures/preload-isolation-electron.ts', how: 'esbuild bundle of tests/fixtures/preload-isolation-electron.ts in a temporary folder' }],
+  'tests/renderer/dialog-surface-electron.test.ts': [{ starts: 'tests/fixtures/dialog-surface/main.ts', how: 'esbuild bundle of tests/fixtures/dialog-surface/main.ts in a temporary folder' }],
+  'tests/renderer/file-viewer-keys-electron.test.ts': [{ starts: 'tests/fixtures/file-viewer-keys/main.ts', how: 'esbuild bundle of tests/fixtures/file-viewer-keys/main.ts in a temporary folder' }],
+  'tests/renderer/menu-shortcut-gate-electron.test.ts': [{ starts: 'tests/fixtures/menu-shortcuts/main.ts', how: 'esbuild bundle of tests/fixtures/menu-shortcuts/main.ts in a temporary folder' }],
+  'tests/renderer/profile-footer-electron.test.ts': [{ starts: 'tests/fixtures/profile-footer/main.ts', how: 'esbuild bundle of tests/fixtures/profile-footer/main.ts in a temporary folder' }],
+  'tests/renderer/profileReady-startup-electron.test.ts': [{ starts: 'tests/fixtures/renderer-startup/main.ts', how: 'esbuild bundle of tests/fixtures/renderer-startup/main.ts in a temporary folder' }],
+  'tests/renderer/prompt-rail-electron.test.ts': [{ starts: 'tests/fixtures/prompt-rail/main.ts', how: 'esbuild bundle of tests/fixtures/prompt-rail/main.ts in a temporary folder' }],
+  'tests/renderer/storage-settings-electron.test.ts': [{ starts: 'tests/fixtures/storage-settings/main.ts', how: 'esbuild bundle of tests/fixtures/storage-settings/main.ts in a temporary folder' }],
+  'tests/renderer/reply-fold-blank-electron.test.ts': [{ starts: 'tests/fixtures/reply-fold-blank/main.ts', how: 'esbuild bundle of tests/fixtures/reply-fold-blank/main.ts in a temporary folder' }],
+  'tests/renderer/steer-and-selection-actions-electron.test.ts': [{ starts: 'tests/fixtures/steer-and-selection-actions/main.ts', how: 'esbuild bundle of tests/fixtures/steer-and-selection-actions/main.ts in a temporary folder' }],
+  'tests/renderer/theme-css-electron.test.ts': [{ starts: 'tests/fixtures/theme-css/main.ts', how: 'esbuild bundle of tests/fixtures/theme-css/main.ts in a temporary folder' }],
+  'tests/renderer/thread-open-blank-electron.test.ts': [{ starts: 'tests/fixtures/thread-open-blank/main.ts', how: 'esbuild bundle of tests/fixtures/thread-open-blank/main.ts in a temporary folder' }],
+  'tests/renderer/turn-window-electron.test.ts': [{ starts: 'tests/fixtures/turn-window/main.ts', how: 'esbuild bundle of tests/fixtures/turn-window/main.ts in a temporary folder' }],
+  'tests/renderer/warm-start-column-electron.test.ts': [{ starts: 'tests/fixtures/warm-start-column/main.ts', how: 'esbuild bundle of tests/fixtures/warm-start-column/main.ts in a temporary folder' }]
 }
 
 const READY_EVENT_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
@@ -413,15 +419,16 @@ function launchSites(source: string, fileName: string): Array<{ line: number; ta
 }
 
 /**
- * Why the Electron launches in a file are not known to start a listed entry point; `audited` maps `file:line` of a
- * computed launch to what it starts. A launch that runs the binary as plain Node starts no Electron app.
+ * Why the Electron launches in a file are not known to start a listed entry point; `audited` lists what the file's
+ * computed launches start, one for each. A launch that runs the binary as plain Node starts no Electron app.
  */
-function launchProblems(source: string, fileName: string, audited: Record<string, { starts: string }>): string[] {
-  return launchSites(source, fileName).flatMap(({ line, target, text, asNode }) => {
-    if (asNode) return []
-    if (target !== undefined) return ENTRY_POINTS.includes(target) ? [] : [`${fileName}:${line} starts ${target}, which is not a listed entry point`]
-    return audited[`${fileName}:${line}`] ? [] : [`${fileName}:${line} starts \`${text}\`, which is computed and not in COMPUTED_LAUNCHES`]
-  })
+function launchProblems(source: string, fileName: string, audited: Record<string, Array<{ starts: string }>>): string[] {
+  const sites = launchSites(source, fileName).filter(({ asNode }) => !asNode)
+  const problems = sites.flatMap(({ line, target }) => target === undefined || ENTRY_POINTS.includes(target) ? [] : [`${fileName}:${line} starts ${target}, which is not a listed entry point`])
+  const computed = sites.filter(({ target }) => target === undefined)
+  const listed = audited[fileName]?.length ?? 0
+  if (computed.length !== listed) problems.push(`${fileName} has ${computed.length} computed launches (${computed.map(({ line, text }) => `line ${line} starts \`${text}\``).join(', ')}), and COMPUTED_LAUNCHES has ${listed} for it`)
+  return problems
 }
 
 function fakeElectron(windows: Array<{ destroyed: boolean; url: string }>) {
@@ -587,7 +594,7 @@ describe('how a file may reach electron', () => {
 
 describe('what a launch of the Electron binary starts', () => {
   const header = "import electron from 'electron'\nimport { join, resolve } from 'node:path'\n"
-  const check = (body: string, audited: Record<string, { starts: string }> = {}) => launchProblems(header + body, 't.test.ts', audited)
+  const check = (body: string, audited: Record<string, Array<{ starts: string }>> = {}) => launchProblems(header + body, 't.test.ts', audited)
 
   it('accepts a target made of literals that is a listed entry point', () => {
     expect(check("spawn(electron as unknown as string, [resolve('tests/fixtures/turn-window/main.ts')])")).toEqual([])
@@ -601,9 +608,20 @@ describe('what a launch of the Electron binary starts', () => {
 
   it('refuses a computed target that is not audited, whatever a comment or a string near it says', () => {
     const body = "// Starts tests/fixtures/turn-window/main.ts, bundled.\nconst note = 'tests/fixtures/turn-window/main.ts'\nspawn(electron as unknown as string, [join(directory, 'main.mjs')])"
-    expect(check(body)).toEqual([expect.stringMatching(/^t\.test\.ts:5 starts .join\(directory, 'main\.mjs'\)., which is computed and not in COMPUTED_LAUNCHES$/)])
-    expect(check(body, { 't.test.ts:5': { starts: 'tests/fixtures/turn-window/main.ts' } })).toEqual([])
-    expect(check(body, { 't.test.ts:4': { starts: 'tests/fixtures/turn-window/main.ts' } })).toHaveLength(1)
+    expect(check(body)).toEqual(["t.test.ts has 1 computed launches (line 5 starts `join(directory, 'main.mjs')`), and COMPUTED_LAUNCHES has 0 for it"])
+    const audited = { starts: 'tests/fixtures/turn-window/main.ts' }
+    expect(check(body, { 't.test.ts': [audited] })).toEqual([])
+    expect(check(body, { 'other.test.ts': [audited] })).toHaveLength(1)
+  })
+
+  it('takes audited launches wherever they move in the file, and refuses one more or one less', () => {
+    const launch = "spawn(electron as unknown as string, [join(directory, 'main.mjs')])\n"
+    const audited = { 't.test.ts': [{ starts: 'tests/fixtures/turn-window/main.ts' }, { starts: 'tests/fixtures/theme-css/main.ts' }] }
+    expect(check(launch + launch, audited)).toEqual([])
+    expect(check(`\n\n${launch}\n// More lines.\n${launch}`, audited)).toEqual([])
+    expect(check(launch + launch + launch, audited)).toEqual([expect.stringMatching(/has 3 computed launches \(line 3 .*line 4 .*line 5 .*COMPUTED_LAUNCHES has 2 for it$/)])
+    expect(check(launch, audited)).toEqual([expect.stringMatching(/has 1 computed launches .*COMPUTED_LAUNCHES has 2 for it$/)])
+    expect(check('', audited)).toHaveLength(1)
   })
 
   it('accepts a launch that runs the binary as plain Node, only when nothing in its env can take that back', () => {
@@ -651,10 +669,10 @@ describe('Electron apps the tests start', { timeout: 60_000 }, () => {
     expect(sites.length).toBeGreaterThanOrEqual(15)
     const problems = sources.flatMap(({ path, text }) => launchProblems(text, path, COMPUTED_LAUNCHES))
     expect(problems).toEqual([])
-    // Every audited launch still exists, computed, and starts a listed entry point.
-    const computed = new Set(sites.filter((site) => site.target === undefined).map((site) => `${site.path}:${site.line}`))
-    expect(Object.keys(COMPUTED_LAUNCHES).filter((key) => !computed.has(key))).toEqual([])
-    expect(Object.values(COMPUTED_LAUNCHES).map(({ starts }) => starts).filter((starts) => !ENTRY_POINTS.includes(starts))).toEqual([])
+    // Every file in the list still exists, and every audited launch starts a listed entry point.
+    const paths = new Set(sources.map(({ path }) => path))
+    expect(Object.keys(COMPUTED_LAUNCHES).filter((path) => !paths.has(path))).toEqual([])
+    expect(Object.values(COMPUTED_LAUNCHES).flat().map(({ starts }) => starts).filter((starts) => !ENTRY_POINTS.includes(starts))).toEqual([])
   })
 
   it('each turn the GPU off before ready', () => {

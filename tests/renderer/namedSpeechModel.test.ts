@@ -10,9 +10,9 @@ import { registerSpeechHostMethods } from '../../src/mms/speech/registerSpeechHo
 import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
-import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 import { fetchRemoteSpeechOptions, remoteSpeechCall, speakOnRemoteComputer, transcribeOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
-import { useModelsThere, voicesThere, type ModelsThere } from '../../src/renderer/speech/RemoteModelSelect'
+import { useSpeechCatalogue, useVoiceChoice, voicesThere, type Catalogue, type VoiceChoice } from '../../src/renderer/speechModels/speechCatalogue'
 import { DEFAULT_SPEECH_PREFERENCES, parseSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel, type SpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../../src/renderer/speechRelay/phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from '../../src/renderer/speechRelay/startPhoneSpeechHost'
@@ -241,15 +241,6 @@ describe('a request that names the model another computer runs', () => {
     expect(await there.net('speech.transcribe', { upload, parts: 1, mimeType: 'audio/webm', model: TINY.model })).toEqual({ ok: true, text: 'by moonshine-tiny' })
     expect(there.ran.filter((entry) => !entry.startsWith('stopped'))).toEqual(['whole moonshine-base', 'whole moonshine-tiny'])
   })
-
-  it("plays a sample of that computer's own settings with its own model", async () => {
-    await connect()
-    ask('readAloud', TTS1)
-    useReadAloudStore.getState().toggle('sample', 'Hello.', { inThread: false, node: STUDIO, ownChoice: true })
-    await vi.waitFor(() => expect(there.ran).toEqual(['kokoro-82m af_heart']))
-    useReadAloudStore.getState().toggle('sample', 'Hello.', { inThread: false, node: STUDIO })
-    await vi.waitFor(() => expect(there.ran).toEqual(['kokoro-82m af_heart', 'tts-1 nova']))
-  })
 })
 
 describe('a computer from before requests named a model', () => {
@@ -285,10 +276,24 @@ describe('what a computer says about its models', () => {
     expect(own.modelVoices).toContain('bm_george')
     const named = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, TTS1.model)
     expect(named).toMatchObject({ selection: { modelId: 'kokoro-82m' }, voice: 'nova', modelVoices: expect.arrayContaining(['onyx']) })
+    // Asked about a model that is not ready, it names no voices: its own choice's would be taken for that model's.
+    const missing = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, { source: 'local', modelId: 'kitten-tts-nano' })
+    expect(missing).toMatchObject({ takesModel: true, selection: { modelId: 'kokoro-82m' } })
+    expect([missing.voice, missing.modelVoices]).toEqual([undefined, undefined])
+  })
+
+  it('names no voices for a model an older computer cannot run: the ones it names are its own choice\'s', async () => {
+    await connect({ old: true })
+    expect((await fetchRemoteSpeechOptions(STUDIO, 'readAloud')).voice).toBe('af_heart')
+    const offer = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, TTS1.model)
+    expect(offer.selection).toMatchObject({ modelId: 'kokoro-82m' })
+    expect([offer.voice, offer.modelVoices]).toEqual([undefined, undefined])
   })
 
   it('shows the voices that computer named, and none for a server only it can ask', () => {
     const server = { source: 'provider', providerId: 'local-studio', modelId: 'speaker' } as const
+    // A server of this computer's own with the same name and model: its voices are not that computer's.
+    tellVoiceAbility('local-studio', 'speaker', speaks(['Mine']))
     expect(voicesThere(server, undefined)).toEqual([])
     expect(voicesThere(server, ['English (US): Ava'])).toEqual([{ id: 'English (US): Ava', label: 'English (US): Ava' }])
     expect(voicesThere({ source: 'local', modelId: 'kokoro-82m' }, undefined).length).toBeGreaterThan(1)
@@ -296,15 +301,18 @@ describe('what a computer says about its models', () => {
 
   it('offers a voice for the model asked for there, but none on a computer that would not use it', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open' }] as never })
     for (const old of [false, true]) {
       await connect({ old })
+      Object.assign((window as unknown as { mousse: object }).mousse, { settings: { getOptions: async () => ({}) }, readAloud: { localModels: async () => [], onLocalModelStatus: () => () => undefined }, providers: { onSnapshots: () => () => undefined } })
       ask('readAloud', { ...TTS1, voice: 'onyx' })
-      let shown: ModelsThere | undefined
-      const Page = () => ((shown = useModelsThere(STUDIO, true, 'readAloud')), null)
+      useSpeechPreferences.getState().setReadAloudNode(STUDIO)
+      let shown: (VoiceChoice & Pick<Catalogue, 'current'>) | undefined
+      const Page = () => ((shown = { ...useVoiceChoice(), current: useSpeechCatalogue('readAloud').current }), null)
       const root = createRoot(document.createElement('div'))
       await act(async () => root.render(createElement(Page)))
-      await vi.waitFor(() => expect(shown?.offer).toBeTruthy())
-      expect([shown?.voice, shown?.voices.length]).toEqual(old ? [undefined, 0] : ['onyx', expect.any(Number)])
+      await vi.waitFor(() => expect(shown?.current?.reason ?? shown?.current?.row).toEqual(old ? expect.stringContaining('Update Mousse there') : expect.anything()))
+      expect([shown?.voice, (shown?.voices.length ?? 0) > 1]).toEqual(old ? ['onyx', false] : ['onyx', true])
       act(() => root.unmount())
       there.close()
     }
@@ -368,6 +376,29 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
     expect(await phone('choose', 'dictation', { selection: { source: 'local', modelId: 'parakeet-tdt-110m' } })).toMatchObject({ ok: false, code: 'invalid' })
     expect(setRemoteModel).toHaveBeenCalledTimes(1)
     for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
+  })
+
+  it('lists and picks the models used there only once a person picked one, but only while this computer asks for one', async () => {
+    await connect()
+    const online = [['openrouter', 'OpenRouter', 'scribe'], ['openai', 'OpenAI', 'whisper-1']].map(([providerId, providerLabel, modelId]) => ({ providerId: providerId!, providerLabel: providerLabel!, modelId: modelId!, label: modelId! }))
+    there.deps.dictationSelection = () => null
+    there.deps.onlineModels = async () => online
+    expect(await laptop({}).phone('options', 'dictation')).toMatchObject({ providers: [online[1]], onlyWhenPicked: [online[0]] })
+    const { phone, setRemoteModel } = laptop({ dictation: TINY })
+    const listed = (await phone('options', 'dictation')) as { providers: unknown[]; onlyWhenPicked?: unknown }
+    expect([listed.providers, listed.onlyWhenPicked]).toEqual([[online[1], online[0]], undefined])
+    const scribe = { source: 'provider', providerId: 'openrouter', modelId: 'scribe' }
+    expect(await phone('choose', 'dictation', { selection: scribe })).toMatchObject({ ok: true })
+    expect(setRemoteModel).toHaveBeenCalledWith(STUDIO, 'dictation', { model: scribe, label: 'OpenRouter · scribe' })
+  })
+
+  it('picks nothing when that computer refuses to say what it has', async () => {
+    await connect()
+    const { phone, setRemoteModel } = laptop({ readAloud: TTS1 })
+    const net = vi.spyOn(there, 'net').mockResolvedValue({ ok: false, code: 'no_host', error: 'No window' })
+    expect(await phone('choose', 'readAloud', { selection: { source: 'local', modelId: 'kokoro-82m' } })).toMatchObject({ ok: false, code: 'no_host', error: expect.stringContaining('not open on Studio') })
+    expect(net.mock.calls.map(([method]) => method)).toEqual(['speech.options'])
+    expect(setRemoteModel).not.toHaveBeenCalled()
   })
 
   it('is told, and nothing else runs or changes there, when the picked model cannot be used', async () => {

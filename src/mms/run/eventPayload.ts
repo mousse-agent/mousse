@@ -26,6 +26,9 @@ export const PACK_MIN_BYTES = 1024
 export const PACKED_SCHEMA = 41
 export const TEXT_SCHEMA = 40
 
+/** The newest schema `restoreTextPayloads` goes back from: 42 only adds `moved_commands`, which it takes out. */
+export const RESTORABLE_SCHEMA = 42
+
 /** The first byte of `packed`: zlib, whose checksum makes a damaged value an error instead of different text. */
 const CODEC_ZLIB = 1
 
@@ -63,12 +66,14 @@ export function packedTextBytes(db: ProfileDatabase): number {
 
 /**
  * Puts every compressed event back as text and takes the column out, so a build of schema 40 opens the database again with
- * nothing lost. For a database no daemon has open (`prepareDowngrade`): dropping the column rewrites the table. One transaction, so a failure
- * (a damaged event, a full disk) leaves the database as it was. Returns how many events it put back.
+ * nothing lost; `moved_commands`, which only later builds read, goes too. For a database no daemon has open
+ * (`prepareDowngrade`): dropping the column rewrites the table. One transaction, so a failure (a damaged event, a full
+ * disk) leaves the database as it was. Returns how many events it put back.
  */
 export function restoreTextPayloads(db: ProfileDatabase): number {
   return db.transaction(() => {
-    if (db.userVersion() !== PACKED_SCHEMA) throw new Error(`Only a schema ${PACKED_SCHEMA} database can go back to ${TEXT_SCHEMA}, not ${db.userVersion()}.`)
+    const schema = db.userVersion()
+    if (schema < PACKED_SCHEMA || schema > RESTORABLE_SCHEMA) throw new Error(`Only a schema ${PACKED_SCHEMA} to ${RESTORABLE_SCHEMA} database can go back to ${TEXT_SCHEMA}, not ${schema}.`)
     const next = db.database.prepare('SELECT seq, payload, packed FROM thread_events WHERE packed IS NOT NULL AND seq > ? ORDER BY seq LIMIT 1')
     const write = db.database.prepare('UPDATE thread_events SET payload = ?, packed = NULL WHERE seq = ?')
     let restored = 0
@@ -76,7 +81,7 @@ export function restoreTextPayloads(db: ProfileDatabase): number {
       write.run(payloadText(row), Number(row.seq))
       restored++
     }
-    db.database.exec(`ALTER TABLE thread_events DROP COLUMN packed; DELETE FROM run_schema_migrations WHERE version = ${PACKED_SCHEMA}; PRAGMA user_version=${TEXT_SCHEMA}`)
+    db.database.exec(`DROP TABLE IF EXISTS moved_commands; ALTER TABLE thread_events DROP COLUMN packed; DELETE FROM run_schema_migrations WHERE version >= ${PACKED_SCHEMA}; PRAGMA user_version=${TEXT_SCHEMA}`)
     return restored
   })
 }

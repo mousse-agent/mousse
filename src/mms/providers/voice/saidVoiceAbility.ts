@@ -1,4 +1,4 @@
-import { LISTENS, PROVIDER_TTS_MAX_CHARS, speaks, voiceAbilityByName, type VoiceAbility } from '../../../shared/voiceModels'
+import { LISTENS, PROVIDER_TTS_MAX_CHARS, speaks, voiceAbilityByName, type VoiceAbility, type VoiceName } from '../../../shared/voiceModels'
 
 /** The most voices kept of one model, and the longest voice name. */
 const MAX_VOICES = 1000
@@ -9,10 +9,18 @@ type Row = Record<string, unknown>
 const record = (value: unknown): Row => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Row) : {})
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 
-/** Voice names as servers list them: plain names, or objects with an id or a name. */
-export function voiceNames(value: unknown): string[] {
-  const names = list(value).map((entry) => (typeof entry === 'string' ? entry : (record(entry).id ?? record(entry).voice_id ?? record(entry).name)))
-  return [...new Set(names.filter((name): name is string => typeof name === 'string' && name.trim() !== '' && name.length <= MAX_VOICE_CHARS))].slice(0, MAX_VOICES)
+const usableName = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_VOICE_CHARS
+
+/** Voice names as servers list them: plain names, or objects with an id, a readable name, or both. */
+export function voiceNames(value: unknown): VoiceName[] {
+  const voices = new Map<string, VoiceName>()
+  for (const entry of list(value)) {
+    const { id, voice_id, name } = record(entry)
+    const asked = typeof entry === 'string' ? entry : (id ?? voice_id ?? name)
+    if (!usableName(asked) || voices.has(asked)) continue
+    voices.set(asked, usableName(name) && name !== asked ? { id: asked, name } : asked)
+  }
+  return [...voices.values()].slice(0, MAX_VOICES)
 }
 
 /** Kinds in `output_modalities`, each a name or an object with a `type`. */

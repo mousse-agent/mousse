@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACCENT_COLORS, THEME_OPTIONS } from '../../src/shared/settings'
+import { act } from './testAct'
 
 // A native <select> stands in for ui/Select so the test can pick an option.
 vi.mock('../../src/renderer/components/ui/Select', () => ({
@@ -43,6 +44,9 @@ async function loadMotion(reduced = false) {
 }
 
 const root = () => document.documentElement
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/settings/AppearanceSettings') }, 120_000)
 
 afterEach(() => {
   root().removeAttribute('data-motion')

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubImageWorker } from './imageWorkerStub'
 import type { PendingUserQuestions } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -102,6 +103,9 @@ async function click(element: HTMLElement): Promise<void> {
 
 const screenQuestion = { id: 'screen', prompt: 'Which screen do you mean?', options: [{ id: 'home', label: 'Home' }, { id: 'settings', label: 'Settings' }] }
 const wrongQuestion = { id: 'wrong', prompt: 'What looks wrong?', options: [{ id: 'colors', label: 'Colors' }, { id: 'layout', label: 'Layout' }] }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   stubImageWorker()

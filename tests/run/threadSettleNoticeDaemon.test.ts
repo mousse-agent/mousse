@@ -223,6 +223,34 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     expect(w.watch(sent.notify.watchId)).toMatchObject({ state: 'ended', end_status: 'completed', end_notice: 'sent', needs_input: null })
   })
 
+  it('tells the sender that its message was held back when the conversation it waited in changed, and nothing ran it', async () => {
+    const seen: Record<string, unknown> = {}
+    const w = world(async (input, mcp, _d, self) => {
+      if (input.threadId === w.other.id) { await self.hold(input, new Promise(() => undefined)); return 'done' }
+      if (input.prompt === GO) seen.sent = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Do the work', notify: true, clientRequestId: 'send-1' }))
+      return 'ok'
+    })
+    await w.attach()
+    void w.d.orch.send('Busy', false, { threadId: w.other.id, clientRequestId: 'busy' }).catch(() => undefined)
+    await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the other thread to work')
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    // An agent's Stop leaves it queued, held (a person's removes what agents sent).
+    await w.d.orch.stopThread(w.other.id, 'agent', { actor: { kind: 'agent', threadId: 'third', runId: 'third-run', toolCallId: 'stop-1' } })
+    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.other.id), 'the stopped turn to end')
+    await settle()
+    // Held by the Stop alone, it still runs after the next turn there: nothing to tell yet.
+    expect(w.noticeTurns(w.parent.id)).toHaveLength(0)
+
+    w.d.orch.replaceConversationState(w.other.id, [])
+    await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn')
+    await settle()
+    expect(w.noticeTurns(w.parent.id)).toHaveLength(1)
+    expect(w.noticeTurns(w.parent.id)[0]!.prompt).toMatch(/has not run: that thread's conversation changed while your message waited.*runs only when a person sends it/)
+    expect(w.messages(w.parent.id).find((entry) => entry.settleNotice)!.settleNotice).toEqual([expect.objectContaining({ threadId: w.other.id, event: 'ended', status: 'held_back' })])
+    expect(w.queue(w.other.id)).toMatchObject([{ heldForChangedHistory: true }])
+    expect(w.turnsOf(w.other.id)).toHaveLength(1)
+  })
+
   it('waits behind the sender\'s running turn, and notices that meet there run as one turn', async () => {
     const parentGate = deferred()
     const seen: Record<string, unknown> = {}
