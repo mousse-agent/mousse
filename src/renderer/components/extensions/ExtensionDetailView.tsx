@@ -7,6 +7,7 @@ import { SecretRow } from '../settings/SecretRow'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
+import { Checkbox } from '../ui/Tick'
 import { ExtensionInstallModal } from './ExtensionInstallModal'
 import { ExtensionScreenshotStrip } from './ExtensionScreenshots'
 import { describeAuthority, describeContributions, ExtensionLogo, statusLabel, TrustBadge } from './extensionUi'
@@ -201,7 +202,7 @@ function UninstallModal({ summary, onClose, onDone }: { summary: ExtensionSummar
       <button type="button" className="settings-btn danger" data-action="confirm-uninstall" disabled={busy} onClick={() => void confirm()}>Uninstall</button>
     </>}>
     <label className="extension-consent">
-      <input type="checkbox" checked={removeData} disabled={busy} onChange={(event) => setRemoveData(event.target.checked)} />
+      <Checkbox checked={removeData} disabled={busy} onChange={(event) => setRemoveData(event.target.checked)} />
       Also delete saved settings and data
     </label>
     {error && <p className="settings-status-bad" role="alert">{error}</p>}

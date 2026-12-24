@@ -8,6 +8,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
 import { diffSurfaceStyle, diffUnsafeCSS, useDiffThemeType } from '../../lib/diffTheme'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { Checkbox } from '../ui/Tick'
 import { commentsForFile } from '../review/reviewComments'
 import { isPlaceholderSide, placeholderFor } from '../review/reviewModel'
 import { combineUncommittedSides, commentTarget, contentHash, hunkAnchor, hunkAtLine, hunksFromMetadata, type HunkRange, type UncommittedParts } from './changesModel'
@@ -351,13 +352,10 @@ export function ChangesDiff({
       if (included === null) return null
       return (
         <label className="changes-include" data-included={included} data-off={actions.includeOff ? true : undefined} title={actions.includeOff ?? 'Include in the commit (Space)'}>
-          <input
-            type="checkbox"
+          <Checkbox
             checked={included === 'yes'}
             disabled={actions.includeOff !== null}
-            ref={(element) => {
-              if (element) element.indeterminate = included === 'partial'
-            }}
+            partial={included === 'partial'}
             onChange={(event) => actions.onInclude(hunk, event.target.checked)}
           />
           <span>{included === 'no' ? 'Left out' : 'Include'}</span>
