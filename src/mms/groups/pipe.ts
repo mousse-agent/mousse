@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
+import { encodeFrame, FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
 import { packagedBuild } from '../netEngine/limits'
 
 export interface GroupChild extends EventEmitter {
@@ -219,8 +219,9 @@ const PIECE = 40_000
  */
 export function command(id: number, op: string, input: unknown, { replyParts = false, requestParts = false } = {}): Uint8Array {
   const parts = replyParts ? { parts: true } : {}
-  const frame = jsonFrame({ id, op, input, ...parts })
-  if (frame.byteLength <= limit + 4) return frame
+  // Measured before it is framed: a frame of its own takes far less than the largest save.
+  const whole = Buffer.from(JSON.stringify({ id, op, input, ...parts }))
+  if (whole.byteLength < limit) return encodeFrame(FRAME_JSON, whole)
   if (!requestParts) throw new Error('Frame too large')
   const text = JSON.stringify(input)
   const frames: Uint8Array[] = []
@@ -228,7 +229,7 @@ export function command(id: number, op: string, input: unknown, { replyParts = f
     let end = Math.min(from + PIECE, text.length)
     // Never cut a character in two.
     if (/[\ud800-\udbff]/.test(text[end - 1])) end -= 1
-    frames.push(jsonFrame({ id, op, part: text.slice(from, end), more: end < text.length, ...parts }))
+    frames.push(jsonFrame({ id, op, part: text.slice(from, end), n: frames.length, more: end < text.length, ...parts }))
     from = end
   }
   return Buffer.concat(frames)

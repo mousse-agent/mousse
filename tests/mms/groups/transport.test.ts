@@ -207,13 +207,16 @@ describe('profile child transport', () => {
     // Two-unit characters at every offset, so some piece would end inside one.
     const input = {
       groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
-      memberIds: Array.from({ length: 9000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
+      memberIds: Array.from({ length: 60_000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
     }
+    // More than the network helper's own frame takes as well (1 MiB).
+    expect(JSON.stringify(input).length).toBeGreaterThan(2 * 1024 * 1024)
     const save = groups.call('groups.channels.create', input)
     child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.channels.create', 'groups.request.parts'] } }))
     await vi.waitFor(() => expect(child.requests.length).toBeGreaterThan(2))
-    const pieces = child.requests.slice(1) as { id: number; op: string; part: string; more: boolean }[]
+    const pieces = child.requests.slice(1) as { id: number; op: string; part: string; n: number; more: boolean }[]
     expect(pieces.every((piece) => piece.id === 2 && piece.op === 'groups.channels.create')).toBe(true)
+    expect(pieces.map((piece) => piece.n)).toEqual(pieces.map((_, n) => n))
     expect(pieces.map((piece) => piece.more)).toEqual([...pieces.slice(1).map(() => true), false])
     expect(JSON.parse(pieces.map((piece) => piece.part).join(''))).toEqual(input)
     expect(Math.max(...sizes)).toBeLessThanOrEqual(262144)
