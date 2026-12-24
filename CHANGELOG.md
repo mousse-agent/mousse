@@ -601,6 +601,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An agent that another computer refused now tries again after you give it access there. Before, it was told never to try again.
 - A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 - When you edit a file an agent attached to its reply, a click on it now opens your version. Before, it opened the agent's version again.
+- Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

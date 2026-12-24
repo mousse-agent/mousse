@@ -35,6 +35,15 @@ export const THREAD_SENT_FILES_BYTES = 4 * 1024 * 1024 * 1024
  */
 export const THREAD_SENT_FILES_FOLDER = 'sent-files'
 export const THREAD_ATTACHMENTS_FOLDER = 'mousse-attachments'
+/** Whether `path` names a file kept so, by its words only. */
+export const isSentFilePath = (path: string): boolean => /[\\/]sent-files[\\/]mousse-attachments[\\/][^\\/]+[\\/][^\\/]+$/.test(path)
+/**
+ * The empty file left in a thread's folder of files (`THREAD_SENT_FILES_FOLDER`, `SHOWN_FILES_FOLDER`) when some of them
+ * were removed to free space (`archivedFiles.ts`), so a file that is not there says so.
+ */
+export const FILES_REMOVED_MARK = 'removed'
+export const FILE_REMOVED_LABEL = 'Removed to free space'
+export const fileRemovedText = (name: string): string => `${name} was removed to free space.`
 
 /** Files in one message. */
 export const THREAD_FILES_MAX = 10

@@ -308,6 +308,8 @@ const DECLARED = {
   'storage.worktrees.remove': KEYS,
   'storage.usage': KEYS,
   'storage.browserPartitions': KEYS,
+  'storage.archivedFiles': KEYS,
+  'storage.removeArchivedFiles': KEYS,
   'files.list': AS_ROUTED,
   'files.read': AS_ROUTED,
   'files.save': AS_ROUTED,
