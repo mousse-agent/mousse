@@ -13,6 +13,7 @@ import {
   type LegacyTabRequest
 } from './legacyBotBrowser'
 import { heardPartsOf } from '../../../shared/heardReply'
+import { isVoiceAskId, voiceValuesOf } from '../../../shared/voiceAsk'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
@@ -592,6 +593,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.chat.heard':
       ok(heardPartsOf(p.parts) !== null)
+      break
+    case 'bots.chat.voiceAnswer':
+      ok(isVoiceAskId(p.askId) && voiceValuesOf(p.values) !== null)
       break
     // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
     case 'bots.settings.undo':
@@ -1820,6 +1824,7 @@ export function remoteBotMethods(options: {
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
     method('bots.chat.typing', async (p, port) => port.typing(botId(p))),
     method('bots.chat.heard', async (p, port) => port.noteHeard(botId(p), heardPartsOf(p.parts)!)),
+    method('bots.chat.voiceAnswer', async (p, port, context) => port.voiceAnswer(botId(p), p.askId as string, voiceValuesOf(p.values)!, context.caller.node)),
     method(
       'bots.asks.answer',
       async (p, port, context) => {

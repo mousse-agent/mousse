@@ -6,6 +6,7 @@ import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { keepAttachedFile } from '../threadFiles/keepCopy'
 import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
+import { isVoiceAskId, voiceValuesOf } from '../../shared/voiceAsk'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
@@ -3293,6 +3294,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       ctx.mms.orchestrator.heardReplies.note(threadId, parts)
       return { ok: true }
+    }
+    case 'threads.voiceAnswer': {
+      // What the device a voice chat runs on answers the thread's voice tools; only the one that was asked is taken.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'askId', 'values'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const values = voiceValuesOf(p.values)
+      if (!values || !isVoiceAskId(p.askId)) throw new DomainRpcError('invalid_params', 'values are the voice chat settings of the device')
+      return { taken: ctx.mms.orchestrator.voiceAsks.answer({ threadId }, p.askId, values, sentFromOf(ctx)?.node) }
     }
     case 'threads.pin': {
       const p = isObject(params) ? params : {}

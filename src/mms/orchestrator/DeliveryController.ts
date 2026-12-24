@@ -4,6 +4,7 @@ import type { DeliveryBatch, DeliveryMessage, DeliveryTrigger, OwnedDelivery, Pr
 import type { BotTurnSteer } from '../bots/activation/dispatcher'
 import type { MessageQueue, SteerRow } from '../run/MessageQueue'
 import { withSpokenSteerPreamble } from '../run/spokenReply'
+import type { SpokenOn } from '../run/voiceAsk'
 
 /**
  * One live turn's delivery of queued messages (steers, agent notes, notices): the single path between the thread's
@@ -89,7 +90,7 @@ interface Pending {
   token: string
   trigger: DeliveryTrigger
   rows: QueuedMessage[]
-  bot: Array<{ token: string; text: string; spoken?: true }>
+  bot: Array<{ token: string; text: string; spoken?: SpokenOn }>
   /** It carries something `DeliveryExtras` claimed under its token. */
   extras?: true
   /** The adapter reported this token (or the offer failed): the dispatch lock is released. */

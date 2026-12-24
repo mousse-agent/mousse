@@ -1799,16 +1799,11 @@ const api = {
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
     },
-    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
-    onVoiceEnd: (
-      cb: (conversation: import('../shared/microphone').VoiceConversation) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        conversation: import('../shared/microphone').VoiceConversation
-      ) => cb(conversation)
-      ipcRenderer.on('speech:voiceEnd', handler)
-      return () => ipcRenderer.removeListener('speech:voiceEnd', handler)
+    /** Fired when an agent's voice tool asks something of the voice chat in one conversation (`voiceAskOf` reads it). */
+    onVoiceAsk: (cb: (ask: unknown) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, ask: unknown) => cb(ask)
+      ipcRenderer.on('speech:voiceAsk', handler)
+      return () => ipcRenderer.removeListener('speech:voiceAsk', handler)
     }
   },
 

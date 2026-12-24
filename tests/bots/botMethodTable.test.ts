@@ -86,6 +86,7 @@ describe('the bot method table', () => {
       'bots.chat.typing': 'use',
       // What the owner did not hear of the bot's reply in voice chat: about its chat, as chat is.
       'bots.chat.heard': 'use',
+      'bots.chat.voiceAnswer': 'use',
       'bots.questions.answer': 'use',
       'bots.questions.skip': 'use',
       'bots.reminders.snooze': 'use',

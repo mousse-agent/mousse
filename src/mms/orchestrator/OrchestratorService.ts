@@ -143,11 +143,11 @@ import { postNote } from '../run/mcp/appTools/threadNotes'
 import { modeFactsFor, prepareSkills, sessionInstructions, turnPreamble, turnToolEnabled, type SkillsContext } from '../run/mcp/appTools/assemble'
 import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
 import { HeardReplies } from '../run/heardReply'
+import { spokenOn, VoiceAsks, type SpokenOn } from '../run/voiceAsk'
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import type { SettingsToolHost } from '../run/mcp/appTools/settings'
-import type { VoiceSettingsToolHost } from '../run/mcp/appTools/voice'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
@@ -1641,9 +1641,6 @@ export class OrchestratorService extends EventEmitter {
   /** The profile's appearance settings, for the agents' `theme_read` and `theme_set`. */
   private appearanceTools?: AppearanceToolHost
   setAppearanceTools(tools: AppearanceToolHost | undefined): void { this.appearanceTools = tools }
-  /** The profile's voice chat settings, for the agents' `voice_settings_read` and `voice_settings_set`. */
-  private voiceTools?: VoiceSettingsToolHost
-  setVoiceTools(tools: VoiceSettingsToolHost | undefined): void { this.voiceTools = tools }
   /** The profile's settings, for a bot's `settings_read` and `settings_set`. */
   private settingsTools?: SettingsToolHost
   setSettingsTools(tools: SettingsToolHost | undefined): void { this.settingsTools = tools }
@@ -3138,6 +3135,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly reportedLacks = new Set<string>()
   /** What was not heard of the threads' spoken replies, until their agents are told (`threads.noteHeard`, `bots.chat.heard`). */
   readonly heardReplies = new HeardReplies()
+  /** What the agents' voice tools ask of the devices people talk on (`voice-ask`; `threads.voiceAnswer`, `bots.chat.voiceAnswer`). */
+  readonly voiceAsks = new VoiceAsks((sent) => this.emit('voice-ask', sent))
   /** The threads' goals (`/goal`, issue #1207): set, continued, stopped, and decided after each turn. */
   readonly goals = new ThreadGoals({
     thread: (threadId) => this.threadStore?.getThread(threadId),
@@ -3400,18 +3399,20 @@ export class OrchestratorService extends EventEmitter {
     bot?: BotTurnSteer
   ): DeliveryController {
     const threadId = session.threadId
-    const spokenBotSteers = new Set<string>()
+    const spokenBotSteers = new Map<string, SpokenOn>()
     const deliveryBot: BotTurnSteer | undefined = bot ? {
       ...bot,
       take: () => {
         const taken = bot.take()
-        if (taken?.spoken) spokenBotSteers.add(taken.token)
+        if (taken?.spoken) spokenBotSteers.set(taken.token, taken.spoken)
         return taken
       },
       accepted: (token) => {
         const reply = assembler.replyBeforeSteer()
         bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
-        if (spokenBotSteers.delete(token)) this.appToolTurns.update(runId, { spoken: true })
+        const spoken = spokenBotSteers.get(token)
+        if (spoken) this.appToolTurns.update(runId, { spoken })
+        spokenBotSteers.delete(token)
       },
       handedBack: (token) => {
         spokenBotSteers.delete(token)
@@ -3563,8 +3564,9 @@ export class OrchestratorService extends EventEmitter {
       queue.finishConsumed(item.id, token)
     }
     if (!read) return
-    // A spoken steer makes the rest of the turn a spoken one.
-    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
+    // A spoken steer makes the rest of the turn a spoken one, on the device it was said on.
+    const said = items.filter((item) => item.spoken).at(-1)
+    if (said) this.appToolTurns.update(runId, { spoken: spokenOn(said.sentFrom?.node) })
     session.queue = this.readQueue(threadId)
     this.emitQueueUpdated(threadId, session.queue)
     // The model has the steered message and has not answered it yet.
@@ -6088,7 +6090,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; botReplaced?: () => { preamble: string; history: string }; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: SpokenOn; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; botReplaced?: () => { preamble: string; history: string }; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -6123,7 +6125,7 @@ export class OrchestratorService extends EventEmitter {
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
       ...(input.onAttachFiles ? { onAttachFiles: input.onAttachFiles } : {}),
       // A spoken turn offers the voice settings tools (`voice_settings_read`, `voice_settings_set`).
-      ...(input.spoken ? { spoken: true as const } : {}),
+      ...(input.spoken ? { spoken: input.spoken } : {}),
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
       // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
@@ -6556,7 +6558,7 @@ export class OrchestratorService extends EventEmitter {
       ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
       appearance: () => this.appearanceTools,
-      voice: () => this.voiceTools,
+      voice: () => this.voiceAsks,
       settings: () => this.settingsTools
     }
   }
@@ -18903,7 +18905,7 @@ export class OrchestratorService extends EventEmitter {
     // The hosting run as its native helpers' mirror threads follow it; absent on a runtime Mousse does not mirror.
     let mirroredRun: MirroredRun | undefined
     // A spoken turn: the person talks with the agent (voice mode, a bot's voice chat). The reply is read aloud.
-    const spokenTurn = (request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && opts?.source !== 'provider-continuation') || opts?.bot?.spoken === true
+    const spokenTurn = (request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && opts?.source !== 'provider-continuation') || opts?.bot?.spoken !== undefined
     try {
       // A spoken turn runs at the model's lowest reasoning level, so its reply starts sooner. Only this turn's binding
       // carries it: the saved choice and the transcript keep the chosen level, so moving between typed and spoken turns
@@ -19244,7 +19246,7 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
-        ...(spokenTurn ? { spoken: true } : {}),
+        ...(spokenTurn ? { spoken: opts?.bot?.spoken ?? spokenOn(opts?.sentFrom?.node) } : {}),
         ...(unheard ? { unheard } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
