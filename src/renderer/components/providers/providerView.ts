@@ -43,8 +43,6 @@ export interface DriverInfo {
   executableHint?: string
   /** The Add step's line before Mousse has looked for the agent, when it is not simply found on this computer. */
   addHint?: string
-  /** The Sign out tooltip, when signing out reaches beyond Mousse. */
-  signOutHint?: string
   /** Its thread titles and other single requests are best-effort: why, as a tooltip. */
   bestEffortNaming?: string
   /** Also added from the ACP registry: the Add dialog offers it as its own choice ("More ACP agents…"). */
@@ -110,8 +108,6 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     customModels: false,
     executableHint: 'agy',
     addHint: 'Mousse uses agy on this computer, or installs it after adding.',
-    // The first entry only: an entry with a home of its own signs out of that home alone.
-    signOutHint: 'Also signs out agy on this computer',
     bestEffortNaming: 'Antigravity is told not to use tools; a few native actions could still run before Mousse stops them.',
     signInLabel: 'Continue with Google',
     knownAs: 'Gemini'

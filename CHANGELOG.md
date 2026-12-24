@@ -602,6 +602,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An agent that another computer refused now tries again after you give it access there. Before, it was told never to try again.
 - A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 - When you edit a file an agent attached to its reply, a click on it now opens your version. Before, it opened the agent's version again.
+- Signing out of Antigravity or an ACP agent now signs out only the profile you are in. Your other profiles and your terminal stay signed in.
 - Mousse opens in a few seconds again when you have many chats and a blocked device. Before, it could hang for half a minute after each start, and once more two minutes later.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.

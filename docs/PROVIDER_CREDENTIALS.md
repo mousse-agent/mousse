@@ -16,7 +16,7 @@ Where each provider's sign-in and keys live, what Mousse does with them, and how
 
 - Mousse never runs `claude auth login` for your own Claude Code entry: sign in in a terminal. An entry with a home of its own signs in through Claude's own flow, in a terminal Mousse starts in that home.
 - **Sign out** on an entry Mousse set up (a home of its own, a key Mousse keeps, ChatGPT in Mousse) signs that entry out for real: Mousse runs the agent's own sign-out in its home, or deletes and revokes what it keeps.
-- **Sign out** on an entry on your own setup is a sign-out in Mousse only (the card says "Not signed in"): Mousse stops using the entry and keeps it signed out across restarts, and your terminal sign-in is unchanged. Sign in on the card to use it again.
+- **Sign out** on an entry on your own setup is a sign-out in Mousse only (the card says "Not signed in"): Mousse stops using the entry and keeps it signed out across restarts, and your sign-in on this computer is unchanged, for your terminal and for other profiles. Sign in on the card to use it again. This includes the first Antigravity entry and every ACP agent, also when Mousse installed them.
 
 ## What the provider card says
 

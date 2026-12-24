@@ -139,7 +139,7 @@ export interface AuthReading {
   signInCommand?: string
   /** A sign-in can start in Mousse now, whatever `state` says (an agent that offers its methods). */
   canSignIn?: boolean
-  /** The sign-in is one Mousse made and keeps (it may sign out), beyond the gateway's own rules. */
+  /** The sign-in is one Mousse made or recorded, so Sign out is offered, beyond the gateway's own rules. */
   ownedByMousse?: boolean
   /** What the instance runs on (`InstanceSnapshot.auth.credential`), from what the driver already knows: never another check. */
   credential?: CredentialKind
@@ -681,14 +681,9 @@ export interface HarnessDriver {
   /** The vendor's page on what the agent collects and how to turn it off. */
   readonly telemetryDocs?: string
   /**
-   * Mousse holds the sign-in of every instance (its own sign-in flow and saved session), whatever
-   * executable runs: a sign-out revokes it, and only a sign-in in Mousse restores it.
-   */
-  readonly ownsSignIn?: boolean
-  /**
-   * The agent signs in once per computer, whatever executable runs (OpenCode's XDG folders): Mousse
-   * never owns the sign-in, not even of its own managed copy. A sign-out in Mousse leaves it alone,
-   * and signing in again only clears Mousse's flag.
+   * Without a home of its own, an instance runs on this computer's sign-in, whatever executable runs: Mousse never
+   * owns it, not even with its own managed copy. A sign-out leaves it alone and stays in the profile, and a sign-in in
+   * Mousse asks the agent first and uses the computer's sign-in while it works.
    */
   readonly sharedSignIn?: boolean
   /**

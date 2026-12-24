@@ -405,7 +405,7 @@ describe('a managed OpenCode', () => {
       return { harness, shared, clock, npmAsked, fake, snapshot }
     }
 
-    it('sign-out leaves the computer’s OpenCode sign-in alone, and signing in again only clears Mousse’s flag', async () => {
+    it('sign-out leaves the computer’s OpenCode sign-in alone, and signing in again uses it', async () => {
       const { harness, fake, snapshot } = await providers('2.4.1')
       const signedOut = await harness.instances.signOut(ID)
       expect(signedOut.auth).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/OpenCode sign-in on this computer is unchanged/) })

@@ -1,6 +1,6 @@
 # Isolated profiles
 
-Status: slice 1 built. Tracking issue: #4079.
+Status: slices 1 and 2 built. Tracking issue: #4079.
 
 ## Problem
 
@@ -21,6 +21,10 @@ Profiles on one computer looked separate but used one set of keys. Any profile c
 Each profile has `auth.json`, `local-connections.json` and `models-cache.json` in its folder, and its own `ProviderAuthService`, which starts and stops with it (`profileProviders`). The two lists anyone can read (`pi-catalog-cache.json`, `openrouter-voices.json`) are read once for all.
 
 A run on a provider the profile has no sign-in for is refused before anything starts (`admissionGate`), so no process gets a chance to find a key elsewhere.
+
+## Signing out
+
+A sign-out never reaches past its profile. An entry on the profile's own sign-in (a key, a home of its own) is signed out for real. An entry on this computer's sign-in only stops being used there: `sharedSignIn` marks the agents that have one per computer, and Mousse never runs their own sign-out. Signing in again first tries the computer's sign-in.
 
 ## The one-time update
 
