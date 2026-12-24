@@ -173,6 +173,8 @@ const SYNC_SHARED_MS = 25_000
 /** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
 const RECHECK_FIRST_MS = 65_000
 const RECHECK_MAX_MS = 3_600_000
+/** Another device said its Groups changed. Plus can hear of it a little later than that device does. */
+const HEARD_MS = [500, 5_000, 20_000]
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -195,7 +197,9 @@ export class ManagedHosted {
     /** The profile home, for a hosted-only `groups/profile.json`. */
     private readonly home?: string,
     /** Plus's current issuer public keys (SEC1 hex), through the helper. */
-    private readonly issuers?: () => Promise<PlusIssuers>
+    private readonly issuers?: () => Promise<PlusIssuers>,
+    /** This device made or joined a Group. */
+    private readonly gained?: () => void
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
     child.setListFilter((groups) => this.offered(groups))
@@ -253,6 +257,7 @@ export class ManagedHosted {
   private told?: Set<string>
   private recheckTimer?: NodeJS.Timeout
   private recheckWait = RECHECK_FIRST_MS
+  private heardTimer?: NodeJS.Timeout
 
   /**
    * What the window lists. The client lists a Group as discovered when this device has not joined it, and also while
@@ -267,7 +272,10 @@ export class ManagedHosted {
       journal = this.load()
       const own = groups.flatMap((group) => (group.discovered || group.unreachable ? [] : (this.spaces.get(group.groupId) ?? [])))
       const joined = [...new Set([...(journal.joined ?? []), ...own])]
-      if (joined.length > (journal.joined?.length ?? 0)) this.write((journal = { ...journal, joined }))
+      if (joined.length > (journal.joined?.length ?? 0)) {
+        this.write((journal = { ...journal, joined }))
+        this.gained?.()
+      }
     } catch {
       /* what is not saved is noted at a later list */
     }
@@ -293,7 +301,10 @@ export class ManagedHosted {
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
     this.told = new Set(complete ? active : [...known, ...active])
     for (const space of fresh) this.hidden.delete(space)
-    if (fresh.length || pruned) this.child.relist()
+    if (!fresh.length && !pruned) return
+    // What another device spoke of is here.
+    clearTimeout(this.heardTimer)
+    this.child.relist()
   }
 
   private recheckLater() {
@@ -427,6 +438,7 @@ export class ManagedHosted {
     this.syncTimer = undefined
     clearTimeout(this.recheckTimer)
     clearTimeout(this.sharedTimer)
+    clearTimeout(this.heardTimer)
   }
 
   /**
@@ -573,6 +585,19 @@ export class ManagedHosted {
     const now = Date.now()
     if (this.syncLastAttemptAt && now - this.syncLastAttemptAt < SYNC_DEBOUNCE_MS) return
     void this.sync().catch(() => undefined)
+  }
+
+  /** Another device of this Mousse ID made, joined, left or deleted a Group: Plus is asked until it shows, a few times. */
+  heard(attempt = 0): void {
+    clearTimeout(this.heardTimer)
+    const gen = this.currentGen()
+    if (this.disposed || attempt >= HEARD_MS.length) return
+    this.heardTimer = setTimeout(() => {
+      if (this.disposed || this.currentGen() !== gen || !this.transport.linked()) return
+      this.heard(attempt + 1)
+      void this.sync()
+    }, HEARD_MS[attempt])
+    this.heardTimer.unref?.()
   }
 
   /**
@@ -1205,6 +1230,7 @@ export class ManagedHosted {
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
     this.told?.add(creation.spaceId)
+    this.gained?.()
     return { state: 'created', groupId, channelId }
   }
 

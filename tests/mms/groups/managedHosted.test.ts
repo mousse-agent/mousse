@@ -1833,6 +1833,61 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('told by another device of a Group, asks Plus until it shows, a few times at most, and not after an account switch', async () => {
+    let listed: string[] = []
+    let gen = 1
+    let asked = 0
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
+    dirs.push(dir)
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.hosted.sync') return { result: { active: listed.length, pruned: 0 } }
+      return { error: 'unsupported' }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => {
+        asked++
+        const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    try {
+      await managed.sync()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      asked = 0
+      // Plus hears of it a little later than the device that made it does.
+      managed.heard()
+      managed.heard()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(asked).toBe(1)
+      expect(changed).not.toHaveBeenCalledWith('list')
+      listed = ['a'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(changed.mock.calls.filter(([reason]) => reason === 'list')).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(2)
+      // One that never shows is not asked for without end.
+      managed.heard()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(5)
+      managed.heard()
+      gen++
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(5)
+    } finally {
+      vi.useRealTimers()
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
   /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
   function accountWorld() {
     const row = (name: string) => ({
