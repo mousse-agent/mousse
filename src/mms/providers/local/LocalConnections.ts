@@ -10,10 +10,12 @@ import {
   type LocalConnectInput,
   type LocalConnectResult,
   type LocalModelFacts,
+  type LocalReasoning,
   type LocalModelView,
   type LocalRuntimeKind,
   type LocalServerRow
 } from '../../../shared/localServers'
+import { EFFORT_LEVELS } from '../../../shared/modelVariants'
 import { UNSAID_VOICE_ABILITY, savedVoiceAbility, speaks, voiceAbilityByName, type VoiceAbility, type VoiceName } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
@@ -120,34 +122,22 @@ function maxTokensFor(window: number): number {
   return Math.max(256, Math.min(Math.floor(window / 4), 8192))
 }
 
-/**
- * A thinking model's output cap: its thoughts and its answer share `max_tokens`, and pi-ai fits the level's budget
- * under it (High's 16,384 plus room to answer), so a long think does not leave the answer no room.
- */
-function thinkingMaxTokensFor(window: number): number {
-  return Math.max(256, Math.min(Math.floor(window / 2), 16384 + 8192))
+/** A server's levels as Pi carries them: those it offers (On is Pi's `medium`, see `piThinkingLevel`), and each one's request fields. */
+function thinkingFields({ levels }: LocalReasoning): Pick<Model<'openai-completions'>, 'thinkingLevelMap' | 'samplingParamsByThinkingLevel'> {
+  const { on, ...named } = levels
+  const sent = on ? { ...named, medium: on } : named
+  return { thinkingLevelMap: Object.fromEntries(['off', ...EFFORT_LEVELS].map((level) => [level, sent[level] ? level : null])), samplingParamsByThinkingLevel: sent }
 }
 
 /**
- * The levels a llama.cpp thinking model offers besides Off: pi-ai's default budgets, sent as `thinking_budget_tokens`
- * (Low 2,048, Medium 8,192, High 16,384 tokens). Minimal and Extra high would repeat Low's and High's budgets.
+ * A fresh read's models with how each thinks kept from `saved` where the read could not say (a model out of memory is
+ * read without `/props`), so its levels stay; a read that says it does not wins.
  */
-const LLAMACPP_THINKING_LEVELS = { minimal: null, xhigh: null } as const
-
-/**
- * A fresh read's models with whether each thinks kept from `saved` where the read could not say (a model out of
- * memory is read without `/props`), so its levels stay; a read that says no wins.
- */
-function keepThinking(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
+function keepReasoning(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
   return models.map((model) => {
-    const before = model.facts.thinking === undefined ? saved.find((entry) => entry.id === model.id)?.facts.thinking : undefined
-    return before === undefined ? model : { ...model, facts: { ...model.facts, thinking: before } }
+    const { reasoning = saved.find((entry) => entry.id === model.id)?.facts.reasoning } = model.facts
+    return reasoning === undefined ? model : { ...model, facts: { ...model.facts, reasoning } }
   })
-}
-
-/** Whether a connection's model gets thinking levels: a llama.cpp model whose template thinks. */
-export function localThinks(kind: LocalRuntimeKind, facts: Pick<LocalModelFacts, 'thinking'>): boolean {
-  return kind === 'llamacpp' && facts.thinking === true
 }
 
 /** Whether the server's own list of voices is worth asking for: a model speaks and its row names no voices. */
@@ -227,7 +217,8 @@ export class LocalConnections {
       origin: new URL(record.root).origin,
       keyless: this.savedKey(record.id) === undefined,
       // Unsloth Studio runs its own Python, terminal and web tools unless a request turns them off.
-      ...(record.kind === 'unsloth' ? { extraBody: { enable_tools: false } } : {})
+      ...(record.kind === 'unsloth' ? { extraBody: { enable_tools: false } } : {}),
+      ...(record.kind === 'llamacpp' ? { answerRoom: true } : {})
     }
   }
 
@@ -255,7 +246,7 @@ export class LocalConnections {
     }
     if (can) return can
     const facts = this.facts(providerId, modelId)
-    return facts?.tools === 'reported' || facts?.tools === 'passed' || facts?.thinking ? {} : UNSAID_VOICE_ABILITY
+    return facts?.tools === 'reported' || facts?.tools === 'passed' || facts?.reasoning ? {} : UNSAID_VOICE_ABILITY
   }
 
   /** Where the connection's voice endpoints are, with its key when it has one. */
@@ -337,7 +328,7 @@ export class LocalConnections {
       keyed: Boolean(apiKey) || (current?.keyed ?? false),
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
       ...(isHosted ? { hosted: true as const } : {}),
-      models: keepThinking(listed.models, current?.models ?? []),
+      models: keepReasoning(listed.models, current?.models ?? []),
       ...voices,
       refreshedAt: Date.now()
     }
@@ -368,7 +359,7 @@ export class LocalConnections {
     if (!listed?.ok || options.signal?.aborted) return false
     const current = this.records.get(providerId)
     if (!current) return false
-    this.records.set(providerId, { ...current, models: keepThinking(listed.models, current.models), refreshedAt: Date.now() })
+    this.records.set(providerId, { ...current, models: keepReasoning(listed.models, current.models), refreshedAt: Date.now() })
     this.save()
     this.register(providerId)
     // Asked once the models are saved: a server that never answers this keeps nothing else from being known.
@@ -485,36 +476,26 @@ export class LocalConnections {
   modelDefinition(record: LocalConnectionRecord, model: LocalModelRead): Model<'openai-completions'> {
     const facts = this.facts(record.id, model.id) ?? model.facts
     const window = localEffectiveWindow(facts) ?? LOCAL_PLANNING_WINDOW
-    const thinks = localThinks(record.kind, facts)
     return {
       id: model.id,
       name: model.label,
       api: 'openai-completions',
       provider: record.id,
       baseUrl: localApiBase(record),
-      reasoning: thinks,
-      ...(thinks ? { thinkingLevelMap: { ...LLAMACPP_THINKING_LEVELS } } : {}),
-      // Off also ends thinking at once: a template that always thinks ignores `enable_thinking`, but not a zero budget.
-      ...(thinks ? { samplingParamsByThinkingLevel: { off: { thinking_budget_tokens: 0 } } } : {}),
+      reasoning: Boolean(facts.reasoning),
+      ...(facts.reasoning ? thinkingFields(facts.reasoning) : {}),
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,
-      maxTokens: thinks ? thinkingMaxTokensFor(window) : maxTokensFor(window),
+      // A thinking model's thoughts and answer share the cap: all the room the chat leaves (pi-ai fits each request to it).
+      maxTokens: facts.reasoning ? window : maxTokensFor(window),
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
         supportsReasoningEffort: false,
         supportsUsageInStreaming: true,
         supportsStrictMode: false,
-        maxTokensField: 'max_tokens',
-        // Off turns the template's thinking off; a level caps it at that level's budget.
-        ...(thinks
-          ? {
-              thinkingFormat: 'chat-template' as const,
-              chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' as const } },
-              thinkingTokenBudgetField: 'thinking_budget_tokens' as const
-            }
-          : {})
+        maxTokensField: 'max_tokens'
       }
     }
   }

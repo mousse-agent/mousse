@@ -9,6 +9,7 @@ import { modelCatalog } from '../../models/modelCatalog'
 import { UsageLimitTracker } from '../../models/usageLimits'
 import type { BotModelResolution, BotModelResolver, BotPickMiss, BotPickReason, BotRuntimeHold } from '../seams'
 import { botModelCandidates, instanceReady, signInCandidate } from './candidates'
+import { levelInstead } from '../../../shared/modelVariants'
 import { chooseBotModel, defaultEffortOf, offeredEfforts, selectionOf, type BotModelCandidate } from './chooseModel'
 
 /**
@@ -233,9 +234,9 @@ function entryReason(snapshot: InstanceSnapshot): BotPickReason {
   return 'cant_hold'
 }
 
-/** A pick's selection: its reasoning level while the model offers it, else the model's own default. */
+/** A pick's selection: its reasoning level while the model offers it, else the one that runs instead. */
 function pickSelection(candidate: BotModelCandidate, effort: string | undefined): ProviderSelection {
-  const chosen = effort && candidate.efforts.includes(effort) ? effort : defaultEffortOf(candidate)
+  const chosen = effort && candidate.efforts.includes(effort) ? effort : levelInstead(candidate.instanceId, effort, candidate.efforts, defaultEffortOf(candidate))
   return { instanceId: candidate.instanceId, model: candidate.model, ...(chosen ? { effort: chosen } : {}) }
 }
 

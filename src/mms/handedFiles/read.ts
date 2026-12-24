@@ -1,11 +1,11 @@
 import { lstat, realpath, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { handedFileGoneText, HANDED_FILE_LARGE_PIECE_BYTES, HANDED_FILE_PREVIEW_BYTES, SHOWN_FILES_FOLDER, type HandedFile, type HandedFileNow } from '../../shared/handedFiles'
 import { sniffImage } from '../bridge/remote/botFiles'
 import type { PathGuard } from '../files/pathGuard'
 import { PathContainmentError } from '../files/realPath'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { openPlain } from '../threadFiles/keepCopy'
+import { keptFile, openPlain } from '../threadFiles/keepCopy'
 
 /**
  * Reading a file a reply hands the person (`thread.handedFile`, docs/plans/handed-files.md), only by its record. The file
@@ -92,12 +92,8 @@ async function openReal(real: string): Promise<OpenedFile | undefined> {
 
 /** Opens the copy `kept` in the thread's folder, when no folder on the way there is a link to elsewhere. */
 async function openCopy(threadDir: string, kept: string): Promise<OpenedFile | undefined> {
-  try {
-    const path = join(await realpath(threadDir), SHOWN_FILES_FOLDER, ...kept.split('/'))
-    return (await realpath(path)) === path ? await openReal(path) : undefined
-  } catch {
-    return undefined
-  }
+  const path = await keptFile(threadDir, [SHOWN_FILES_FOLDER, ...kept.split('/')])
+  return path ? openReal(path) : undefined
 }
 
 /**

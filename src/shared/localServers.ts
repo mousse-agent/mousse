@@ -50,14 +50,22 @@ export interface LocalModelFacts {
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
   /**
-   * The model's chat template thinks (llama.cpp `/props`), so a turn chooses how long it thinks: Off, or a token
-   * budget per level. Absent: unknown, and nothing about thinking is sent (the server's default applies).
+   * How the model thinks, as its server says; false: it says the model does not. Absent: the server did not say, and
+   * nothing about thinking is sent (the server's default applies).
    */
-  thinking?: boolean
+  reasoning?: LocalReasoning | false
 }
 
-/** A local thinking model's level when a thread chose none: Medium, near llama.cpp's own default budget. */
-export const LOCAL_THINKING_DEFAULT_EFFORT = 'medium'
+/** The thinking levels a server offers for a model. */
+export interface LocalReasoning {
+  /**
+   * What a request carries for each level, lowest first: the server's own names, `off` where thinking can be turned
+   * off, and `on` where the server names no levels.
+   */
+  levels: Record<string, Record<string, unknown>>
+  /** The level a turn runs at when its thread chose none. */
+  default: string
+}
 
 /** One model as the picker and the Providers page see it. */
 export interface LocalModelView extends LocalModelFacts {

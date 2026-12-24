@@ -1,11 +1,11 @@
 /**
  * A bot's questions in its chat (`question_ask`, issue #1123), over a real engine and a real `bots.db`: the question is
  * asked through the bot's own tool, shown at the end of the turn's reply in the same message (issue #3620, rule 2),
- * answered by a tap through the registered `bots.questions.answer` handler or by a reply in the owner's words, and moved
- * past by any other message.
+ * answered by a tap through the registered `bots.questions.answer` handler or by a reply in the owner's words, and left
+ * open by any other message (botQuestionLifecycle.test.ts).
  *
  * What each case covers, by what can happen to a question:
- * - states: open, moved on, answered, withdrawn (stopped turn, wall), redacted (Forget)
+ * - states: open, moved on (an older build's), answered, withdrawn (stopped turn, wall), redacted (Forget)
  * - actors: a tap, a typed reply, another message, a second tap (or another device), Stop, escalate before and after
  * - owner's words: a tapped label never counts as theirs (threads, models, and its turn says so); a typed answer does
  * - counts: none (issue #1363); up to four in one call, the same one again returns its id, and a repeat the owner has
@@ -137,20 +137,29 @@ describe('a question in the chat', () => {
     expect(JSON.parse((await tool('use_model', typed.prepared, typed.payload.threadId, { model: 'Opus 4.6', scope: 'now' })).text)).toMatchObject({ ok: true })
   })
 
-  it('the owner writing something else closes it: a tap or Skip is refused, nothing queues, and the ask the chat waits at stays open', async () => {
+  it('the owner writing something else leaves it open, also while the chat waits at an ask; a later tap answers it and leaves the ask open', async () => {
     const { bubble } = await asked()
     const questionId = bubble.question!.questionId
-    const other = await chatTurn('Book the Hackney one for me', 'b1')
-    other.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To book it on the site.' })
+    const other = await chatTurn('Look up the Hackney office for me', 'b1')
+    other.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To look it up.' })
     await finish(f, other.payload, 'completed', { text: 'I need the browser for that.' })
     expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
-    expect(chatOf(f, botId).find((row) => row.id === bubble.id)?.question?.status).toBe('moved_on')
+    expect(chatOf(f, botId).find((row) => row.id === bubble.id)?.question?.status).toBe('open')
+    const { message, question } = await tap(questionId, 'Flat A')
+    expect(question?.question?.status).toBe('answered')
+    expect(f.store.question(questionId)).toMatchObject({ answer: { choice: 'Flat A', tapped: true }, answerMessage: message.id })
+    expect(chatOf(f, botId).find((row) => row.ask)?.ask?.status).toBe('open')
+    expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
+  })
+
+  it('one an older build closed when the owner wrote stays closed: a tap or Skip on its stale card is refused and nothing queues', async () => {
+    const { bubble } = await asked()
+    const questionId = bubble.question!.questionId
+    f.store.run("UPDATE bot_questions SET status = 'moved_on' WHERE id = ?", questionId)
     const turns = f.store.listActivations(botId).length
     await expect(tap(questionId, 'Flat A')).rejects.toMatchObject({ code: 'question_closed' })
     await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_closed' })
     expect(f.store.listActivations(botId)).toHaveLength(turns)
-    expect(chatOf(f, botId).find((row) => row.ask)?.ask?.status).toBe('open')
-    expect(f.store.activation(other.activation.id)?.status).toBe('waiting_grant')
   })
 
   it('Skip closes it with no answer: no message, no turn, and its bubble says it was skipped', async () => {

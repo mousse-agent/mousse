@@ -75,6 +75,8 @@ export interface BotSituation {
   blocked?: string[]
   /** Questions the bot's work waits on (issue #1123), each as one line with its id, for `question_answer`. */
   questions?: string[]
+  /** The questions the chat asked that are still open, as one block (`openQuestionsBlock`). */
+  openQuestions?: string
   /** The owner's custom slots (`/model <name> …`): work whose job matches one runs on its model. */
   slots?: Array<{ name: string; description?: string }>
   /** This turn's owner message came with "Allow for this chat" on (issue #2490): told with that message alone. */
@@ -101,6 +103,8 @@ interface SituationFact {
   text: string
   same?: string
   always?: true
+  /** Sent on every turn while there is one, and said to be gone after. */
+  everyTurn?: true
 }
 
 /** The situation's `owner` line while no name is set (docs/plans/what-bots-call-you.md). */
@@ -129,6 +133,7 @@ const SITUATION_GONE: Readonly<Record<string, string>> = {
   asks: 'Waiting for the owner: nothing now.',
   schedules: 'Schedules: none now.',
   questions: 'Questions your work waits on: none now.',
+  open_questions: 'Questions you asked your owner that are still open: none now.',
   blocked: 'Work blocked on its model: none now.',
   reminders: 'Reminders: none now.',
   slots: "Your owner's slots for work: none now.",
@@ -527,6 +532,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // The custom slots' line and `extra` (the reactions) are bounded on their own: a full situation never pushes them out.
     const kept = withinBudget(lines.map((fact) => fact.text), BOT_CHAT_PACK_BUDGET.situation).length
     const slots: SituationFact[] = chat && facts.slots?.length ? [{ key: 'slots', text: customSlotsLine(facts.slots) }] : []
+    // The chat's open questions, bounded on their own too (`MAX_OPEN_QUESTION_LINES`): one left out would be asked again.
+    // Told on every turn: the owner's words may answer one asked many turns ago, and a bot told once often missed that.
+    const open: SituationFact[] = chat && facts.openQuestions ? [{ key: 'open_questions', text: facts.openQuestions, everyTurn: true }] : []
     // Offered messages (issue #2490), bounded on their own too: whether this turn's message came with the chat allowed
     // (said of that message, so a later turn without it needs no word), and what became of the recent offers.
     const offered: SituationFact[] = chat ? [
@@ -543,7 +551,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       // How many messages there are changes on every turn and matters to none: only where history starts does.
       ? { key: 'history', text, same: text.replace(/^History: [\d,.\s]+ messages/, 'History:') }
       : { key: 'files', text })
-    return [...lines.slice(0, kept), ...slots, ...offered, ...extra.map((text): SituationFact => ({ key: 'extra', text, always: true })), ...index]
+    return [...lines.slice(0, kept), ...open, ...slots, ...offered, ...extra.map((text): SituationFact => ({ key: 'extra', text, always: true })), ...index]
   }
 
   /**
@@ -552,7 +560,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    */
   const situationUpdate = (botId: string, extra: string[], held: Record<string, string>, activationId?: string): { text: string; held: Record<string, string> } => {
     const { groups, next } = heldFacts(situationFacts(botId, true, extra, activationId))
-    const shown = groups.filter((group) => group.always || held[group.key] !== next[group.key]).map((group) => group.text)
+    const shown = groups.filter((group) => group.always || group.everyTurn || held[group.key] !== next[group.key]).map((group) => group.text)
     const gone = Object.keys(held).filter((key) => next[key] === undefined && SITUATION_GONE[key]).map((key) => SITUATION_GONE[key]!)
     return { text: `${SITUATION_UPDATE_HEADING}\n${[...shown, ...gone].join('\n')}`, held: next }
   }
