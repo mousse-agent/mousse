@@ -173,7 +173,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       ...(typeof args.format === 'string' ? { format: args.format } : {}),
       ...(typeof args.name === 'string' ? { name: args.name } : {})
     }
-    const run = async (): Promise<ToolOutcome> => secretOutcomeText(await service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot), runId: ctx.turn.runId }))
+    const ask = () => service.request(threadId, input, ctx.signal, { bot: Boolean(ctx.turn.bot), runId: ctx.turn.runId })
+    const run = async (): Promise<ToolOutcome> => secretOutcomeText(await (ctx.turn.bot?.waitsForOwner ? ctx.turn.bot.waitsForOwner(ask) : ask()))
     if (ctx.transport === 'mcp') return run()
     ctx.timeline?.record({ kind: 'build_tool_call', title: `Asked for a secret: ${label}`, summary: 'The assistant asked the user for a secret.', details: ['Tool: secret_request'], response: JSON.stringify({ label, reason }) }, 'start')
     ctx.markEffect?.()

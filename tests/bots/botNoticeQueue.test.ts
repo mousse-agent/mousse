@@ -171,4 +171,18 @@ describe("a thread the owner's turn started ends while that turn still runs", ()
   it('it did not: the notice runs once it has replied', async () => {
     expect((await endsMeanwhile(false)).status).toBe('running')
   })
+
+  it('a thread that waits for a person is told at once, while the owner\'s turn still runs', async () => {
+    await f.bots.service.chatSend({ botId, text: 'Fix the page', clientRequestId: 'm1' })
+    const turn = running()[0]!
+    await start(f, turn.id)
+    threads.set('t1', { status: 'running', title: 'Page A', runId: 'r1' })
+    const { jobId } = f.bots.openJob(botId, turn.id, { threadId: 't1', title: 'Page A', sent: 'Page A' })
+    f.clock.now += 1_000
+    threads.set('t1', { status: 'needs_input', title: 'Page A', runId: 'r1' })
+    f.bots.checkJobs('t1')
+    await flush()
+    expect(row(turn.id).status).toBe('running')
+    expect(row(noticeOf(jobId).id).status).toBe('running')
+  })
 })

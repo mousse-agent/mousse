@@ -380,6 +380,11 @@ export interface BotAuthority {
    * From then on the turn asks before it looks up a password.
    */
   readsOutside?(): void
+  /**
+   * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
+   * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.
+   */
+  waitsForOwner?<T>(wait: () => Promise<T>): Promise<T>
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope

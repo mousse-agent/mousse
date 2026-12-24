@@ -39,11 +39,6 @@ export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey
   return row.idempotencyKey.startsWith('botmsg:') ? 'botmsg' : 'acting'
 }
 
-/** A notice of something the bot itself waited for: a wake it set, a background command it started, or a job's thread. */
-export function ownWait(row: Pick<BotActivationRow, 'idempotencyKey'>): boolean {
-  return row.idempotencyKey.startsWith('wake:') || row.idempotencyKey.startsWith('job:')
-}
-
 /**
  * Bot messages can show their own replies live even though they run on the notices side; an answer to a chat Group never
  * does, as it is the Group's.

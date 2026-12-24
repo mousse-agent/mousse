@@ -9,7 +9,7 @@ import { pageChangePath, writePageChange, removePageChange } from '../pageChange
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
 import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
-import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, ownWait, unattendedChatTurn, type ChatSide } from './unattended'
+import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
@@ -1212,6 +1212,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly offeredNotices = new Map<string, Set<string>>()
   /** Per chat turn, the results it read with a tool (`resultRead`). In memory only: a restart ends the turn, and an unread notice still runs. */
   private readonly resultsRead = new Map<string, Set<string>>()
+  /** Per chat turn, how many of its calls wait for its owner now (`waitsForOwner`). */
+  private readonly ownerWaits = new Map<string, number>()
   /** Replies whose final message the executor still delivers, by `<activationId>:<n>`. */
   /** Present only after a main authority was prepared here; absent after restart means unknown. */
   private readonly deliveryWarnings = new Set<string>()
@@ -3096,17 +3098,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Whether what the bot itself waited for (a wake, a background command's end, a job's thread) came while a turn of the
-   * owner's side was still answering: that turn, which may have set it, may read the result and say it, so no second turn
-   * starts beside it. The notice stays queued. A turn that read the result takes the notice with it (`resultRead`);
-   * otherwise the notice runs once that turn's reply is in the chat, and sees it. Only turns made before the notice count,
-   * so an owner who keeps writing never holds it back.
+   * Whether a result the bot waited for (its background command's end, the end of a thread's run: `resultOf`) came while
+   * a turn of the owner's side was still answering: that turn can read the same result with a tool and say it, so no
+   * second turn starts beside it. The notice stays queued. A turn that read the result takes the notice with it
+   * (`resultRead`); otherwise the notice runs once that turn's reply is in the chat, and sees it. Only turns made before
+   * the notice count, so an owner who keeps writing never holds it back, and none that only waits for its owner does
+   * (`ownerWaits`, or parked at a card). Every other notice (a wake at a time, a pull request's, a thread that waits for a
+   * person) tells what no tool gave the turn, and starts at once.
    */
   private waitsForOwnerTurn(notice: BotActivationRow): boolean {
-    if (!ownWait(notice)) return false
+    if (this.resultOf(notice) === undefined) return false
     const posting = [...this.pendingReplies.keys()].map((key) => this.store.activation(key.slice(0, key.lastIndexOf(':'))))
     return [...this.store.laneActivations(notice.botId, 'chat', ['running']), ...posting]
-      .some((turn) => turn?.botId === notice.botId && turn.lane === 'chat' && chatSideOf(turn) === 'owner' && turn.createdAt <= notice.createdAt)
+      .some((turn) => turn?.botId === notice.botId && turn.lane === 'chat' && chatSideOf(turn) === 'owner' && turn.createdAt <= notice.createdAt && !this.ownerWaits.has(turn.id))
   }
 
   /**
@@ -3141,8 +3145,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** What the notice `row` tells the end of, as `resultRead` names it: its background command, or the run that ended. */
+  /**
+   * Runs `wait`, a call of chat turn `activationId` that waits for its owner (`secret_request`, up to an hour). Meanwhile
+   * the turn answers nothing, so it holds no result back (`waitsForOwnerTurn`), and one it held starts now.
+   */
+  private async waitsForOwner<T>(row: Pick<BotActivationRow, 'id' | 'botId'>, wait: () => Promise<T>): Promise<T> {
+    this.ownerWaits.set(row.id, (this.ownerWaits.get(row.id) ?? 0) + 1)
+    this.pumpLater(row.botId)
+    try {
+      return await wait()
+    } finally {
+      const left = this.ownerWaits.get(row.id)! - 1
+      if (left) this.ownerWaits.set(row.id, left)
+      else this.ownerWaits.delete(row.id)
+    }
+  }
+
+  /**
+   * What the notice `row` tells the end of, as `resultRead` names it: its background command, or the run that ended.
+   * Undefined for any other, a job whose thread waits for a person (`fastNotice`) included.
+   */
   private resultOf(row: BotActivationRow): string | undefined {
+    if (fastNotice(row)) return undefined
     if (row.idempotencyKey.startsWith('job:')) return row.trigger.kind === 'manual' ? row.trigger.issued?.run : undefined
     const wake = row.idempotencyKey.startsWith('wake:') ? this.store.reminder(row.idempotencyKey.slice('wake:'.length)) : undefined
     return wake?.event?.kind === 'watcher' ? wake.id : wake?.event?.kind === 'thread' ? wake.event.runId : undefined
@@ -6268,7 +6292,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(input.mcpTools?.length ? { mcpTools: input.mcpTools } : {}),
       lane: row.lane,
       // The chat's own turn: its web, service reads and MCP calls keep to its budgets (`ChatQuickCalls`).
-      ...(row.lane === 'chat' && input.role === 'activation' ? { quickCalls: this.quickCallsOf(row) } : {}),
+      ...(row.lane === 'chat' && input.role === 'activation' ? { quickCalls: this.quickCallsOf(row), waitsForOwner: (wait) => this.waitsForOwner(row, wait) } : {}),
       // Why a start, message or Stop of the owner's threads is refused in this turn, in its own words.
       ...(readOnly ? { threadsReadOnly: readOnly } : {}),
       ...(!readOnly && input.role === 'activation' && this.handedOnlyAsk(row) !== undefined ? { threadsAsk: this.handedOnlyAsk(row)! } : {}),
@@ -7255,6 +7279,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const summary = this.escalationSummary(raised.escalation)
     try { this.events.emit('escalation', summary) } catch { /* a listener never undoes a wall */ }
     this.changed({ ...(row ? { botId: row.botId } : {}), activationId })
+    // It waits for its owner now: a result it held back starts (`waitsForOwnerTurn`).
+    if (row) this.pumpLater(row.botId)
   }
 
   /**
@@ -8207,6 +8233,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!waits) return this.endUnderGrant(row.botId, 'grant_replaced', undefined, { only: row.id })
         this.changed({ botId: row.botId, activationId: row.id })
         try { for (const wall of openWalls) this.events.emit('escalation', this.escalationSummary(wall)) } catch { /* listeners never undo it */ }
+        this.pumpLater(row.botId)
         return
       }
       if (ENDED_ACTIVATION_STATUSES.has(next.status)) return this.afterEnd(next)
@@ -8276,7 +8303,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     this.pendingReplies.get(key)?.timer.clear()
-    this.pendingReplies.delete(key)
+    // Posted before its last words came: what waited for this reply goes on once it is written.
+    if (this.pendingReplies.delete(key) && row.lane === 'chat') queueMicrotask(() => this.pumpLater(row.botId))
     this.lateTexts.delete(key)
     // A held reply (the owner's message reached it, `holdReplyBeforeSteer`, or the turn ended before reading it,
     // `holdChatDraft`) is only a draft: what the turn wrote after it, in this dispatch or the next, replaces it, and it
