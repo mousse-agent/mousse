@@ -395,6 +395,12 @@ export const QUESTION_NOT_OFFERED_TEXT = "You can't ask your owner from here: ca
 /** `question_answer` after the owner forgot what they wrote in that chat turn: nothing of it is passed on. */
 export const QUESTION_ANSWER_FORGOTTEN_TEXT = "Your owner removed what they wrote, so it can't be passed on. The question stays open for them to answer."
 
+/** `request_answer` on a chat question from a turn whose message was a tap or a reply on another question. */
+export const QUESTION_ANSWERED_ANOTHER_TEXT = 'Nothing to record: what they sent in this turn answered another of your questions, and that answer is saved. This one stays open, and they can still answer it on its card.'
+
+/** `request_answer` on a chat question that has its answer already, often the tap that started the turn. */
+export const QUESTION_HAS_ANSWER_TEXT = 'Nothing to record: that question already has their answer, and it is saved. Go on with it; never ask them to tap it again.'
+
 /** The owner's Continue on work that waits for their answer: the answer is the way on. */
 export const QUESTION_WORK_WAITING_TEXT = 'This work waits for your answer to its question. Answer it to let it carry on, or stop it.'
 
