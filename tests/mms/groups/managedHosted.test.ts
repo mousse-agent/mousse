@@ -1727,6 +1727,81 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
+  it('has the windows read their Groups again once for each Group another device made, or that is gone', async () => {
+    const own = 'a'.repeat(32)
+    const made = 'b'.repeat(32)
+    let listed = [own]
+    let enrollment: CborValue | undefined = 1
+    let reachable = true
+    let gen = 1
+    let during: (() => void) | undefined
+    let stored: string[] = []
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-told-'))
+    dirs.push(dir)
+    const row = (space: string) => ({ groupId: space, spaceId: space, name: `Group ${space.slice(0, 6)}`, discovered: true, owned: true, epoch: 0, channels: [] })
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.list') return { result: { groups: stored.map(row) } }
+      if (req.op !== 'groups.hosted.sync') return { error: 'unsupported' }
+      const next = (req.input.spaces as { spaceId: string }[]).map((space) => space.spaceId)
+      const pruned = stored.filter((space) => !next.includes(space)).length
+      stored = next
+      return { result: { active: next.length, pruned } }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => {
+        during?.()
+        if (!reachable) throw new SpacesTransportError('unavailable')
+        const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        const reply = new Map<number, CborValue>([[1, items]])
+        if (enrollment !== undefined) reply.set(3, enrollment)
+        return { status: 200, body: encodeCbor(reply) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const told = async () => {
+      changed.mockClear()
+      await managed.sync()
+      return changed.mock.calls.length
+    }
+    const names = async () => (await groups.call('groups.list', {})).groups.map((group) => group.name)
+    try {
+      await told()
+      expect(await told()).toBe(0)
+      // Another device makes a Group while Plus can't be reached: nothing yet, then once.
+      listed = [own, made]
+      reachable = false
+      expect(await told()).toBe(0)
+      reachable = true
+      // An answer that belongs to an earlier sign-in says nothing.
+      during = () => void gen++
+      expect(await told()).toBe(0)
+      during = undefined
+      expect(await told()).toBe(1)
+      expect(await names()).toEqual(['Group aaaaaa', 'Group bbbbbb'])
+      expect(await told()).toBe(0)
+      // Deleted there, and made again.
+      listed = [own]
+      expect(await told()).toBe(1)
+      listed = [own, made]
+      expect(await told()).toBe(1)
+      // Plus stops letting devices in: what was only discovered goes, once.
+      enrollment = undefined
+      expect(await told()).toBe(1)
+      expect(await names()).toEqual([])
+      expect(await told()).toBe(0)
+    } finally {
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
   /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
   function accountWorld() {
     const row = (name: string) => ({

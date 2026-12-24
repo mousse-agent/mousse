@@ -247,6 +247,8 @@ export class ManagedHosted {
   private readonly spaces = new Map<string, string>()
   /** The Spaces left out of a list, until one shows them. */
   private readonly hidden = new Set<string>()
+  /** The Spaces the last discovery listed, and those made here since: the windows know of them. */
+  private told?: Set<string>
   private recheckTimer?: NodeJS.Timeout
   private recheckWait = RECHECK_FIRST_MS
 
@@ -277,6 +279,19 @@ export class ManagedHosted {
       this.recheckLater()
       return false
     })
+  }
+
+  /**
+   * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
+   * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
+   */
+  private tell(active: string[], pruned: number) {
+    // The first one after a start: the windows list this device's own Groups without it.
+    const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
+    const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
+    this.told = new Set(active)
+    for (const space of fresh) this.hidden.delete(space)
+    if (fresh.length || pruned) this.child.stale()
   }
 
   private recheckLater() {
@@ -328,6 +343,7 @@ export class ManagedHosted {
     this.clearing = true
     this.spaces.clear()
     this.hidden.clear()
+    this.told = undefined
     try {
       const { enrollment: _enrollment, joined: _joined, ...kept } = this.load()
       this.write({ ...kept, clearing: true })
@@ -744,11 +760,13 @@ export class ManagedHosted {
         spaces: [...active.values()],
         complete
       })
+      const pruned = typeof result.pruned === 'number' ? result.pruned : 0
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned)
       return {
         result: {
           synced: true,
           active: typeof result.active === 'number' ? result.active : active.size,
-          pruned: typeof result.pruned === 'number' ? result.pruned : 0
+          pruned
         },
         retry: false
       }
@@ -1165,6 +1183,7 @@ export class ManagedHosted {
     )
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
+    this.told?.add(creation.spaceId)
     return { state: 'created', groupId, channelId }
   }
 
