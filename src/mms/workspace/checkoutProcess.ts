@@ -36,6 +36,8 @@ export async function readCheckoutProcess(directory: string, operationId: string
     const writer = record.writer
     if (writer && writer.kind !== 'starting' && !(Number.isFinite(writer.at) &&
       (writer.kind === 'stopped' || writer.kind === 'running' && Number.isSafeInteger(writer.pid) && writer.pid > 0))) return undefined
+    // A damaged list of locks says nothing about whose the locks there are.
+    if (writer?.kind === 'running' && writer.locks !== undefined && !(Array.isArray(writer.locks) && writer.locks.every((lock) => typeof lock === 'string'))) return undefined
     return record
   } catch { return undefined }
 }

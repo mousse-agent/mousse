@@ -281,7 +281,7 @@ describe('a worktree made from a spare', () => {
     const writer = () => (JSON.parse(readFileSync(join(directory, 'workspace-checkout.json'), 'utf8')) as { writer: { pid: number; locks?: string[] } }).writer
     /** What the next message does first, also after a restart: nothing here is known but what is on the disk. */
     const next = () => new ThreadWorkspaceManager(directory).resumeInterruptedProvision(repo, lease)
-    return { manager, lease, cwd, lock, stop: () => stop.abort(), stopped, writer, next, filter: Number(readFileSync(filter, 'utf8')), letGo: () => rmSync(hold, { force: true }) }
+    return { manager, directory, lease, cwd, lock, stop: () => stop.abort(), stopped, writer, next, filter: Number(readFileSync(filter, 'utf8')), letGo: () => rmSync(hold, { force: true }) }
   }
 
   it.skipIf(process.platform === 'win32').each([{ how: 'ended', frozen: false }, { how: 'killed', frozen: true }])('is finished by the next message when Stop $how Git while it wrote the index', async ({ frozen }) => {
@@ -307,6 +307,15 @@ describe('a worktree made from a spare', () => {
     await waitUntil(() => Boolean(made.writer().locks) && !processThere(made.writer().pid), 'the kill')
     made.letGo()
     expect(existsSync(made.lock)).toBe(true)
+
+    // A damaged record is no record: the message is refused as for any other, and nothing is deleted.
+    const file = join(made.directory, 'workspace-checkout.json'), saved = readFileSync(file, 'utf8')
+    for (const locks of [1, {}, 'index.lock', [1]]) {
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), writer: { ...made.writer(), locks } }))
+      expect(await made.next()).toBe(false)
+    }
+    expect(existsSync(made.lock)).toBe(true)
+    writeFileSync(file, saved)
 
     renameSync(made.lock, `${made.lock}.left`)
     const other = spawn('git', ['update-index', '--index-info'], { cwd: made.cwd, stdio: ['pipe', 'ignore', 'ignore'] })
@@ -778,7 +787,8 @@ describe('a spare that is being written', () => {
     const { name, directory, manager } = newThread(), stop = new AbortController()
     try {
       const stopped = manager.provision(name, 'main', slow.path, stop.signal).then(() => 'made', (error: Error) => error.name)
-      const thread = (): string => { const cwd = manager.load()?.worktreePath; return cwd && existsSync(cwd) ? join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'index.lock') : '' }
+      // Its folder is there before Git has registered it.
+      const thread = (): string => { try { return join(git(manager.load()!.worktreePath, 'rev-parse', '--absolute-git-dir'), 'index.lock') } catch { return '' } }
       await waitUntil(() => existsSync(thread()), 'the thread\'s files')
       stop.abort()
       expect(await stopped).toBe('AbortError')
