@@ -55,19 +55,6 @@
       "expiresAt": "2026-12-24T16:33:03.652Z"
     },
     {
-      "task": "issue-3996-after-stop",
-      "session": "pc-d706ba-7c3d8c",
-      "machine": "pc-d706ba",
-      "branch": "issue-3996-after-stop",
-      "paths": [
-        "src/mms/workspace/checkoutProcess.ts",
-        "src/mms/workspace/ThreadWorkspaceManager.ts",
-        "tests/spareWorktree.test.ts"
-      ],
-      "claimedAt": "2026-12-24T12:07:57.894Z",
-      "expiresAt": "2026-12-24T15:07:57.894Z"
-    },
-    {
       "task": "moved-command-true-result",
       "session": "pc-d706ba-92801e",
       "machine": "pc-d706ba",
