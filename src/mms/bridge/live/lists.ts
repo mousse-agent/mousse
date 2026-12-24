@@ -19,6 +19,7 @@ import { withHiddenBots } from '../remote/botReach'
 import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import { phoneBotSummary } from '../remote/RemoteBots'
 import { TurnMarks, type TurnMarksServices } from '../remote/turnMarks'
+import type { GroupsMark } from '../../groups/groupsMark'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
 
 /** Collects a burst (a send renames, reorders and starts a turn) into one look at what changed. */
@@ -111,6 +112,7 @@ export class ListsSource implements LiveSource {
   private bots: Part<ListsBot[]> = { value: [], json: '' }
   private models?: string
   private devices?: string
+  private groups?: string
   private sink?: LiveSink
 
   private readonly changed = new Set<string>()
@@ -124,7 +126,7 @@ export class ListsSource implements LiveSource {
 
   constructor(
     private readonly services: ListsServices,
-    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort } = {}
+    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared'> } = {}
   ) {}
 
   full(reader: NodeId): ListsState {
@@ -135,7 +137,8 @@ export class ListsSource implements LiveSource {
       threads: [...this.rows.values()].map((row) => (row.namesBot ? this.forReader(row.thread, reader) : row.thread)),
       bots: this.botsOf(this.bots.value, reader),
       ...(this.models ? { models: this.models } : {}),
-      ...(this.devices ? { devices: this.devices } : {})
+      ...(this.devices ? { devices: this.devices } : {}),
+      ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {})
     }
   }
 
@@ -197,7 +200,7 @@ export class ListsSource implements LiveSource {
           for (const row of this.rows.values()) if (row.namesBot) this.sendRow(row)
         })
       )
-    for (const revision of [this.revisions.models, this.revisions.devices])
+    for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups])
       if (revision) disposers.push(revision.onChange(part('revisions')))
 
     const look = setInterval(() => {
@@ -468,5 +471,10 @@ export class ListsSource implements LiveSource {
     const devices = this.revisions.devices?.revision()
     if (models !== this.models) this.sink!.change('models', 'lists.models', (this.models = models) ?? null)
     if (devices !== this.devices) this.sink!.change('devices', 'lists.devices', (this.devices = devices) ?? null)
+    const mark = this.revisions.groups
+    const groups = mark?.revision()
+    if (!mark || groups === this.groups) return
+    this.groups = groups
+    this.sink!.change('groups', 'lists.groups', new ForReader((reader) => (mark.shared(reader) ? groups : undefined)))
   }
 }
