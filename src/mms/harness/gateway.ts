@@ -36,7 +36,7 @@ import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
 import { parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
-import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
+import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnReplacement, TurnResult, TurnSink } from './adapter'
 import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
@@ -660,6 +660,8 @@ export interface TurnAppContext {
    * false, a catalogue turn's texts as they are with the catalogue off (`TurnBridge.catalogueOff`).
    */
   instructions(mcpAttached: boolean, relayAttached?: boolean, catalogue?: boolean): { sessionInstructions: string; turnPreamble: string }
+  /** `TurnBridge.replacement`, given whether the server and the MCP relay were attached. */
+  replacement?(mcpAttached: boolean, relayAttached: boolean): TurnReplacement
   /**
    * The definition authority of the turn's registered app tools (`AppToolTurn.definition`): its one
    * source. The gateway hands the same object to the runtime (`AdapterHost.definition`), so Pi's
@@ -2535,6 +2537,7 @@ export class Harness implements HarnessGateway {
         turnToken: app.turnToken,
         sessionInstructions: texts.sessionInstructions,
         turnPreamble: texts.turnPreamble,
+        ...(app.replacement ? { replacement: () => app.replacement!(attachment !== null, relay !== undefined) } : {}),
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',

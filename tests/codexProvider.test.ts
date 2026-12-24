@@ -1,3 +1,5 @@
+import { createBotAuthority } from '../src/mms/bots/authority/botAuthority'
+import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -1116,6 +1118,46 @@ describe('CodexProviderService options (managed Codex)', () => {
     const result = await chat(service, { history: 'h' })
     expect(server.requests('thread/resume')).toHaveLength(1)
     expect(result.resumeLost).toBe(lost)
+  })
+
+  /** A bot's turn: only `read` granted, so no sandbox is asked for. */
+  const botAuthority = () => createBotAuthority({ files: NO_FILE_SCOPE,
+    activationId: 'act-1', role: 'activation',
+    permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [home], access: 'read', scratch: home } },
+    waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
+    time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+  })
+
+  // A bot's chat turn carries only what is new since its last one; a Codex thread that holds none of the chat must get
+  // the whole pack instead, and not the thread's transcript beside it (the pack holds the recent chat).
+  it.each([
+    ['its system text changed while Codex had it open', { developerInstructions: 'The owner allows more now.' }, undefined, false],
+    ['its system text changed after a restart', { developerInstructions: 'The owner allows more now.' }, undefined, true],
+    ['Codex no longer has the thread', {}, 'missing', true],
+    ['Codex opened another thread', {}, 'another', true],
+    ['the chat it held is not the chat now', { headEntryId: 'edited' }, undefined, false],
+    ['nothing changed: it goes on with only what is new', {}, undefined, false],
+    ['nothing changed, after a restart: it goes on with only what is new', {}, undefined, true]
+  ] as const)('a bot turn on a saved Codex thread — %s', async (name, patch, resume, restart) => {
+    const server = turnServer({ resume })
+    const service = create(server)
+    const turn = { bot: botAuthority(), developerInstructions: 'You are a bot.', headEntryId: null as string | null }
+    await chat(service, { ...turn, turnPreamble: 'Whole pack one.' })
+    service.commitConversation('t', 'h1')
+    if (restart) await service.stopAll('test')
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack: core memory and the chat summary.', history: '' }))
+    const result = await chat(service, { ...turn, headEntryId: 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', replacement, ...patch })
+    // Nothing of the chat is lost: the bot goes on from the new thread, with no second fresh start.
+    expect(result.resumeLost).toBeUndefined()
+    const sent = JSON.stringify((server.requests('turn/start').at(-1)!.params as { input: unknown }).input)
+    const goesOn = name.startsWith('nothing changed')
+    expect(replacement).toHaveBeenCalledTimes(goesOn ? 0 : 1)
+    expect([sent.includes('Whole pack: core memory'), sent.includes('Only what is new.'), sent.includes('The old transcript.')]).toEqual([!goesOn, goesOn, false])
+    // The replacement is the thread's own from here: the next turn adds to it.
+    service.commitConversation('t', 'h2')
+    await chat(service, { ...turn, headEntryId: 'h2', turnPreamble: 'Only what is newer.', replacement, ...('developerInstructions' in patch ? patch : {}) })
+    expect(replacement).toHaveBeenCalledTimes(goesOn ? 0 : 1)
+    expect(JSON.stringify((server.requests('turn/start').at(-1)!.params as { input: unknown }).input)).toContain('Only what is newer.')
   })
 
   it('leaves auto-compaction to Codex without overriding model_auto_compact_token_limit', async () => {

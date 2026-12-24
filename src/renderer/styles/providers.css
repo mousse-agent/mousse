@@ -1257,12 +1257,6 @@ html[data-theme='high-contrast'] .prov-update-chip {
   cursor: pointer;
 }
 
-.prov-check input {
-  flex-shrink: 0;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 .prov-confirm {
   display: flex;
   flex-direction: column;

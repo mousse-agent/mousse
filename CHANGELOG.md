@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
 - A click on a web link in a chat now opens it in that chat's browser in the side panel. Ctrl or Cmd and a click opens it in your own browser, also for a pull request link.
@@ -15,7 +16,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
+- When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
+- A bot no longer forgets its saved notes and earlier chat for a while after an update or after you change what it may do.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
 - Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer goes on with its own downloaded model, or asks you to pick one. When speech fails, the message now says why and where to change it.
 - On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.

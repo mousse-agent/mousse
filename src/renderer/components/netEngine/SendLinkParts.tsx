@@ -10,6 +10,7 @@ import type { NetEngineJoinPreview, NetEngineLinkJoin, NetEngineStatus } from '.
 import { ROUTE_WORDS } from './engineRows'
 import { AlsoLet } from './pairingParts'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
+import { Checkbox } from '../ui/Tick'
 
 /** What Enter link says of a link it cannot read. */
 const DAMAGED = 'This link is damaged. Ask for a new one.'
@@ -317,8 +318,7 @@ export function JoinRoutes({
           </legend>
           {others.map((item) => (
             <label key={item.route} className="engine-share-item">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={share.includes(item.route)}
                 onChange={(event) => onShare(item.route, event.target.checked)}
               />

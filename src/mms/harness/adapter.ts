@@ -272,7 +272,7 @@ export interface ProviderMetrics {
   /**
    * The turn was to continue the runtime's saved conversation, and the runtime ran it in a new one instead (Claude Code
    * answered a resume with another session, Codex's resume gave another thread or failed). What the conversation held
-   * is not in the new one, unless the turn's prompt carried the history.
+   * is not in the new one, unless the turn's prompt carried the history. Not said of a turn given `TurnBridge.replacement`.
    */
   resumeLost?: true
 }
@@ -479,6 +479,12 @@ export interface ToolHost {
  * operations that stay with the transcript's owner. Provider clients are adapter dependencies
  * (constructor getters), not host fields, so the host stays provider-neutral.
  */
+/** The preamble and history of a turn that runs in a new conversation (`TurnBridge.replacement`). */
+export interface TurnReplacement {
+  turnPreamble: string
+  history: string
+}
+
 /**
  * What a runtime with its own loop is given of Mousse for one turn (PR 2 §2 `TurnBridge`), minted by
  * the harness gateway: the Mousse MCP server and the turn's bearer, the turn token a `per_call`
@@ -500,6 +506,12 @@ export interface TurnBridge {
   sessionInstructions: string
   /** Prefixed to every prompt: loaded skills, the mode's instructions, the applet catalogue, usable tools. */
   turnPreamble: string
+  /**
+   * What stands in for `turnPreamble` and `TurnInput.priorHistory` when the runtime opens a new conversation instead of
+   * going on in the thread's (its session is gone, or was opened with other session text). Absent: those two are right
+   * for a new conversation too. Set for a bot's chat turn whose preamble holds only what is new (`PreparedBotTurn.replaced`).
+   */
+  replacement?(): TurnReplacement
   /** Discovery already prepared for the turn's project. The native runtime still applies live Settings. */
   skillsSnapshot?: SkillsRegistrySnapshot
   /** The binding's tool allow/deny list (`RunPolicy.tools`), when it has one. */

@@ -5,6 +5,7 @@ import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
 import { deliberate } from './parts'
+import { Checkbox } from '../../ui/Tick'
 
 const list = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
@@ -73,7 +74,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
       </p>
       {hosts.length > 0 && (
         <label className="dp-tick">
-          <input type="checkbox" checked={also} onChange={(event) => setAlso(event.target.checked)} />
+          <Checkbox checked={also} onChange={(event) => setAlso(event.target.checked)} />
           Also from {list(hosts.map((host) => host.name || host.host.slice(0, 8)))}
         </label>
       )}

@@ -47,8 +47,9 @@ describe('a bot turn through the orchestrator', () => {
   const policyOf = (digest: string) => ({ approvals: 'grants', approve: 'host', tools: { allow: [] }, authority: { kind: 'bot', digest } })
 
   /** A bot turn on a Pi runtime (which takes steers) whose `startTurn` is `run`, then the real orchestrator. */
-  async function botTurn(run: (sink: { progress(): void }, original: () => Promise<unknown>) => Promise<unknown>, bot: Record<string, unknown> = {}) {
+  async function botTurn(run: (sink: { progress(): void }, original: () => Promise<unknown>) => Promise<unknown>, bot: Record<string, unknown> = {}, messages: unknown[] = []) {
     const thread = threads.createThread('Bot turn')
+    orch.getOrCreateSession(thread.id).messages.push(...messages as never[])
     const adapter = piAdapter(() => 'Done.')
     const original = adapter.startTurn.bind(adapter)
     const startTurn = vi.fn((input: Parameters<typeof original>[0], sink: Parameters<typeof original>[1], ctl: Parameters<typeof original>[2], host: Parameters<typeof original>[3]) => run(sink, () => original(input, sink, ctl, host)))
@@ -71,6 +72,23 @@ describe('a bot turn through the orchestrator', () => {
     }) as Promise<{ error?: unknown }>
     return { turn, steer, startTurn, bindTurn }
   }
+
+  it('a turn whose runtime opens a new conversation is offered the whole pack, with only its own activation\'s messages', async () => {
+    const at = (minute: number) => new Date(Date.parse('2026-11-07T09:00:00.000Z') + minute * 60_000).toISOString()
+    const messages = [['Older chat.', 0], ['Older reply.', 1], ['Start a thread.', 10], ['I need your threads first.', 11]].map(([content, minute], index) => ({ id: `m${index}`, role: index % 2 ? 'assistant' : 'user', content, timestamp: at(minute as number) }))
+    const replaced = vi.fn(() => ({ preamble: 'Whole pack.', historyFrom: at(10) }))
+    const { turn, startTurn } = await botTurn((_sink, original) => original(), { history: 'thread', preamble: 'Only what is new.', replaced }, messages)
+    await turn
+    const [input, , , host] = startTurn.mock.calls[0]!
+    expect(host.bridge!.turnPreamble).toContain('Only what is new.')
+    expect(input.priorHistory).toContain('Older chat.')
+    expect(replaced).not.toHaveBeenCalled()
+    const given = host.bridge!.replacement!()
+    expect(given.turnPreamble).toContain('Whole pack.')
+    expect(given.turnPreamble).not.toContain('Only what is new.')
+    expect(given.history).toContain('I need your threads first.')
+    expect(given.history).not.toContain('Older')
+  })
 
   it('a bot\'s steer — its turn\'s setup is refused before its runtime is called: never attached, so a note sent meanwhile is refused, not taken and lost', async () => {
     const { turn, steer, startTurn } = await botTurn((_sink, original) => original(), { beforeBind: () => ({ refused: 'Its grant was narrowed.', code: 'bot_grant_revoked' }) })

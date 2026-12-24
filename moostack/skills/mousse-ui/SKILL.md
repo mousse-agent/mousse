@@ -44,7 +44,7 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 
 - **Colour means identity, state or status. Never decoration.**
   - Identity: one categorical hue per nav item, only at icon scale (tinted nav tile, that page's heading icons).
-  - State: the accent fills an "on" switch. Do not spread the lilac accent; at most one accent-filled primary action per screen, usually none (neutral buttons).
+  - State: the accent lights an "on" switch. Do not spread the lilac accent; at most one accent-filled primary action per screen, usually none (neutral buttons).
   - Status: success / warning / danger on status words or a small dot by the name, never next to a switch. When a page hue collides with a status colour (a green page hue beside success green), use the accent for that page's action icons.
 - **Icons replace or clarify text** wherever they can: nav items, logos that identify a row, section-heading icons (bare, 15px, all-or-none per page), and **icon-only buttons for common actions** (download, cancel, delete, retry, refresh, edit, add, copy, open, more) with a tooltip and aria-label. Keep a text label only for an uncommon, destructive-and-final, or ambiguous action. One icon family (Hugeicons); 14px in controls, 15px in headings.
 - **Small doses of colour on icons are welcome:** the accent or page hue on a row's primary action icon, success green on an "installed/connected" check, the accent on a progress ring. Never colour a whole row, block of text or surface.
@@ -52,8 +52,8 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 
 ## 6. Controls
 
-- **Same height for every control** (28px), same radius, same text size. Switches are a light 28×16 track.
-- **On/off is always the shared `Switch`** in a row (title left, switch right), never a native checkbox. The only checkbox allowed is an explicit consent in a destructive flow, and it must still be themed. Every control must actually work: verify it toggles and saves.
+- **Same height for every control** (28px), same radius, same text size. A switch is a 28×22 key, raised when off, held down and lit when on; a tick box is the bare tick mark (`styles/tick.css`).
+- **On/off is always the shared `Switch`** in a row (title left, switch right), never a native checkbox. The only checkbox allowed is an explicit consent in a destructive flow, and it is the shared `Checkbox` (`ui/Tick`). Every control must actually work: verify it toggles and saves.
 - **One dropdown language** for every menu (custom `ui/Select`, the model menu, context menus): themed raised surface, compact rows, neutral hover, checkmark or neutral raised fill for the selected item, never an accent tint, never the OS-drawn native popup.
 - **Buttons** are neutral (`.settings-btn`) by default; common actions are icon buttons (`.settings-icon-btn`, 28px square, tooltip required). An action on the owner's own things takes one click; one that can be undone acts at once and offers Undo in a toast. Only irreversible data loss, or something that affects other people, confirms.
 - **Search fields** are soft-filled, borderless, with a leading icon and a clear button.
