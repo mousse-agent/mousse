@@ -4,7 +4,8 @@
  *
  * Inputs:
  * - the card: a question, two asked together, one passed on from a thread, a permission ask
- * - how a question closes: tapped, skipped, written over, withdrawn by the bot, left to its default, across a restart
+ * - how a question closes: tapped, skipped, withdrawn by the bot, left to its default, across a restart
+ * - what the owner types past a question that stays open
  * - what was said: one message, several, the same one sent again, one forgotten or cleared meanwhile, one from a device
  *   that lost the bot
  */
@@ -147,7 +148,6 @@ describe('words said over a question', () => {
   })
 
   const closings: Record<string, (question: string) => Promise<unknown>> = {
-    'a typed message moves past it': () => f.bots.service.chatSend({ botId, text: 'Never mind that', clientRequestId: 'typed' }),
     'the bot takes it back': async (question) => {
       f.store.withdrawOwnQuestion(question, botId, f.store.question(question)!.activationId)
       // Any change of the bot tells the chat, as the tool's own does.
@@ -172,6 +172,19 @@ describe('words said over a question', () => {
       expect(rowOf('Call me after')).not.toHaveProperty('waitsForAnswer')
     })
   }
+
+  it('follow what the owner types past the question, which stays open; words said after that wait for nothing', async () => {
+    const [question] = await asked()
+    await say('Call me after', 's1')
+    await f.bots.service.chatSend({ botId, text: 'What is the weather?', clientRequestId: 'typed' })
+    await flush()
+    expect((await answer()).trigger).toMatchObject({ input: 'What is the weather?' })
+    expect(readIn('Call me after').map((row) => row.status)).toEqual(['running'])
+    await answer()
+    await say('And ring the bell', 's2')
+    expect(readIn('And ring the bell').map((row) => row.status)).toEqual(['running'])
+    expect(status(question!)).toBe('open')
+  })
 
   it('still wait after a restart, and reach the bot when the question closed just before it', async () => {
     const [question] = await asked()

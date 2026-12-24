@@ -104,6 +104,20 @@ describe('a running epoch', () => {
   })
 })
 
+it('tells a running epoch its open questions on every turn, and once that none is left', async () => {
+  let openQuestions: string | undefined = '[q_1] Which flat?'
+  const { turn, settle } = setup(undefined, { situation: () => ({ ...(openQuestions ? { openQuestions } : {}) }) })
+  for (const id of ['a1', 'a2', 'a3']) {
+    const { text, fresh } = await turn(id)
+    expect([fresh, text.includes('[q_1] Which flat?')]).toEqual([id === 'a1', true])
+    await settle(id)
+  }
+  openQuestions = undefined
+  expect((await turn('a4')).text).toContain('Questions you asked your owner that are still open: none now.')
+  await settle('a4')
+  expect((await turn('a5')).text).not.toContain('still open')
+})
+
 describe('a new epoch', () => {
   it.each([
     ['a failed turn', 'failed'],
