@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
+- When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - A bot no longer forgets its saved notes and earlier chat for a while after an update or after you change what it may do.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
