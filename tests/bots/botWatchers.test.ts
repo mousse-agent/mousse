@@ -21,6 +21,10 @@ import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
+import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
+import { botTools } from '../../src/mms/run/mcp/appTools/bots'
+import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotTurnPayload } from '../../src/mms/run/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 import { sandboxOn } from './sandboxSupport'
 import { botRunnerHeldRefusal, botSandboxRefusal, type BotSandboxCard, type BotSandboxPolicy, type BotSandboxView } from '../../src/shared/bots/personal/sandbox'
@@ -213,6 +217,165 @@ describe('a watcher ends and wakes the bot once', () => {
     expect(memory.forget(botId, { id: `j${seq}`, by: 'owner_ui' })).not.toHaveProperty('error')
     expect(chatOf(f, botId).find((message) => message.id === reportId)?.text).toMatch(/^\[removed at your request/)
     expect(chatOf(f, botId).find((message) => message.id === reply.id)).toMatchObject({ text: 'Both stages passed.' })
+  })
+})
+
+/**
+ * One end, one answer: a command that ends while the owner's turn that started it still runs. In the first report of this,
+ * that turn read the result and answered, and the wake's own turn, started beside it, answered again.
+ *
+ * Inputs: the turn reads the result or not (`watch_list`, the real tool); it ends done, failed, stopped, cut by a restart,
+ * or with its last words still on their way; one command or several; another turn of the owner's reads it instead; the
+ * owner writes on meanwhile; a wake-up at a time, and a thread's end read with `thread_wait`, which come the same way.
+ * After every one: no result is answered twice, and none is lost.
+ */
+describe('a command that ends while the turn that started it still runs', () => {
+  beforeEach(allowCommands)
+
+  const tools = new Map(botTools(() => ({ host: f.bots.tools })).map((tool) => [tool.name, tool]))
+  /** The turn reads command `watcherId` with watch_list, as its model calls it. */
+  async function reads(turn: { payload: BotTurnPayload; prepared: PreparedBotTurn }, watcherId: string): Promise<Record<string, unknown>> {
+    const { threadId } = turn.payload
+    const answer = await tools.get('watch_list')!.handler({ watcherId }, {
+      caller: { threadId, runId: turn.payload.runId, provider: 'pi', accessLevel: 'lineage' },
+      turn: { threadId, bot: turn.prepared.authority },
+      toolCallId: `read-${Math.random()}`,
+      signal: new AbortController().signal,
+      transport: 'mcp'
+    } as unknown as ToolCallContext)
+    return JSON.parse(answer.text) as Record<string, unknown>
+  }
+  /** The owner asks, and the turn starts `count` commands; they end when `end` is called. */
+  async function busy(count = 1) {
+    const turn = await chat('Try the outside web', `busy-${Math.random()}`)
+    const commands = Array.from({ length: count }, (_, i) => {
+      const file = join(dir, `busy-${Math.random().toString(16).slice(2)}.pid`)
+      return { file, id: f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', file), brief: 'Say how it went.', title: `Command ${i + 1}` }).watcherId }
+    })
+    const end = async (n = 0) => {
+      f.clock.now += 1_000
+      writeFileSync(`${commands[n]!.file}.go`, '')
+      await until(() => f.store.reminder(commands[n]!.id)?.fired !== null)
+      await f.bots.deliverDueReminders()
+    }
+    return { turn, ids: commands.map((entry) => entry.id), files: commands.map((entry) => entry.file), end }
+  }
+  const said = () => chatOf(f, botId).filter((message) => message.author === 'bot').map((message) => message.text.split('\n\nBackground:')[0])
+  /** Every later look: nothing more comes of it. */
+  const settle = async () => {
+    f.clock.now += 1_000
+    await f.bots.maintain(new Date(f.clock.now))
+    await flush()
+  }
+
+  it('read by that turn: its reply is the only answer, with the result on it, and no second turn ever starts', async () => {
+    const { turn, ids: [id], end } = await busy()
+    await end()
+    expect(wakeTurn(id!)?.status).not.toBe('running')
+    expect(await reads(turn, id!)).toMatchObject({ ended: { kind: 'exit', code: 0 } })
+    await finish(f, turn.payload, 'completed', { text: 'The outside web is blocked.' })
+    await settle()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(wakeTurn(id!)).toMatchObject({ status: 'cancelled', endReason: 'merged' })
+    expect(said().slice(-1)).toEqual(['The outside web is blocked.'])
+    const reply = chatOf(f, botId).find((message) => message.text.startsWith('The outside web is blocked.'))!
+    expect(reply.cards).toEqual([expect.objectContaining({ watcherId: id, result: expect.objectContaining({ status: 'Done' }) })])
+  })
+
+  it('read before its wake is delivered: still answered once', async () => {
+    const { turn, ids: [id], files: [file] } = await busy()
+    vi.spyOn(f.bots, 'deliverDueReminders').mockResolvedValue()
+    writeFileSync(`${file}.go`, '')
+    await until(() => f.store.reminder(id!)?.fired !== null)
+    await reads(turn, id!)
+    expect(wakeTurn(id!)).toBeUndefined()
+    await finish(f, turn.payload, 'completed', { text: 'Blocked.' })
+    vi.restoreAllMocks()
+    await f.bots.deliverDueReminders()
+    await settle()
+    expect(wakeTurn(id!)).toMatchObject({ status: 'cancelled', endReason: 'merged' })
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+  })
+
+  it('not read by it: the wake waits for its reply, even one still on its way, then runs once', async () => {
+    const { turn, ids: [id], end } = await busy()
+    await end()
+    expect(wakeTurn(id!)?.status).toBe('queued')
+    // The run ended; its last words come a moment later.
+    f.runs.markTerminal(turn.payload.runId, 'completed')
+    f.bots.settle(turn.payload, { runOnly: true })
+    await flush()
+    expect(f.store.activation(turn.activation.id)?.status).toBe('done')
+    expect(wakeTurn(id!)?.status).toBe('queued')
+    f.bots.settle(turn.payload, { text: 'I started it.' })
+    await flush()
+    expect(said().at(-1)).toBe('I started it.')
+    expect(wakeTurn(id!)?.status).toBe('running')
+    const wake = await start(f, wakeTurn(id!)!.id)
+    expect(wake.prepared.prompt).toContain('exited with code 0')
+    await finish(f, wake.payload, 'completed', { text: 'It went through.' })
+    await settle()
+    expect(f.store.listActivations(botId).filter((row) => row.idempotencyKey === `wake:${id}`)).toHaveLength(1)
+    expect(said().slice(-2)).toEqual(['I started it.', 'It went through.'])
+  })
+
+  it.each(['failed', 'stopped', 'restart'] as const)('read by a turn that then %s: the result is not lost, its wake runs after it', async (how) => {
+    const { turn, ids: [id], end } = await busy()
+    await end()
+    await reads(turn, id!)
+    if (how === 'failed') await finish(f, turn.payload, 'failed', { outcome: { error: 'overloaded' } })
+    else if (how === 'stopped') {
+      await f.bots.service.chatStop(botId, turn.activation.id)
+      await finish(f, turn.payload, 'interrupted')
+    } else await f.restart()
+    // A turn a restart cut goes on itself where it can; the wake still never runs beside it.
+    for (let i = 0; i < 3 && f.store.activation(turn.activation.id)?.status === 'running'; i += 1) {
+      expect(wakeTurn(id!)?.status).toBe('queued')
+      await finish(f, (await start(f, turn.activation.id, f.store.lastMainDispatch(turn.activation.id)!.n)).payload, 'failed', { outcome: { error: 'overloaded' } })
+    }
+    await settle()
+    expect(f.store.activation(turn.activation.id)?.status).not.toBe('done')
+    expect(wakeTurn(id!)?.status).toBe('running')
+    expect((await start(f, wakeTurn(id!)!.id)).prepared.prompt).toContain('exited with code 0')
+  })
+
+  it('several commands: the one it read is answered, the ones it did not read wake it together, once', async () => {
+    const { turn, ids, end } = await busy(3)
+    for (const n of [0, 1, 2]) await end(n)
+    await reads(turn, ids[0]!)
+    await finish(f, turn.payload, 'completed', { text: 'The first one worked.' })
+    const running = f.store.laneActivations(botId, 'chat', ['running'])
+    expect(running.map((row) => row.idempotencyKey)).toEqual([`wake:${ids[1]}`])
+    const wake = await start(f, running[0]!.id)
+    expect(wake.prepared.prompt).toContain('Command 2')
+    expect(wake.prepared.prompt).toContain('Command 3')
+    expect(wake.prepared.prompt).not.toContain('Command 1')
+    await finish(f, wake.payload, 'completed', { text: 'The other two worked too.' })
+    await settle()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+  })
+
+  it('another message of the owner is being answered when it ends, and that turn reads it: one answer; one written later holds nothing back', async () => {
+    const { turn, ids: [first, second], end } = await busy(2)
+    await finish(f, turn.payload, 'completed', { text: 'I started it.' })
+    f.clock.now += 1_000
+    const asks = await chat('Is it done?', 'is-it-done')
+    await end(0)
+    await reads(asks, first!)
+    await finish(f, asks.payload, 'completed', { text: 'Yes, it went through.' })
+    expect(wakeTurn(first!)).toMatchObject({ status: 'cancelled', endReason: 'merged' })
+    await end(1)
+    expect(wakeTurn(second!)?.status).toBe('running')
+  })
+
+  it('a wake-up at a time, due while that turn runs, waits for it too', async () => {
+    const turn = await chat('Check in a minute', 'timed')
+    const { wakeId } = await f.bots.tools.wakes!.add(botId, turn.activation.id, { brief: 'Check it.', dueAt: new Date(f.clock.now + 60_000).toISOString() })
+    f.clock.now += 61_000
+    await f.bots.deliverDueReminders()
+    expect(wakeTurn(wakeId)?.status).toBe('queued')
+    await finish(f, turn.payload, 'completed', { text: 'I will check.' })
+    expect(wakeTurn(wakeId)?.status).toBe('running')
   })
 })
 

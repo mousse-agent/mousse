@@ -59,7 +59,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
    * owner started), `read` (another bot's message), or none (a consult). `disabled` is the
    * owner's switch as the engine reads it at each call (`BotEngine.permissionOff`).
    */
-  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false; webhook?: boolean } = {}) => {
+  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; resultRead?: (...args: unknown[]) => void; port?: false; webhook?: boolean } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-threads-')))
     const profile = join(base, 'profile')
@@ -94,7 +94,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       ['manager', thread('manager', { name: 'Automation manager', automationManager: true } as Partial<Thread>)]
     ])
     const onAppResult = vi.fn()
-    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), webhookRun: () => options.webhook === true, ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
+    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), webhookRun: () => options.webhook === true, ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}), ...(options.resultRead ? { resultRead: options.resultRead } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
@@ -188,6 +188,17 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const waited = call('thread_wait', { threadId: 'mine', timeoutMs: 20_000 }).then((outcome) => outcome.text, (error: Error) => error.message)
     broken = true
     expect(await waited).toContain('database is closed')
+  })
+
+  it('a wait that gives the bot a run\'s end says its turn read it; one that only timed out does not', async () => {
+    const read: unknown[][] = []
+    const { text } = await world({ threads: 'all', resultRead: (...args) => { read.push(args) } })
+    const run = await fx!.runningRun('mine')
+    await text('thread_wait', { threadId: 'mine', runId: run.runId, timeoutMs: 1 })
+    expect(read).toEqual([])
+    fx!.engine.markTerminal(run.runId, 'completed')
+    expect((await text('thread_wait', { threadId: 'mine', runId: run.runId, timeoutMs: 1 })).text).toContain('finished')
+    expect(read).toEqual([['b1', 'act-1', { runId: run.runId }]])
   })
 
   it.each(reach)('reaching %s', async (_name, threadId, ok) => {

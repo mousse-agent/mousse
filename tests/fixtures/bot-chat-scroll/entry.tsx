@@ -40,7 +40,11 @@ const client = new Proxy({
 
 const root = createRoot(document.getElementById('root')!)
 const errors: string[] = []
-window.addEventListener('error', (event) => errors.push(event.message))
+window.addEventListener('error', (event) => {
+  // A message that folds itself in a resize observer's callback leaves the rest of that round for the next frame.
+  if (event.message === 'ResizeObserver loop completed with undelivered notifications.') event.preventDefault()
+  else errors.push(event.message)
+})
 window.addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)))
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 const transcript = () => document.querySelector<HTMLElement>('.bot-conversation .chat-transcript')!
@@ -119,6 +123,14 @@ let live: Element | null = null
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
   reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  /** The owner answers 24 quotes one by one in a long message, which folds. */
+  ownerQuotes: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: Array.from({ length: 24 }, (_, index) => `> ${prose(index, 120)}\n\n${prose(index + 3, 80)}`).join('\n\n'), chips: [] }),
+  /** From the last message's bottom to the end of what the chat scrolls over, in px. */
+  belowLast: () => {
+    const lane = transcript()
+    const last = Array.from(lane.querySelectorAll(':scope > [data-turn-key]')).at(-1)!
+    return Math.round(lane.scrollHeight - lane.scrollTop - (last.getBoundingClientRect().bottom - lane.getBoundingClientRect().top))
+  },
   speed: (speed: 'off' | 'normal') => setAnimationSpeed(speed),
   /** Where the chat is: its scroll, how far from its end, the Go to latest button's words, rows drawn and the lit message. */
   view: () => {

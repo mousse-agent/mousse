@@ -2,6 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
+import { archivedFiles, removeArchivedFiles } from '../threadFiles/archivedFiles'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { keepAttachedFile } from '../threadFiles/keepCopy'
 import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
@@ -7117,6 +7118,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')
       rejectUnknownKeys(isObject(params) ? params : {}, [])
       return { partitions: ctx.mms.browserPartitions() }
+    }
+    // The files kept with archived threads: what can be removed, and removing it.
+    case 'storage.archivedFiles':
+      assertStorageGui(ctx)
+      return archivedFiles(ctx.mms.threads)
+    case 'storage.removeArchivedFiles': {
+      assertStorageGui(ctx)
+      const resume = await ctx.mms.storageUsage.pause()
+      try {
+        return await removeArchivedFiles(ctx.mms.threads)
+      } finally {
+        resume()
+        ctx.mms.storageUsage.rescanSoon()
+      }
     }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.

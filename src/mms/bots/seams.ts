@@ -321,6 +321,11 @@ export interface BotToolHost {
     /** All of one command's kept output, while it runs and for a while after it ended (`watch_list` with its id). */
     output?(botId: string, watcherId: string): import('./watchers').WatcherOutput | undefined
   }
+  /**
+   * Chat turn `activationId` was given, over a tool, how a background command or a thread's run ended: it answers that, so
+   * no turn of its own starts for the same end (`BotEngine.resultRead`). Absent: nothing keeps track.
+   */
+  resultRead?(botId: string, activationId: string, result: { watcherId: string } | { runId: string }): void
 }
 
 /**

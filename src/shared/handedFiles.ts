@@ -64,6 +64,8 @@ export interface HandedFileNow {
   id: string
   state: HandedFileState
   path?: string
+  /** With `gone`: its copy was removed to free space (`archivedFiles.ts`). */
+  removed?: true
 }
 
 /** Files one reply holds. */

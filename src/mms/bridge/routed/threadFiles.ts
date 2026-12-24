@@ -6,11 +6,14 @@ import { NetError } from '../../../shared/net'
 import { formatAttachedFilesMarker, type AttachedFileEntry } from '../../../shared/attachedFilesMarker'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
 import {
+  FILES_REMOVED_MARK,
   THREAD_FILES_MAX,
   THREAD_FILES_MAX_BYTES,
   THREAD_FILE_NAME_MAX,
   THREAD_FILE_TYPES,
   THREAD_SENT_FILE_BYTES,
+  THREAD_SENT_FILES_FOLDER,
+  fileRemovedText,
   isThreadAttachmentPath,
   threadFileExtension,
   type ThreadFileKind
@@ -18,7 +21,7 @@ import {
 import { isStageId } from '../../../shared/bridge/routed'
 import { stageNoRoomText } from '../../../shared/net/errors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { keepCopy, linkOrCopy, makeThreadFilesFolder, NoRoom, threadFilesFolder } from '../../threadFiles/keepCopy'
+import { keepCopy, keptFile, linkOrCopy, makeThreadFilesFolder, NoRoom, threadFilesFolder } from '../../threadFiles/keepCopy'
 import { looksLikeSvg, readBotFilePage, type BotFilePage } from '../remote/botFiles'
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
@@ -395,7 +398,8 @@ export async function readThreadFilePage(threadId: string, threadDir: string, pa
     return { ...page, name: shownName(page.name), mtimeMs: msOf(before.mtimeNs) }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
-    if (error.code === 'stream_unknown') throw missing()
+    if (error.code === 'stream_unknown')
+      throw await keptFile(threadDir, [THREAD_SENT_FILES_FOLDER, FILES_REMOVED_MARK]) ? refused('file_not_found', fileRemovedText(shownName(name)), { reason: 'removed' }) : missing()
     if (error.code === 'too_large') throw refused('file_too_large', error.message)
     if (error.code === 'bad_request') throw refused('invalid_params', 'offset is outside the file.')
     throw refused('file_refused', error.message)

@@ -51,21 +51,29 @@ async function wakeUp(n: number): Promise<string> {
   return id
 }
 
-it("a wake-up turn that starts while the owner's turn runs does not get the owner's message to act on; it reads it once that turn ended", async () => {
+/** A thread of the bot's writes to it while it works: a notice that never waits for the owner's turn. */
+async function threadWrites(n: number): Promise<string> {
+  const id = `act_threadmsg_${n}`
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, `threadmsg:t1:${n}`, notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Thread t1 says ${n}.`]), id))
+  await f.bots.startQueuedChat(botId, id)
+  return id
+}
+
+it("a notice turn that starts while the owner's turn runs does not get the owner's message to act on; it reads it once that turn ended", async () => {
   await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
   const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
   const { payload: ownerTurn } = await start(f, owner.id)
 
-  // Ten seconds on, a wake-up comes while the owner's turn still works on the message.
+  // Ten seconds on, a thread writes while the owner's turn still works on the message.
   f.clock.now += 10_000
-  const wake = await wakeUp(1)
+  const wake = await threadWrites(1)
   expect(f.store.activation(owner.id)!.status).toBe('running')
   expect(f.store.activation(wake)!.status).toBe('running')
   const { payload: wakeTurn } = await start(f, wake)
   expect(packs.get(wake)).toBeDefined()
   expect(packs.get(wake)).not.toContain(OWNER_ASKS)
 
-  // The owner's turn ends with its reply; the wake-up turn ends with nothing to say.
+  // The owner's turn ends with its reply; the notice turn ends with nothing to say.
   await finish(f, ownerTurn, 'completed', { text: OWNER_TURN_SAYS })
   await finish(f, wakeTurn, 'completed', { text: '[SILENT]' })
 
@@ -81,12 +89,14 @@ it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the ow
   const stops: Array<{ threadId: string; options?: { onlyLaunched?: readonly string[]; launchedSince?: string } }> = []
   f.host.stopThread = (threadId, options) => { stops.push({ threadId, ...(options ? { options } : {}) }) }
   const other = (await createBot(f, { name: 'Kuenji', description: 'Copies files.', reply: 'Hi.' })).botId
-  await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
-  const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-  const { payload: ownerTurn } = await start(f, owner.id)
-  const { workId } = await f.bots.tools.work.start(botId, owner.id, { title: 'Copy', brief: 'Copy the files.', key: 'w1' })
+  // The wake-up runs already when the owner writes.
   const wake = await wakeUp(1)
   await start(f, wake)
+  f.clock.now += 1_000
+  await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
+  const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== wake)!
+  const { payload: ownerTurn } = await start(f, owner.id)
+  const { workId } = await f.bots.tools.work.start(botId, owner.id, { title: 'Copy', brief: 'Copy the files.', key: 'w1' })
   f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:rem_2', notice({ kind: 'bot_wake', reply: 'if-needed' }, ['Your background command 2 ended.']), 'act_wake_2'))
 
   // The owner's turn is shown first, and the wake-up beside it names no thread to stream; once the owner's turn ends,
