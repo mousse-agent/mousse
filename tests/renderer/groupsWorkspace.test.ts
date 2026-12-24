@@ -21,6 +21,7 @@ const { ChatWorkspace, ChatDialogsHost } =
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { useGroupCreations } = await import('../../src/renderer/stores/groupCreations')
 const { useBotsStore, setBotsClient } = await import('../../src/renderer/stores/botsStore')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -1388,20 +1389,18 @@ async function startCreation(name = 'Launch') {
 
 it('creates with no agents from the keyboard and opens the new owner’s general by ID', async () => {
   const port = await startCreation('  Atlas  ')
-  const prepare = vi.spyOn(port, 'groups.prepare')
   const create = vi.spyOn(port, 'groups.create')
   expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Operators can read')
   const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
   await act(async () => {
     pressEnter(field, true)
-    expect(prepare).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
     pressEnter(field)
     pressEnter(field)
   })
   expect(create).toHaveBeenCalledTimes(1)
   const [{ opId }] = create.mock.calls[0]
   expect(opId).toMatch(/^[a-f0-9]{32}$/)
-  expect(prepare).toHaveBeenCalledWith({ draftId: opId, target: 'hosted' })
   expect(create).toHaveBeenCalledWith({
     opId,
     target: 'hosted',
@@ -1417,29 +1416,57 @@ it('creates with no agents from the keyboard and opens the new owner’s general
   expect(document.body.querySelector('.group-workspace header')?.textContent).toContain('#general')
 })
 
-it('waits for a hosted create that takes longer than other calls, and opens the Group with no warning', async () => {
-  const port = await startCreation('Atlas')
+/** The rows of the Groups list with this name: a Group being set up and the real one are never both there. */
+const groupRows = (name = 'Launch') =>
+  [...document.body.querySelectorAll('.groups-tree section')].filter((s) => s.getAttribute('aria-label') === name)
+const pendingView = () => document.body.querySelector('.group-workspace[aria-busy] header')?.textContent
+const items = () => useGroupCreations.getState().items
+/** Holds the service's answer to a create that already went through. */
+function holdCreate(port: ReturnType<typeof api.enableCreation>) {
   const submit = port['groups.create']
-  const slow = Promise.withResolvers<void>()
-  vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
-    await slow.promise
-    return submit(request)
+  const gate = Promise.withResolvers<void>()
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    const receipt = await submit(request)
+    await gate.promise
+    return receipt
   })
+  return { create, release: () => act(async () => gate.resolve()) }
+}
+async function onFakeTime(test: (pass: (ms: number) => Promise<void>) => Promise<void>) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   try {
-    await click('Create Group')
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30000)
-    })
-    expect(document.body.querySelector('[role="alert"]')).toBeNull()
-    expect(button('Check status').disabled).toBe(true)
-    await act(async () => slow.resolve())
+    await test((ms) => act(async () => void (await vi.advanceTimersByTimeAsync(ms))))
   } finally {
     vi.useRealTimers()
   }
-  expect(document.body.querySelector('[role="alert"]')).toBeNull()
-  expect(useGroupsStore.getState().pendingCreation).toBeNull()
+}
+
+it('closes the form and opens the Group at once, and puts the real one in its place once', async () => {
+  const port = await startCreation()
+  const { create, release } = holdCreate(port)
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(pendingView()).toBe('#generalLaunch')
+    expect(groupRows()).toHaveLength(1)
+    expect(button('Open #general in Launch').getAttribute('aria-current')).toBe('true')
+    expect(find('Cancel')).toBeUndefined()
+    // The list is read while the answer is still on its way, and has the Group already.
+    await act(async () => useGroupsStore.getState().refresh())
+    expect(useGroupsStore.getState().groups.some((g) => g.name === 'Launch')).toBe(true)
+    expect(groupRows()).toHaveLength(1)
+    expect(pendingView()).toBe('#generalLaunch')
+    await pass(30_000)
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    expect(document.body.textContent).toContain('You can leave, it keeps going.')
+    await release()
+  })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(items()).toEqual([])
+  expect(groupRows()).toHaveLength(1)
   expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(groupRows()).toHaveLength(1)
 })
 
 it('settles a create whose answer was lost from what this computer saved, before asking anyone to check', async () => {
@@ -1456,14 +1483,34 @@ it('settles a create whose answer was lost from what this computer saved, before
   expect(useGroupsStore.getState().view?.channel).toMatchObject({ groupId: 'created-2', isGeneral: true })
 })
 
-it('says a create still in progress is being set up, and keeps Check status', async () => {
-  const port = await startCreation('Atlas')
-  vi.spyOn(port, 'groups.create').mockResolvedValueOnce({ state: 'pending' })
-  await click('Create Group')
-  expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
-    'Your Group is still being set up. Check status again in a minute.'
-  )
-  expect(button('Check status').disabled).toBe(false)
+it.each(['hosted', 'server'])('asks again by itself about a %s create that was not confirmed, with the same operation', async (mode) => {
+  const port = await startCreation()
+  const create = vi.spyOn(port, 'groups.create').mockRejectedValueOnce(new Error('internal transport detail'))
+  const status = vi
+    .spyOn(port, 'groups.status')
+    .mockResolvedValueOnce({ state: 'pending' })
+    .mockResolvedValueOnce({ state: 'pending' })
+    .mockResolvedValueOnce({ state: 'retry' })
+  if (mode === 'server') {
+    await click('selfhost your spaces')
+    await type('Setup link', crypto.randomUUID())
+    await type('Setup code', '123456')
+    await click('Review server')
+    await click('Connect')
+  }
+  await onFakeTime(async (pass) => {
+    await click(mode === 'server' ? 'Create on spaces.atlas.example' : 'Create Group')
+    expect(document.body.textContent).not.toContain('internal transport detail')
+    await pass(1000)
+    // Still not known: nothing is sent a second time.
+    expect(create).toHaveBeenCalledTimes(1)
+    await pass(2000)
+  })
+  expect(status).toHaveBeenCalledTimes(3)
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
 })
 
 it('keeps private input out of the draft and reviews the verified server before creating there', async () => {
@@ -1562,67 +1609,147 @@ it.each(['unverified', 'join only'])('blocks a %s server before confirmation', a
   expect(confirm).not.toHaveBeenCalled()
 })
 
-it.each(['hosted', 'server'])(
-  'reconciles a lost %s reply after close and retries the exact request only on instruction',
-  async (mode) => {
-    const port = await startCreation()
-    const create = vi
-      .spyOn(port, 'groups.create')
-      .mockRejectedValueOnce(new Error('internal transport detail'))
-    // Once right after the lost reply, and again for the explicit check.
-    const status = vi
-      .spyOn(port, 'groups.status')
-      .mockResolvedValueOnce({ state: 'pending' })
-      .mockResolvedValueOnce({ state: 'pending' })
-    if (mode === 'server') {
-      await click('selfhost your spaces')
-      await type('Setup link', crypto.randomUUID())
-      await type('Setup code', '123456')
-      await click('Review server')
-      await click('Connect')
-    }
-    await click(mode === 'server' ? 'Create on spaces.atlas.example' : 'Create Group')
-    const [request] = create.mock.calls[0]
-    expect(document.body.textContent).not.toContain('internal transport detail')
-    await click('Close')
-    await click('Check Group creation')
-    expect(find('selfhost your spaces')).toBeUndefined()
-    await click('Check status')
-    expect(status).toHaveBeenCalledWith({ operationId: request.opId })
-    expect(create).toHaveBeenCalledTimes(1)
-    await click('Check status')
-    expect(create).toHaveBeenCalledTimes(2)
-    expect(create.mock.calls[1][0]).toEqual(request)
-    expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
-  }
-)
+it.each(['a bot', 'another Group', 'a thread'])('lists a Group that is ready without taking the person away from %s', async (place) => {
+  const port = await startCreation()
+  const { create, release } = holdCreate(port)
+  await click('Create Group')
+  await act(async () => {
+    if (place === 'a bot') await useChatsStore.getState().openBot('review-bot')
+    else if (place === 'another Group') await useChatsStore.getState().openGroup('atlas', 'design')
+    else useAppStore.getState().setSidebarMode('projects')
+  })
+  await release()
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(items()).toEqual([])
+  expect(groupRows()).toHaveLength(1)
+  if (place === 'a bot') {
+    expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+    expect(useGroupsStore.getState().target).toBeNull()
+  } else if (place === 'another Group')
+    expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  else expect(useAppStore.getState().sidebarMode).toBe('projects')
+})
 
-it('opens a completed receipt after dismissal without replaying the write', async () => {
+it('comes back to a Group still being set up from the list', async () => {
+  const port = await startCreation()
+  const { release } = holdCreate(port)
+  await click('Create Group')
+  await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+  expect(pendingView()).toBeUndefined()
+  await click('Open Launch, being set up')
+  expect(pendingView()).toBe('#generalLaunch')
+  await release()
+  expect(useGroupsStore.getState().target?.groupId).toBe('created-2')
+})
+
+it('keeps two Groups of the same name apart', async () => {
+  const port = await startCreation()
+  const first = holdCreate(port)
+  await click('Create Group')
+  const second = Promise.withResolvers<void>()
+  const submit = port['groups.create']
+  port['groups.create'] = async (request) => {
+    await second.promise
+    return submit(request)
+  }
+  await click('Create a new Group')
+  await type('Group name', 'Launch')
+  await click('Create Group')
+  expect(groupRows()).toHaveLength(2)
+  await first.release()
+  expect(groupRows()).toHaveLength(2)
+  await act(async () => second.resolve())
+  expect(groupRows()).toHaveLength(2)
+  expect(items()).toEqual([])
+})
+
+it('says why a Group was not created, and tries again or removes it on request', async () => {
   const port = await startCreation()
   const submit = port['groups.create']
-  const gate = Promise.withResolvers<void>()
-  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
-    const receipt = await submit(request)
-    await gate.promise
-    return receipt
-  })
+  let limit = true
+  const create = vi.spyOn(port, 'groups.create').mockImplementation(async (request) =>
+    limit ? { state: 'failed', errorCode: 'limit' } : submit(request)
+  )
+  vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'failed', errorCode: 'limit' })
   await click('Create Group')
-  await click('Close')
-  await act(async () => {
-    gate.resolve()
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toBe('You have reached your Group limit.')
+  expect(groupRows()).toHaveLength(1)
+  limit = false
+  await click('Try again')
+  // The profile keeps a refused operation refused: trying again is a new one with the same choices.
+  const [[before], [after]] = create.mock.calls
+  expect(after).toEqual({ ...before, opId: expect.not.stringMatching(before.opId) })
+  expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
+  expect(groupRows()).toHaveLength(1)
+
+  limit = true
+  await click('Create a new Group')
+  await type('Group name', 'Extra')
+  await click('Create Group')
+  await click('Remove')
+  expect(groupRows('Extra')).toHaveLength(0)
+  expect(items()).toEqual([])
+  await act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
+  expect(groupRows('Extra')).toHaveLength(0)
+})
+
+it('does not call a create over while the profile still holds it, so no second Group is made', async () => {
+  const port = await startCreation()
+  const create = vi.spyOn(port, 'groups.create').mockResolvedValueOnce({ state: 'failed', errorCode: 'unauthorized' })
+  vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'retry' })
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    expect(find('Try again')).toBeUndefined()
+    await pass(1000)
   })
-  expect(useGroupsStore.getState().view).toBeNull()
-  await click('Check Group creation')
-  await click('Check status')
+  expect(create.mock.calls[1][0].opId).toBe(create.mock.calls[0][0].opId)
+  expect(groupRows()).toHaveLength(1)
+})
+
+it('never opens a Group the server does not confirm as this person’s own', async () => {
+  const port = await startCreation()
+  api['groups.info'] = async () => {
+    throw { code: 'access_denied' }
+  }
+  const list = api['groups.list']
+  api['groups.list'] = async (input) => ({ groups: (await list(input)).groups.filter((g) => g.name !== 'Launch') })
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(60_000)
+  })
+  expect(useGroupsStore.getState().target).toBeNull()
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('can’t be opened yet')
+  expect(port).toBeTruthy()
+})
+
+it.each(['cancelled', 'cancelling', 'active'] as const)('cancels a slow create the service answers %s for', async (answer) => {
+  const port = await startCreation()
+  const submit = port['groups.create']
+  const create = vi.spyOn(port, 'groups.create').mockResolvedValueOnce({ state: 'pending' })
+  vi.spyOn(port, 'groups.status').mockResolvedValue({ state: 'pending' })
+  const cancel = vi.spyOn(port, 'groups.cancel').mockResolvedValue({ state: answer })
+  await onFakeTime(async (pass) => {
+    await click('Create Group')
+    await pass(20_000)
+    if (answer === 'active') {
+      const receipt = await submit(create.mock.calls[0][0])
+      port['groups.status'] = async () => receipt
+    }
+    if (answer === 'cancelling') port['groups.status'] = async () => ({ state: 'failed', errorCode: 'cancelled' })
+    await click('Cancel')
+    await pass(400_000)
+  })
+  expect(cancel).toHaveBeenCalledTimes(1)
   expect(create).toHaveBeenCalledTimes(1)
-  expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
+  expect(items()).toEqual([])
+  expect(groupRows()).toHaveLength(answer === 'active' ? 1 : 0)
 })
 
 it.each(['Back', 'Close', 'profile', 'session'])(
   'ignores sign-in completion after %s',
   async (mode) => {
     const port = await startCreation()
-    port['groups.prepare'] = async () => ({ state: 'sign_in' })
+    port.signedIn = false
     const ready = Promise.withResolvers<{ state: 'ready' }>()
     port['groups.confirm'] = () => ready.promise
     const cancel = vi.spyOn(port, 'groups.cancel')
@@ -1653,17 +1780,23 @@ it('resumes the prepared draft after sign-in and asks separately before adding l
   await act(async () => {
     button('Project').dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }))
   })
-  const prepare = vi.spyOn(port, 'groups.prepare').mockResolvedValueOnce({ state: 'sign_in' })
+  port.signedIn = false
   const confirm = vi.spyOn(port, 'groups.confirm')
   const create = vi.spyOn(port, 'groups.create')
   await click('Pip')
   await click('Create Group')
-  const opId = prepare.mock.calls[0][0].draftId
+  expect(create).not.toHaveBeenCalled()
   await type('Paste code', crypto.randomUUID())
   await act(async () =>
     pressEnter(document.body.querySelector<HTMLInputElement>('input[aria-label="Paste code"]')!)
   )
   expect(confirm).toHaveBeenCalledTimes(1)
+  expect(create).not.toHaveBeenCalled()
+  const opId = confirm.mock.calls[0][0].operationId
+  // The account that signed in replaces the session, and the dialog with it.
+  port.recoveryScope = crypto.randomUUID()
+  await act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
+  expect(document.body.querySelector('input[aria-label="Paste code"]')).toBeNull()
   expect(confirm).toHaveBeenCalledWith({
     operationId: opId,
     decision: 'sign_in',
@@ -1695,7 +1828,7 @@ it('clears an unsubmitted server link when the same adapter reconnects', async (
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 })
 
-it('does not open a late authorized receipt when dismissed during channel verification', async () => {
+it('does not open a late receipt over a newer choice', async () => {
   await startCreation()
   const read = api['groups.channels.info']
   const held = Promise.withResolvers<void>()
@@ -1706,127 +1839,57 @@ it('does not open a late authorized receipt when dismissed during channel verifi
   })
   await click('Create Group')
   expect(info).toHaveBeenCalledWith({ groupId: 'created-2', channelId: 'general' })
-  await click('Close')
-  await act(async () => {
-    held.resolve()
-  })
-  expect(useGroupsStore.getState().view).toBeNull()
-  expect(button('Check Group creation')).toBeTruthy()
+  await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+  await act(async () => held.resolve())
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(groupRows()).toHaveLength(1)
+  expect(items()).toEqual([])
 })
 
-it('recovers the original operation on trusted reattachment and retires the old status reply', async () => {
+it.each([
+  ['the connection', true],
+  ['a restart', true],
+  ['another account', false],
+  ['another profile', false]
+])('after %s goes on with the same operation only for the same account', async (what, same) => {
   const port = await startCreation()
-  const submit = port['groups.create']
-  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
-    await submit(request)
-    throw new Error('Lost reply')
-  })
-  const held = Promise.withResolvers<void>()
-  const lookup = port['groups.status']
-  const status = vi
-    .spyOn(port, 'groups.status')
-    // The check right after the lost reply cannot reach the service either.
-    .mockRejectedValueOnce(new Error('Lost reply'))
-    .mockImplementationOnce(async (request) => {
-      const result = await lookup(request)
-      await held.promise
-      return result
-    })
+  const { create, release } = holdCreate(port)
+  const status = vi.spyOn(port, 'groups.status')
   await click('Create Group')
   const [request] = create.mock.calls[0]
-  await click('Close')
-  const reconnect = () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api)
-  await act(reconnect)
-  await click('Check Group creation')
-  await click('Check status')
-  expect(button('Check status').disabled).toBe(true)
-  await act(reconnect)
+  const profileId = useGroupsStore.getState().profile!
+  const scope = port.recoveryScope
+  // The answer the old attachment waits for never counts: only what the profile saved does.
   await act(async () => {
-    held.resolve()
+    if (what === 'a restart') useChatsStore.getState().activate('closed')
+    if (what === 'another profile') useChatsStore.getState().activate('other')
+    if (what === 'another account') port.recoveryScope = crypto.randomUUID()
+    const list = api['groups.list']
+    if (!same) api['groups.list'] = async (input) => ({ groups: (await list(input)).groups.slice(0, 2) })
+    if (what === 'a restart') useChatsStore.getState().activate(profileId)
+    if (what === 'another profile') api.creation = { ...port, recoveryScope: crypto.randomUUID() }
+    await useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api)
   })
-  expect(useGroupsStore.getState().view).toBeNull()
-  expect(useGroupsStore.getState().pendingCreation?.request).toBe(request)
-  await click('Check Group creation')
-  await click('Check status')
-  expect(status).toHaveBeenCalledTimes(3)
-  expect(status).toHaveBeenLastCalledWith({ operationId: request.opId })
   expect(create).toHaveBeenCalledTimes(1)
-  expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
-  expect(useGroupsStore.getState().pendingCreation).toBeNull()
+  if (same) {
+    expect(status).toHaveBeenCalledWith({ operationId: request.opId })
+    expect(groupRows()).toHaveLength(1)
+    expect(items()).toEqual([])
+  } else {
+    expect(status).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('Launch')
+    await release()
+    expect(document.body.textContent).not.toContain('Launch')
+    // Back in the account it was started under, it is found again.
+    port.recoveryScope = scope
+    await act(async () => {
+      useChatsStore.getState().activate(profileId)
+      await useGroupsStore.getState().connect(profileId, { ...api, creation: port })
+    })
+    expect(status).toHaveBeenCalledWith({ operationId: request.opId })
+    expect(items()).toEqual([])
+  }
 })
-
-it.each(['adapter', 'creation capability', 'account or trust', 'profile', 'disconnect'])(
-  'drops pending creation on a change of %s',
-  async (mode) => {
-    const port = await startCreation()
-    port['groups.create'] = async () => ({ state: 'pending' })
-    await click('Create Group')
-    expect(useGroupsStore.getState().pendingCreation).toBeTruthy()
-    await act(async () => {
-      if (mode === 'profile') useChatsStore.getState().activate('other')
-      const profileId = useGroupsStore.getState().profile!
-      if (mode === 'account or trust') port.recoveryScope = crypto.randomUUID()
-      if (mode === 'creation capability') api.creation = { ...port }
-      if (mode === 'disconnect') await useGroupsStore.getState().connect(profileId, null)
-      await useGroupsStore.getState().connect(profileId, mode === 'adapter' ? { ...api } : api)
-    })
-    expect(useGroupsStore.getState().pendingCreation).toBeNull()
-    expect(find('Check Group creation')).toBeUndefined()
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
-  }
-)
-
-it.each(['prepare', 'create', 'status', 'retry'])(
-  'keeps newer chat navigation while %s is pending until another explicit status check',
-  async (phase) => {
-    const port = await startCreation()
-    const held = Promise.withResolvers<void>()
-    const checking = phase === 'status' || phase === 'retry'
-    if (phase === 'prepare')
-      port['groups.prepare'] = async () => {
-        await held.promise
-        return { state: 'ready' }
-      }
-    const submit = port['groups.create']
-    const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
-      const receipt = await submit(request)
-      if (phase === 'create') await held.promise
-      return checking ? { state: 'pending' } : receipt
-    })
-    const lookup = port['groups.status']
-    const status = vi.spyOn(port, 'groups.status')
-    if (checking)
-      status.mockImplementationOnce(async (input) => {
-        await held.promise
-        return phase === 'retry' ? { state: 'retry' } : lookup(input)
-      })
-    await click('Create Group')
-    if (checking) await click('Check status')
-    expect(button(phase === 'prepare' ? 'Create Group' : 'Check status').disabled).toBe(true)
-    await act(async () => {
-      if (checking) await useChatsStore.getState().openGroup('atlas', 'design')
-      else await useChatsStore.getState().openBot('review-bot')
-    })
-    await act(async () => {
-      held.resolve()
-    })
-    if (checking) {
-      expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
-    } else {
-      expect(useChatsStore.getState().activeBotId).toBe('review-bot')
-      expect(useGroupsStore.getState().target).toBeNull()
-    }
-    const [request] = create.mock.calls[0]
-    expect(useGroupsStore.getState().pendingCreation?.request).toBe(request)
-    expect(button('Check status').disabled).toBe(false)
-    await click('Check status')
-    expect(status).toHaveBeenLastCalledWith({ operationId: request.opId })
-    expect(create).toHaveBeenCalledTimes(1)
-    expect(useGroupsStore.getState().target).toEqual({ groupId: 'created-2', channelId: 'general' })
-    expect(useGroupsStore.getState().pendingCreation).toBeNull()
-    expect(useChatsStore.getState().activeBotId).toBeNull()
-  }
-)
 
 function enableInvites() {
   const invite = vi.fn(api.enableInvitations())
@@ -2372,9 +2435,13 @@ it('does not invite into another Group selected during agent consent', async () 
   await click('Pip')
   await click('Create Group')
   await act(async () => useChatsStore.getState().openGroup('second', 'general'))
-  await click('Not now')
+  // The question belongs to the new Group: it waits there and is never answered for another one.
+  expect(find('Not now')).toBeUndefined()
   expect(invite).not.toHaveBeenCalled()
   expect(useGroupsStore.getState().view?.group.groupId).toBe('second')
+  await act(async () => useChatsStore.getState().openGroup('created-2', 'general'))
+  await click('Not now')
+  expect(invite.mock.calls.map(([request]) => request.groupId)).toEqual(['created-2'])
 })
 
 async function reviewInvitation() {
@@ -3788,11 +3855,9 @@ it.each([
   ['hosted_not_ready', 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.']
 ])('says why a Mousse Plus Group cannot be created when the profile answers %s', async (code, message) => {
   const port = await startCreation()
-  port['groups.prepare'] = async () => ({ state: 'failed', errorCode: code })
-  const create = vi.spyOn(port, 'groups.create')
+  port['groups.create'] = async () => ({ state: 'failed', errorCode: code })
   await click('Create Group')
   expect(document.body.textContent).toContain(message)
-  expect(create).not.toHaveBeenCalled()
 })
 
 it('explains a required update without offering a channel retry', async () => {

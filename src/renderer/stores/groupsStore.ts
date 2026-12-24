@@ -8,7 +8,6 @@ import type {
   GroupCreationAdapter,
   GroupJoinAdapter,
   GroupJoinRequest,
-  GroupCreateRequest,
   InviteRequest,
   InviteResult,
   PendingDecision,
@@ -549,7 +548,6 @@ interface GroupsState {
     view: GroupView,
     input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }
   ): Promise<void>
-  pendingCreation: { request: GroupCreateRequest; host?: string } | null
   /** Verifies a Group just made or joined and lists it. Opens it too, unless `shown` says the person is elsewhere. */
   openReceipt(
     groupId: string,
@@ -608,7 +606,6 @@ const initial = {
   transfer: null,
   transferSignal: 0,
   creation: null,
-  pendingCreation: null,
   chat: null,
   edits: null,
   sendMentions: false,
@@ -1108,19 +1105,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async connect(profile, port) {
       if (profile !== get().profile) return
-      const previous = get().creation
       const creation = port?.creation
         ? { port: port.creation, scope: port.creation.recoveryScope }
         : null
-      // Reattaching retires callbacks even when the same authority can recover the receipt.
-      const pendingCreation =
-        port === api &&
-        creation?.scope &&
-        previous &&
-        previous.port === creation.port &&
-        previous.scope === creation.scope
-          ? get().pendingCreation
-          : null
       // The same attachment connecting again (another account scope) keeps the open Group selected: the refresh below
       // reads it again, and closes it when this account is not in it.
       const target = port && port === api ? get().target : null
@@ -1365,7 +1352,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             }
           : null,
         creation,
-        pendingCreation,
         // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
         departure: get().departure?.stage === 'confirm' ? null : get().departure,
         expanded: new Set(prefs().expanded)

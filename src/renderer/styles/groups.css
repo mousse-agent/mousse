@@ -64,6 +64,15 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
+.group-link > .group-pending {
+  flex: none;
+  margin-left: auto;
+}
+.group-pending-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
 .group-branches {
   margin: 0 0 8px 22px;
   padding-left: 12px;
