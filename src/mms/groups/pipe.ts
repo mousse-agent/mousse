@@ -210,8 +210,9 @@ export function spawnGroupClient(home: string): GroupChild | undefined {
 }
 
 const limit = 262144
-export function command(id: number, op: string, input: unknown) {
-  const frame = jsonFrame({ id, op, input })
+/** `parts`: the client may answer in several frames, each a piece of the result's JSON (`groups.reply.parts`). */
+export function command(id: number, op: string, input: unknown, parts = false) {
+  const frame = jsonFrame({ id, op, input, ...(parts ? { parts } : {}) })
   if (frame.byteLength > limit + 4) throw new Error('Frame too large')
   return frame
 }

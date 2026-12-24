@@ -163,6 +163,8 @@ function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
 }
 
 const PIPE_VERSION = 2
+/** The client can answer in parts, so a large Group's people and bots are not limited by one frame. */
+const REPLY_PARTS = 'groups.reply.parts'
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -187,6 +189,8 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
 type Pending = {
   id: number
   events: PassNeeded[]
+  /** The pieces of a reply too large for one frame that have come so far. */
+  parts?: string[]
   write: () => void
   accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
@@ -204,6 +208,7 @@ class Session {
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
+  private inParts = false
   private finish!: () => void
   private readonly done = new Promise<void>((resolve) => {
     this.finish = resolve
@@ -239,7 +244,11 @@ class Session {
       this.finish()
       released()
     })
-    this.ready = this.exchange('hello', { version: PIPE_VERSION }, hello)
+    this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
+      if (!hello(value)) return false
+      this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
+      return true
+    })
   }
 
   /** Every operation the client listed, including ones MMS uses itself and never forwards. */
@@ -412,7 +421,7 @@ class Session {
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], write: () => this.child.stdin.write(command(id, op, input)), ...settle })
+    this.queue.push({ id, events: [], write: () => this.child.stdin.write(command(id, op, input, this.inParts)), ...settle })
     this.dispatch()
   }
 
@@ -456,6 +465,10 @@ class Session {
       } else if (!this.events.push(raw)) throw failure()
       return
     }
+    if (value && typeof value === 'object' && 'part' in value) {
+      value = this.join(value as Record<string, unknown>)
+      if (!value) return
+    }
     if (
       !value ||
       typeof value !== 'object' ||
@@ -466,6 +479,8 @@ class Session {
       throw failure()
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
+    // A reply that began in parts ends in parts.
+    if (request.parts && !('result' in value)) throw failure()
     if ('result' in value) request.accept(value.result, request.events)
     else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
       request.reject(new Refused(value.error, request.events))
@@ -476,6 +491,24 @@ class Session {
     if (value.re === 1 && 'error' in value) this.stop()
     // Finish parsing this batch before another ID becomes eligible for a reply.
     else if (this.queue.length) queueMicrotask(() => this.dispatch())
+  }
+
+  /** Keeps one piece of a large reply; the last one gives the whole reply. */
+  private join(piece: Record<string, unknown>): { re: unknown; result: unknown } | undefined {
+    const request = this.queue[0]
+    if (
+      !this.inParts ||
+      !this.timer ||
+      !request ||
+      request.id !== piece.re ||
+      Object.keys(piece).length !== 3 ||
+      typeof piece.part !== 'string' ||
+      !piece.part ||
+      typeof piece.more !== 'boolean'
+    )
+      throw failure()
+    ;(request.parts ??= []).push(piece.part)
+    return piece.more ? undefined : { re: piece.re, result: JSON.parse(request.parts.join('')) }
   }
 
   private retire() {

@@ -51,6 +51,76 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+const inParts = frame({ re: 1, result: { version: 2, capabilities: ['groups.info', 'groups.list', 'groups.reply.parts'] } })
+/** A Group far larger than one 256 KiB frame, and than the 256 people and bots a Group once had. */
+function crowd() {
+  const id = (kind: string, n: number) => kind + n.toString(16).padStart(31, '0')
+  const people = Array.from({ length: 5000 }, (_, n) => ({ memberId: id('a', n), name: `Person "${n}" 😀`, role: n ? 'member' : 'owner' }))
+  const bots = Array.from({ length: 3000 }, (_, n) => ({ botId: id('b', n), name: `Bot ${n}`, ownerMemberId: id('a', n), online: false }))
+  return {
+    groupId: send.groupId, name: 'Atlas', revision: '8000', myMemberId: people[0].memberId, role: 'owner',
+    membersCanAddChannels: true, membersCanInvite: true, retentionDays: 0,
+    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0 }], members: people, bots
+  }
+}
+function pieces(re: number, value: unknown, size = 100_000) {
+  const text = JSON.stringify(value)
+  return Array.from({ length: Math.ceil(text.length / size) }, (_, n) =>
+    frame({ re, part: text.slice(n * size, (n + 1) * size), more: (n + 1) * size < text.length })
+  )
+}
+
+describe('a reply too large for one frame', () => {
+  async function asked() {
+    const made = setup()
+    const info = made.groups.call('groups.info', { groupId: send.groupId })
+    made.child.receive(inParts)
+    await vi.waitFor(() => expect(made.child.requests).toHaveLength(2))
+    return { ...made, info }
+  }
+
+  it('gives every person and bot of a large Group, and the next request still works', async () => {
+    const { child, groups, info } = await asked()
+    expect(child.requests).toEqual([
+      { id: 1, op: 'hello', input: { version: 2 } },
+      { id: 2, op: 'groups.info', input: { groupId: send.groupId }, parts: true }
+    ])
+    const large = crowd()
+    const frames = pieces(2, large)
+    expect(frames.length).toBeGreaterThan(5)
+    child.receive(Buffer.concat(frames))
+    await expect(info).resolves.toEqual(large)
+    const next = groups.call('groups.list', {})
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await expect(next).resolves.toEqual(page)
+    await groups.close()
+  })
+
+  it.each([
+    ['a piece of another request', () => [frame({ re: 3, part: '{', more: true })]],
+    ['a missing piece', () => pieces(2, crowd()).toSpliced(1, 1)],
+    ['an error after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, error: 'limit' })]],
+    ['an empty piece', () => [frame({ re: 2, part: '', more: true })]]
+  ])('never shows part of a Group: %s', async (_what, frames) => {
+    const { child, groups, info } = await asked()
+    child.receive(Buffer.concat(frames()))
+    await expect(info).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('is refused from a client that never offered parts', async () => {
+    const { child, groups } = setup()
+    const list = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, part: '{"groups":[]}', more: false }))
+    await expect(list).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
+})
+
 describe('profile child transport', () => {
   it('tells the windows when an account leaves an idle client, and sends nothing for a window before its own next list', async () => {
     const { child, groups, changed } = setup()
