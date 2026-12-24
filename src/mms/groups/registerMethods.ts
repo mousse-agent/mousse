@@ -410,7 +410,7 @@ export function registerGroupBotBindings(
       const kept = before?.mousseBotId === params.mousseBotId ? before.tools : undefined
       const binding = { ...params, ...(kept?.length ? { tools: kept } : {}) }
       bindings.set(binding)
-      return { binding }
+      return large.answer(context.connection, { binding })
     }
   })
   domains.register<{ mousseBotId: string }>({
@@ -454,7 +454,7 @@ export function registerGroupBotBindings(
       const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id) && !(off.includes(GROUP_TOOL_MEMORY) && isGroupMemoryChoice(id) && !on.some((choice) => isMemoryChoiceOf(id, choice))))
       const binding = { ...rest, ...(tools.length ? { tools } : {}) }
       bindings.set(binding)
-      return { binding }
+      return large.answer(context.connection, { binding })
     }
   })
   const memoryTarget = (params: unknown): GroupBotMemoryTarget => {

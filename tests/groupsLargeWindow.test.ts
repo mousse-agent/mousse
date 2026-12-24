@@ -34,9 +34,11 @@ import { WindowRoles } from '../src/main/windows/windowRoles'
 import { BotBindings } from '../src/mms/groups/bots/bindings'
 import { GroupService } from '../src/mms/groups/GroupService'
 import { LargeReplies } from '../src/mms/groups/largeReplies'
+import { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
+import type { GroupBotBindingRecord } from '../src/shared/groups'
 
 const webContents = Object.assign(new EventEmitter(), { id: 43, isDestroyed: () => false, send: () => undefined })
 const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, isFocused: () => false, isMinimized: () => false, webContents })
@@ -126,6 +128,22 @@ describe('lists larger than one answer of the service (32 MiB)', () => {
     vi.spyOn(GroupService.prototype, 'call').mockResolvedValue(info(people(200_000, 'x'.repeat(100))) as never)
     vi.spyOn(LargeReplies.prototype, 'answer').mockImplementation((_connection, result) => result)
     expect(await ask('groups.info', { groupId })).toMatchObject({ ok: false, error: { code: 'response_too_large' } })
+  }, 60_000)
+
+  it('says a change of who may mention a bot was saved, however many they are', async () => {
+    const allowed = Array.from({ length: 1_000_000 }, (_, n) => id('a', n))
+    const binding = { groupId, botId: id('b', 1), mousseBotId: 'bot-1', allowed }
+    vi.spyOn(MmsProfileServices.prototype, 'isLocalBot').mockReturnValue(true)
+    vi.spyOn(GroupService.prototype, 'call').mockResolvedValue({ groupId, bots: [{ botId: binding.botId, name: 'Helper' }] } as never)
+    let saved: GroupBotBindingRecord[] = [binding]
+    vi.spyOn(BotBindings.prototype, 'list').mockImplementation(() => saved)
+    vi.spyOn(BotBindings.prototype, 'set').mockImplementation((next) => void (saved = [next]))
+    const set = await ask('groups.bots.bindings.set', binding)
+    expect(set.ok).toBe(true)
+    expect(isDeepStrictEqual(set.value, { binding })).toBe(true)
+    const tools = await ask('groups.bots.bindings.tools.set', { groupId, botId: binding.botId, mousseBotId: 'bot-1', on: ['web'], off: [] })
+    expect(tools.ok).toBe(true)
+    expect(isDeepStrictEqual(tools.value, { binding: { ...binding, tools: ['web'] } })).toBe(true)
   }, 60_000)
 
   it('gives nothing when a part cannot be read, and the next try is whole', async () => {
