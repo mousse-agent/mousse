@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { OWNER_BUSY_EXIT_CODE } from '../../cli/mmsRuntime'
@@ -229,6 +230,19 @@ export async function startLinuxSystemdService(
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/**
+ * The same start for an app that is about to quit: one program of its own does all of it. It gets no window and no
+ * answer, so whoever needs the service still starts it as above, which changes nothing once it runs.
+ */
+export function startLinuxSystemdServiceDetached(env: NodeJS.ProcessEnv): void {
+  addKillMode()
+  const steps = [buildSystemctlDaemonReloadArgs(), ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME], ['--user', 'start', SYSTEMD_SERVICE_NAME]]
+  // eslint-disable-next-line mousse/no-console-window -- Linux only.
+  const child = spawn('/bin/sh', ['-c', steps.map((args) => `systemctl ${args.join(' ')}`).join('; ')], { detached: true, stdio: 'ignore', env })
+  child.on('error', () => undefined)
+  child.unref()
 }
 
 export async function uninstallLinuxSystemdStartup(homeDir: string): Promise<void> {
