@@ -4,6 +4,7 @@ import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projec
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '../bridge/routed/threadFiles'
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { heardPartsOf } from '../../shared/heardReply'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
@@ -3232,7 +3233,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      await localActionRun(ctx, threadId, 'clear', async () => ctx.mms.orchestrator.clearConversationContext(threadId))
+      await localActionRun(ctx, threadId, 'clear', async () => {
+        ctx.mms.orchestrator.clearConversationContext(threadId)
+        ctx.mms.orchestrator.heardReplies.forget(threadId)
+      })
       return { ok: true }
     }
     case 'threads.compact': {
@@ -3265,6 +3269,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { stopped: ctx.mms.orchestrator.stopCompaction(threadId) }
+    }
+    case 'threads.noteHeard': {
+      // What the person did not hear of the thread's replies in voice chat: its agent is told with its next turn.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'parts'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const parts = heardPartsOf(p.parts)
+      if (!parts) throw new DomainRpcError('invalid_params', 'parts say what was not heard of a reply')
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      ctx.mms.orchestrator.heardReplies.note(threadId, parts)
+      return { ok: true }
     }
     case 'threads.pin': {
       const p = isObject(params) ? params : {}

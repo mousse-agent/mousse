@@ -1,4 +1,5 @@
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import { heardPartsOf } from '../../shared/heardReply'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../shared/bots/personal/fileAccess'
 import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../shared/bots/personal/localServers'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
@@ -181,6 +182,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       // One emoji (a flag or a family is several code points), or null to remove it.
       if (p.emoji !== null && !isReaction(p.emoji)) throw new DomainRpcError('invalid_params', 'The reaction is one emoji, or null')
       break
+    case 'bots.chat.heard':
+      if (!heardPartsOf(p.parts)) throw new DomainRpcError('invalid_params', 'parts say what was not heard of a reply')
+      break
     case 'bots.settings.undo':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       break
@@ -332,6 +336,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.typing': return bots.typing(botId)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.chat.heard': return bots.noteHeard(botId, heardPartsOf(p.parts)!)
     case 'bots.settings.undo': return bots.undoSettings(botId, p.messageId as string)
     case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)

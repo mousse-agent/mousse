@@ -12,6 +12,7 @@ import {
   type LegacySent,
   type LegacyTabRequest
 } from './legacyBotBrowser'
+import { heardPartsOf } from '../../../shared/heardReply'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
@@ -588,6 +589,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.react':
       // One emoji, or null to take the reaction off.
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
+    case 'bots.chat.heard':
+      ok(heardPartsOf(p.parts) !== null)
       break
     // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
     case 'bots.settings.undo':
@@ -1815,6 +1819,7 @@ export function remoteBotMethods(options: {
     }),
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
     method('bots.chat.typing', async (p, port) => port.typing(botId(p))),
+    method('bots.chat.heard', async (p, port) => port.noteHeard(botId(p), heardPartsOf(p.parts)!)),
     method(
       'bots.asks.answer',
       async (p, port, context) => {

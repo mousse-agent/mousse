@@ -1214,6 +1214,11 @@
     "digest": "2a27f073e7829290",
     "security": "04f7c680ffd36337"
   },
+  "threads.noteHeard": {
+    "version": 1,
+    "digest": "d7a9d47dd9365df0",
+    "security": "926c4af141d1208d"
+  },
   "threads.pin": {
     "version": 1,
     "digest": "7529c8f73f963ecc",

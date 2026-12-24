@@ -18,7 +18,7 @@ import {
   type SpeechConfigureParams,
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
-import { trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
+import { creditHeard, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
@@ -371,13 +371,17 @@ export function splitRemoteSpeechText(text: string, maxBytes = PHONE_SPEECH_MAX_
   return chunks
 }
 
+/** Told as a clip ends or is stopped: the seconds of its audio played, and the share (0 when its length is unknown). */
+type ClipPlayed = (seconds: number, share: number) => void
+
 function playAssembledClip(
   clip: AssembledAudioClip,
   options: SpeakOptions,
   output: { context: AudioContext; node: AudioNode },
   onStart: () => void,
   spans?: readonly SpeechHighlightSpan[],
-  clearOnEnd = true
+  clearOnEnd = true,
+  onPlayed?: ClipPlayed
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (options.signal.aborted) return resolve()
@@ -389,7 +393,9 @@ function playAssembledClip(
     output.context.createMediaElementSource(audio).connect(output.node)
     const stopCueTracking = trackAudioElementCues(audio, spans, options.onActiveCue, clearOnEnd)
     let unsubscribe = (): void => undefined
-    const finish = (error?: Error): void => {
+    const finish = (error?: Error, ended = false): void => {
+      const seconds = Math.max(0, ended ? audio.currentTime : audio.currentTime - (output.context.outputLatency || 0) * clip.rate)
+      onPlayed?.(seconds, ended ? 1 : Number.isFinite(audio.duration) && audio.duration > 0 ? Math.min(1, seconds / audio.duration) : 0)
       stopCueTracking()
       unsubscribe()
       options.signal.removeEventListener('abort', onAbort)
@@ -411,7 +417,7 @@ function playAssembledClip(
         )
     }
     options.signal.addEventListener('abort', onAbort)
-    audio.onended = () => finish()
+    audio.onended = () => finish(undefined, true)
     audio.onerror = () => finish(new Error('The audio returned by the remote computer could not be played.'))
     unsubscribe = options.pause.subscribe((paused) => {
       if (paused) audio.pause()
@@ -457,6 +463,8 @@ interface SegmentFetch {
   next(): Promise<AssembledAudioClip | null>
   /** Settles when no more clips will arrive: null when the part came in whole, else the last error. */
   outcome: Promise<unknown>
+  /** Bytes of all its clips, once the part came in whole. */
+  size(): number | undefined
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -496,6 +504,8 @@ function fetchSegment(
 ): SegmentFetch {
   const queue: AssembledAudioClip[] = []
   let kept = 0
+  let bytes = 0
+  let whole = false
   let finished = false
   let wake: (() => void) | null = null
   const notify = (): void => {
@@ -521,6 +531,7 @@ function fetchSegment(
               seen += 1
               if (seen <= skip) continue
               kept += 1
+              bytes += clip.audio.byteLength
               queue.push(clip)
               notify()
             }
@@ -529,6 +540,7 @@ function fetchSegment(
         const ok = unwrapSpeechAnswer<{ ok: true; clips: number }>(answer, 'Read aloud failed on the remote computer.')
         // A clip with a part missing never assembles, and holds back the ones after it.
         if (typeof ok.clips === 'number' && kept < ok.clips) throw new Error(`Got ${kept} of ${ok.clips} clips.`)
+        whole = true
         return null
       } catch (error) {
         if (signal.aborted) return null
@@ -566,7 +578,7 @@ function fetchSegment(
     })
   }
 
-  return { next, outcome }
+  return { next, outcome, size: () => (whole ? bytes : undefined) }
 }
 
 /** One `speech.speak` request's text, and the silence to leave after its audio, in seconds. */
@@ -638,7 +650,19 @@ async function playRemoteSegments(
       upcoming = part.fetch.outcome.then(fetchNext)
       await silence
       const partSpans = part.spans && part.spans.length > 0 ? part.spans : undefined
-      let clipIndex = 0
+      // What was heard of the part, over all its clips: their bytes say how far into it each one is.
+      let seconds = 0
+      let playedBytes = 0
+      let clipPlaying = false
+      let credited = false
+      const credit = (): void => {
+        if (credited || clipPlaying) return
+        credited = true
+        const size = part.fetch.size()
+        if (size && playedBytes) creditHeard(partSpans, seconds || 1, ((seconds || 1) * size) / playedBytes, options.onHeard)
+        else creditHeard(partSpans, seconds, Infinity, options.onHeard)
+      }
+      options.signal.addEventListener('abort', credit, { once: true })
       try {
         for (;;) {
           const clip = await part.fetch.next()
@@ -649,14 +673,22 @@ async function playRemoteSegments(
           // Multi-span pieces cannot be timed reliably across opaque host-split clips without protocol changes.
           const clipSpans = partSpans && partSpans.length === 1 ? partSpans : undefined
           try {
-            await playAssembledClip(clip, options, speakers(), onStart, clipSpans, false)
+            clipPlaying = true
+            await playAssembledClip(clip, options, speakers(), onStart, clipSpans, false, (played, share) => {
+              seconds += played
+              playedBytes += share * clip.audio.byteLength
+              clipPlaying = false
+              if (options.signal.aborted) credit()
+            })
           } catch (error) {
             playError ??= error
             console.warn('[read aloud] a clip could not be played; skipping it', error)
           }
-          clipIndex += 1
         }
       } finally {
+        clipPlaying = false
+        credit()
+        options.signal.removeEventListener('abort', credit)
         if (partSpans) options.onActiveCue?.(null)
       }
       // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
