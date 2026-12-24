@@ -106,6 +106,21 @@
       "expiresAt": "2026-12-24T12:44:07.698Z"
     },
     {
+      "task": "speech-choice-gone-computer",
+      "session": "pc-0db3bc-db3b4f",
+      "machine": "pc-0db3bc",
+      "branch": "speech-choice-gone-computer",
+      "paths": [
+        "src/renderer/speech/speechPreferences.ts",
+        "src/renderer/speech/speechComputers.ts",
+        "src/mms/speech/registerSpeechRemoteMethods.ts",
+        "src/mms/bridge/peers.ts",
+        "src/shared/speechRelay.ts"
+      ],
+      "claimedAt": "2026-12-24T10:45:00.068Z",
+      "expiresAt": "2026-12-24T14:45:00.068Z"
+    },
+    {
       "task": "voice-heard-leftovers",
       "session": "pc-d706ba-cf0b40",
       "machine": "pc-d706ba",
