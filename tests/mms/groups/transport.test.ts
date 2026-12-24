@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { command } from '../../../src/mms/groups/pipe'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import type { GroupSend } from '../../../src/shared/groups'
 
@@ -187,6 +188,52 @@ describe('profile child transport', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
+  })
+  it('sends a save for a whole large Group in pieces the client can join', async () => {
+    const child = new Child()
+    const sizes: number[] = []
+    // Several frames may come in one write.
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+          sizes.push(bytes.readUInt32BE(at))
+          child.requests.push(JSON.parse(bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()))
+        }
+        done()
+      }
+    })
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    const id = (n: number) => n.toString(16).padStart(32, '0')
+    // Two-unit characters at every offset, so some piece would end inside one.
+    const input = {
+      groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
+      memberIds: Array.from({ length: 9000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
+    }
+    const save = groups.call('groups.channels.create', input)
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.channels.create', 'groups.request.parts'] } }))
+    await vi.waitFor(() => expect(child.requests.length).toBeGreaterThan(2))
+    const pieces = child.requests.slice(1) as { id: number; op: string; part: string; more: boolean }[]
+    expect(pieces.every((piece) => piece.id === 2 && piece.op === 'groups.channels.create')).toBe(true)
+    expect(pieces.map((piece) => piece.more)).toEqual([...pieces.slice(1).map(() => true), false])
+    expect(JSON.parse(pieces.map((piece) => piece.part).join(''))).toEqual(input)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(262144)
+    const saved = { revision: '2', channelId: send.channelId }
+    child.receive(frame({ re: 2, result: saved }))
+    await expect(save).resolves.toEqual(saved)
+    await groups.close()
+  })
+  it('never ends a piece inside a character', () => {
+    for (const pad of ['', 'a']) {
+      const text = pad + '😀'.repeat(200_000)
+      const bytes = Buffer.from(command(1, 'x', { text }, { requestParts: true }))
+      let joined = ''
+      for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+        const raw = bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()
+        expect(raw).not.toMatch(/\\ud[89a-f]/)
+        joined += JSON.parse(raw).part
+      }
+      expect(JSON.parse(joined)).toEqual({ text })
+    }
   })
   it('refuses a request too large for the client alone, and the ones around it go on', async () => {
     const child = new Child()
