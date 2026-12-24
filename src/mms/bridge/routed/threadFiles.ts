@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { constants } from 'node:fs'
-import { copyFile, link, lstat, open, rm, stat } from 'node:fs/promises'
+import { lstat, open, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { NetError } from '../../../shared/net'
 import { formatAttachedFilesMarker, type AttachedFileEntry } from '../../../shared/attachedFilesMarker'
@@ -19,7 +18,7 @@ import {
 import { isStageId } from '../../../shared/bridge/routed'
 import { stageNoRoomText } from '../../../shared/net/errors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { diskFree, hasRoom, keepCopy, makeThreadFilesFolder, threadFilesFolder } from '../../threadFiles/keepCopy'
+import { keepCopy, linkOrCopy, makeThreadFilesFolder, NoRoom, threadFilesFolder } from '../../threadFiles/keepCopy'
 import { looksLikeSvg, readBotFilePage, type BotFilePage } from '../remote/botFiles'
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
@@ -210,13 +209,6 @@ export function checkThreadFiles(value: unknown): CheckedThreadFile[] {
   return files
 }
 
-/** The disk's free bytes were too few for a copy (`keepSentThreadFiles`). */
-class NoRoom extends Error {
-  constructor(readonly free: number) {
-    super('no room')
-  }
-}
-
 /** How much of a sent file's start is read to tell what it holds: every kind but text is told by these. */
 export const THREAD_FILE_HEAD_BYTES = 64 * 1024
 /** How much of a sent text file is read at once to check it is text through to its end. */
@@ -318,14 +310,7 @@ export async function keepSentThreadFiles(
   }
   return keepEach(threadId, threadDir, checked, async (folder, file) => {
     const path = join(folder, `${randomUUID().slice(0, 8)}-${file.name}`)
-    try {
-      await link(file.path, path)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
-      // The disk can't link it: the copy may be as large as the file, so the disk must keep its reserve after it.
-      if (!hasRoom(folder, (await stat(file.path)).size)) throw new NoRoom(diskFree(folder) ?? 0)
-      await copyFile(file.path, path, constants.COPYFILE_EXCL)
-    }
+    await linkOrCopy(file.path, path)
     return { path, made: true }
   })
 }

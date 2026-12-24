@@ -4103,6 +4103,7 @@ export class OrchestratorService extends EventEmitter {
         creation.kind === 'delegation' ? this.createChildThread(creation.request) : this.createForkThread(creation),
       deleteThread: (threadId) => this.discardCreatedThread(threadId),
       waitForForkFolder: (sourceThreadId) => this.waitForForkFolder(sourceThreadId),
+      keepForkFiles: async (threadId, sourceThreadId) => this.threadStore?.keepForkFiles(threadId, sourceThreadId),
       pinForkCheckpoint: (threadId, sourceThreadId, sourceRunId) => this.pinForkCheckpoint(threadId, sourceThreadId, sourceRunId),
       publishFork: (threadId) => this.threadStore?.publishPendingFork(threadId),
       discardFork: (threadId) => this.discardPendingFork(threadId),
@@ -10829,8 +10830,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Copies of the source's visible conversation up to the fork point, as the fork shows them above its own: the
-   * messages of runs up to `sourceRunId` (and those before any run), after the last `/clear` among them, the same
-   * cut the fork's transfer hands the model (`handoffTranscript`). Each copy gets its own id and keeps no turn or
+   * messages of runs up to `sourceRunId` (and those before any run), after the last `/clear` among them. The
+   * fork's transfer hands the model the same copies. Each copy gets its own id and keeps no turn or
    * action of the source, so the fork's Undo, edit and fork never act on it. A message no model ever had keeps its
    * `notSent` mark and the line after it, so the fork shows it as not sent and never hands it to a model either.
    */
@@ -11050,9 +11051,9 @@ export class OrchestratorService extends EventEmitter {
         let branched: ProviderRef | null = null
         // A branched provider session would hand the fork an owner's answer a bot relayed into the source, which only its
         // own thread holds (docs/plans/owner-answer-relay.md); the adapters branch the whole session, so any such answer
-        // makes the fork portable.
-        const relayed = this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
-        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.instanceId === to.instanceId) {
+        // makes the fork portable, as a source deleted since does.
+        const branchable = this.titleOf(fork.sourceThreadId) !== undefined && !this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
+        if (branchable && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.instanceId === to.instanceId) {
           try {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true
@@ -11075,8 +11076,9 @@ export class OrchestratorService extends EventEmitter {
           }
         } else {
           transferMeta.set(fork.transferId, { forkStrategy: 'portable' })
-          const sourceMessages = this.threadMessagesInOrdinalRange(fork.sourceThreadId, { throughOrdinal: fork.sourceRunOrdinal })
-          const forkSlice = sliceRecentExchanges({ messages: sourceMessages, budgetChars })
+          // The fork's own copies, which name its own files and stay when the source is deleted.
+          const carried = this.getMessagesForPersistence(threadId).filter((message) => message.inherited)
+          const forkSlice = sliceRecentExchanges({ messages: carried, budgetChars })
           const forkBody = unwrapConversation(forkSlice.promptBlock)
           const transferBlocks: SliceTransferBlock[] = [
             ...(forkBody ? [{ label: `fork (runs 1-${fork.sourceRunOrdinal})`, body: forkBody }] : []),
