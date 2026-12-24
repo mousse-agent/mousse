@@ -8,11 +8,12 @@
  * - a queued send that computer never answers for is never locked in the queue, and settles once it answers again.
  * Mounted over a stubbed bridge; the shell shows the composer and the failed turn's Roll back button.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, Thread } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -155,6 +156,9 @@ async function render(shown: Thread, messages: ChatMessage[], status: 'online' |
 
 const rollbackButton = () => host.querySelector<HTMLButtonElement>('button.rollback')
 const studioReads = (method: string) => remoteCalls.filter((call) => call.node === STUDIO && call.method === method)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

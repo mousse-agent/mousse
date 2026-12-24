@@ -4,11 +4,12 @@
  * (not this one, which lacks the project) and offers Add to machine, which can add the project to this computer too.
  * Mounted over a stubbed bridge.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { MousseSettings } from '../../src/shared/settings'
 import type { Project, Thread } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -68,6 +69,9 @@ async function settle(rounds = 12): Promise<void> {
   for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent?.trim() === label)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

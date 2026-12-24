@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ATTACHMENT_LINES_ROOM, LONG_PASTE_BYTES } from '../../src/renderer/lib/longPaste'
 import { MESSAGE_TOO_LONG, REMOTE_PASTE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -97,6 +98,9 @@ async function pressEnter(): Promise<void> {
 }
 
 const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]')].map((node) => node.textContent?.trim()).filter(Boolean)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
