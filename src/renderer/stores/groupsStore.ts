@@ -505,9 +505,6 @@ interface GroupsState {
   focused(groupId: string): void
   decide(view: GroupView, requestId: string, approve: boolean): Promise<void>
   join: JoinSession | null
-  joinOpen: boolean
-  openJoin(): void
-  closeJoin(): void
   pendingJoin: PendingJoin | null
   invitationOps: ReadonlyMap<string, InviteOperation>
   issuedInvites: ReadonlyMap<string, readonly IssuedInvite[]>
@@ -598,7 +595,6 @@ const initial = {
   memberBots: null,
   memberBotNotices: new Map<string, MemberBotNotice>(),
   join: null,
-  joinOpen: false,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
   issuedInvites: new Map<string, readonly IssuedInvite[]>(),
@@ -1341,7 +1337,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
         connected: !!port,
         join,
-        joinOpen: false,
         pendingJoin,
         invitations: invite
           ? {
@@ -1547,7 +1542,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!api) return
       resetRetry()
       const { join } = get()
-      if (join && !join.current()) set({ join: null, pendingJoin: null, joinOpen: false })
+      if (join && !join.current()) set({ join: null, pendingJoin: null })
       const online = api.online()
       const { target, panel, busy } = get()
       if (!online && busy) navigation++
@@ -1601,12 +1596,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     toggle(id) {
       expand(id, !get().expanded.has(id))
-    },
-    openJoin() {
-      if (get().join) set({ joinOpen: true })
-    },
-    closeJoin() {
-      set({ joinOpen: false })
     },
     async openReceipt(groupId, channelId, current, joinedMemberId, shown = () => true) {
       const port = api

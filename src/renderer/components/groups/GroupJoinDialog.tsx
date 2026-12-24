@@ -1,20 +1,21 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft } from '../../lib/icons'
+import { Server, Users } from '../../lib/icons'
 import { type JoinSession, useGroupsStore, validName } from '../../stores/groupsStore'
-import { Modal } from '../ui/Modal'
+import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
 
 const titles = {
-  paste: 'Join Group',
+  paste: undefined,
   review: 'Review invitation',
   signIn: 'Sign in to join this Group',
-  name: 'Join Group',
-  status: 'Join request',
+  name: 'Choose your name',
+  status: undefined,
   finished: 'Could not join Group'
 }
 
-export function GroupJoinDialog({ session, close }: { session: JoinSession; close: () => void }) {
+/** The Join side of the Create or join dialog. */
+export function GroupJoinPane({ session, close }: { session: JoinSession; close: () => void }) {
   const flow = useGroupJoin(session, close)
   const { step, busy, input, preview, pending, error } = flow
   const online = useGroupsStore((s) => s.online)
@@ -34,7 +35,12 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
   const expired = !!pending && pending.expires <= now
   const disabled = busy || (!online && step !== 'paste')
   const valid = validName(name, false)
+  const previous = useRef(step)
   useEffect(() => {
+    // The dialog places the focus as it opens, and remembers where it was. Later steps move it on; while the other
+    // side is on screen this one is hidden and takes nothing.
+    if (previous.current === step) return
+    previous.current = step
     if (step === 'paste') setName('')
     ;(input.current ?? field.current ?? message.current)?.focus()
   }, [step, input])
@@ -90,24 +96,52 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
       />
     </label>
   )
+  const operator = preview?.kind === 'managed' ? 'Mousse' : 'The server operator'
+  const readers = (
+    <GroupFact icon={Users}>
+      People and bots with channel access can read chat. {operator} can also read it.
+    </GroupFact>
+  )
+  const host = preview && (
+    <p tabIndex={-1} ref={message}>
+      {preview.kind === 'managed' ? (
+        <strong>Hosted by Mousse</strong>
+      ) : (
+        <>
+          Private server · <strong dir="ltr">{preview.host}</strong>
+        </>
+      )}
+    </p>
+  )
+  const about = {
+    paste: (
+      <>
+        <GroupFact icon={Server}>You’ll see who hosts the Group before you join.</GroupFact>
+        {readers}
+      </>
+    ),
+    review: undefined,
+    signIn: (
+      <>
+        <p>Sign in to link this device to your account. You’ll choose a name before joining.</p>
+        {host}
+        {readers}
+      </>
+    ),
+    name: (
+      <>
+        {host}
+        {readers}
+      </>
+    ),
+    status: undefined,
+    finished: undefined
+  }
   return (
-    <Modal
-      open
-      className="group-dialog group-join"
+    <GroupPane
       title={titles[step]}
-      onClose={flow.dismiss}
-      headerStart={
-        preview && (
-          <button
-            className="settings-icon-btn"
-            aria-label="Back"
-            title="Back"
-            onClick={() => flow.back()}
-          >
-            <ArrowLeft size={16} />
-          </button>
-        )
-      }
+      onBack={preview && (() => flow.back())}
+      about={about[step]}
       footer={
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
@@ -158,38 +192,20 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
           <p>Paste an invitation link or code. You can review it offline.</p>
         </>
       )}
-      {preview && (
+      {step === 'review' && preview && (
         <>
-          <p tabIndex={-1} ref={message}>
-            {preview.kind === 'managed' ? (
-              <strong>Hosted by Mousse</strong>
-            ) : (
-              <>
-                Private server · <strong dir="ltr">{preview.host}</strong>
-              </>
-            )}
-          </p>
-          {step === 'review' && preview.kind === 'standalone' && (
+          {host}
+          {preview.kind === 'standalone' && (
             <p>
               Check this fingerprint with the person who invited you.
               <code dir="ltr">{preview.fingerprint}</code>
             </p>
           )}
-          <p>
-            People and bots with channel access can read chat.{' '}
-            {preview.kind === 'managed' ? 'Mousse' : 'The server operator'} can also read it.
-          </p>
-          {step === 'review' && (
-            <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
-          )}
+          {readers}
+          <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
         </>
       )}
-      {step === 'signIn' && (
-        <>
-          <p>Sign in to link this device to your account. You’ll choose a name before joining.</p>
-          {secret('Paste code', () => flow.confirm(true))}
-        </>
-      )}
+      {step === 'signIn' && secret('Paste code', () => flow.confirm(true))}
       {step === 'name' && (
         <>
           <label>
@@ -258,6 +274,6 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
         step !== 'paste' &&
         step !== 'finished' && <p role="status">Reconnect to continue.</p>
       )}
-    </Modal>
+    </GroupPane>
   )
 }
