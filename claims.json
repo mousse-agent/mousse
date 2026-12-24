@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "browser-one-wire",
+      "session": "pc-0db3bc-a0f5f4",
+      "machine": "pc-0db3bc",
+      "branch": "browser-one-wire",
+      "paths": [
+        "src/mms/bridge/remote",
+        "src/mms/bridge/routed/remoteThreadBrowser.ts",
+        "src/shared/bots/personal/remoteBrowser.ts",
+        "src/renderer/components/bots/BotRemoteBrowser.tsx"
+      ],
+      "claimedAt": "2026-12-24T08:50:02.849Z",
+      "expiresAt": "2026-12-24T20:50:02.849Z"
+    },
+    {
       "task": "compact-speech-page",
       "session": "pc-aa00cb-31",
       "machine": "pc-aa00cb",
