@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both.
+- With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
+- On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.
+- On Linux, when Mousse is started at login and is killed, agents and background commands it left running are ended before your chats go on. Before, an old agent could keep working beside the new one.
 - A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
 - When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
@@ -559,6 +562,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
+- On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

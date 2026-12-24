@@ -340,6 +340,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {profile.avatar ? <img src={profile.avatar} alt="" /> : profile.displayName.slice(0, 1).toUpperCase()}
     </span>
   )
+  /** The signed-in account's picture, else the profile's: the same with the sidebar open and closed. */
+  const picture = signedIn ? <PlusAvatar plus={plusAccount.plus} /> : avatar(selected)
 
   // Mousse Plus sits at the top of Devices, above what this device needs first.
   const openAccount = () => {
@@ -438,20 +440,20 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     ? <button ref={triggerRef} className="navigation-rail-button profile-rail-trigger" type="button" data-mousse="rail-item" data-mousse-item="profile"
       aria-label={`Mousse profile: ${selected.displayName}`} title={selected.displayName}
       aria-haspopup="menu" aria-expanded={open} onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
-      {avatar(selected)}
+      {picture}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
         type="button" aria-label={withAccount ? `${signedIn ? accountName : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>
-          {signedIn ? <PlusAvatar plus={plusAccount.plus} /> : avatar(selected)}
+          {picture}
           <span className="profile-sidebar-text">
             <strong>{signedIn ? accountName : accountPending ? 'Signing in…' : 'Sign in'}</strong>
             <span className="profile-sidebar-profile">{selected.displayName}</span>
           </span>
         </> : <>
-          {avatar(selected)}
+          {picture}
           <span className="profile-sidebar-text"><strong className="profile-sidebar-profile">{selected.displayName}</strong></span>
         </>}
         <ChevronUp size={16} aria-hidden="true" />
