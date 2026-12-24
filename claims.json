@@ -50,6 +50,19 @@
       ],
       "claimedAt": "2026-12-24T06:39:22.066Z",
       "expiresAt": "2026-12-24T11:08:21.210Z"
+    },
+    {
+      "task": "voice-heard-leftovers",
+      "session": "pc-d706ba-cf0b40",
+      "machine": "pc-d706ba",
+      "branch": "voice-heard-leftovers",
+      "paths": [
+        "src/renderer/voice",
+        "tests/voiceSession.test.ts",
+        "tests/voiceTargets.test.ts"
+      ],
+      "claimedAt": "2026-12-24T08:16:23.435Z",
+      "expiresAt": "2026-12-24T10:16:23.435Z"
     }
   ]
 }
