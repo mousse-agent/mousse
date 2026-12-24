@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { contextCompactionPoint, getDefaultSettings } from '../../src/shared/settings'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
@@ -76,6 +76,81 @@ describe('a bot chat on epochs', () => {
     expect(f.cleared.length).toBe(cleared + 1)
     expect(next.prepared.preamble).toContain(BOT_MEMORY_PROTOCOL)
   })
+
+  /** A chat turn a wake-up started: it runs on the notices' side of the chat, never the owner's. */
+  async function noticeTurn(key: string) {
+    const id = `act_wake_${key}`
+    f.store.db.transaction(() => f.bots.queueChatInTx(botId, `wake:${key}`, 'Wake-up is due.', id))
+    await f.bots.startQueuedChat(botId, id)
+    return { activation: f.store.activation(id)!, ...(await start(f, id)) }
+  }
+
+  it.each([['the owner\'s', chatTurn, noticeTurn], ['the background', noticeTurn, chatTurn]] as const)(
+    'a compaction on %s side: its turn gets the saved memory as it is now, the next one starts from it once, and the other side goes on', async (_name, side, other) => {
+      const run = async (make: typeof side, n: string) => {
+        const turn = await (make as (a: string, b: string) => ReturnType<typeof chatTurn>)(n, n)
+        return { ...turn, end: () => finish(f, turn.payload, 'completed', { text: 'OK.' }) }
+      }
+      memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Merge without asking.' })
+      await (await run(other, 'a1')).end()
+      const first = await run(side, 'b1')
+      // On the first turn too, whose own pack was whole: what it saved since is in what it gets back.
+      memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Report on Fridays.' })
+      first.prepared.steer!.compacted()
+      const again = first.prepared.steer!.take()!
+      expect(again.text).toContain('Merge without asking.')
+      expect(again.text).toContain('Report on Fridays.')
+      expect(again.text).toContain('write the whole answer again')
+      expect(again.text).toContain('do not do again what you already did')
+      const before = { rows: chatOf(f, botId).length, turns: f.store.listActivations(botId).length }
+      first.prepared.steer!.accepted(again.token)
+      expect(first.prepared.steer!.peek()).toBeUndefined()
+      // Only text for the model: it starts, sends and queues nothing.
+      expect({ rows: chatOf(f, botId).length, turns: f.store.listActivations(botId).length }).toEqual(before)
+      expect(f.store.dispatches(first.activation.id)).toHaveLength(1)
+      await first.end()
+
+      const next = await run(side, 'b2')
+      expect(next.prepared.history).toBe('cleared')
+      expect(next.prepared.preamble).toContain('Merge without asking.')
+      expect(next.prepared.preamble).toContain('Report on Fridays.')
+      await next.end()
+      const after = await run(side, 'b3')
+      expect(after.prepared.history).toBe('thread')
+      expect(after.prepared.preamble).not.toContain('Merge without asking.')
+      await after.end()
+      expect((await run(other, 'a2')).prepared.history).toBe('thread')
+    })
+
+  it('a compaction on a runtime whose chat starts over each turn (Antigravity) gives back the memory as it is now too', async () => {
+    f.host.chatResumes = () => false
+    const turn = await chatTurn('Hi', 'u1')
+    memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Report on Fridays.' })
+    turn.prepared.steer!.compacted()
+    expect(turn.prepared.steer!.peek()).toContain('Report on Fridays.')
+  })
+
+  it.each([['on epochs', true], ['on a runtime whose chat starts over each turn', false]] as const)(
+    'memory the owner forgot during the turn is not given back after a compaction %s, also when the memory cannot be read then', async (_name, resumes) => {
+      f.host.chatResumes = () => resumes
+      const saved = memory.save(botId, { lane: 'chat', kind: 'owner', text: 'My PIN hint is the dog.', activationId: 'earlier' })
+      expect(saved).toBeDefined()
+      const turn = await chatTurn('Check the build', 'u1')
+      expect(turn.prepared.preamble).toContain('My PIN hint is the dog.')
+      createBotMemoryAdmin({ store: memory }).forget(botId, 'm1')
+      const context = f.host.context!
+      turn.prepared.steer!.compacted()
+      expect(turn.prepared.steer!.peek()).toContain('Check the build')
+      expect(turn.prepared.steer!.peek()).not.toContain('PIN hint')
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const read = vi.spyOn(context, 'chatPackNow').mockImplementation(() => { throw new Error('disk I/O error') })
+      const given = turn.prepared.steer!.peek()!
+      expect(read).toHaveBeenCalled()
+      expect(given).toContain('Check the build')
+      expect(given).not.toContain('PIN hint')
+      expect(given).not.toContain('your memory and')
+      warned.mockRestore()
+    })
 
   it('where a thread would compact it folds, without waiting for a digest that has not come, and the chat shows one quiet line where older chat moved into the summary', async () => {
     // A digest that never comes.
