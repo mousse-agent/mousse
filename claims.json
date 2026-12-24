@@ -87,6 +87,17 @@
       "expiresAt": "2026-12-25T01:00:09.139Z"
     },
     {
+      "task": "start-service-first",
+      "session": "pc-0db3bc-85a672",
+      "machine": "pc-0db3bc",
+      "branch": "start-service-first",
+      "paths": [
+        "src/main/index.ts"
+      ],
+      "claimedAt": "2026-12-24T23:19:53.941Z",
+      "expiresAt": "2026-12-25T01:19:53.941Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
