@@ -30,6 +30,8 @@ class Child extends EventEmitter {
     this.stdout.emit('data', Buffer.from(jsonFrame(value)))
   }
 }
+/** Twelve channels, more than an older client watches. */
+const ids = Array.from({ length: 12 }, (_, i) => i.toString(16).repeat(32))
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 async function started(capabilities: string[] = pinned) {
@@ -201,11 +203,22 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
-  it('holds at most 8 client watches', async () => {
+  it('has no limit of its own on Groups watched at once', async () => {
     const { child, groups } = await started()
-    for (let i = 0; i < 8; i++) await watched(child, groups, [], 'w1', i.toString(16).repeat(32))
-    await expect(groups.watch({ groupId: 'f'.repeat(32), channelIds: [channelId] }, 'w1', vi.fn())).rejects.toMatchObject({ code: 'limit' })
-    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(8)
+    for (let i = 0; i < 12; i++) await watched(child, groups, [], 'w1', i.toString(16).repeat(32))
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(12)
+    await groups.close()
+  })
+
+  it('watches the first 8 channels with a client that takes no more', async () => {
+    const { child, groups } = await started()
+    const reply = groups.watch({ groupId, channelIds: ids }, 'w1', vi.fn())
+    await tick()
+    const request = child.requests.at(-1)!
+    expect(request.input).toEqual({ groupId, channelIds: ids.slice(0, 8) })
+    child.receive({ re: request.id, result: { groupId, channels: ids.slice(0, 8).map((channelId) => ({ channelId, head: '4' })) } })
+    // The window is told which ones: the others are not live.
+    expect((await reply).channels.map((c) => c.channelId)).toEqual(ids.slice(0, 8))
     await groups.close()
   })
 
@@ -670,6 +683,136 @@ describe('groups.watch dispatch', () => {
       }
     })
     await expect(infoCall).resolves.toMatchObject({ groupId: enrolledId })
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+})
+
+describe('a client whose watches resume', () => {
+  const resuming = [...pinned, 'groups.watch.resume', 'groups.hosted.sync', 'groups.unwatch']
+  type Ack = { channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; revision?: string }
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await tick()
+  }
+  const answer = async (child: Child, watchId: string, ack: Ack) => {
+    const request = child.requests.at(-1)!
+    expect(request.op).toBe('groups.watch')
+    child.receive({ re: request.id, result: { groupId, watchId, revision: '7', ...ack } })
+    await settle()
+  }
+  const says = (child: Child, watchId: string, event: object) => child.receive({ ev: 'groups.changed', groupId, watchId, ...event })
+  async function live(channelIds: string[], ack: Ack) {
+    const { child, groups } = await started(resuming)
+    const events: GroupWatchEvent[] = []
+    const reply = groups.watch({ groupId, channelIds }, 'w1', (e) => events.push(e))
+    await tick()
+    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds, readSync: true, resume: true })
+    await answer(child, '1', ack)
+    return { child, groups, events, reply: await reply }
+  }
+
+  it('covers every channel and says the revision, without the floors', async () => {
+    const { groups, reply } = await live(ids, { channels: ids.map((channelId) => ({ channelId, head: '4', floor: '2' })) })
+    expect(reply).toEqual({ groupId, revision: '7', channels: ids.map((channelId) => ({ channelId, head: '4' })) })
+    await groups.close()
+  })
+
+  it('goes on after a pass ended from what it saw last, and tells only what came meanwhile', async () => {
+    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], head: '4', maxRead: '3' }, { channelId: ids[1], head: '9' }] })
+    groups.setPassBroker(async () => {})
+    says(child, '1', { channelId: ids[0], reason: 'message', head: '6' })
+    says(child, '1', { channelId: ids[0], reason: 'read', maxRead: '5' })
+    says(child, '1', { reason: 'revision', revision: '8' })
+    events.length = 0
+    says(child, '1', { reason: 'ended', error: 'pass_expired' })
+    await settle()
+    expect(child.requests.at(-1)!.input).toEqual({
+      groupId,
+      channelIds: [ids[0], ids[1]],
+      readSync: true,
+      resume: true,
+      cursors: { [ids[0]]: '6', [ids[1]]: '9' },
+      revision: '8',
+      readMarks: { [ids[0]]: '5' }
+    })
+    await answer(child, '2', { revision: '9', channels: [{ channelId: ids[0], head: '6', maxRead: '6' }, { channelId: ids[1], head: '10' }] })
+    expect(events).toEqual([
+      { groupId, channelId: ids[0], reason: 'read', maxRead: '6' },
+      { groupId, channelId: ids[1], reason: 'message', head: '10' },
+      { groupId, reason: 'revision', revision: '9' }
+    ])
+    await groups.close()
+  })
+
+  it('covers a new channel before it tells the windows of it, and misses nothing in the others', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    says(child, '1', { reason: 'revision', revision: '8', channelsAdded: [ids[1]] })
+    await settle()
+    const unwatch = child.requests.at(-1)!
+    expect(unwatch.op).toBe('groups.unwatch')
+    expect(events).toEqual([])
+    // Said on the old watch before it ended.
+    says(child, '1', { channelId: ids[0], reason: 'message', head: '5' })
+    child.receive({ re: unwatch.id, result: { groupId, unwatched: true } })
+    says(child, '1', { reason: 'ended', error: 'unwatched' })
+    await settle()
+    expect(child.requests.at(-1)!.input).toMatchObject({ channelIds: [ids[0], ids[1]], cursors: { [ids[0]]: '5' }, revision: '8' })
+    await answer(child, '2', { revision: '8', channels: [{ channelId: ids[0], head: '5' }, { channelId: ids[1], head: '1' }] })
+    expect(events).toEqual([
+      { groupId, channelId: ids[0], reason: 'message', head: '5' },
+      { groupId, channelId: ids[1], reason: 'message', head: '1' },
+      { groupId, reason: 'revision', revision: '8', channelsAdded: [ids[1]] }
+    ])
+    says(child, '2', { channelId: ids[1], reason: 'message', head: '2' })
+    expect(events.at(-1)).toEqual({ groupId, channelId: ids[1], reason: 'message', head: '2' })
+    await groups.close()
+  })
+
+  it('ends for the windows when access is lost while a channel is added', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    says(child, '1', { reason: 'revision', revision: '8', channelsAdded: [ids[1]] })
+    await settle()
+    // It ended by itself just before it was asked to.
+    says(child, '1', { reason: 'ended', error: 'access_denied' })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, unwatched: false } })
+    await settle()
+    child.receive({ re: child.requests.at(-1)!.id, error: 'access_denied' })
+    await settle()
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'access_denied' }])
+    await groups.close()
+  })
+
+  it('covers a removed channel no longer', async () => {
+    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '4' }] })
+    says(child, '1', { reason: 'revision', revision: '8', channelsRemoved: [ids[1]] })
+    says(child, '1', { channelId: ids[1], reason: 'message', head: '5' })
+    expect(events).toEqual([{ groupId, reason: 'revision', revision: '8', channelsRemoved: [ids[1]] }])
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
+    await groups.close()
+  })
+
+  it('takes in the channels a second window knows and the first did not', async () => {
+    const { child, groups } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    const second = groups.watch({ groupId, channelIds: [ids[0], ids[1]] }, 'w2', vi.fn())
+    await settle()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, unwatched: true } })
+    await settle()
+    await answer(child, '2', { channels: [{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '3' }] })
+    expect((await second).channels).toEqual([{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '3' }])
+    await groups.close()
+  })
+
+  it('has a channel read again when messages expired before they were pushed', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    says(child, '1', { channelId: ids[0], reason: 'reset', cause: 'floor', floor: '9' })
+    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'message', head: '9' }])
+    await groups.close()
+  })
+
+  it('says when the server went back to an earlier state', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    says(child, '1', { reason: 'ended', error: 'reset_required' })
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'reset_required' }])
     expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
   })
