@@ -601,7 +601,8 @@ export class ManagedHosted {
       this.spaces.delete(groupId)
       if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
     } catch {
-      /* it still left */
+      // Whether it was hosted can't be read: the other devices find it gone at their next look.
+      return
     }
     this.moved?.()
   }
