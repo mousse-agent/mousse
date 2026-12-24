@@ -1,8 +1,8 @@
-/* Account → Activity. Figures and the heatmap sit on the group surface with no boxes of their
-   own (settings.css rules 1 and 2). They are not rows, so the surface gets vertical padding. */
+/* Settings → Activity. Figures and the heatmap sit on the pane with no boxes of their own (settings.css rules 1
+   and 2). They are not rows, so they get a little room of their own. */
 
 .activity-group > .settings-group-rows {
-  padding-block: var(--space-16);
+  padding-block: var(--space-8);
 }
 
 .activity-total {

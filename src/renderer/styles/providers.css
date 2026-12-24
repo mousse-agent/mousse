@@ -69,23 +69,23 @@
   cursor: default;
 }
 
-/* The two panes share one group surface and grow with the editor; the settings page scrolls, as
-   on General. `clip` (not `hidden`) keeps the list's sticky position working. */
+/* The list and the editor sit side by side on the page's pane and grow with the editor; the settings page
+   scrolls, as on General. */
 
 .prov-pane {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: clip;
-  border-radius: var(--ui-card-radius);
-  background: var(--settings-surface);
-  box-shadow: var(--settings-surface-edge);
 }
 
+/* The logos line up with the page's title; a row's fill reaches past them. */
 .prov-pane-list {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
+  margin-left: calc(-1 * var(--space-12));
+  padding-bottom: var(--space-12);
   border-bottom: 1px solid var(--ui-line);
 }
 
@@ -96,7 +96,7 @@
 .prov-editor {
   display: flex;
   flex-direction: column;
-  padding: var(--space-16);
+  padding: var(--space-16) 0;
 }
 
 @container providers (min-width: 40rem) {
@@ -110,11 +110,13 @@
   .prov-pane-list {
     position: sticky;
     top: 0;
+    padding-right: var(--space-12);
     border-bottom: 0;
   }
 
   .prov-pane-editor {
     align-self: stretch;
+    padding-left: var(--space-24);
     border-left: 1px solid var(--ui-line);
   }
 }
@@ -125,7 +127,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-12);
-  padding: var(--space-16);
+  padding: var(--space-16) 0;
   font-size: var(--settings-fs-small);
   color: var(--text-secondary);
 }
@@ -146,8 +148,8 @@
   align-items: center;
   gap: var(--space-12);
   min-height: 64px;
-  padding: var(--space-12) var(--space-12) var(--space-12) var(--space-16);
-  border-bottom: 1px solid var(--ui-line);
+  padding: var(--space-12);
+  border-radius: var(--ui-row-radius);
   transition: background-color 0.15s;
 }
 
@@ -157,7 +159,6 @@
 
 .prov-item.is-selected {
   background: var(--ui-selected);
-  box-shadow: var(--ui-specular);
 }
 
 .prov-item-main {
@@ -376,7 +377,7 @@ html[data-theme='high-contrast'] .prov-status-badge {
   height: 22px;
 }
 
-/* Editor sections: heading, then its rows in one minimal card. Setup, Models and Advanced head the
+/* Editor sections: heading, then its rows. Setup, Models and Advanced head the
    page at heading size; the groups inside Advanced (Behavior, Runtime...) are a step smaller. */
 
 .prov-editor > .prov-editor-section {
@@ -397,24 +398,6 @@ html[data-theme='high-contrast'] .prov-status-badge {
 
 .prov-editor .settings-advanced-body > .prov-editor-section .settings-group-title {
   font-size: var(--settings-fs-row);
-}
-
-/* Each section's rows sit in a minimal card: a faint fill, rounded corners and the settings
-   surface's specular edge, as on the other pages; no hairlines between the rows. */
-.prov-editor .settings-group-rows {
-  --settings-surface-x: var(--space-16);
-  padding: var(--space-4) var(--settings-surface-x);
-  border-radius: var(--ui-card-radius);
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
-  box-shadow: var(--settings-surface-edge);
-}
-
-.prov-editor .settings-group-rows > .settings-item {
-  border-top: 0;
-}
-
-.prov-editor .settings-group-rows > .settings-item:hover {
-  background: none;
 }
 
 .prov-editor .settings-item-desc .prov-status {

@@ -35,7 +35,7 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 ## 4. Surfaces and the specular identity
 
 - **Lighting, not boxes.** Identity is specular light from above: `--ui-specular` (top inner glint + dark bottom lip), `--ui-sheen`, `--ui-glint` in `polish.css`. Raised things are lit, not outlined.
-- **One subtle surface per group.** A group's rows sit on one barely lifted surface with no border, only a very mild specular edge: discernible over the page, never strongly separated.
+- **One raised pane, then rows.** A page beside a list (the chat, a Settings page) is one pane lit at its edge. In Settings a group's rows sit straight on it, flush with their heading, with hairlines between them. On a page without a pane, a group's rows sit on one barely lifted surface with no border, only a very mild specular edge.
 - **Never nest.** No container inside a container. Expanded rows and sub-rows stay on their group's surface; a sub-group is a sibling surface; a disclosure is not a surface.
 - **No cards for their own sake**, no icons inside cards, no gradients beyond the app sheen, no coloured glows. Option tiles are one-row choices, not tall cards.
 - **Dialogs** are the surface. Tight, token-based padding, no divider under the header or above the footer. A title only when the content does not already name the task (a "Create skill / Upload package" choice needs no "Add skill" title); keep an `aria-label`. Close is a 28px icon button. Inside, the same group/row anatomy without inner surfaces. No intro paragraph unless it changes a decision. No footer button that duplicates the close button. A click outside never closes a modal: only Escape, its close button or an action inside does, so every modal has both. Use `ui/Modal`; a modal that draws its own dimmed layer spreads `modalBackdrop` (`src/renderer/lib/modalBackdrop.ts`) on it. Menus and popovers still close on a press outside.
@@ -44,11 +44,11 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 
 - **Colour means identity, state or status. Never decoration.**
   - Identity: one categorical hue per nav item, only at icon scale (tinted nav tile, that page's heading icons).
-  - State: the accent fills an "on" switch and tints the selected nav row. Do not spread the lilac accent; at most one accent-filled primary action per screen, usually none (neutral buttons).
+  - State: the accent fills an "on" switch. Do not spread the lilac accent; at most one accent-filled primary action per screen, usually none (neutral buttons).
   - Status: success / warning / danger on status words or a small dot by the name, never next to a switch. When a page hue collides with a status colour (a green page hue beside success green), use the accent for that page's action icons.
 - **Icons replace or clarify text** wherever they can: nav items, logos that identify a row, section-heading icons (bare, 15px, all-or-none per page), and **icon-only buttons for common actions** (download, cancel, delete, retry, refresh, edit, add, copy, open, more) with a tooltip and aria-label. Keep a text label only for an uncommon, destructive-and-final, or ambiguous action. One icon family (Hugeicons); 14px in controls, 15px in headings.
 - **Small doses of colour on icons are welcome:** the accent or page hue on a row's primary action icon, success green on an "installed/connected" check, the accent on a progress ring. Never colour a whole row, block of text or surface.
-- **Selection is a filled background** (plus the shared specular top light). Never side or edge bars.
+- **Selection is a filled background** (plus the shared specular top light; in a list beside a pane, the band of light in `specular.css`). Never side or edge bars.
 
 ## 6. Controls
 

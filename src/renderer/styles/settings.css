@@ -5,18 +5,19 @@
    and toggles, Fluent 2 layout (4px spacing ramp) and switch, Material 3
    lists and dividers, macOS System Settings sidebar tiles.
 
-    1. One surface per group, no other cards. A section is a heading
-       (with its icon, description and action) on the page, then its rows on
-       ONE group surface (.settings-group-rows): barely lifted from the page
-       (--settings-surface), --ui-card-radius, no border, and a very faint
-       specular edge (--settings-surface-edge) as its only outline. Groups
-       without rows get no surface. Besides that surface, only form controls
-       (inputs, selects, segmented controls, buttons) and modal UI are boxed.
-       Dialogs stay flat: groups inside them get no surface.
+    1. One surface per page: the raised pane the chat has too
+       (.settings-pane, frameless-shell.css). A section is a heading (with
+       its icon, description and action), then its rows straight on the pane,
+       flush with the heading; the row under the pointer takes the selected
+       row's band of light. Only form controls (inputs, selects, segmented
+       controls, buttons), modal UI and things that are objects of their own
+       (a device) are boxed. Outside Settings (.settings-scope) a group's
+       rows (.settings-group-rows) sit on one faint surface instead
+       (--settings-surface, --settings-surface-edge); dialogs stay flat.
     2. No nesting. Never put a container inside a container. Expanded rows
        and indented sub-rows stay on their group's surface; a sub-group
-       ("From other apps") is a sibling surface, never inside another; the
-       Advanced disclosure is not a surface, only its groups are.
+       ("From other apps") is a sibling, never inside another; the Advanced
+       disclosure is not a surface.
     3. Icons only where they help find something: nav items, logos that
        identify an item, and section headings on pages with several distinct
        sections (Appearance, Notifications, Skills, MCP servers, Trash...).
@@ -41,9 +42,10 @@
     8. Every control is --settings-control-h tall with --ui-control-radius
        and control text size. Same control type, same width in a section.
        Switches are the exception: a 28x16 track centred in the row.
-    9. Selection is a filled background only (--ui-selected-fill plus the
-       shared specular top light). No side or edge bars, no outlines, no
-       gradients, no coloured glows. Keyboard focus is a fill too
+    9. Selection is a filled background only: in a list beside a pane the
+       selected row's band of light (specular.css), elsewhere
+       --ui-selected-fill plus the shared specular top light. No side or edge
+       bars, no outlines, no coloured glows. Keyboard focus is a fill too
        (--ui-focus-layer), never an outline or ring.
    10. One readable column (--settings-content-w, 720px); left edges of text
        and right edges of controls line up down the page. Only Providers,
@@ -59,8 +61,8 @@
        - Identity: each nav item has one categorical hue (--hue-1 ... -6, or
          neutral). It shows only at icon scale: the nav tile (hue at 15%
          behind a hued glyph) and the open page's heading icons.
-       - State: the accent fills an "on" switch and tints the selected nav
-         row. Nowhere else by default; don't spread lilac.
+       - State: the accent fills an "on" switch. Nowhere else by default;
+         don't spread lilac.
        - Status: --success / --warning / --danger on status text and
          status glyphs (an "installed/connected" check, a warning icon).
        - Icon touches: a row's primary action icon may take the page hue
@@ -120,7 +122,7 @@
   -webkit-app-region: no-drag;
 }
 
-/* Group surface (rule 1), per theme like --ui-specular in polish.css: a fill a
+/* Group surface (rule 1; in Settings only choices in its dialogs), per theme like --ui-specular in polish.css: a fill a
    few percent off the page and an edge drawn only by light, a faint top glint
    and a fainter bottom lip. Light themes darken instead and drop the glint;
    high contrast swaps both for a plain hairline. */
@@ -159,6 +161,10 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
   -webkit-app-region: no-drag;
 }
 
+.settings-page > .settings-header {
+  border-bottom: 0;
+}
+
 .settings-body {
   flex: 1;
   width: 100%;
@@ -169,11 +175,11 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
 }
 
 /* ---------- Nav ---------- */
+/* As wide as the rail and the threads sidebar, so the page's pane sits where the chat's does. */
 .settings-nav {
-  flex: 0 0 264px;
-  width: 264px;
+  flex: none;
+  width: clamp(264px, calc(var(--navigation-rail-width) + var(--threads-sidebar-width) + 1px), 380px);
   padding: var(--space-16) var(--space-32);
-  border-right: 1px solid var(--ui-line);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -314,6 +320,15 @@ html[data-theme='high-contrast'] .settings-nav-item-icon {
 
 /* Pages whose hue reads as a status colour (3 green ~ success, 4 amber ~ warning,
    6 rose ~ danger) keep the accent for action icons, so status colours keep one meaning. */
+
+/* ---------- The page's pane (its surface and edge light: frameless-shell.css) ---------- */
+.settings-pane {
+  /* Its own stacking context: a row's band of light lies over the pane and under the text, and a dialog opened from a
+     page covers the list beside it. */
+  z-index: 2;
+  display: flex;
+  flex: 1;
+}
 
 /* ---------- Content column ---------- */
 .settings-content {
@@ -476,7 +491,8 @@ html[data-theme='high-contrast'] .settings-group-icon {
   display: none;
 }
 
-/* Never nested, and flat inside dialogs. */
+/* In Settings the page's pane is the surface. Never nested, and flat inside dialogs. */
+.settings-page .settings-group-rows,
 .settings-group-rows .settings-group-rows,
 [role='dialog'] .settings-group-rows {
   --settings-surface-x: 0px;
@@ -500,18 +516,45 @@ html[data-theme='high-contrast'] .settings-group-icon {
   background: var(--ui-hover);
 }
 
+.settings-page .settings-group-rows > .settings-item:hover,
 .settings-group-rows .settings-group-rows > .settings-item:hover,
 [role='dialog'] .settings-group-rows > .settings-item:hover {
   background: none;
 }
 
+/* The row under the pointer takes the selected row's band of light, a little past its text on both sides. A dialog's rows
+   stay flat. */
+.settings-content .settings-group-rows > .settings-item {
+  position: relative;
+}
+
+.settings-content .settings-group-rows > .settings-item::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-12));
+  z-index: -1;
+  border-radius: var(--ui-row-radius);
+  background: linear-gradient(90deg, var(--selected-row-fill-edge), var(--selected-row-fill-mid), var(--selected-row-fill-edge));
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+
+.settings-content .settings-group-rows > .settings-item:hover:not([role='dialog'] *)::before {
+  opacity: 1;
+}
+
+html[data-theme='high-contrast'] .settings-content .settings-group-rows > .settings-item::before {
+  background: var(--ui-hover);
+}
+
 /* The hover fill follows the surface's corners. */
-.settings-group-rows > :is(.settings-item, .prov-row):first-child {
+.settings-group-rows > .settings-item:first-child {
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
 }
 
-.settings-group-rows > :is(.settings-item, .prov-row):last-child {
+.settings-group-rows > .settings-item:last-child {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
 }
@@ -1843,9 +1886,8 @@ html[data-theme='high-contrast'] .notification-channel.on {
   background-image: var(--ui-focus-layer);
 }
 
-/* The column labels, on the heading line, over their columns (the rows' inset is --space-16). */
+/* The column labels, on the heading line, over their columns. */
 .notification-channel-labels {
-  margin-right: var(--space-16);
   align-self: flex-end;
 }
 
