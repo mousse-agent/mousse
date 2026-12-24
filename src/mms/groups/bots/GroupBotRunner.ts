@@ -19,7 +19,7 @@ const LONGEST_RETRY_MS = 5 * 60_000
  * No connection: only this is tried again after a wait. Whatever else fails waits for the next word about the Group,
  * or for the service to say that it may work now (a bot just added has no pass yet, a server is busy).
  */
-const UNREACHABLE = new Set<unknown>([undefined, 'unavailable', 'offline'])
+const UNREACHABLE = new Set<unknown>(['unavailable', 'offline'])
 /** A watch that ended for good: the bot's owner lost the Group. */
 const ENDED_FOR_GOOD = new Set<unknown>(['access_denied', 'trust_failed'])
 const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']

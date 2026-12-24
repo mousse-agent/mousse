@@ -624,6 +624,17 @@ describe('groups.watch dispatch', () => {
     await domains.dispatch(win, 'groups.away', { away: true })
     lifetime.abort()
     expect(groups.seen(win.connection!.id)).toBe(true)
+    // Nor does one that closed while its profile was being found.
+    const closing = new AbortController()
+    const late = Promise.withResolvers<GroupService>()
+    const slowly = new DomainHandlerRegistry()
+    registerGroupWatch(slowly, () => late.promise)
+    const gone = expect(slowly.dispatch(ctx({ lifetime: closing.signal }), 'groups.away', { away: true })).rejects.toMatchObject({ code: 'unavailable' })
+    await tick()
+    closing.abort()
+    late.resolve(groups)
+    await gone
+    expect(groups.seen(win.connection!.id)).toBe(true)
     await groups.close()
   })
 

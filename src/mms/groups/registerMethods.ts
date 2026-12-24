@@ -212,6 +212,8 @@ export function registerGroupWatch(
       throw new DomainRpcError('unavailable', 'Group profile unavailable')
     }
     if (groups.profileId !== profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
+    // It closed meanwhile: nothing would forget it later.
+    if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
     return { connection, groups }
   }
   /** Forgets the window once it closes. */

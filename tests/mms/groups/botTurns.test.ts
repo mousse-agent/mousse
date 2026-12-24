@@ -227,7 +227,7 @@ describe('GroupBotRunner', () => {
     const r = retried(poll)
     await r.runner.start()
     poll.mockClear()
-    r.watch.mockRejectedValueOnce(new Error('gone')).mockRejectedValueOnce(new Error('gone'))
+    r.watch.mockRejectedValueOnce(refusal('unavailable')).mockRejectedValueOnce(refusal('unavailable'))
     r.deliver({ reason: 'ended', error: 'unavailable' })
     const first = r.waits[0].ms
     expect(first).toBeLessThanOrEqual(5_000)
@@ -270,7 +270,7 @@ describe('GroupBotRunner', () => {
   const settle = () => new Promise((resolve) => setImmediate(resolve))
   const refusal = (code: string) => Object.assign(new Error(code), { code })
 
-  it.each(['busy', 'storage_unavailable', 'access_denied'])('reads which channels a Group has once, and after %s again only at a word', async (code) => {
+  it.each(['busy', 'storage_unavailable', 'access_denied', ''])('reads which channels a Group has once, and after %s again only at a word', async (code) => {
     const poll = vi.fn(async () => 'ok' as const)
     const r = retried(poll)
     r.call.mockRejectedValue(refusal(code))
