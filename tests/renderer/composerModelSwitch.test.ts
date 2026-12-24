@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import { model } from '../providerSnapshotFixture'
 import type { Thread } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -92,6 +93,9 @@ async function pick(name: string): Promise<void> {
   await act(async () => { row.querySelector<HTMLButtonElement>('.model-picker-row-main')!.click() })
   await settle(3)
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

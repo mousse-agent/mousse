@@ -394,6 +394,8 @@ import {
   editQueuedMessage,
   editRefusal,
   enqueueMessage,
+  HELD_BACK_ERROR,
+  holdForChangedHistory,
   holdQueueAfterStop,
   liftStopHold,
   orderAfterStop,
@@ -406,6 +408,7 @@ import {
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
+  queueGoesOn,
   queueRevision,
   QueueValidationError,
   releaseClaim,
@@ -3146,7 +3149,8 @@ export class OrchestratorService extends EventEmitter {
     busy: (threadId) => {
       const session = this.getOrCreateSession(threadId)
       this.refreshSessionQueueFromDisk(session)
-      return session.isTurnRunning() || session.turnAdmitted || listPendingQueue(session.queue).some((item) => item.intent === 'normal')
+      // A message held since the conversation changed runs only when the person sends it, so the goal does not wait for it.
+      return session.isTurnRunning() || session.turnAdmitted || listPendingQueue(session.queue).some((item) => item.intent === 'normal' && !item.heldForChangedHistory)
     },
     waitingForPerson: (threadId) => this.questions.waitsForPerson(threadId) || this.runEngine.approvals.listPending(threadId).length > 0,
     now: () => new Date().toISOString()
@@ -10359,7 +10363,8 @@ export class OrchestratorService extends EventEmitter {
     const startSha = this.threadStore?.getThread(threadId)?.workspaceBinding?.startSha
     if (!startSha) return
     const manager = new ThreadWorkspaceManager(threadDir)
-    if (manager.load()) return
+    // A start stopped before its worktree was registered begins again, from the same commit.
+    if (manager.load() && !await manager.reconcileFailedProvision(projectPath, signal)) return
     onStep?.('worktree')
     await manager.provision(threadId, 'main', projectPath, signal, lease ?? undefined, startSha, { nameFrom })
   }
@@ -11234,7 +11239,8 @@ export class OrchestratorService extends EventEmitter {
     }
     let seed: Record<string, unknown>
     try {
-      const existing = manager.load()
+      // A start stopped before its worktree was registered begins again, from the same commit.
+      const existing = await manager.reconcileFailedProvision(projectPath, signal) ? undefined : manager.load()
       if (pinned) {
         const pin = readForkCheckpointPin(threadDir)
         if (!pin) {
@@ -11268,7 +11274,8 @@ export class OrchestratorService extends EventEmitter {
         })
       }
     } catch (error) {
-      if (pinned) throw error
+      // A Stop says nothing about the fork's start: the next message seeds it again.
+      if (pinned || signal?.aborted) throw error
       seed = { kind: 'failed', error: error instanceof Error ? error.message : String(error) }
       console.warn('fork workspace seed failed; the fork provisions from the primary checkout', { threadId, error: seed.error })
     }
@@ -14751,11 +14758,11 @@ export class OrchestratorService extends EventEmitter {
    * cancelled (only still-queued ones: a claimed item's run may be starting), the notice rows it held go back to
    * pending, and a queued workflow command it was is cancelled for good.
    */
-  private queueEffects(engine: RunEngine, effects: { threadId: string; itemId: string; cancelRunIds?: readonly (string | undefined)[]; releaseInboxIds?: readonly string[]; workflowInvocationId?: string; byAgent?: boolean }): void {
+  private queueEffects(engine: RunEngine, effects: { threadId: string; itemId: string; cancelRunIds?: readonly (string | undefined)[]; releaseInboxIds?: readonly string[]; workflowInvocationId?: string; byAgent?: boolean; error?: string }): void {
     for (const runId of effects.cancelRunIds ?? []) {
       if (!runId || engine.getRun(runId)?.status !== 'queued') continue
       try {
-        engine.markTerminal(runId, 'cancelled', { interruptedBy: effects.byAgent ? 'agent' : 'user' })
+        engine.markTerminal(runId, 'cancelled', { interruptedBy: effects.byAgent ? 'agent' : 'user', ...(effects.error ? { error: effects.error } : {}) })
       } catch (error) {
         // A run from an earlier daemon epoch is the reconciler's; anything else rolls the whole change back.
         if (!(error instanceof RunStoreError && error.code === 'stale_write')) throw error
@@ -16540,12 +16547,12 @@ export class OrchestratorService extends EventEmitter {
    * A personal bot stopped the thread's turn: the messages that bot queued there are not held for the person. They go
    * first, in the order they were queued, and run once the stopped turn has ended, as a message a person sends after
    * their own Stop does; that turn then lifts the hold on the rest, as any turn that starts does. Messages anyone else
-   * queued stay held until then, also after a restart. Best effort: a queue that cannot be saved stays held.
+   * queued stay held until then, also after a restart, and so does its own once the conversation has changed since. Best effort: a queue that cannot be saved stays held.
    */
   private releaseOwnQueuedAfterStop(threadId: string, botId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || threadId === '__unbound__') return
-    const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal
+    const own = (item: QueuedMessage): boolean => item.state === 'pending' && item.intent === 'normal' && !item.internal && !item.heldForChangedHistory
       && item.origin?.kind === 'agent' && !item.origin.from && item.origin.bot?.id === botId
     let released = false
     const release = (items: QueuedMessage[]): QueuedMessage[] => {
@@ -16596,10 +16603,59 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * Whether the thread's conversation cannot change now: a turn runs, or a waiting message starts one by itself. A
+   * message that waits for the person (held by a Stop, or behind one kept for Retry) blocks nothing, and stays held for
+   * them when the conversation changes (`holdForChangedConversation`).
+   */
   isConversationHistoryBusy(threadId: string): boolean {
     const session = this.getOrCreateSession(threadId)
     this.refreshSessionQueueFromDisk(session)
-    return session.isTurnRunning() || listPendingQueue(session.queue).length > 0
+    return session.isTurnRunning() || queueGoesOn(listPendingQueue(session.queue), this.threadStore?.getThread(threadId)?.setupFailure)
+  }
+
+  /**
+   * The thread's conversation is about to change: what waits for the person was written for the one it leaves, so no turn
+   * that starts sends it any more, only they do. The runs that waited for those messages end in the same write, so nobody
+   * waits for them. Saved first; a queue that cannot be saved leaves the conversation as it is, so a change of more steps
+   * (an edited prompt, another version) calls it before its first one.
+   */
+  holdForChangedConversation(threadId: string): void {
+    const session = this.getOrCreateSession(threadId)
+    const failure = this.threadStore?.getThread(threadId)?.setupFailure
+    this.refreshSessionQueueFromDisk(session)
+    if (holdForChangedHistory(session.queue, failure) === session.queue) return
+    const queue = this.queueStore
+    const hold = (items: QueuedMessage[], endRun: (item: QueuedMessage) => void): QueuedMessage[] => {
+      const next = holdForChangedHistory(items, failure)
+      const held = new Set(next.filter((item, index) => item !== items[index]).map((item) => item.id))
+      for (const item of items) if (held.has(item.id) && item.runId) endRun(item)
+      return next
+    }
+    session.queue = queue
+      ? queue.mutate(threadId, (items) => hold(items, (item) => this.queueEffects(this.runEngine, { threadId, itemId: item.id, cancelRunIds: [item.runId], error: HELD_BACK_ERROR })))
+      : hold(session.queue, (item) => this.cancelQueuedRuns([item.runId]))
+    this.emitQueueUpdated(threadId, session.queue)
+  }
+
+  /**
+   * The one step in which a thread's conversation changes (another version, an edited prompt, Undo, Redo): what waits for
+   * the person is held for them, `change` rewrites the messages, and what was known of the old history goes. `busy` is the
+   * error while a turn runs.
+   */
+  private changeConversation(threadId: string, busy: string, change: (session: ThreadSession) => void): void {
+    const session = this.getOrCreateSession(threadId)
+    if (session.isTurnRunning()) throw new Error(busy)
+    this.holdForChangedConversation(threadId)
+    this.sessionAls.run(session, () => {
+      change(session)
+      // The window, measurement and prompt cache record reported before no longer match this history.
+      session.contextMeasurement = { kind: 'unknown' }
+      session.cacheObservation = { kind: 'unknown' }
+      this.providerContexts.delete(threadId)
+      this.persist(true)
+      this.emitThreadMessages(threadId, session.messages, true)
+    })
   }
 
   /**
@@ -20632,9 +20688,7 @@ export class OrchestratorService extends EventEmitter {
     presentationMessageStart: number,
     _boundary: ConversationBoundary
   ): void {
-    const session = this.getOrCreateSession(threadId)
-    if (session.isTurnRunning()) throw new Error('Cannot restore conversation context while a turn is running.')
-    this.sessionAls.run(session, () => {
+    this.changeConversation(threadId, 'Cannot restore conversation context while a turn is running.', (session) => {
       const undoneTurns = new Set<string>()
       for (let index = Math.max(0, presentationMessageStart); index < session.messages.length; index += 1) {
         const turnId = session.messages[index].turnId
@@ -20652,14 +20706,8 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('the kept answers of an undone turn could not be removed', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
-      // The window and measurement reported before undo no longer match this head.
-      session.contextMeasurement = { kind: 'unknown' }
-      session.cacheObservation = { kind: 'unknown' }
-      this.providerContexts.delete(threadId)
-      this.persist(true)
-      this.emitThreadMessages(threadId, session.messages, true)
-      this.recordLastReply(threadId, true)
     })
+    this.recordLastReply(threadId, true)
   }
 
   restoreConversationActionEnd(
@@ -20668,9 +20716,7 @@ export class OrchestratorService extends EventEmitter {
     presentationMessageEnd: number,
     _boundary: ConversationBoundary
   ): void {
-    const session = this.getOrCreateSession(threadId)
-    if (session.isTurnRunning()) throw new Error('Cannot redo conversation context while a turn is running.')
-    this.sessionAls.run(session, () => {
+    this.changeConversation(threadId, 'Cannot redo conversation context while a turn is running.', (session) => {
       for (
         let index = Math.max(0, presentationMessageStart);
         index < Math.min(presentationMessageEnd, session.messages.length);
@@ -20683,14 +20729,8 @@ export class OrchestratorService extends EventEmitter {
           hidden: hiddenBeforeUndo ? true : undefined
         }
       }
-      // The window and measurement reported before redo no longer match this head.
-      session.contextMeasurement = { kind: 'unknown' }
-      session.cacheObservation = { kind: 'unknown' }
-      this.providerContexts.delete(threadId)
-      this.persist(true)
-      this.emitThreadMessages(threadId, session.messages, true)
-      this.recordLastReply(threadId, true)
     })
+    this.recordLastReply(threadId, true)
   }
 
   /**
@@ -20877,16 +20917,8 @@ export class OrchestratorService extends EventEmitter {
     threadId: string,
     messages: ChatMessage[]
   ): void {
-    const session = this.getOrCreateSession(threadId)
-    if (session.isTurnRunning()) throw new Error('Cannot activate a conversation branch while a turn is running.')
-    this.sessionAls.run(session, () => {
+    this.changeConversation(threadId, 'Cannot activate a conversation branch while a turn is running.', (session) => {
       session.messages = structuredClone(messages)
-      // Another history: any earlier measurement or prompt cache record no longer applies.
-      session.contextMeasurement = { kind: 'unknown' }
-      session.cacheObservation = { kind: 'unknown' }
-      this.providerContexts.delete(threadId)
-      this.persist(true)
-      this.emitThreadMessages(threadId, session.messages, true)
     })
   }
 

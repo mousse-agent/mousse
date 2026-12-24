@@ -290,7 +290,7 @@ export class RemoteSettleFollower {
     const followed = found.followed as Extract<Followed, { kind: 'ended' }>
     const run = followed.runId ? found.runs.find((entry) => entry.runId === followed.runId) : undefined
     let details: RemoteNoticeDetails | undefined
-    if (run && TERMINAL_RUN_STATUSES.has(run.status) && followed.status !== 'removed') {
+    if (run && TERMINAL_RUN_STATUSES.has(run.status) && followed.status !== 'removed' && followed.status !== 'held_back') {
       let reply = lastReply?.status === 'finished' && lastReply.run?.runId === run.runId ? lastReply : undefined
       // The reply of a run the follow did not end on (a hand-off, a restart): one short wait on it, which answers at once.
       if (!reply) reply = await reads.follow(target, { runId: run.runId, timeoutMs: 1_000, signal }).catch(() => undefined)

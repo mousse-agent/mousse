@@ -5,13 +5,14 @@
  * `refs/mousse/delegations/`, and never merged into the parent.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { DelegateTaskInput, DelegationToolHost } from '../../src/mms/run/mcp/appTools/delegation'
+import * as checkout from '../../src/mms/worktree/worktreeCheckout'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { SubagentResultReport } from '../../src/shared/subagentResult'
@@ -53,6 +54,7 @@ describe('Give each subagent its own worktree', () => {
   const stops: Array<() => Promise<void>> = []
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     for (const stop of stops.splice(0).reverse()) await stop().catch(() => undefined)
     if (previousHome === undefined) delete process.env.MOUSSE_HOME
     else process.env.MOUSSE_HOME = previousHome
@@ -135,6 +137,26 @@ describe('Give each subagent its own worktree', () => {
     expect(existsSync(join(parentWorkspace.worktreePath, 'child.txt'))).toBe(false)
     expect(existsSync(join(projectDir, 'child.txt'))).toBe(false)
     expect(git(projectDir, 'status', '--porcelain')).toBe('')
+  }, 60_000)
+
+  it('on: a subagent whose worktree was only half registered starts from the parent\'s commit at its next message', async () => {
+    const outcomes: Record<string, Record<string, unknown>> = {}
+    const { d, thread, state } = daemon(true, async (delegation) => {
+      const register = checkout.registerWorktree
+      vi.spyOn(checkout, 'registerWorktree').mockImplementationOnce(async (input) => {
+        await register({ ...input, run: checkout.worktreeGit })
+        rmSync(join(git(input.add[0]!, 'rev-parse', '--absolute-git-dir'), 'HEAD'))
+        throw new Error('Git was killed')
+      })
+      outcomes.worker = await delegate(delegation, { role: 'implement' }, 'worker')
+    })
+    await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
+    const childId = outcomes.worker.childThreadId as string
+    await waitFor(() => d.engine.getRun(outcomes.worker.childRunId as string)?.status === 'failed', 'the child run to fail', RUN_WAIT_MS)
+    expect(workspaceOf(d, childId)!.lifecycle).toBe('provisioning')
+    await d.orch.send('Try again', false, { threadId: childId, clientRequestId: 'again' })
+    expect(workspaceOf(d, childId)).toMatchObject({ lifecycle: 'ready', baseSha: state.parentHead })
+    expect(state.childCwds).toHaveLength(1)
   }, 60_000)
 
   it('on: the result is reported with its base and result pinned under refs/mousse/delegations/, and never merged', async () => {

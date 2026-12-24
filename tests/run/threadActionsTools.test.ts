@@ -228,6 +228,13 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       const stopped = JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId })).text)
       expect(stopped.held).toMatchObject({ count: 1, items: [{ id: 'q-held', preview: 'Check the signup page too.' }] })
       expect(stopped.held.note).toMatch(/until a person sends it or the thread runs a turn again/)
+      // One held since the conversation there changed: a turn does not send it.
+      const { heldForChangedHistory: _, ...held } = { ...queued('q-old', 'Old.', true), heldForChangedHistory: true as const }
+      const stop = async (toolCallId: string) => JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId })).text).held.note as string
+      items = [{ ...held, heldForChangedHistory: true }]
+      expect(await stop('mcp:stop-old')).toMatch(/until a person sends it\.$/)
+      items = [...items, queued('q-held', 'Check.', true)]
+      expect(await stop('mcp:stop-both')).toMatch(/until a person sends it or the thread runs a turn again\. 1 of them was written before the conversation there changed: only a person sends that one\.$/)
       items = [queued('q-free', 'Not held.')]
       expect(JSON.parse((await call('thread_stop', { threadId: 'target', runId: targetRun.runId }, { toolCallId: 'mcp:stop-2' })).text)).not.toHaveProperty('held')
     })

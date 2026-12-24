@@ -7,13 +7,14 @@
  *
  * The real chat with the bridge stubbed; main's answers are built by main's own error mapping.
  */
-import { act, createElement, Fragment } from 'react'
+import { createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { guiSendFailureAnswer } from '../../src/main/mms/requestErrors'
 import { HELLO_TIMEOUT_CODE } from '../../src/mms/protocol/client'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -190,6 +191,9 @@ const notice = () => host.querySelector('.composer-notice')
 const button = (name: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === name)
 const shownPrompts = (store: Awaited<ReturnType<typeof start>>) =>
   store.getState().messages.filter((message) => message.role === 'user').map((message) => message.content)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

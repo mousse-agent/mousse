@@ -6,12 +6,13 @@
  * driver runs, then looks again; a failed installer is said and turns nothing on; Not now closes it; another window's
  * change shows at once.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 import type { ComputerUseSetupRequestView, ComputerUseStatus } from '../../src/shared/computerUse'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -123,6 +124,9 @@ const changed = async (threadId = THREAD.id) => {
   await settle()
 }
 const turnedOn = () => service.log.filter(([name, partial]) => name === 'settings.set' && (partial as { agentAccess?: unknown }).agentAccess)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

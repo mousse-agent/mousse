@@ -768,6 +768,8 @@ export interface HarnessGatewayOptions {
   cwd?: () => string
   /** Display names of pi providers (`ProviderAuthService.getProviderDisplayName`). */
   piDisplayName?: (providerId: string) => string
+  /** Stands for the providers' voice models (`ProviderAuthService.voiceSignature`), told with every snapshots event. */
+  voices?: () => string
   shellPath?: () => Promise<ShellPathResult>
   /**
    * Reads the PATH again for a forced check (Recheck, after an install, before an update), so a CLI
@@ -4634,7 +4636,8 @@ export class Harness implements HarnessGateway {
         return []
       }
     })
-    this.emit({ type: 'snapshots', data: { scope, snapshots } })
+    const voices = this.options.voices?.()
+    this.emit({ type: 'snapshots', data: { scope, snapshots, ...(voices ? { voices } : {}) } })
   }
 
   private emit(event: HarnessGatewayEvent): void {
