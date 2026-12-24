@@ -390,7 +390,10 @@ export type GroupCapability =
   | typeof GROUP_WATCH
   | 'groups.messages.meta'
   | typeof GROUP_SEND_MENTIONS
-export type GroupWatchInput = Group & { channelIds: string[] }
+/** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
+export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
+/** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */
+export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
 /**
  * The channels the watch covers, each with the head it was watched from: every later message is pushed. A window reads
  * up to these heads after the reply, and the Group's details when `revision` is not the one it shows. An older client
@@ -398,6 +401,8 @@ export type GroupWatchInput = Group & { channelIds: string[] }
  */
 export type GroupWatchReply = Group & {
   revision?: string
+  /** Absent when every channel asked for is covered. */
+  notLive?: GroupNotLive
   channels: { channelId: string; head: string; maxRead?: string }[]
 }
 /** A change the window reads again: a new message (`groups.open` with `after`), read position update, or the Group's details. */
@@ -406,6 +411,8 @@ export type GroupWatchEvent =
   | (Channel & { reason: 'read'; maxRead: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
+  // Another window's channel took a place: which channels are covered now, and which are not.
+  | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
 /** What the profile's chat Group client advertised: only these may be offered in the UI. */

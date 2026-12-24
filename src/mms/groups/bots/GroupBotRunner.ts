@@ -163,6 +163,9 @@ export class GroupBotRunner {
 
   private async open(groupId: string, channelIds: string[]): Promise<GroupWatchReply | undefined> {
     const reply = (await this.deps.groups.watch({ groupId, channelIds }, this.connection, (event) => this.heard(groupId, event))) as GroupWatchReply | undefined
+    // A mention there is read when something is said in a channel that is live.
+    if (reply?.notLive)
+      this.deps.log?.('group bot bridge: the server of a Group needs an update to say when a bot is mentioned in all of its channels')
     // Stopped while the client answered: this runner's watch is not left behind.
     if (this.stopped) this.deps.groups.unwatch(groupId, this.connection)
     return reply

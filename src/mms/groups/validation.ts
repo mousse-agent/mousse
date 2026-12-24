@@ -10,6 +10,7 @@ import {
   type GroupSummary,
   type GroupTransferCalls,
   type GroupWatchEvent,
+  type GroupNotLive,
   type GroupWatchInput,
   type GroupCachedInput,
   type HostedGroupMethod
@@ -524,23 +525,26 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
 }
 
 /** A watch covers every channel of its Group that the member may read. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0 }) as (
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0 }, { shown: (v) => v === true }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
-  { ...watchTag, revision: count }
+  { ...watchTag, revision: count, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
-/** The client's `groups.watch` reply: the same Group, and channels asked for. An older server watches only the first 8. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string } {
+/** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
   if (!watchAck(value)) return false
-  const ack = value as { groupId: string; channels: { channelId: string }[] }
+  const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
+  const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]
   return (
     ack.groupId === input.groupId &&
     ack.channels.length > 0 &&
-    ack.channels.every((c) => input.channelIds.includes(c.channelId))
+    named.length === input.channelIds.length &&
+    new Set(named).size === named.length &&
+    named.every((id) => input.channelIds.includes(id))
   )
 }
 // The client's failure codes (`Failure` in mousse-spaces-client), and `unwatched` after `groups.unwatch`.
