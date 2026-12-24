@@ -8536,7 +8536,9 @@ export class OrchestratorService extends EventEmitter {
       }
       // A person's queued message has both a queue item and a queued run; a queued wake has only the run.
       try {
-        queued += Math.max(listPendingQueue(this.readQueue(id)).length, queuedRuns.get(id) ?? 0)
+        // A held notice starts no turn by itself and shows in no queue, so an archive stops nothing there.
+        const waiting = listPendingQueue(this.readQueue(id)).filter((item) => !item.heldNotice)
+        queued += Math.max(waiting.length, queuedRuns.get(id) ?? 0)
       } catch {
         unreadQueue = true
         queued += queuedRuns.get(id) ?? 0
