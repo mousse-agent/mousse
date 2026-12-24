@@ -2,16 +2,16 @@
  * A thread's browser as released phones (mousse-client `src/connection/threadPanels.ts`, `src/net/engine/threadView.ts`)
  * and desktops before the native browser watch and use it: a view stream that is a `mousse.rpc` stream of the thread's
  * lane whose first message is a `browser.watch`, and the hold, input and tab of the routed rows, on the same layer as a
- * bot's (`LegacyBrowsers`). A device reaches only that thread's tabs, under the routed checks read again on each change.
+ * bot's (`BrowserViews`). A device reaches only that thread's tabs, under the routed checks read again on each change.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, NetError, type NodeId } from '../../../../src/shared/net'
-import { LegacyThreadBrowsers, THREAD_VIEW_WATCH } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
+import { ThreadBrowserViews, THREAD_VIEW_WATCH } from '../../../../src/mms/bridge/remote/browserViews'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import { Channel } from '../../../../src/mms/netEngine/session/transport'
 import type { EngineMessage } from '../../../../src/mms/netEngine/session/frame'
 import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
-import { nativeHost } from './legacyFakes'
+import { nativeHost } from './browserViewFakes'
 
 const THREAD = 'thread-1'
 
@@ -22,7 +22,7 @@ function computer() {
   host.pages[1]!.threadId = 'thread-2'
   const access = { view: true, use: true, shared: new Set([THREAD, 'thread-2']) }
   const listeners = new Set<() => void>()
-  const views = new LegacyThreadBrowsers({
+  const views = new ThreadBrowserViews({
     source: () => host.source,
     admit: (_caller, threadId) => {
       if (!access.view) throw new NetError('forbidden')
@@ -46,7 +46,7 @@ function computer() {
 }
 
 /** A device's link: its engine host hands a `mousse.rpc` stream whose first message is a watch to the layer. */
-function device(views: LegacyThreadBrowsers) {
+function device(views: ThreadBrowserViews) {
   const node = newId('node') as NodeId
   const caller = { node, user: 'owner', grant: '1' }
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })

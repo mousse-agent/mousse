@@ -127,7 +127,7 @@ export interface EngineHostPort {
   botview?(connection: EngineConnection, stream: EngineStream): void
   /**
    * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
-   * own lane (`LegacyThreadBrowsers`). Answers the listener for the stream's messages, its first included; the caller is
+   * own lane (`ThreadBrowserViews`). Answers the listener for the stream's messages, its first included; the caller is
    * checked for each watch there. Without it the watch is `bad_request`, as from an older app.
    */
   threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void

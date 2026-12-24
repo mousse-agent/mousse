@@ -9,8 +9,8 @@ import { newId, NetError, type NodeId } from '../../../../src/shared/net'
 import type { BotLevel } from '../../../../src/shared/net/local'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
-import { LegacyBotBrowsers } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
-import { BOT, OTHER_BOT, nativeHost } from './legacyFakes'
+import { BotBrowserViews } from '../../../../src/mms/bridge/remote/browserViews'
+import { BOT, OTHER_BOT, nativeHost } from './browserViewFakes'
 import { remoteBotMethods, remoteBotVersions, validateRemoteBotParams, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import { Channel } from '../../../../src/mms/netEngine/session/transport'
@@ -26,7 +26,7 @@ function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
   const access = { level: options.level ?? 'full' as BotLevel, reach: true }
   const listeners = new Set<() => void>()
   const clock = { now: Date.now(), offset: 0 }
-  const views = new LegacyBotBrowsers({
+  const views = new BotBrowserViews({
     source: () => host.source,
     bot: (botId) => {
       if (botId !== BOT && botId !== OTHER_BOT) throw new Error('gone')
@@ -51,13 +51,13 @@ function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
   const methods = remoteBotMethods({
     bots: () => ({ get: (botId: string) => ({ summary: { id: botId } }) } as unknown as RemoteBotsPort),
     reach: { level: () => access.level, canReach: () => access.reach, isPhone: () => true },
-    legacyBrowser: views
+    browserViews: views
   })
   return { host, views, access, changed, device, methods, clock }
 }
 
 /** One device's link to the computer: its engine host serves `mousse.botview` with the layer. */
-function devicePair(views: LegacyBotBrowsers) {
+function devicePair(views: BotBrowserViews) {
   const node = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {

@@ -1,13 +1,13 @@
 /**
  * The rows another computer or a released phone uses for a thread's browser here (`browser.view.get`, `hold`, `tab`,
- * `send`), through the routed family's own checks to the layer over the native browser host (`LegacyThreadBrowsers`).
+ * `send`), through the routed family's own checks to the layer over the native browser host (`ThreadBrowserViews`).
  * A device reaches only that thread's own tabs, and never a thread this computer does not share.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { LegacyThreadBrowsers } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
+import { ThreadBrowserViews } from '../../../../src/mms/bridge/remote/browserViews'
 import type { RpcCaller } from '../../../../src/mms/net/contracts'
 import { cleanup } from '../hub/fixture'
-import { nativeHost } from '../remote/legacyFakes'
+import { nativeHost } from '../remote/browserViewFakes'
 import { routedOwner } from './routedFixture'
 
 afterEach(cleanup)
@@ -15,7 +15,7 @@ afterEach(cleanup)
 async function owner() {
   const host = nativeHost()
   let routes: Awaited<ReturnType<typeof routedOwner>>['routes'] | undefined
-  const views = new LegacyThreadBrowsers({
+  const views = new ThreadBrowserViews({
     source: () => host.source,
     admit: (caller, threadId) => routes!.admitThreadView(caller as RpcCaller, threadId),
     mayUse: (caller) => routes!.mayUseThreadBrowser(caller as RpcCaller),

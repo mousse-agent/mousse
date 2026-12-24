@@ -148,7 +148,7 @@ export const BOT_METHODS = {
   'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input', 'requestId']), refs: BY_BOT },
   'bots.browser.view': { level: 'use', remote: reads(['botId'], ['tabId']), refs: BY_BOT },
-  // The phone apps released before the native browser (`legacyBotBrowser.ts`): the state of a bot's browser, a hold of
+  // The phone apps released before the native browser (`browserViews.ts`): the state of a bot's browser, a hold of
   // the tab a view follows, the hold's numbered input and Show of a tab. Version 2 of `send`: typed text carries the
   // focus generation it was typed for and is refused as `focus-changed` once that moved on. Pictures come on a
   // `mousse.botview` stream of their own, never in a call.

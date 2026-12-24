@@ -1,11 +1,11 @@
 /**
- * The native browser host as the layer for released phones (`legacyBotBrowser.ts`) sees it, for its tests: a bot's
+ * The native browser host as the layer for released phones (`browserViews.ts`) sees it, for its tests: a bot's
  * tabs (and another bot's), pictures, focus and input, with gates that hold a capture or an input on its way.
  */
 import { vi } from 'vitest'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab, type BrowserHostPageSize } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
-import type { LegacyBotBrowserSource } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
+import type { BrowserSource } from '../../../../src/mms/bridge/remote/browserViews'
 
 export const BOT = 'bot-0123456789ab'
 export const OTHER_BOT = 'bot-ba9876543210'
@@ -33,7 +33,7 @@ export function nativeHost() {
   /** Every `setPageSize` call the layer made, in order (`null` means restored desktop layout). */
   const pageSizes: Array<{ threadId: string; tabId: string; page: BrowserHostPageSize | null }> = []
   let opened = 0
-  const source: LegacyBotBrowserSource = {
+  const source: BrowserSource = {
     controls,
     open: async (threadId, url) => {
       const page: Page = { id: `tab-new-${++opened}`, threadId, url: url ?? '', title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1, picture: `new-${opened}`, focus: { kind: 'none', generation: 1 } }

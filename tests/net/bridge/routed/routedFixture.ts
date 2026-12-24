@@ -75,7 +75,7 @@ export interface RoutedOwnerOptions {
    * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
    */
   bots?: { level?: 'use' | 'full'; reaches?: () => boolean; browser?: BotBrowserSource }
-  /** The threads' browsers the `browser.view.*` rows reach (`LegacyThreadBrowsers`). */
+  /** The threads' browsers the `browser.view.*` rows reach (`ThreadBrowserViews`). */
   threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
   /** What the owner's terminals are told about the devices: its name, a first terminal. */
   terminals?: {

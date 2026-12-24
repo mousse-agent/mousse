@@ -1,17 +1,17 @@
 import { parseBrowserHostInput, type BrowserHostInput } from '../../../shared/browserHostTransport'
 import { botBrowserControl, botBrowserView, type BotBrowserSource } from './botBrowser'
+import type { BotBrowserViews } from './browserViews'
 import {
   isHoldId,
   isRequestId,
   isWatchId,
-  legacyHoldRequest,
-  legacySentInputs,
-  legacyTabRequest,
-  type LegacyBotBrowsers,
-  type LegacyHoldRequest,
-  type LegacySent,
-  type LegacyTabRequest
-} from './legacyBotBrowser'
+  viewHoldRequest,
+  sentInputs,
+  viewTabRequest,
+  type ViewHoldRequest,
+  type SentInput,
+  type ViewTabRequest
+} from '../../../shared/browserView'
 import { heardPartsOf } from '../../../shared/heardReply'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
@@ -288,15 +288,15 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.browser.hold':
       ok(isWatchId(p.viewId))
-      p.request = parsedOrBad(() => legacyHoldRequest(p.request))
+      p.request = parsedOrBad(() => viewHoldRequest(p.request))
       break
     case 'bots.browser.send':
       ok(isWatchId(p.viewId) && isHoldId(p.holdId))
-      p.inputs = parsedOrBad(() => legacySentInputs(p.inputs))
+      p.inputs = parsedOrBad(() => sentInputs(p.inputs))
       break
     case 'bots.browser.tab':
       ok(isWatchId(p.viewId))
-      p.request = parsedOrBad(() => legacyTabRequest(p.request))
+      p.request = parsedOrBad(() => viewTabRequest(p.request))
       break
     case 'bots.browser.resume':
       ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
@@ -1130,8 +1130,8 @@ export function remoteBotMethods(options: {
   /** The profile's bots; undefined when its `bots.db` could not be opened. */
   bots(): RemoteBotsPort | undefined
   browser?: BotBrowserSource
-  /** The bots' browsers as the phone apps released before the native browser read and use them (`legacyBotBrowser.ts`). */
-  legacyBrowser?: Pick<LegacyBotBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
+  /** The bots' browsers as the phone apps released before the native browser read and use them (`browserViews.ts`). */
+  browserViews?: Pick<BotBrowserViews, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
   /**
    * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
    * bot starts or messages in that chat turn to it, and its Allow of "use your threads" needs Full access. The service
@@ -1493,9 +1493,9 @@ export function remoteBotMethods(options: {
           throw new NetError('conflict', botActionRefusalText('bot_action_too_large'), { details: { reason: 'bot_action_too_large' } })
       }
   }
-  const legacy = (): NonNullable<typeof options.legacyBrowser> => {
-    if (!options.legacyBrowser) throw new NetError('conflict', 'The browser is unavailable on this computer.')
-    return options.legacyBrowser
+  const legacy = (): NonNullable<typeof options.browserViews> => {
+    if (!options.browserViews) throw new NetError('conflict', 'The browser is unavailable on this computer.')
+    return options.browserViews
   }
   return [
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
@@ -1518,11 +1518,11 @@ export function remoteBotMethods(options: {
     method('bots.browser.get', async (p, _port, context) =>
       legacy().get(context.caller.node, botId(p), p.viewId as string | undefined, context.signal)),
     method('bots.browser.hold', async (p, _port, context) =>
-      legacy().hold(context.caller.node, botId(p), p.viewId as string, p.request as LegacyHoldRequest, context.signal)),
+      legacy().hold(context.caller.node, botId(p), p.viewId as string, p.request as ViewHoldRequest, context.signal)),
     method('bots.browser.send', async (p, _port, context) =>
-      legacy().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as LegacySent[], context.signal)),
+      legacy().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as SentInput[], context.signal)),
     method('bots.browser.tab', async (p, _port, context) =>
-      legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as LegacyTabRequest, context.signal)),
+      legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as ViewTabRequest, context.signal)),
     method('bots.browser.resume', async (p, _port, context) =>
       legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
     method('bots.browser.view', async (p, _port, context) => {

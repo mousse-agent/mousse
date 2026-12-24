@@ -82,7 +82,8 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
-import { isHoldId, isRequestId, isWatchId, legacyHoldRequest, legacySentInputs, legacyTabRequest, type LegacyThreadBrowsers } from '../remote/legacyBotBrowser'
+import type { ThreadBrowserViews } from '../remote/browserViews'
+import { isHoldId, isRequestId, isWatchId, sentInputs, viewHoldRequest, viewTabRequest } from '../../../shared/browserView'
 import { checkSentThreadFiles, checkThreadFiles, keepSentThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles, type SentThreadFile } from './threadFiles'
 import { ROUTED_FILES_KEY, ROUTED_SENT_FILES_KEY, THREAD_FILES_MAX, THREAD_SENT_FILE_BYTES } from '../../../shared/bridge/threadFiles'
 
@@ -134,7 +135,7 @@ export interface OwnerRoutesOptions {
   /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
   devices?: DevicesHost
   /** The threads' browsers as other computers and phones watch and use them (`browser.view.*`); without it those rows are refused. */
-  threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
+  threadBrowsers?: Pick<ThreadBrowserViews, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1077,7 +1078,7 @@ export class OwnerRoutes {
    * Throws unless `caller` may watch the browser of `threadId` here now, as its `browser.view.get` call would be checked:
    * the pairing and the routed family's policy (Works on threads, not blocked, the owner's switch), and a thread of this
    * profile this computer shares. A thread that is not (any more) is refused as gone (`stream_unknown`). Read on every
-   * watch of a view's stream (`LegacyThreadBrowsers`), which carries no call of its own.
+   * watch of a view's stream (`ThreadBrowserViews`), which carries no call of its own.
    */
   admitThreadView(caller: RpcContext['caller'], threadId: string): void {
     this.options.rpc.authorizedMethod(routedNetMethod('browser.view.get'), caller)
@@ -1148,7 +1149,7 @@ export class OwnerRoutes {
         return browsers.get(device, threadId, params.viewId as string | undefined, signal)
       case 'browser.view.hold':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
-        return browsers.hold(device, threadId, params.viewId, checked(() => legacyHoldRequest(params.request)), signal)
+        return browsers.hold(device, threadId, params.viewId, checked(() => viewHoldRequest(params.request)), signal)
       case 'browser.view.resume':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
         if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
@@ -1156,11 +1157,11 @@ export class OwnerRoutes {
         return browsers.resume(device, threadId, params.viewId, params.holdId, params.requestId, signal)
       case 'browser.view.tab':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
-        return browsers.tab(device, threadId, params.viewId, checked(() => legacyTabRequest(params.request)), signal)
+        return browsers.tab(device, threadId, params.viewId, checked(() => viewTabRequest(params.request)), signal)
       case 'browser.view.send':
         if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
         if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
-        return browsers.send(device, threadId, params.viewId, params.holdId, checked(() => legacySentInputs(params.inputs)), signal)
+        return browsers.send(device, threadId, params.viewId, params.holdId, checked(() => sentInputs(params.inputs)), signal)
       default:
         throw new DomainRpcError('invalid_params', `${method} is not a browser call.`)
     }

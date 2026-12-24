@@ -22,7 +22,7 @@ import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
 import { qualifyId } from '../../shared/threadRef'
-import { LegacyBotBrowsers, LegacyThreadBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
+import { BotBrowserViews, ThreadBrowserViews, type BrowserSource } from './remote/browserViews'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
@@ -77,9 +77,9 @@ export class BridgeProfileService {
   readonly remoteTellings: RemoteBotTellings
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the phone apps released before the native browser watch and use them (`mousse.botview`). */
-  readonly botViews: LegacyBotBrowsers
+  readonly botViews: BotBrowserViews
   /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
-  readonly threadViews: LegacyThreadBrowsers
+  readonly threadViews: ThreadBrowserViews
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -283,8 +283,8 @@ export class BridgeProfileService {
     })
     // The bots' and threads' browsers: the native browser host's tabs. A bot's are its own threads' (`owns`), for both
     // the bot rows of today (`bots.browser.view`, `control`) and those of the phone apps released before it; a thread's
-    // are its own (`LegacyThreadBrowsers`).
-    const botBrowser: LegacyBotBrowserSource = {
+    // are its own (`ThreadBrowserViews`).
+    const botBrowser: BrowserSource = {
       controls: services.browserHost.controls,
       latestTarget: owned => services.agentBrowser.latestTarget(owned),
       list: signal => services.browserHost.listTabs({ signal }),
@@ -296,7 +296,7 @@ export class BridgeProfileService {
       input: (threadId, tabId, version, input, signal, focus) =>
         services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
       capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal }),
-      // A person's tab operations and address bar from another device, under their hold's rules (`LegacyBrowsers`).
+      // A person's tab operations and address bar from another device, under their hold's rules (`BrowserViews`).
       open: (threadId, url, signal) => services.browserHost.openTab(threadId, { openedBy: 'person', signal, ...(url ? { url } : {}) }),
       close: (threadId, tabId, signal) => services.browserHost.closeTab(threadId, tabId, { signal }),
       personClosed: (threadId, tabId, runId) => services.browserHost.notifyPersonClosed(threadId, tabId, runId),
@@ -304,7 +304,7 @@ export class BridgeProfileService {
       setPageSize: (threadId, tabId, page, signal) => services.browserHost.setPageSize(threadId, tabId, page, { signal })
     }
     // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.
-    this.threadViews = new LegacyThreadBrowsers({
+    this.threadViews = new ThreadBrowserViews({
       source: () => botBrowser,
       admit: (caller, threadId) => routes.admitThreadView(caller as RpcContext['caller'], threadId),
       mayUse: (caller) => routes.mayUseThreadBrowser(caller as RpcContext['caller']),
@@ -449,7 +449,7 @@ export class BridgeProfileService {
     })
     // Watched on a stream of each view's own at Use, held at Full; a device that loses either loses its view and its
     // hold at once, as does every device of a bot that is gone.
-    this.botViews = new LegacyBotBrowsers({
+    this.botViews = new BotBrowserViews({
       source: () => (services.personalBots ? botBrowser : undefined),
       bot: (botId) => {
         const port = services.personalBots?.service
@@ -475,7 +475,7 @@ export class BridgeProfileService {
           await botBrowser.input(threadId, tabId, version, input, signal)
         }
       },
-      legacyBrowser: botViews,
+      browserViews: botViews,
       staging: botStaging,
       // A message's files sent with it: held where a thread call's large values are, each send bound to one bot's chat.
       sends: staging,

@@ -14,13 +14,13 @@ import {
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { Channel, type EngineStream } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
-import { THREAD_VIEW_WATCH } from '../remote/legacyBotBrowser'
+import { THREAD_VIEW_WATCH } from '../remote/browserViews'
 
 /**
  * A window here watching and using the browser of a thread on another computer (issue #2726), shown as a bot's remote
  * browser is (`BotRemoteBrowser`): one picture per call (`threads.remote.browserView`), and take, hand back and input
  * (`threads.remote.browserControl`). Underneath it speaks the thread's own wire, which every computer since #2706
- * answers, a native browser's (`LegacyThreadBrowsers`) or one before it: a view stream on the thread's lane whose first
+ * answers, a native browser's (`ThreadBrowserViews`) or one before it: a view stream on the thread's lane whose first
  * message is a `browser.watch`, and the routed rows `browser.view.hold`, `send` and `tab`.
  *
  * - One stream per thread while a window asks for pictures; it ends once none was asked for in `idleMs`.
@@ -37,7 +37,7 @@ const HOLD_RENEW_MS = 20_000
 const IDLE_MS = 20_000
 const FIRST_PICTURE_MS = 10_000
 const NEXT_PICTURE_MS = 2_000
-/** Pictures a second a window asks for, as a released phone is sent at most (`LEGACY_VIEW_MAX_FPS`). */
+/** Pictures a second a window asks for, as a released phone is sent at most (`VIEW_MAX_FPS`). */
 const VIEW_FPS = 10
 /** The page size a window asks for: the other computer lays a browser out at it where it can. */
 const PAGE = { width: 1280, height: 800 }
