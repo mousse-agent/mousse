@@ -786,7 +786,7 @@ export interface BotQuestionRow {
   status: BotQuestionStatus
   /** `sent`: work's answer went out with dispatch `n`, as `line` in its prompt (`markAnswerSent`); a forget drops it. */
   answer: (BotQuestionAnswer & { redacted?: true; sent?: { n: number; line: string } }) | null
-  /** The owner's message that answered it, or that moved past it (`moved_on`). */
+  /** The owner's message that answered it, or that moved past it (`moved_on`, which only older builds wrote). */
   answerMessage: string | null
   answeredAt: string | null
   /** A continuation told the turn about it (a question withdrawn at a wall: "ask it again"). */
@@ -3399,16 +3399,13 @@ export class BotStore {
   }
 
   /**
-   * The owner wrote something else: the bot's open, shown chat questions are moved on (closed); the ones moved. Not
-   * `answering`, nor the questions the same turn asked with it (one batch, shown together): answering one leaves the
-   * others open, with their defaults. Nor a thread's question the bot showed (`relay`): the thread still waits on it, so
-   * it stays open until it is answered, skipped or closed there.
+   * Where the owner last wrote in a bot's chat past its questions: the `seq` of their newest message there that answered
+   * none, or 0. What they said and still waits (`holdSpoken`) is not counted: nothing has read it.
    */
-  moveOnQuestions(botId: string, byMessage: string, answering?: Pick<BotQuestionRow, 'id' | 'activationId' | 'dispatchN'>): BotQuestionRow[] {
-    const open = this.openChatQuestions(botId).filter((question) => !question.spec.relay && (!answering ||
-      (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN))))
-    const at = this.now()
-    return open.filter((question) => this.run("UPDATE bot_questions SET status = 'moved_on', answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status = 'open'", byMessage, at, question.id) > 0)
+  ownerWrotePastSeq(botId: string): number {
+    const waiting = this.spokenWaits(botId).map((wait) => wait.activationId)
+    return num(this.get(`SELECT MAX(seq) AS seq FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND question_id IS NULL
+      AND (activation_id IS NULL OR activation_id NOT IN (${waiting.map(() => '?').join(', ')}))`, botId, ...waiting)?.seq) ?? 0
   }
 
   /** Whether this database holds the memory store's tables: absent where bots run without memory. */
@@ -3459,7 +3456,8 @@ export class BotStore {
    * The bot takes back its own open question (`question_withdraw`, issue #1446): compare-and-set on the question, the bot
    * and the activation that asked it, so no other bot's or other work's question is touched, and an answer that came
    * first is kept. Read at once: it is not one the owner forgot, and no continuation says to ask it again. False when it
-   * was not this caller's open question.
+   * was not this caller's open question. The engine names the activation that asked (`BotEngine.withdrawQuestion`), after
+   * deciding that this caller may.
    */
   withdrawOwnQuestion(id: string, botId: string, activationId: string): boolean {
     const at = this.now()

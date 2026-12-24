@@ -8,8 +8,8 @@ import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
 /**
- * Where a question stands. `moved_on`: the owner wrote something else first (a chat question); it is closed, and nothing
- * answers it any more. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
+ * Where a question stands. `moved_on`: the owner wrote something else first (a chat question): older builds closed it
+ * then, and nothing answers it any more. This build leaves it open. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
  * the bot named a default).
  */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
