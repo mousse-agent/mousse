@@ -574,12 +574,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
             if (!nestedEntry.ready.includes(key)) nestedEntry.ready.push(key)
           }
         }
-        const parentKey = answer.instanceKey.split('/')[0]!.replace(/#\d+$/, '')
-        const parent = checkpoint.instances[parentKey]
-        if (parent) {
-          parent.status = 'ready'
-          this.enqueueReady(checkpoint, { instance: parent, instanceKey: parentKey })
-        }
       }
       this.store.writeCheckpoint(runId, checkpoint, lease.token)
     } finally {
@@ -1977,13 +1971,15 @@ export class WorkflowRunService implements WorkflowRuntimePort {
   ): Promise<GraphResult> {
     const nestedKey = path || graph.entryNodeId
     const saved = rootCheckpoint?.nested?.[nestedKey]
+    // The step around it was started again for another graph of its own: this one ran to its end and is not run twice.
+    const end = Object.values(saved?.instances ?? {}).find((instance) => instance.type === 'end' && instance.status === 'succeeded')
+    if (end) return { kind: 'ok', output: end.output }
     const local: RunCheckpoint = saved
       ? {
           seq: 0,
           ready: [...saved.ready],
           instances: { ...saved.instances },
           outputs: { ...(rootCheckpoint?.outputs ?? {}), ...saved.outputs },
-          result: saved.terminal,
           nested: rootCheckpoint?.nested,
           intents: rootCheckpoint?.intents,
           results: rootCheckpoint?.results
@@ -2019,6 +2015,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     }
     const nestedCompiled: CompiledWorkflow = { ...compiled, graph }
     let terminal: unknown
+    let ended = false
     let guard = 0
     local.ready = local.ready.filter((key) => {
       const candidate = local.instances[key]
@@ -2064,6 +2061,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         inst.port = durable.port ?? 'success'
         local.outputs[key] = durable.output
         if (inst.type === 'end' || inst.type === 'fail') {
+          ended = true
           terminal = durable.output
           if (inst.type === 'fail') return { kind: 'fail', error: String(durable.output) }
           break
@@ -2175,6 +2173,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         }
       }
       if (inst.type === 'end' || inst.type === 'fail') {
+        ended = true
         terminal = result.output
         if (inst.type === 'fail') return { kind: 'fail', error: String(result.output) }
         break
@@ -2192,6 +2191,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         await this.persistCheckpoint(runId, rootCheckpoint, token)
         this.faults?.afterNestedCheckpoint?.(key)
       }
+    }
+    if (!ended) {
+      // Nothing left to start: it failed before the step around it was started again.
+      const failed = Object.values(rootCheckpoint?.results ?? {}).find((result) => result.outcome === 'failed' && local.instances[result.instanceKey])
+      return { kind: 'fail', error: failed?.error ?? 'graph has no ready nodes and is not waiting' }
     }
     if (rootCheckpoint?.nested) {
       rootCheckpoint.nested[nestedKey] = {
@@ -2397,12 +2401,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         if (wait.state === 'waiting-condition') location.instance.waitSatisfied = true
         location.instance.status = 'ready'
         this.enqueueReady(checkpoint, location)
-        const parentKey = wait.instanceKey.includes('/') ? wait.instanceKey.split('/')[0]!.replace(/#\d+$/, '') : undefined
-        const parent = parentKey ? checkpoint.instances[parentKey] : undefined
-        if (parent?.status === 'waiting') {
-          parent.status = 'ready'
-          this.enqueueReady(checkpoint, { instance: parent, instanceKey: parentKey! })
-        }
       } else {
         location.instance.status = 'waiting'
         this.removeReady(checkpoint, wait.instanceKey)
@@ -2413,16 +2411,23 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.repairReadyQueues(checkpoint)
   }
 
+  /** A step inside others (a branch, a loop, a try) goes on only when each step around it is started again. */
   private repairReadyQueues(checkpoint: RunCheckpoint): void {
-    const waits = Object.values(checkpoint.waits ?? {})
-    for (const instance of Object.values(checkpoint.instances)) {
-      const blocked = waits.some((wait) => wait.instanceKey === instance.instanceKey || wait.instanceKey.startsWith(`${instance.instanceKey}/`))
-      if (instance.status === 'ready' && !blocked && !checkpoint.ready.includes(instance.instanceKey)) checkpoint.ready.push(instance.instanceKey)
-    }
-    for (const nested of Object.values(checkpoint.nested ?? {})) {
-      for (const instance of Object.values(nested.instances)) {
-        const blocked = waits.some((wait) => wait.instanceKey === instance.instanceKey || wait.instanceKey.startsWith(`${instance.instanceKey}/`))
-        if (instance.status === 'ready' && !blocked && !nested.ready.includes(instance.instanceKey)) nested.ready.push(instance.instanceKey)
+    const waits = Object.keys(checkpoint.waits ?? {})
+    const blocked = (key: string): boolean => waits.some((wait) => wait === key || wait.startsWith(`${key}/`) || wait.startsWith(`${key}#`))
+    const now = this.nowFn().getTime()
+    for (const { instanceKey: key, status, retryAt } of this.allInstances(checkpoint)) {
+      if (status !== 'ready' || blocked(key)) continue
+      this.enqueueReady(checkpoint, this.findInstance(checkpoint, key))
+      if (retryAt && Date.parse(retryAt) > now) continue
+      for (let at = key.lastIndexOf('/'); at > 0; at = key.lastIndexOf('/', at - 1)) {
+        const around = this.findInstance(checkpoint, key.slice(0, at).replace(/#\d+$/, ''))
+        // The part before a branch's own name is no step.
+        if (!around) continue
+        // Another step inside it still waits, or it is over and left this one behind.
+        if (blocked(around.instanceKey) || !['ready', 'running', 'waiting'].includes(around.instance.status)) break
+        around.instance.status = 'ready'
+        this.enqueueReady(checkpoint, around)
       }
     }
   }
