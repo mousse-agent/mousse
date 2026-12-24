@@ -172,8 +172,7 @@
   right: calc(5px + var(--sidebar-speech-room));
 }
 
-.speech-settings-error,
-.speech-models-error {
+.speech-settings-error {
   color: var(--danger);
 }
 
@@ -181,289 +180,439 @@
   color: var(--warning);
 }
 
-/* Settings, Speech: the computer dropdown (this computer and each other one, with its online dot). */
-.speech-computer-picker {
-  display: flex;
+/* Settings, Speech: one line per setting. The rows of a model (its voice, its language) line up under its name. */
+#speech .ui-select {
+  width: 268px;
   max-width: 100%;
 }
 
-/* The dropdown already separates the first group from the page title, like `.settings-section > .settings-group:first-child`. */
-.speech-computer-panel > .settings-group:first-child {
-  padding-top: var(--space-16);
+#speech .ui-select.sp-speed {
+  width: 76px;
 }
 
-.speech-computer-option {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8, 8px);
+#speech .ui-select.sp-voice {
+  width: 184px;
+}
+
+#speech .ui-select.sp-pause {
+  width: 92px;
+}
+
+#speech .settings-item-lead {
+  width: 18px;
+  margin-right: calc(-1 * var(--space-16) + 4px);
+  color: var(--settings-page-hue);
+}
+
+/* The model in use, then where it runs. A long name gives way first; only a very long computer name is cut too. */
+.sp-chosen {
+  display: flex;
+  gap: 8px;
+}
+
+.sp-chosen > * {
   min-width: 0;
-  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.speech-computer-option-label {
+.sp-place {
+  flex-shrink: 0;
+  max-width: 65%;
+  color: var(--text-secondary);
+}
+
+/* "Browse all models": where models run on the left, one line per model on the right. Over the Settings page too. */
+.modal-overlay.sp-browse {
+  z-index: 1150;
+}
+
+.modal-overlay.sp-browse .modal {
+  width: 780px;
+  height: 540px;
+  max-height: 86vh;
+}
+
+.sp-browse .modal-body {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 0 20px;
+  flex: 1;
+  min-height: 0;
+  padding-top: 4px;
+  overflow: hidden;
+}
+
+.sp-rail {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.sp-rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sp-rail-title {
+  margin: 12px 0 4px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.sp-rail-group:first-child > .sp-rail-title {
+  margin-top: 2px;
+}
+
+.sp-rail button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--ui-row-radius);
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.sp-rail button > svg {
+  flex: none;
+}
+
+.sp-rail button:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.sp-rail button.on {
+  background: var(--ui-pressed);
+  color: var(--text-primary);
+}
+
+.sp-rail button.offline:not(.on) {
+  opacity: 0.6;
+}
+
+.sp-rail button > span:first-of-type {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.speech-computer-dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.speech-computer-dot.online {
-  background: var(--success);
-}
-
-.speech-computer-dot.offline {
-  background: var(--text-secondary);
-  opacity: 0.6;
-}
-
-.speech-remote-loading {
-  display: flex;
-  align-items: center;
-  min-height: 80px;
-}
-
-.speech-remote-banner {
-  margin: 0 0 var(--space-16, 16px);
-  font-size: var(--settings-fs-small, 12.5px);
-}
-
-/* The model select while its models load: the shared small spinner, no words. */
-.speech-models-pending {
-  display: inline-flex;
-  align-items: center;
+.sp-n {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
-/* "Get more models" dialog. Two views: three picked models compared as columns, then every model
-   as a list in the settings row anatomy. Weight and brightness mark the best figure in a row; the
-   recommended column sits on one barely lifted panel (background only, no edges or bars). Colour
-   stays at small scale: the accent on the recommended tag, the in-use dot and the progress ring. */
-.modal-overlay.speech-models-dialog .modal {
-  width: 800px;
-  max-height: min(86vh, 760px);
+.sp-main,
+.sp-table {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
-.speech-models-dialog .modal-header {
-  gap: var(--space-8, 8px);
+.sp-table {
+  flex: 1;
 }
 
-.speech-models-back {
-  margin-left: calc(-1 * var(--space-4, 4px));
+.sp-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 30px;
+  margin-bottom: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  color: var(--text-secondary);
 }
 
-.speech-compare {
+.sp-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.sp-note {
+  flex: none;
+  margin: 0 0 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.sp-problem {
+  color: var(--danger);
+}
+
+.sp-empty {
+  padding: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sp-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-line-strong) transparent;
+}
+
+.sp-browse {
+  --sp-languages: 80px;
+  --sp-wrongWords: 84px;
+  --sp-voices: 64px;
+  --sp-maker: 116px;
+  --sp-size: 80px;
+  --sp-price: 84px;
+}
+
+.sp-browse.sp-speak {
+  --sp-languages: 104px;
+  --sp-maker: 104px;
+  --sp-price: 80px;
+}
+
+.sp-tr {
   position: relative;
   display: grid;
-  margin-top: var(--space-8, 8px);
-  font-size: var(--settings-fs-small, 12.5px);
+  align-items: center;
+  gap: 0 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border-radius: var(--ui-row-radius);
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
+  text-align: left;
+  color: var(--text-secondary);
 }
 
-.speech-compare-row {
-  display: contents;
-}
-
-.speech-compare-panel {
-  border-radius: var(--ui-card-radius);
+.sp-tr:not(.sp-th):hover {
   background: var(--ui-hover);
 }
 
-.speech-compare-head,
-.speech-compare-cell,
-.speech-compare-label {
-  position: relative;
+.sp-tr.on {
+  background: var(--ui-pressed);
+}
+
+.sp-tr > [data-column] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-tr.sp-th {
+  flex: none;
+  min-height: 26px;
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.sp-th button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+.sp-th button:hover {
+  color: var(--text-primary);
+}
+
+.sp-tr > :last-child {
+  justify-self: end;
+  text-align: right;
+}
+
+.sp-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
-.speech-compare-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4, 4px);
-  padding: var(--space-16, 16px) var(--space-16, 16px) var(--space-24, 24px);
-}
-
-.speech-models-tag {
-  font-size: 12px;
-  color: var(--ui-faint);
-}
-
-.speech-models-tag.recommended {
-  color: var(--accent);
-}
-
-.speech-compare-name {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.speech-compare-desc {
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
-
-.speech-compare-label,
-.speech-compare-cell {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  border-top: 1px solid var(--ui-line);
-  color: var(--text-secondary);
-}
-
-.speech-compare-label {
-  padding-right: var(--space-16, 16px);
-}
-
-.speech-compare-cell {
-  padding: 0 var(--space-16, 16px);
-}
-
-.speech-compare-cell.best {
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.speech-compare-label[title] {
-  cursor: help;
-}
-
-/* The actions row closes the table: no line above it, room below inside the panel. */
-.speech-compare-row:last-child > * {
-  border-top-color: transparent;
-}
-
-.speech-compare-action {
-  min-height: 60px;
-  padding-bottom: var(--space-4, 4px);
-}
-
-.speech-models-dialog :is(.speech-compare, .speech-models-list) .settings-btn {
-  height: var(--settings-control-h, 28px);
-  border-radius: var(--ui-control-radius);
-  font-size: var(--settings-fs-small, 12.5px);
-}
-
-.speech-models-in-use {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8, 8px);
+.sp-pick {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-align: left;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
 }
 
-.speech-models-dot {
+/* The whole row is the button; what stands at its end lies above it. */
+.sp-pick::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--ui-row-radius);
+}
+
+.sp-pick[aria-disabled] {
+  cursor: default;
+}
+
+.sp-pick:focus-visible,
+.sp-act:focus-visible,
+.sp-rail button:focus-visible,
+.sp-th button:focus-visible {
+  outline: none;
+}
+
+.sp-pick:focus-visible::after,
+.sp-act:focus-visible,
+.sp-rail button:focus-visible,
+.sp-th button:focus-visible {
+  background-image: var(--ui-focus-layer);
+}
+
+.sp-tag {
+  flex: none;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.sp-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.sp-use {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+}
+
+.sp-use i {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
 }
 
-.speech-models-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4, 4px);
-}
-
-/* Download in the list: the size is the label, so the button stays bare. */
-.speech-models-list .settings-btn.speech-models-get {
-  gap: 6px;
-  margin-right: calc(-1 * var(--space-12, 12px));
-  border-color: transparent;
-}
-
-.speech-models-more {
+.sp-get {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: calc(100% + 2 * var(--space-8, 8px));
-  margin: var(--space-12, 12px) calc(-1 * var(--space-8, 8px)) 0;
-  padding: var(--space-12, 12px) var(--space-8, 8px);
-  border-radius: var(--ui-control-radius);
-  font-size: var(--settings-fs-row, 13.5px);
-  color: var(--text-secondary);
-  transition: background-color 0.15s, color 0.15s;
+  gap: 6px;
 }
 
-.speech-models-more:hover {
+.sp-get.busy {
+  color: var(--text-primary);
+}
+
+.sp-bar {
+  width: 44px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--ui-line-strong);
+}
+
+.sp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* Delete and Cancel show on the row the pointer or the keyboard is on. The mark before the state makes room for them;
+   its word stays. */
+.sp-act {
+  position: relative;
+  z-index: 1;
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -4px;
+  border-radius: var(--ui-control-radius);
+  color: var(--text-secondary);
+}
+
+.sp-act:hover {
   background: var(--ui-hover);
   color: var(--text-primary);
 }
 
-.speech-models-more:focus-visible {
-  outline: none;
-  background-image: var(--ui-focus-layer);
+.sp-tr:is(:hover, :focus-within) .sp-act {
+  display: grid;
 }
 
-.speech-models-group + .speech-models-group {
-  margin-top: var(--space-16, 16px);
+.sp-tr:is(:hover, :focus-within):has(.sp-act) .sp-mark {
+  display: none;
 }
 
-.speech-models-group-title {
-  margin: var(--space-4, 4px) 0 0;
+.sp-g {
+  padding: 12px 8px 4px;
   font-size: 12px;
-  font-weight: 500;
-  color: var(--ui-faint);
+  color: var(--text-secondary);
 }
 
-.speech-models-list.settings-group {
-  padding-top: 0;
-}
+@media (max-width: 760px) {
+  #speech .settings-item-control {
+    flex-wrap: wrap;
+  }
 
-.speech-models-list .settings-item-desc > span {
-  display: block;
-}
+  .sp-browse .modal-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px 0;
+  }
 
-.speech-models-stats {
-  color: var(--ui-faint);
-}
+  .sp-rail {
+    display: flex;
+    gap: 2px;
+    overflow: auto hidden;
+  }
 
-/* Only Delete warns on hover; downloading and retrying stay neutral. */
-.settings-icon-btn.speech-models-action:hover:not(:disabled) {
-  color: var(--text-primary);
-}
+  .sp-rail-group {
+    flex-direction: row;
+  }
 
-.speech-models-progress {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: var(--settings-control-h);
-  height: var(--settings-control-h);
-}
+  .sp-rail-title {
+    display: none;
+  }
 
-.speech-models-progress > svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-  pointer-events: none;
-}
+  .sp-tr > [data-column='languages'],
+  .sp-tr > [data-column='wrongWords'],
+  .sp-tr > [data-column='voices'],
+  .sp-tr > [data-column='maker'] {
+    display: none;
+  }
 
-.speech-models-progress circle {
-  fill: none;
-  stroke-width: 2;
-}
-
-.speech-models-progress-track {
-  stroke: var(--ui-line-strong);
-}
-
-.speech-models-progress-fill {
-  stroke: var(--accent);
-  stroke-linecap: round;
-  transition: stroke-dashoffset var(--ui-dur-slow);
-}
-
-.speech-models-progress > .settings-icon-btn {
-  position: relative;
-  border-radius: 50%;
+  .sp-browse .sp-tr {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+  }
 }
 
 /* Settings, Speech: the vocabulary editor. */

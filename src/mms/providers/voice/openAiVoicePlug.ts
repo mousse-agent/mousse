@@ -1,4 +1,4 @@
-import { UNSAID_VOICE_ABILITY, type VoiceModel } from '../../../shared/voiceModels'
+import { UNSAID_VOICE_ABILITY, type VoiceModel, type VoicePrices } from '../../../shared/voiceModels'
 import { pinnedFetch } from '../local/http'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
@@ -41,14 +41,14 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
  * Voice models behind OpenAI's audio API: `/audio/transcriptions` and `/audio/speech`. `can` says what a model does;
  * `listed` names the ones on offer when the provider's voice models are not in its ordinary list.
  */
-export function openAiVoicePlug(can: VoicePlug['can'], listed?: () => ReadonlyArray<{ id: string; label: string }>): VoicePlug {
+export function openAiVoicePlug(can: VoicePlug['can'], listed?: () => ReadonlyArray<{ id: string; label: string; price?: VoicePrices }>): VoicePlug {
   return {
     can,
     list: (provider) =>
-      (listed?.() ?? provider.models)
+      (listed?.() ?? provider.models.map(({ id, label }) => ({ id, label, price: undefined })))
         .map((model) => {
           const ability = can(model.id)
-          const entry: VoiceModel = { providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: ability }
+          const entry: VoiceModel = { providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: ability, ...(model.price ? { price: model.price } : {}) }
           return ability === UNSAID_VOICE_ABILITY ? { ...entry, unsaid: true as const } : entry
         })
         .filter((model) => model.can.listen || model.can.speak),

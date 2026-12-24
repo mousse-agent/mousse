@@ -31,8 +31,8 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
   useReadAloudStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
   const preferences = currentSpeechPreferences()
-  if (!speechRoute(preferences.dictationNode, useDictationStore.getState().selection)) return 'dictation'
-  if (!speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)) return 'read aloud'
+  if (!speechRoute('dictation', preferences, useDictationStore.getState().selection)) return 'dictation'
+  if (!speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)) return 'read aloud'
   return null
 }
 

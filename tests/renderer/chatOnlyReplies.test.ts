@@ -19,6 +19,7 @@ import { botChatImages } from '../../src/renderer/components/bots/imageSources'
 import { replyOpening } from '../../src/renderer/lib/composerReply'
 import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
+import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -65,7 +66,8 @@ it('draws the block as normal text, copies it without its fence and reads it alo
 
 it('Read aloud reads the block, on another computer too', async () => {
   // The other computer leaves a fenced block out as voice mode does, so it is sent the text itself.
-  act(() => useReadAloudStore.getState().toggle('message:a', REPLY, { node: 'node_pc' }))
+  act(() => useSpeechPreferences.getState().setReadAloudNode('node_pc'))
+  act(() => useReadAloudStore.getState().toggle('message:a', REPLY))
   await vi.waitFor(() => expect(speak).toHaveBeenCalled())
   expect(speak.mock.calls[0]![1]).toBe(TEXT)
 })

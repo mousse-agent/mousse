@@ -81,3 +81,13 @@ it("saves a phone's pick for the computer this window runs speech on, and change
   expect(saved()).toEqual({ node_studio: { dictation: { model: pick, label: 'OpenRouter · Whisper Large V3' } } })
   expect(sent).toEqual(['speech.options'])
 })
+
+it("a phone's pick for this computer ends the wait for the computer that is gone", async () => {
+  const { useSpeechPreferences } = await import('../../src/renderer/speech/speechPreferences')
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  useSpeechPreferences.getState().syncProfile(useAppStore.getState().profileId)
+  const { preferences } = useSpeechPreferences.getState()
+  useSpeechPreferences.setState({ preferences: { ...preferences, gone: { dictation: 'node_gone', readAloud: 'node_gone' } } })
+  expect(await serve({ op: 'choose', kind: 'dictation', params: { selection: { source: 'provider', providerId: 'local-server', modelId: 'whisper-1' } } })).toMatchObject({ ok: true })
+  expect(useSpeechPreferences.getState().preferences.gone).toEqual({ readAloud: 'node_gone' })
+})

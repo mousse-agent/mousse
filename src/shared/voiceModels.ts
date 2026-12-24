@@ -37,6 +37,15 @@ export interface VoiceAbility {
   speak?: SpeakAbility
 }
 
+/**
+ * What a model costs in US dollars, as its provider's own list says: `listen` per hour of sound, `speak` per character.
+ * `varies` when it charges by what comes out, which nobody knows before. Absent where the list says nothing.
+ */
+export interface VoicePrices {
+  listen?: number | 'varies'
+  speak?: number | 'varies'
+}
+
 /** One online voice model on offer. */
 export interface VoiceModel {
   providerId: string
@@ -44,6 +53,7 @@ export interface VoiceModel {
   modelId: string
   label: string
   can: VoiceAbility
+  price?: VoicePrices
   /** Its server does not say what the model does, so `can` allows both and the person decides. */
   unsaid?: true
 }
@@ -61,14 +71,18 @@ export const PROVIDER_TTS_MAX_CHARS = 4096
 /** Turns a finished recording into words. */
 export const LISTENS: VoiceAbility = { listen: { live: false, maxBytes: PROVIDER_STT_MAX_BYTES } }
 
+/** A voice as a model list names it: the name it is asked for by, with a readable one where the list gives that too. */
+export type VoiceName = string | { id: string; name: string }
+
 /** Turns text into sound with these voices, the first one by default; no names when the model names none. */
-export const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
+export const speaks = (names: readonly VoiceName[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
   speak: {
-    voices: names.map((id) => {
-      const name = id.replace(/-PlayAI$/, '')
-      return { id, label: /^[a-z]+$/.test(name) ? name.charAt(0).toUpperCase() + name.slice(1) : name }
+    voices: names.map((voice) => {
+      if (typeof voice !== 'string') return { id: voice.id, label: voice.name }
+      const name = voice.replace(/-PlayAI$/, '')
+      return { id: voice, label: /^[a-z]+$/.test(name) ? name.charAt(0).toUpperCase() + name.slice(1) : name }
     }),
-    ...(names[0] ? { defaultVoice: names[0] } : {}),
+    ...(names[0] ? { defaultVoice: typeof names[0] === 'string' ? names[0] : names[0].id } : {}),
     maxChars: PROVIDER_TTS_MAX_CHARS,
     format: 'mp3',
     ...limits

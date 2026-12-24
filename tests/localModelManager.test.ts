@@ -368,6 +368,12 @@ describe('LocalModelManager packed files', () => {
     expect(requested).toEqual([])
   })
 
+  it('blames the disk, not the connection, when the disk is full', async () => {
+    const full = async () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }) }
+    const manager = new LocalModelManager({ rootDir: tempRoot(), models: [packedModel()], fetchImpl: full as never })
+    expect((await manager.download('kokoro-82m')).state).toEqual({ status: 'error', message: 'Download failed: the disk is full. Free some space and try again.' })
+  })
+
   it.each([
     ['the packed bytes fail their checksum', packedModel({ packedSha: sha('other') }), PACKED, /onnx\/model\.onnx\.data\.bsgz failed verification/],
     ['the restored bytes fail their checksum', packedModel({ restoredSha: sha('other') }), PACKED, /failed verification after unpacking/],

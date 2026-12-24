@@ -10,7 +10,9 @@ async function lookForSpeechComputers(): Promise<void> {
   if (!saved.length) return
   try {
     const { computers } = await window.mousse.platformRequest.request<{ computers: SpeechComputerNow[] }>('speech.remote.where', { computers: saved })
-    if (useAppStore.getState().profileId === profileId) useSpeechPreferences.getState().followComputers(computers)
+    if (useAppStore.getState().profileId !== profileId) return
+    const { listed } = useComputersStore.getState()
+    useSpeechPreferences.getState().followComputers(computers.map((computer) => ({ ...computer, name: listed.find((device) => device.node === (computer.now ?? computer.node))?.name })))
   } catch {
     // Asked again when the computers are next read; until then the choice stays as it is.
   }
