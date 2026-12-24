@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type MutableRefObject, type WheelEvent } from 'react'
-import type { BotSummary } from '../../../shared/bots/personal/chat'
+import type { BotSummary } from '../../shared/bots/personal/chat'
 import {
   isValidRemoteBrowserImageData,
   MAX_REMOTE_BROWSER_DELTA,
@@ -12,11 +12,11 @@ import {
   type RemoteBotBrowserKey,
   type RemoteBotBrowserTab,
   type RemoteBotBrowserViewResult
-} from '../../../shared/bots/personal/remoteBrowser'
-import { RefreshCw, X } from '../../lib/icons'
-import { botsClient } from '../../stores/botsStore'
-import { NUDGE_MS } from '../../stores/nativeBrowserStore'
-import './botRemoteBrowser.css'
+} from '../../shared/bots/personal/remoteBrowser'
+import { RefreshCw, X } from '../lib/icons'
+import { botsClient } from '../stores/botsStore'
+import { NUDGE_MS } from '../stores/nativeBrowserStore'
+import './remoteBrowser.css'
 
 /**
  * Pause after a displayed frame before requesting the next: at most 10 pictures a second, as a released phone is sent.

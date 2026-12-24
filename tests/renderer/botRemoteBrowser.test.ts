@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { RemoteBotBrowserControl, RemoteBotBrowserViewResult } from '../../src/shared/bots/personal/remoteBrowser'
 import type { NativeBrowserApi } from '../../src/shared/nativeBrowser'
-import type { RemoteBrowserTransport } from '../../src/renderer/components/bots/BotRemoteBrowser'
+import type { RemoteBrowserTransport } from '../../src/renderer/components/RemoteBrowser'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
 
-const { BotRemoteBrowser, normalizedPoint } = await import('../../src/renderer/components/bots/BotRemoteBrowser')
+const { BotRemoteBrowser, normalizedPoint } = await import('../../src/renderer/components/RemoteBrowser')
 const { BotSidePanel, REMOTE_SIDE_VIEWS, forgetBotSides, useBotSidePanel } = await import('../../src/renderer/components/bots/BotSidePanel')
 const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { useNativeBrowserStore } = await import('../../src/renderer/stores/nativeBrowserStore')

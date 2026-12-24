@@ -17,7 +17,7 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
 import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
 import { NativeBrowserPanel } from './NativeBrowserPanel'
-import { RemoteThreadBrowser } from './bots/BotRemoteBrowser'
+import { RemoteThreadBrowser } from './RemoteBrowser'
 import { threadComputerName } from '../chat/components/agent-elements/remote-attachments'
 import { useBrowserThread, useNativeBrowserStore, useNativeBrowserTabs } from '../stores/nativeBrowserStore'
 

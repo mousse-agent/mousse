@@ -12,7 +12,7 @@ import type { RemoteBotBrowserViewResult } from '../../src/shared/bots/personal/
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { RemoteThreadBrowser } = await import('../../src/renderer/components/bots/BotRemoteBrowser')
+const { RemoteThreadBrowser } = await import('../../src/renderer/components/RemoteBrowser')
 const { openSurface, surfaceTabItems } = await import('../../src/renderer/lib/surfaces')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
