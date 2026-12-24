@@ -1,8 +1,8 @@
 import { readdir, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { withOwnedBranches } from '../git/gitPolicy'
 import { branchReflogIdentity } from '../git/branchReflogIdentity'
-import { deleteVerifiedBranchAsync, readDirectLifecycleRefAsync } from '../lifecycle/lifecycleGit'
+import { deleteVerifiedBranchAsync, lifecycleReadAsync, readDirectLifecycleRefAsync } from '../lifecycle/lifecycleGit'
 
 /**
  * What a stopped or failed `git worktree add` leaves in the repository, and which of it is Mousse's.
@@ -33,8 +33,9 @@ export async function unlockRegistration(adminDir: string, operationId: string):
 
 /**
  * Removes the registration a provision's `git worktree add` left, and the folder whose `.git` file names it, when both
- * hold only what Git wrote. False when they stay: a file in the folder, an index, a ref. A folder that does not name the
- * registration is not touched. Called under the repository's lease, once that Git has exited.
+ * hold only what Git wrote. False when they stay: a file in the folder, an index, a ref, or a folder that is not where Git
+ * made it (moved, or on a disk that is not there now). A folder that does not name the registration is not touched, and
+ * nothing is when a part can't be read (rejects). Called under the repository's lease, once that Git has exited.
  */
 export async function removeUnfinishedRegistration(commonDir: string, worktreePath: string, operationId: string): Promise<boolean> {
   const registrations = join(commonDir, 'worktrees')
@@ -44,6 +45,8 @@ export async function removeUnfinishedRegistration(commonDir: string, worktreePa
     if ((await entries(adminDir))?.some((entry) => !WRITTEN_BY_ADD.has(entry)) || (await entries(join(adminDir, 'refs')))?.length) return false
     if (!await removeFolder(worktreePath, adminDir)) return false
     // The mark goes last, so a removal that is cut short can still be proven and finished.
+    // `gitdir` goes first: with it, a folder that is gone would be taken for a moved one.
+    await rm(join(adminDir, 'gitdir'), { force: true })
     for (const entry of await entries(adminDir) ?? []) if (entry !== 'locked') await rm(join(adminDir, entry), { recursive: true, force: true })
     await unlink(join(adminDir, 'locked'))
     await rmdir(adminDir)
@@ -51,14 +54,23 @@ export async function removeUnfinishedRegistration(commonDir: string, worktreePa
   return true
 }
 
-/** Removes the folder whose `.git` file names `adminDir`. False when that folder holds anything else, and so stays. */
+/**
+ * Removes the folder whose `.git` file names `adminDir`. False when that folder holds anything else, and so stays, or is
+ * not where Git made it. Only a file that is not there counts as missing: a folder nobody can read may hold anything.
+ */
 async function removeFolder(worktreePath: string, adminDir: string): Promise<boolean> {
   const dotGit = join(worktreePath, '.git')
-  const pointer = await readFile(dotGit, 'utf8').catch(() => undefined)
-  if (pointer === undefined) return true
+  // Git makes the folder, writes `gitdir`, then the folder's `.git` file, then `commondir`.
+  const gitdir = await readFile(join(adminDir, 'gitdir'), 'utf8').catch(missing)
+  if (gitdir !== undefined) {
+    const folder = await realpath(worktreePath).catch(missing)
+    if (!folder || await realpath(dirname(resolve(adminDir, gitdir.trim()))).catch(missing) !== folder) return false
+  }
+  const pointer = await readFile(dotGit, 'utf8').catch(missing)
+  if (pointer === undefined) return !(await entries(adminDir))?.includes('commondir')
   // Git writes the file in one go: a stop leaves it whole or empty.
-  const named = pointer && await realpath(resolve(worktreePath, pointer.replace(/^gitdir:\s*/, '').trim())).catch(() => undefined)
-  if (pointer && named !== await realpath(adminDir)) return true
+  const named = pointer && await realpath(resolve(worktreePath, pointer.replace(/^gitdir:\s*/, '').trim())).catch(missing)
+  if (pointer && named !== await realpath(adminDir)) return gitdir === undefined
   if ((await entries(worktreePath))?.length !== 1) return false
   await unlink(dotGit)
   try {
@@ -71,10 +83,15 @@ async function removeFolder(worktreePath: string, adminDir: string): Promise<boo
   }
 }
 
-/** Deletes the branch a provision made, while it is still at `head`. The mark proves it; a branch without it stays. */
+/**
+ * Deletes the branch a provision made, while it is still at `head`. The mark proves it; a branch without it stays. So does
+ * any with a Git older than 2.34, which answers `update-ref --stdin` only once it ends: the delete would wait 30 seconds.
+ */
 export async function removeUnusedProvisionBranch(checkoutPath: string, commonDir: string, branch: string, head: string, operationId: string): Promise<void> {
   const ref = `refs/heads/${branch}`
   const made = (): boolean => branchReflogIdentity(commonDir, ref, { message: provisionMark(operationId), creation: true }) !== undefined
+  const [major, minor] = (await lifecycleReadAsync(checkoutPath, ['version'])).match(/\d+/g)!.map(Number) as [number, number]
+  if (major < 2 || (major === 2 && minor < 34)) return
   if (await readDirectLifecycleRefAsync(checkoutPath, ref) !== head) return
   await withOwnedBranches([branch], () => deleteVerifiedBranchAsync(checkoutPath, ref, head, made))
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,8 @@ import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceM
 import { WorkspaceResolver } from '../../src/mms/workspace/WorkspaceResolver'
 import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
 import { setSpareWorktrees } from '../../src/mms/worktree/spareWorktree'
+import * as lifecycle from '../../src/mms/lifecycle/lifecycleGit'
+import { spareDrive } from '../../src/mms/worktree/spareLimits'
 import * as checkout from '../../src/mms/worktree/worktreeCheckout'
 
 /** Runs right before Mousse removes a worktree's folder, once. */
@@ -243,6 +245,64 @@ describe('what Mousse cannot prove it made stays', () => {
     expect(git(stopped.worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(stopped.branch)
   })
 
+  describe('its own half-made worktree that Mousse cannot see', () => {
+    /** The registration and the branch stay as they were, and the chat runs elsewhere. */
+    const staysAsItWas = async (stopped: { worktreePath: string; branch: string }, seenAgain: () => void) => {
+      const adminDir = join(registrations(), basename(stopped.worktreePath))
+      const before = { registration: contents(adminDir), commit: git(repo, 'rev-parse', stopped.branch) }
+      const made = await runs()
+      seenAgain()
+      expect(made.worktreePath).not.toBe(stopped.worktreePath)
+      expect(made.branch).not.toBe(stopped.branch)
+      expect(contents(adminDir)).toEqual(before.registration)
+      expect(git(repo, 'rev-parse', stopped.branch)).toBe(before.commit)
+      return made
+    }
+
+    it.each([['with a file in it', false], ['that Git was told about', true], ['at the .git file', false]] as const)('moved, %s', async (name, repaired) => {
+      const stopped = await endAt(name === 'at the .git file' ? STEPS['the .git file'] : STEPS.everything, 'a failure or Stop')
+      const moved = join(base, 'moved')
+      renameSync(stopped.worktreePath, moved)
+      writeFileSync(join(moved, 'mine.txt'), 'mine')
+      if (repaired) git(repo, 'worktree', 'repair', moved)
+      const made = await staysAsItWas(stopped, () => undefined)
+      if (name === 'at the .git file') return
+      // A commit made in it stays on its own branch.
+      git(moved, 'reset', '-q'); git(moved, 'add', 'mine.txt'); git(moved, 'commit', '-qm', 'mine')
+      expect(git(repo, 'rev-parse', stopped.branch)).toBe(git(moved, 'rev-parse', 'HEAD'))
+      expect(git(repo, 'rev-parse', made.branch)).toBe(git(repo, 'rev-parse', 'HEAD'))
+    })
+
+    it('on a disk that is not there, or replaced by an empty folder', async () => {
+      const stopped = await endAt(STEPS.everything, 'a failure or Stop', { after: (path) => writeFileSync(join(path, 'mine.txt'), 'mine') })
+      const away = join(base, 'away')
+      renameSync(stopped.worktreePath, away)
+      mkdirSync(stopped.worktreePath)
+      await staysAsItWas(stopped, () => { rmSync(stopped.worktreePath, { recursive: true }); renameSync(away, stopped.worktreePath) })
+      expect(git(stopped.worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(stopped.branch)
+      expect(readFileSync(join(stopped.worktreePath, 'mine.txt'), 'utf8')).toBe('mine')
+    })
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('that cannot be read', async () => {
+      const stopped = await endAt(STEPS.everything, 'a failure or Stop', { after: (path) => writeFileSync(join(path, 'mine.txt'), 'mine') })
+      chmodSync(stopped.worktreePath, 0)
+      try {
+        await staysAsItWas(stopped, () => chmodSync(stopped.worktreePath, 0o755))
+      } finally { chmodSync(stopped.worktreePath, 0o755) }
+      expect(git(stopped.worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(stopped.branch)
+    })
+  })
+
+  it('its unused branch, with a Git that would keep the message waiting', async () => {
+    const stopped = await endAt(STEPS['before Git ran'], 'a failure or Stop')
+    const read = lifecycle.lifecycleReadAsync
+    vi.spyOn(lifecycle, 'lifecycleReadAsync').mockImplementation(async (cwd, args, ...rest) => args[0] === 'version' ? 'git version 2.30.9\n' : read(cwd, args, ...rest))
+    const remove = vi.spyOn(lifecycle, 'deleteVerifiedBranchAsync')
+    await runs()
+    expect(remove).not.toHaveBeenCalled()
+    expect(branches()).toContain(stopped.branch)
+  })
+
   it('a branch that moved on', async () => {
     const stopped = await endAt(STEPS['the lock'], 'a failure or Stop')
     const mine = git(repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'mine')
@@ -305,6 +365,8 @@ it('a pull request\'s chat stays on the pull request\'s commit, with its safety'
 })
 
 it('a chat that gets a ready-made worktree runs, and takes the lock off', async () => {
+  // Enough free space for a ready-made worktree, whatever this disk has.
+  vi.spyOn(spareDrive, 'free').mockResolvedValue(1000 * 1024 ** 3)
   await setSpareWorktrees(true)
   const first = join(base, 'first')
   mkdirSync(first)
