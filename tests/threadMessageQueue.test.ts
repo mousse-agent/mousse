@@ -21,6 +21,7 @@ import {
   normalizeQueuedMessages,
   promoteQueuedMessageToSteer,
   QueueConflictError,
+  queueGoesOn,
   queueRevision,
   QueueValidationError,
   releaseClaim,
@@ -492,6 +493,28 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(listTurnMessages(since).map((item) => item.content)).toEqual(['since'])
       expect(listTurnMessages(releaseStopHold(since))[0]!.content).toBe('since')
       expect(listTurnMessages(releaseStopHold(since))).toHaveLength(3)
+    })
+
+    it('goes on by itself again only with a message the Stop does not hold', () => {
+      const { items, first } = seed()
+      const failure = { reason: 'The folder is gone.', at: '2026-01-01T00:00:00.000Z', retryable: true }
+      const steering = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-1' }).items
+      const { items: claimed } = claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' })
+      for (const queue of [items, steering, claimed]) {
+        expect(queueGoesOn(queue)).toBe(true)
+        expect(queueGoesOn(holdQueueAfterStop(queue))).toBe(false)
+        expect(queueGoesOn(releaseStopHold(holdQueueAfterStop(queue)))).toBe(true)
+      }
+      // A steer with no other message: the live turn reads it, or the next one runs it.
+      expect(queueGoesOn(steering.filter((item) => item.id === first.id))).toBe(true)
+      expect(queueGoesOn(enqueueMessage(holdQueueAfterStop(items), { threadId: 't1', content: 'since' }).items)).toBe(true)
+      expect(queueGoesOn(items, failure)).toBe(false)
+      expect(queueGoesOn(items, { ...failure, passed: true })).toBe(true)
+      expect(queueGoesOn(items, { ...failure, retryable: false })).toBe(true)
+      expect(queueGoesOn(markSentNow(items, first.id), failure)).toBe(true)
+      expect(queueGoesOn(items.map((item) => ({ ...item, heldNotice: true as const })))).toBe(false)
+      expect(queueGoesOn(items.map((item) => ({ ...item, state: 'uncertain' as const })))).toBe(false)
+      expect(queueGoesOn([])).toBe(false)
     })
   })
 
