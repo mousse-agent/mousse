@@ -1466,6 +1466,9 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 }
 
 
+/** One turn's message on its way into the chat: whether it is there, and how to put it back in the queue until then. */
+interface TurnAdmission { rollback: AbortController; accepted: boolean; requeue?: () => OrchestratorResponse }
+
 /** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue, behind agents' messages only. */
 const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
@@ -17735,7 +17738,7 @@ export class OrchestratorService extends EventEmitter {
     opts?: Parameters<OrchestratorService['executeTurnBody']>[4]
   ): Promise<OrchestratorResponse> {
     const runId = opts?.runId
-    const admission = { rollback: new AbortController(), accepted: false }
+    const admission: TurnAdmission = { rollback: new AbortController(), accepted: false }
     const threadId = this.session.threadId
     // Where the turn's start and end spend their time, logged for every thread (`turnBoundary.ts`).
     let requestedAt: string | undefined
@@ -17751,6 +17754,14 @@ export class OrchestratorService extends EventEmitter {
       }
       try {
         return await this.executeTurnBody(admission, input, reuseLastUser, displayUserMessage, opts)
+      } catch (error) {
+        // The profile's shutdown cut the setup off while it made the worktree or took the snapshot: the message goes back
+        // to the queue, as at the setup's waits, and runs after the restart. A wake's notices are delivered again by
+        // themselves, a bot's dispatch ends here, and a turn on a message the chat already has would add it twice.
+        const cutOff = this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)
+        if (cutOff && admission.requeue && !admission.accepted && !reuseLastUser && !opts?.bot && opts?.source !== 'wake' &&
+            runId && this.runEngine.getRun(runId)?.status === 'queued') return admission.requeue()
+        throw error
       } finally {
         if (!admission.accepted) admission.rollback.abort()
         // A turn that ended before it started (a setup failure, a Stop, a requeue) shows no setup step any more.
@@ -17800,7 +17811,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private async executeTurnBody(
-    admission: { rollback: AbortController; accepted: boolean },
+    admission: TurnAdmission,
     input: OrchestratorSendInput,
     reuseLastUser: boolean,
     displayUserMessage: boolean,
@@ -17943,6 +17954,7 @@ export class OrchestratorService extends EventEmitter {
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
     }
+    admission.requeue = requeueUnstarted
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
     // workspace and its snapshots are prepared below, instead of after them.
     this.warmTurnProvider(session, input, opts)

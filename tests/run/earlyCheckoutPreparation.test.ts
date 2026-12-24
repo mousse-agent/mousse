@@ -697,17 +697,22 @@ describe('the first turn in a new worktree', () => {
     expect(new Set(pi.turns.map((turn) => turn.cwd))).toEqual(new Set([draft.manager.load()?.worktreePath]))
   }, 90_000)
 
-  it.each(['the preparation fails', 'Mousse restarts before the message', 'Mousse restarts after the message'] as const)('never runs in the project folder once a worktree is chosen, when %s', async (event) => {
+  it.each(['the preparation fails', 'Mousse restarts before the message', 'Mousse restarts after the message', 'Mousse restarts while the message makes its worktree'] as const)('never runs in the project folder once a worktree is chosen, when %s', async (event) => {
     const w = world()
     // The profile's own default is the project folder, so only the recorded choice says otherwise.
     w.d.settings.runs.newThreadWorktree = false
     const draft = w.thread()
     const held = heldCheckout(event === 'the preparation fails')
-    await w.focus(draft.id)
-    await held.writing
-    expect(await beforeCheckout(w.toggle(draft.id, true, true))).not.toBe('waits')
+    // With no preparation, the message's own turn makes the worktree and the restart cuts that off.
+    const ownTurn = event === 'Mousse restarts while the message makes its worktree'
+    if (!ownTurn) {
+      await w.focus(draft.id)
+      await held.writing
+      expect(await beforeCheckout(w.toggle(draft.id, true, true))).not.toBe('waits')
+    }
     let pi = w.pi
     if (event !== 'Mousse restarts before the message') await w.send(draft.id)
+    if (ownTurn) await held.writing
     if (event === 'the preparation fails') held.finish()
     else {
       const down = w.d.shutdown()
