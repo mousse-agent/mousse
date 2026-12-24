@@ -47,7 +47,7 @@ vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine, synthesizeWithLocalModel: mocks.synthesizeWithLocalModel }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ reduceNoise: true, ...mocks.preferences }),
+  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, ...mocks.preferences }),
   voiceFor: () => 'warm-voice'
 }))
 
@@ -251,6 +251,27 @@ it('waits on Send now for the microphone to let out the end of the turn, which t
 async function afterFlush(): Promise<void> {
   for (let tick = 0; tick < 5; tick++) await Promise.resolve()
 }
+
+it.each([
+  ['listening', { gone: { dictation: 'node_gone' } }, mocks.sttPicker, mocks.ttsPicker],
+  ['speaking', { gone: { readAloud: 'node_gone' } }, mocks.ttsPicker, mocks.sttPicker]
+])('asks for a model instead of using the online one left from before a computer that is gone did the %s', async (_kind, left, asks, other) => {
+  asks.mockClear()
+  other.mockClear()
+  mocks.preferences = left
+  mocks.selection = { source: 'provider', providerId: 'openrouter', modelId: 'scribe', label: 'Scribe' }
+  mocks.ttsSelection = { source: 'provider', providerId: 'openrouter', modelId: 'kokoro', label: 'Kokoro' }
+  mocks.openMicrophone.mockClear()
+  try {
+    const refused = new VoiceSession({ target: chat.target, onChange: () => undefined })
+    expect(await refused.start()).toBe(false)
+    expect(asks).toHaveBeenCalledTimes(1)
+    expect(other).not.toHaveBeenCalled()
+    expect(mocks.openMicrophone).not.toHaveBeenCalled()
+  } finally {
+    mocks.preferences = {}
+  }
+})
 
 it('mutes the track at once, sends what was already said, and ignores VAD results already on the way', async () => {
   const session = await start()

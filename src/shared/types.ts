@@ -1376,6 +1376,11 @@ export interface QueuedMessage {
    * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
+  /**
+   * With `heldAfterStop`: the conversation it was written after has changed since (an edited prompt, another version,
+   * Undo, Redo, `/clear`), so a turn that starts does not end the hold. It runs only when the person sends it (Send now).
+   */
+  heldForChangedHistory?: true
   /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
   sentNow?: true
   /**
@@ -2181,6 +2186,8 @@ export type TurnStep =
   | { kind: 'waiting' }
   /** The model reasons and has shown none of it yet. */
   | { kind: 'reasoning' }
+  /** The agent has nothing more to do until `command`, which went on in the background, has ended. */
+  | { kind: 'command'; command: string }
   /**
    * A failed provider request is tried again: attempt `attempt` (of `maxAttempts`), `delayMs` after the step was sent.
    * A wait, not a time: a window on another computer counts it down on its own clock. `noResponse`: the provider sent

@@ -1,12 +1,12 @@
 import type { DictationSelection } from '../../shared/dictation'
 import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { listen } from './listen'
 import { postProcessTranscript } from './postProcess'
 
 /**
  * The finished transcript after this computer's clean-up: credits, fillers (when on) and
- * vocabulary. Runs once per dictation, on the computer that transcribed it: here for a recording
- * or a live capture, and on the serving computer for dictation sent to another computer.
+ * vocabulary. A computer that transcribes for another one cleans up too, by its own settings.
  */
 export function postProcessDictation(text: string, selection: DictationSelection | null): string {
   return postProcessTranscript(text, dictationPostProcessOptions(currentSpeechPreferences(), selection))
@@ -28,4 +28,14 @@ export async function transcribeRecording(
   signal?.throwIfAborted()
   const text = await listen(selection, recording, onPartial, signal)
   return postProcess ? postProcessDictation(text, selection) : text
+}
+
+/**
+ * Turns a recording into text on the computer `node`, then cleans it up by the settings here too: that computer knows
+ * only its own names, and does not know whether this one leaves fillers out.
+ */
+export async function transcribeThere(node: string, recording: Blob, options?: { signal?: AbortSignal }): Promise<string> {
+  const text = await transcribeOnRemoteComputer(node, recording, options)
+  const asked = currentSpeechPreferences().remoteModels[node]?.dictation?.model
+  return postProcessTranscript(text, dictationPostProcessOptions(currentSpeechPreferences(), asked))
 }

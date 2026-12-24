@@ -210,13 +210,13 @@ export class VoiceSession {
     readAloud.syncProfile(profileId)
     const preferences = currentSpeechPreferences()
     // A computer chosen to run speech needs no model here: only open a picker when neither is chosen.
-    const selection = speechRoute(preferences.dictationNode, useDictationStore.getState().selection)
+    const selection = speechRoute('dictation', preferences, useDictationStore.getState().selection)
     if (!selection) {
       dictation.openPicker()
       this.end()
       return false
     }
-    const voice = speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)
+    const voice = speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)
     if (!voice) {
       readAloud.openPicker()
       this.end()

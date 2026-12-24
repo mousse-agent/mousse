@@ -5,7 +5,7 @@ import { ProfileDatabase, refuseOldProfile, type ProfileDatabaseFault } from './
 import { fail } from './db/RunStoreError'
 import { createInstallationPaths } from '../profiles/paths'
 import { ProfileManager } from '../profiles/ProfileManager'
-import { PACKED_SCHEMA, packedTextBytes, restoreTextPayloads, TEXT_SCHEMA } from './eventPayload'
+import { packedTextBytes, RESTORABLE_SCHEMA, restoreTextPayloads, TEXT_SCHEMA } from './eventPayload'
 
 export interface PrepareDowngradeResult {
   /** The schema the run database has now; null when the profile has none. */
@@ -58,7 +58,7 @@ export async function prepareDowngrade(options: {
     try {
       const schema = db.userVersion()
       if (schema <= TEXT_SCHEMA) return { schema, restored: 0 }
-      if (schema > PACKED_SCHEMA) fail('downgrade_unsupported', `Run database schema ${schema} is newer than this build (${PACKED_SCHEMA}).`)
+      if (schema > RESTORABLE_SCHEMA) fail('downgrade_unsupported', `Run database schema ${schema} is newer than this build (${RESTORABLE_SCHEMA}).`)
       const needed = spaceNeeded(statSync(path).size, packedTextBytes(db))
       if ((options.freeBytes ?? freeBytesOf)(db.directory) < needed)
         fail('storage_full', `This needs ${Math.ceil(needed / 1024 ** 2)} MB of free disk space for a while. Nothing was changed. Free some space and run it again.`)

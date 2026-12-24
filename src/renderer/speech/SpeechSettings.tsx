@@ -1,569 +1,220 @@
 import { useEffect, useId, useState } from 'react'
-import { COHERE_LANGUAGES, LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID } from '../../shared/dictation'
-import {
-  LOCAL_TTS_MODELS,
-  RECOMMENDED_TTS_MODEL_ID
-} from '../../shared/readAloud'
-import { SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
+import { COHERE_LANGUAGES } from '../../shared/dictation'
+import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
+import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
+import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
 import { Select, type SelectOption } from '../components/ui/Select'
-import {
-  dictationLocalApi,
-  localSelection as dictationLocalSelection,
-  providerSelection as dictationProviderSelection
-} from '../dictation/DictationModelPicker'
 import { useDictationStore } from '../dictation/dictationStore'
-import { useComputers } from '../lib/computers'
-import { Loader2, Mic, Play, Server, Stop, VolumeHigh } from '../lib/icons'
-import { isComputer, type Device } from '../lib/netDevices'
-import {
-  localSelection as readAloudLocalSelection,
-  providerSelection as readAloudProviderSelection,
-  readAloudLocalApi
-} from '../readAloud/ReadAloudModelPicker'
+import { Loader2, Mic, Play, Stop, VolumeHigh } from '../lib/icons'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { useProviderSpeechModels } from '../speechModels/SpeechModelPicker'
-import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSetting'
-import { voiceAbility } from '../speechModels/voiceAbility'
-import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
+import { sizeText } from '../speechModels/modelColumns'
+import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
+import { switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
 import { useAppStore } from '../stores/appStore'
-import { modelThereText, RemoteModelSelect, useModelsThere } from './RemoteModelSelect'
-import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
-import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences, voiceFor } from './speechPreferences'
-import { VocabularySetting, rescoresVocabulary, usesVocabulary } from './VocabularySetting'
+import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
+import { VocabularySetting } from './VocabularySetting'
 import '../styles/speech.css'
 
-const READ_ALOUD_COMPARISON = readAloudComparison(RECOMMENDED_TTS_MODEL_ID)
-const DICTATION_COMPARISON = dictationComparison(RECOMMENDED_STT_MODEL_ID)
-
 const PREVIEW_KEY = 'speech-settings-preview'
-/** The service computer's sample: its own key, so it plays and stops apart from this computer's. */
-const REMOTE_PREVIEW_KEY = 'speech-settings-preview-remote'
-const PREVIEW_TEXT =
-  'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
+const PREVIEW_TEXT = 'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
 
 const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
 
-/**
- * Other computers of the user whose speech settings can be managed or used as a TTS/STT service:
- * non-revoked, unblocked computers (speech has its own access class independent of thread sharing).
- */
-export function speechComputers(devices: readonly Device[]): SpeechComputer[] {
-  return devices
-    .filter((device) => !device.self && !device.revoked && isComputer(device) && !device.policy?.blocked)
-    .map((device) => ({
-      node: device.node,
-      name: device.name,
-      online: device.state === 'open',
-      ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {})
-    }))
-}
-
-function serviceSelectOptions(
-  computers: readonly SpeechComputer[],
-  savedNode: string | null
-): Array<{ value: string; label: string }> {
-  const options: Array<{ value: string; label: string }> = [
-    { value: '', label: 'This computer' },
-    ...computers.map((computer) => ({
-      value: computer.node,
-      label: computer.online ? computer.name : `${computer.name} (offline)`
-    }))
-  ]
-  if (savedNode && !computers.some((computer) => computer.node === savedNode)) {
-    options.push({ value: savedNode, label: 'Unavailable computer (offline)' })
-  }
-  return options
-}
-
-/** The dropdown's value for this computer (an empty value would read as nothing chosen). */
-const SELF = 'self'
-
-/**
- * Settings, Speech: a computer dropdown (when other computers are connected) to manage read
- * aloud, dictation, local model downloads and remote TTS/STT service routing across machines.
- */
-export function SpeechSettings() {
-  const { devices } = useComputers()
-  const computers = speechComputers(devices)
-  const selfDevice = devices.find((device) => device.self)
-  const [chosenNode, setChosenNode] = useState('')
-
-  // Fall back to this computer if the selected computer leaves the device list.
-  const activeComputer = chosenNode ? computers.find((entry) => entry.node === chosenNode) : undefined
-  const activeTab = activeComputer?.node ?? ''
-
-  if (computers.length === 0) {
-    return <LocalSpeechSettings computers={computers} onOpenComputer={setChosenNode} />
-  }
-
-  // One dropdown of computers: this one first, then each other computer with its online dot.
-  const options: Array<SelectOption> = [
-    {
-      value: SELF,
-      textValue: 'This computer',
-      // An empty dot keeps its name in line with the other computers' names.
-      label: (
-        <span className="speech-computer-option">
-          <span className="speech-computer-dot" aria-hidden="true" />
-          <span className="speech-computer-option-label">This computer</span>
-        </span>
-      )
-    },
-    ...computers.map((computer) => ({
-      value: computer.node,
-      textValue: computer.name,
-      label: (
-        <span className="speech-computer-option" title={`${computer.name} (${computer.online ? 'online' : 'offline'})`}>
-          <span className={`speech-computer-dot${computer.online ? ' online' : ' offline'}`} aria-hidden="true" />
-          <span className="speech-computer-option-label">{computer.name}</span>
-        </span>
-      )
-    }))
-  ]
-
-  return (
-    <>
-      <div className="speech-computer-picker">
-        <Select
-          ariaLabel="Computer"
-          data-testid="speech-computer-select"
-          value={activeTab || SELF}
-          onChange={(value) => setChosenNode(value === SELF ? '' : value)}
-          options={options}
-          title={activeComputer ? undefined : selfDevice?.name || undefined}
-        />
-      </div>
-      <div className="speech-computer-panel">
-        {activeComputer ? (
-          <RemoteSpeechSettings key={activeComputer.node} computer={activeComputer} />
-        ) : (
-          <LocalSpeechSettings computers={computers} onOpenComputer={setChosenNode} />
-        )}
-      </div>
-    </>
-  )
-}
-
-function LocalSpeechSettings({
-  computers,
-  onOpenComputer
-}: {
-  computers: readonly SpeechComputer[]
-  onOpenComputer: (node: string) => void
-}) {
-  const serveSwitchId = useId()
-  const profileId = useAppStore((state) => state.profileId)
-  const serveRemoteSpeech = useSpeechPreferences((state) => state.preferences.serveRemoteSpeech)
-  const setServeRemoteSpeech = useSpeechPreferences((state) => state.setServeRemoteSpeech)
-  const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
-
-  useEffect(() => {
-    syncPreferences(profileId)
-  }, [profileId, syncPreferences])
-
-  return (
-    <>
-      <ReadAloudSpeechSettings computers={computers} onOpenComputer={onOpenComputer} />
-      <DictationSpeechSettings computers={computers} onOpenComputer={onOpenComputer} />
-      <SettingsGroup anchor="speech-service" title="Speech service" icon={Server}>
-        <SettingsRow
-          title="Serve speech to other devices"
-          anchor="speech-serve-remote"
-          description="Let your other computers and phones use this computer's read aloud and dictation models."
-          htmlFor={serveSwitchId}
-          control={<Switch id={serveSwitchId} checked={serveRemoteSpeech} onChange={setServeRemoteSpeech} />}
-        />
-      </SettingsGroup>
-    </>
-  )
-}
-
-function ReadAloudSpeechSettings({
-  computers,
-  onOpenComputer
-}: {
-  computers: readonly SpeechComputer[]
-  onOpenComputer: (node: string) => void
-}) {
-  const serviceSelectId = useId()
-  const voiceSelectId = useId()
-  const speedLabelId = useId()
-  const profileId = useAppStore((state) => state.profileId)
-  const selection = useReadAloudStore((state) => state.selection)
-  const setSelection = useReadAloudStore((state) => state.setSelection)
-  const syncReadAloud = useReadAloudStore((state) => state.syncProfile)
-  const previewStatus = useReadAloudStore((state) => (state.activeKey === PREVIEW_KEY ? state.status : 'idle'))
-  const previewing = previewStatus !== 'idle'
-  // A voice can take a few seconds to load before the first sound, so show that it is working.
-  const previewLoading = previewStatus === 'loading'
-  const previewError = useReadAloudStore((state) => (state.error?.key === PREVIEW_KEY ? state.error.message : null))
-  const remoteStatus = useReadAloudStore((state) => (state.activeKey === REMOTE_PREVIEW_KEY ? state.status : 'idle'))
-  const remotePlaying = remoteStatus !== 'idle'
-  const remoteLoading = remoteStatus === 'loading'
-  const remoteError = useReadAloudStore((state) => (state.error?.key === REMOTE_PREVIEW_KEY ? state.error.message : null))
-  const toggle = useReadAloudStore((state) => state.toggle)
-  const stop = useReadAloudStore((state) => state.stop)
-  const preferences = useSpeechPreferences((state) => state.preferences)
-  const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
-  const setSpeed = useSpeechPreferences((state) => state.setSpeed)
-  const setVoice = useSpeechPreferences((state) => state.setVoice)
-  const setReadAloudNode = useSpeechPreferences((state) => state.setReadAloudNode)
-  const providerModels = useProviderSpeechModels('speak')
-
-  useEffect(() => {
-    syncReadAloud(profileId)
-    syncPreferences(profileId)
-  }, [profileId, syncReadAloud, syncPreferences])
-
-  const remoteNode = preferences.readAloudNode
-  const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
-  const showServiceSelector = computers.length > 0 || remoteNode !== null
-
-  const speaks = selection ? voiceAbility(selection).speak : undefined
-  const there = useModelsThere(remoteNode, remoteComputer?.online === true, 'readAloud')
-  const voices = speaks?.voices ?? []
-  const voice = selection ? voiceFor(preferences, selection) : undefined
-  const playRemoteSample = (): void => toggle(REMOTE_PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: remoteNode ?? null })
-  const playSample = (): void => toggle(PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: null })
-
-  /** A sample that is playing starts again with what was just chosen. */
-  const replayRemoteSample = (): void => {
-    if (!remotePlaying) return
-    stop()
-    playRemoteSample()
-  }
-
-  const chooseVoice = (voiceId: string): void => {
-    if (!selection) return
-    setVoice(selection, voiceId)
-    // A sample that is playing switches to the new voice.
-    if (previewing) {
-      stop()
-      playSample()
-    }
-  }
-
-  return (
-    <SettingsGroup anchor="speech-read-aloud" title="Read aloud" icon={VolumeHigh}>
-      {showServiceSelector && (
-        <SettingsRow
-          title="Run on"
-          anchor="speech-read-aloud-service"
-          description={
-            remoteNode
-              ? `Reads messages aloud on ${remoteComputer?.name ?? 'another computer'}.`
-              : 'Choose which computer turns text into speech.'
-          }
-          htmlFor={serviceSelectId}
-          control={
-            <Select
-              id={serviceSelectId}
-              value={remoteNode ?? ''}
-              onChange={(value) => {
-                if (previewing || remotePlaying) stop()
-                setReadAloudNode(value || null)
-              }}
-              options={serviceSelectOptions(computers, remoteNode)}
-            />
-          }
-        />
-      )}
-      {remoteNode && (
-        <SettingsRow
-          title="Model and voice"
-          description={
-            remoteError ? (
-              <span className="speech-settings-error" role="alert">
-                {remoteError}
-              </span>
-            ) : remoteComputer && !remoteComputer.online ? (
-              `${remoteComputer.name} is offline. Reconnect it or switch back to this computer.`
-            ) : !remoteComputer ? (
-              'This computer is no longer available. Switch back to this computer or pick another.'
-            ) : (
-              modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`)
-            )
-          }
-          control={
-            <>
-              {remoteComputer && (
-                <RemoteModelSelect name={remoteComputer.name} label={`Read aloud model on ${remoteComputer.name}`} there={there} onChange={replayRemoteSample} />
-              )}
-              {remoteComputer && (
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => onOpenComputer(remoteComputer.node)}
-                >
-                  Configure
-                </button>
-              )}
-              <button
-                type="button"
-                className="settings-icon-btn primary"
-                disabled={(!remoteComputer || !remoteComputer.online) && !remotePlaying}
-                title={remoteLoading ? 'Preparing audio, click to stop' : remotePlaying ? 'Stop sample' : 'Play sample'}
-                aria-label={remotePlaying ? 'Stop sample' : 'Play sample'}
-                aria-busy={remoteLoading || undefined}
-                onClick={playRemoteSample}
-              >
-                {remoteLoading ? (
-                  <Loader2 size={14} strokeWidth={2} className="icon-spin" aria-hidden="true" />
-                ) : remotePlaying ? (
-                  <Stop size={14} strokeWidth={2} aria-hidden="true" />
-                ) : (
-                  <Play size={14} strokeWidth={2} aria-hidden="true" />
-                )}
-              </button>
-            </>
-          }
-        />
-      )}
-      {remoteComputer && there.asked && there.voices.length > 0 && (
-        <SettingsRow
-          title={`Voice on ${remoteComputer.name}`}
-          description="Only for what this computer reads aloud there."
-          control={
-            <Select
-              ariaLabel={`Voice on ${remoteComputer.name}`}
-              value={there.voice ?? ''}
-              filterAfter={FILTER_AFTER}
-              onChange={(voiceId) => {
-                there.setAsked({ ...there.asked!, voice: voiceId })
-                replayRemoteSample()
-              }}
-              options={there.voices.map((option) => ({ value: option.id, label: option.label }))}
-            />
-          }
-        />
-      )}
-        <SpeechModelSetting
-          title={remoteNode ? 'Model on this computer' : 'Model'}
-          description={
-            remoteNode
-              ? 'Used when your other computers read aloud with this computer. Phones follow Run on.'
-              : 'Reads messages when you press read aloud under one.'
-          }
-          dialogTitle="Read aloud models"
-          addLabel="Add a read aloud model"
-          value={selection}
-          onSelect={setSelection}
-          providerModels={providerModels}
-          providerSelection={readAloudProviderSelection}
-          localModels={LOCAL_TTS_MODELS}
-          localSelection={readAloudLocalSelection}
-          localApi={readAloudLocalApi}
-          comparison={READ_ALOUD_COMPARISON}
-        />
-        {speaks && (
-          <SettingsRow
-            title="Voice"
-            anchor="speech-voice"
-            description={
-              previewError ? (
-                <span className="speech-settings-error" role="alert">
-                  {previewError}
-                </span>
-              ) : voices.length > 0 ? (
-                'Each model keeps its own voice.'
-              ) : (
-                'This model names no voices to choose from.'
-              )
-            }
-            htmlFor={voices.length > 0 ? voiceSelectId : undefined}
-            control={
-              <>
-                {voices.length > 0 && (
-                  <Select
-                    id={voiceSelectId}
-                    value={voice ?? ''}
-                    onChange={chooseVoice}
-                    filterAfter={FILTER_AFTER}
-                    options={voices.map((option) => ({ value: option.id, label: option.label }))}
-                  />
-                )}
-                <button
-                  type="button"
-                  className="settings-icon-btn primary"
-                  title={previewLoading ? 'Preparing audio, click to stop' : previewing ? 'Stop sample' : 'Play sample'}
-                  aria-label={previewing ? 'Stop sample' : 'Play sample'}
-                  aria-busy={previewLoading || undefined}
-                  onClick={playSample}
-                >
-                  {previewLoading ? (
-                    <Loader2 size={14} strokeWidth={2} className="icon-spin" aria-hidden="true" />
-                  ) : previewing ? (
-                    <Stop size={14} strokeWidth={2} aria-hidden="true" />
-                  ) : (
-                    <Play size={14} strokeWidth={2} aria-hidden="true" />
-                  )}
-                </button>
-              </>
-            }
-          />
-        )}
-        {(selection || remoteNode) && (
-          <SettingsRow
-            title="Speed"
-            anchor="speech-speed"
-            htmlFor={speedLabelId}
-            description="A change applies from the next sentence."
-            control={
-              <Select
-                id={speedLabelId}
-                value={String(preferences.speed)}
-                options={SPEED_OPTIONS}
-                onChange={(next) => setSpeed(Number(next))}
-              />
-            }
-          />
-        )}
-    </SettingsGroup>
-  )
-}
-
-/** Dictation's language choices: detection first, then each language by name. */
+/** Detection first, then each language by name. */
 const DICTATION_LANGUAGE_OPTIONS = [
   { value: 'auto', label: 'Auto-detect' },
   ...[...COHERE_LANGUAGES].sort((a, b) => a.label.localeCompare(b.label)).map((entry) => ({ value: entry.code, label: entry.label }))
 ]
 
-function DictationSpeechSettings({
-  computers,
-  onOpenComputer
-}: {
-  computers: readonly SpeechComputer[]
-  onOpenComputer: (node: string) => void
-}) {
-  const serviceSelectId = useId()
-  const voiceSwitchId = useId()
-  const languageSelectId = useId()
-  const cleanUpSwitchId = useId()
+/** The quiet that ends a spoken turn; a value saved elsewhere joins the list. */
+const PAUSES_MS = [500, 800, 1000, 1200, 1500]
+const pauseOptions = (current: number): SelectOption[] => [...new Set([...PAUSES_MS, current])].sort((a, b) => a - b).map((ms) => ({ value: String(ms), label: `${ms / 1000} s` }))
+
+interface SpeechSettingsProps {
+  settings: MousseSettings
+  onUpdate: (patch: MousseSettingsUpdate) => Promise<unknown>
+}
+
+/** Settings, Speech: one line per setting. Which model listens and which speaks, then how talking works. */
+export function SpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
   const profileId = useAppStore((state) => state.profileId)
-  const selection = useDictationStore((state) => state.selection)
-  const setSelection = useDictationStore((state) => state.setSelection)
-  const syncDictation = useDictationStore((state) => state.syncProfile)
-  const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
-  const isolateVoice = useSpeechPreferences((state) => state.preferences.dictationIsolateVoice)
-  const setIsolateVoice = useSpeechPreferences((state) => state.setDictationIsolateVoice)
-  const vocabulary = useSpeechPreferences((state) => state.preferences.vocabulary)
-  const setVocabulary = useSpeechPreferences((state) => state.setVocabulary)
-  const language = useSpeechPreferences((state) => state.preferences.dictationLanguage)
-  const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
-  const cleanUp = useSpeechPreferences((state) => state.preferences.dictationCleanUp)
-  const setCleanUp = useSpeechPreferences((state) => state.setDictationCleanUp)
-  const remoteNode = useSpeechPreferences((state) => state.preferences.dictationNode)
-  const setDictationNode = useSpeechPreferences((state) => state.setDictationNode)
-  const providerModels = useProviderSpeechModels('listen')
-
   useEffect(() => {
-    syncDictation(profileId)
-    syncPreferences(profileId)
-  }, [profileId, syncDictation, syncPreferences])
-
-  const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
-  const showServiceSelector = computers.length > 0 || remoteNode !== null
-
-  const there = useModelsThere(remoteNode, remoteComputer?.online === true, 'dictation')
-
-  // Every model writes vocabulary terms once one is picked; Parakeet also weighs them while decoding.
-  const vocabularyApplies = usesVocabulary(selection)
-  const modelDescription = remoteNode
-    ? 'Used when your other computers dictate with this computer. Phones follow Run on.'
-    : 'Turns speech into text when you press the microphone in the message box.'
-
+    useDictationStore.getState().syncProfile(profileId)
+    useReadAloudStore.getState().syncProfile(profileId)
+    useSpeechPreferences.getState().syncProfile(profileId)
+  }, [profileId])
   return (
-    <SettingsGroup anchor="speech-dictation" title="Dictation" icon={Mic}>
-      {showServiceSelector && (
+    <>
+      <SettingsGroup>
+        <Listening />
+        <Speaking />
+      </SettingsGroup>
+      <Talking settings={settings} onUpdate={onUpdate} />
+    </>
+  )
+}
+
+/** Why the chosen model cannot be used now: the only text a row here has. */
+const reasonOf = (current: CurrentModel | null) => (current?.reason ? <span className="speech-settings-warn">{current.reason}</span> : undefined)
+
+function Listening() {
+  const modelId = useId()
+  const languageId = useId()
+  const catalogue = useSpeechCatalogue('dictation')
+  const selection = useDictationStore((state) => state.selection)
+  const { dictationNode, dictationLanguage } = useSpeechPreferences((state) => state.preferences)
+  const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
+  return (
+    <>
+      <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect kind="dictation" id={modelId} catalogue={catalogue} />} />
+      {!dictationNode && supportsDictationLanguage(selection) && (
+        <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={languageId} control={<Select id={languageId} className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={dictationLanguage} onChange={setLanguage} options={DICTATION_LANGUAGE_OPTIONS} />} />
+      )}
+    </>
+  )
+}
+
+function Speaking() {
+  const modelId = useId()
+  const catalogue = useSpeechCatalogue('readAloud')
+  const { current } = catalogue
+  const { voices, voice, setVoice } = useVoiceChoice()
+  const speed = useSpeechPreferences((state) => state.preferences.speed)
+  const setSpeed = useSpeechPreferences((state) => state.setSpeed)
+  const status = useReadAloudStore((state) => (state.activeKey === PREVIEW_KEY ? state.status : 'idle'))
+  const error = useReadAloudStore((state) => (state.error?.key === PREVIEW_KEY ? state.error.message : null))
+  const play = (): void => useReadAloudStore.getState().toggle(PREVIEW_KEY, PREVIEW_TEXT, { inThread: false })
+  // A sample that plays starts again with what was just chosen.
+  const replay = (): void => {
+    if (status === 'idle') return
+    useReadAloudStore.getState().stop()
+    play()
+  }
+  // A voice can take a few seconds to load before the first sound, so the button shows that it works.
+  const loading = status === 'loading'
+  const label = status === 'idle' ? 'Play sample' : 'Stop sample'
+  return (
+    <>
+      <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect kind="readAloud" id={modelId} catalogue={catalogue} onPicked={replay} />} />
+      <PackLanguage current={current} />
+      {current && (
         <SettingsRow
-          title="Run on"
-          anchor="speech-dictation-service"
-          description={
-            remoteNode
-              ? `Turns your microphone audio into text on ${remoteComputer?.name ?? 'another computer'}.`
-              : 'Choose which computer turns speech into text.'
-          }
-          htmlFor={serviceSelectId}
+          title={voices.length > 0 ? 'Voice' : 'Speed'}
+          anchor="speech-voice"
+          leading={<span />}
+          description={error ? <span className="speech-settings-error" role="alert">{error}</span> : undefined}
           control={
-            <Select
-              id={serviceSelectId}
-              value={remoteNode ?? ''}
-              onChange={(value) => setDictationNode(value || null)}
-              options={serviceSelectOptions(computers, remoteNode)}
-            />
+            <>
+              <button type="button" className="settings-icon-btn primary" title={loading ? 'Preparing audio, click to stop' : label} aria-label={label} aria-busy={loading || undefined} onClick={play}>
+                {loading ? <Loader2 size={14} strokeWidth={2} className="icon-spin" aria-hidden="true" /> : status === 'idle' ? <Play size={14} strokeWidth={2} aria-hidden="true" /> : <Stop size={14} strokeWidth={2} aria-hidden="true" />}
+              </button>
+              {voices.length > 0 && (
+                <Select ariaLabel="Voice" className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={voice ?? ''} onChange={(next) => { setVoice(next); replay() }} options={voices.map((option) => ({ value: option.id, label: option.label }))} />
+              )}
+              <span data-settings-anchor="speech-speed">
+                <Select ariaLabel="Speed" className="sp-speed" align="end" value={String(speed)} options={SPEED_OPTIONS} onChange={(next) => setSpeed(Number(next))} />
+              </span>
+            </>
           }
         />
       )}
-      {remoteNode && (
-        <SettingsRow
-          title="Model"
-          description={
-            remoteComputer && !remoteComputer.online
-              ? `${remoteComputer.name} is offline. Reconnect it or switch back to this computer.`
-              : !remoteComputer
-                ? 'This computer is no longer available. Switch back to this computer or pick another.'
-                : modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s dictation model and vocabulary.`)
-          }
-          control={
-            remoteComputer ? (
-              <>
-                <RemoteModelSelect name={remoteComputer.name} label={`Dictation model on ${remoteComputer.name}`} there={there} />
-                <button
-                  type="button"
-                  className="settings-btn"
-                  onClick={() => onOpenComputer(remoteComputer.node)}
-                >
-                  Configure
-                </button>
-              </>
-            ) : undefined
-          }
+    </>
+  )
+}
+
+/** The language of a speaking model that comes as one download per language; one that is not there yet is downloaded first. */
+function PackLanguage({ current }: { current: CurrentModel | null }) {
+  const id = useId()
+  const [wanted, setWanted] = useState<string | null>(null)
+  const row = current?.row
+  const packs = row?.packs
+  if (!row || !packs || row.model.source !== 'local') return null
+  const { modelId } = row.model
+  const next = packs.find((pack) => pack.id === wanted)
+  const { state } = next ?? {}
+  const text =
+    state?.status === 'downloading'
+      ? `Downloading ${next!.language}, ${Math.floor((state.receivedBytes / Math.max(1, state.totalBytes)) * 100)}%`
+      : state?.status === 'error'
+        ? <span className="speech-settings-error" role="alert">{`${next!.language}: ${state.message}`}</span>
+        : undefined
+  return (
+    <SettingsRow
+      title="Language"
+      anchor="speech-language"
+      leading={<span />}
+      htmlFor={id}
+      description={text}
+      control={
+        <Select
+          id={id}
+          className="sp-voice"
+          align="end"
+          value={modelId}
+          options={packs.map((pack) => ({ value: pack.id, label: pack.language, ...(pack.state.status === 'downloaded' ? {} : { description: `Downloads ${sizeText(row.bytes ?? 0)}` }) }))}
+          onChange={(packId) => {
+            const pack = packs.find((entry) => entry.id === packId)
+            if (!pack) return
+            setWanted(packId)
+            void switchLanguage('readAloud', row, pack)
+          }}
         />
-      )}
-        <SpeechModelSetting
-          title={remoteNode ? 'Model on this computer' : 'Model'}
-          description={modelDescription}
-          dialogTitle="Dictation models"
-          addLabel="Add a dictation model"
-          value={selection}
-          onSelect={setSelection}
-          providerModels={providerModels}
-          providerSelection={dictationProviderSelection}
-          localModels={LOCAL_STT_MODELS}
-          localSelection={dictationLocalSelection}
-          localApi={dictationLocalApi}
-          comparison={DICTATION_COMPARISON}
-        />
-        {vocabularyApplies && (
-          <VocabularySetting vocabulary={vocabulary} onChange={setVocabulary} rescores={rescoresVocabulary(selection)} />
-        )}
-        {supportsDictationLanguage(selection) && (
-          <SettingsRow
-            title="Language"
-            anchor="speech-dictation-language"
-            description="The language you speak. Auto-detect lets the model work it out."
-            htmlFor={languageSelectId}
-            control={<Select id={languageSelectId} value={language} onChange={setLanguage} options={DICTATION_LANGUAGE_OPTIONS} />}
-          />
-        )}
-        {selection && (
-          <SettingsRow
-            title="Remove filler words"
-            anchor="speech-dictation-clean-up"
-            description='Removes hesitations like "um" and "uh" when dictating in English: with an English-only model, or English chosen as the language.'
-            htmlFor={cleanUpSwitchId}
-            control={<Switch id={cleanUpSwitchId} checked={cleanUp} onChange={setCleanUp} />}
-          />
-        )}
-      {(selection || remoteNode) && (
+      }
+    />
+  )
+}
+
+function Talking({ settings, onUpdate }: SpeechSettingsProps) {
+  const slowId = useId()
+  const cleanUpId = useId()
+  const isolateId = useId()
+  const shareId = useId()
+  const preferences = useSpeechPreferences((state) => state.preferences)
+  const { setDictationCleanUp, setDictationIsolateVoice, setServeRemoteSpeech, setVocabulary } = useSpeechPreferences.getState()
+  const voice = { ...DEFAULT_PILL_SETTINGS.voice, ...settings.pill?.voice }
+  const [saveError, setSaveError] = useState(false)
+  const save = (patch: NonNullable<PillSettings['voice']>): void => {
+    setSaveError(false)
+    onUpdate({ pill: { voice: patch } }).catch(() => setSaveError(true))
+  }
+  return (
+    <>
+      <SettingsGroup title="When you talk" description={saveError ? <span className="speech-settings-error" role="alert">Could not save the setting. Try again.</span> : undefined}>
         <SettingsRow
-          title="Ignore other voices"
+          title={<span title="In voice chat: how long you stay quiet before what you said is sent">Pause before sending</span>}
+          anchor="speech-pause"
+          control={<Select ariaLabel="Pause before sending" className="sp-pause" align="end" value={String(voice.endOfTurnMs)} options={pauseOptions(voice.endOfTurnMs)} onChange={(value) => save({ endOfTurnMs: Number(value) })} />}
+        />
+        <SettingsRow
+          title={<span title="When you type with your voice in English: with an English-only model, or with English chosen as the language">Leave out “um” and “uh”</span>}
+          anchor="speech-dictation-clean-up"
+          htmlFor={cleanUpId}
+          control={<Switch id={cleanUpId} checked={preferences.dictationCleanUp} onChange={setDictationCleanUp} />}
+        />
+        <SettingsRow
+          title={<span title="When you type with your voice: listens to whoever starts speaking and turns other voices down. Voice chat always does this">Ignore other voices</span>}
           anchor="speech-isolate-voice"
-          description="For when others talk nearby: listens to whoever starts speaking and turns other voices down. Off by default."
-          htmlFor={voiceSwitchId}
-          control={<Switch id={voiceSwitchId} checked={isolateVoice} onChange={setIsolateVoice} />}
+          htmlFor={isolateId}
+          control={<Switch id={isolateId} checked={preferences.dictationIsolateVoice} onChange={setDictationIsolateVoice} />}
         />
-      )}
-    </SettingsGroup>
+        <VocabularySetting vocabulary={preferences.vocabulary} onChange={setVocabulary} />
+      </SettingsGroup>
+      <SettingsAdvanced>
+        <SettingsGroup>
+          <SettingsRow
+            title={<span title="In voice chat: short spoken updates such as “Let me check that” while a reply takes a while to start. They are not added to the chat">Say when a reply is slow</span>}
+            anchor="speech-slow-reply"
+            htmlFor={slowId}
+            control={<Switch id={slowId} checked={voice.processingCues} onChange={(processingCues) => save({ processingCues })} />}
+          />
+          <SettingsRow
+            title={<span title="Your other computers and your phone can listen and speak with the models of this computer">Share this computer’s models with your devices</span>}
+            anchor="speech-serve-remote"
+            htmlFor={shareId}
+            control={<Switch id={shareId} checked={preferences.serveRemoteSpeech} onChange={setServeRemoteSpeech} />}
+          />
+        </SettingsGroup>
+      </SettingsAdvanced>
+    </>
   )
 }

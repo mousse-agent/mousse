@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // #595: an agent's secret request shows as a private form in the transcript of its thread, in the turn that asked. The value is typed into a
 // masked field, sent once with the chosen keep, and is gone from the window once saved; Decline and Use saved answer too.
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SecretRequestView } from '../../src/shared/secretRequests'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -113,6 +114,9 @@ async function click(target: HTMLElement | undefined): Promise<void> {
   await act(async () => { target!.click() })
   await settle()
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

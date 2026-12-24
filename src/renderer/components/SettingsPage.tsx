@@ -541,7 +541,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
           {activeSection === 'speech' && (
         <section id="speech" className="settings-section">
-          <SpeechSettings />
+          <SpeechSettings settings={settings} onUpdate={updateSettings} />
         </section>
           )}
 

@@ -115,6 +115,33 @@ describe('a thread goal', () => {
     expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'user' })
   })
 
+  it('a message held since the conversation changed does not hold up the goal, and does not run in it', async () => {
+    let d!: Phase6Daemon
+    let turn = 0
+    const scripted = piAdapter(async (input) => {
+      if (input.prompt === 'Slow') return new Promise<string>((resolve) => input.signal.addEventListener('abort', () => resolve(''), { once: true }))
+      turn += 1
+      await report(d, input, turn < 3 ? { status: 'continue', reason: 'More to do.' } : { status: 'met', reason: 'Done.' })
+      return `turn ${turn}`
+    })
+    d = boot(newHome(), scripted)
+    const { id } = thread(d)
+    const slow = d.orch.send('Slow', false, { threadId: id, clientRequestId: 'slow' }).catch(() => undefined)
+    await waitFor(() => scripted.turns.length === 1, 'the first turn')
+    await d.orch.send('Later', false, { threadId: id, clientRequestId: 'later' })
+    await d.orch.stopThread(id, 'user')
+    await slow
+    await waitFor(() => !d.orch.isActiveTurnRunning(id), 'the stopped turn to end')
+    d.orch.replaceConversationState(id, [])
+
+    d.orch.threadGoal(id, 'set', 'Ship it')
+    await waitFor(() => goalOf(d, id)?.state === 'met' && !d.engine.getActiveRun(id), 'the goal met')
+    await settle()
+    expect(scripted.turns.map((entry) => entry.prompt)).not.toContain('Later')
+    expect(turn).toBe(3)
+    expect(d.engine.queue.list(id)).toMatchObject([{ content: 'Later', heldForChangedHistory: true }])
+  })
+
   it('a message the person sends mid-goal runs next, and the goal carries on after it', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })

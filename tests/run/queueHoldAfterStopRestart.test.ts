@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
 import { Reconciler } from '../../src/mms/run/Reconciler'
+import { HELD_BACK_ERROR } from '../../src/mms/queue/ThreadMessageQueue'
 import { holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -151,6 +152,29 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
   })
 
+  it('a bot\'s own Stop leaves its message held that waited for the conversation before it changed', async () => {
+    const w = setup(['first', 'next'], { slowStop: true })
+    const { first, a } = await queuedBehindTurn(w)
+    const stopping = w.d.orch.stopThread(w.thread.id, 'user')
+    w.release('first')
+    await stopping
+    await first.catch(() => undefined)
+    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'the stopped turn to end')
+    // The bot's, held (a person's Stop removes what agents sent, so it is marked after it).
+    queuedByBot(w, a.id)
+    w.d.orch.replaceConversationState(w.thread.id, [])
+    const next = w.send('next')
+    await waitFor(() => prompts(w.adapter).includes('next'), 'the next turn')
+    queuedByBot(w, (await w.send('C')).queueItem!.id)
+    await botStop(w)
+    w.release('next')
+    await next.catch(() => undefined)
+    await waitFor(() => prompts(w.adapter).includes('C') && !w.d.orch.isActiveTurnRunning(w.thread.id), 'what the bot queued since')
+    await settle()
+    expect(prompts(w.adapter)).toEqual(['first', 'next', 'C'])
+    expect(saved(w.d, w.thread.id)).toEqual([['A', true], ['B', true]])
+  })
+
   it('Send now while the stopped turn still ends lets go of that message alone; it runs once the turn ends, then the rest', async () => {
     const w = setup(['first'], { slowStop: true })
     const { first, b } = await queuedBehindTurn(w)
@@ -225,6 +249,27 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     await settle()
     expect(waitingRuns(d, w.thread.id).sort()).toEqual(carriedRuns(d, w.thread.id).sort())
     expect(d.engine.getRun(item.runId!)?.status).toBe('cancelled')
+  })
+
+  it.each(['at once', 'after a restart'])('a message held since the conversation changed gives up its run %s, so nobody waits for it; Send now makes a new one', async (when) => {
+    const w = setup()
+    const { first, a, b } = await queuedBehindTurn(w)
+    await stop(w, first)
+    const { d, adapter } = when === 'at once' ? w : await restart(w.dir, w.d)
+    const [runA] = carriedRuns(d, w.thread.id)
+    expect(d.engine.getRun(runA!)?.status).toBe('queued')
+    d.orch.replaceConversationState(w.thread.id, [])
+    expect(waitingRuns(d, w.thread.id)).toEqual([])
+    expect(carriedRuns(d, w.thread.id)).toEqual([])
+    // What a scheduled job reads of its run: over, and why.
+    expect(d.orch.scheduledRunProbe().runStatus(runA!)).toMatchObject({ status: 'cancelled', error: HELD_BACK_ERROR })
+
+    d.orch.promoteQueueItem(w.thread.id, a.id)
+    await waitFor(() => prompts(adapter).includes('A') && !d.orch.isActiveTurnRunning(w.thread.id), 'the message sent now')
+    await settle()
+    expect(prompts(adapter).at(-1)).toBe('A')
+    expect(d.engine.listRuns(w.thread.id)[0]).toMatchObject({ status: 'completed' })
+    expect(d.engine.queue.list(w.thread.id).map((item) => item.id)).toEqual([b.id])
   })
 
   it('a queued message whose run something else ended while its turn is set up stays ended', async () => {

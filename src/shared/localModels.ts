@@ -36,8 +36,8 @@ export interface LocalModelManifest {
   revision: string
   files: readonly LocalModelFile[]
   /**
-   * Figures the model dialog compares. Each is optional: a missing one shows as a dash and a
-   * row nobody has drops out. Only published or measured figures go here, with their source.
+   * Figures the model window compares. Each is optional: a missing one shows as a dash and a
+   * column nobody fills drops out. Only published or measured figures go here, with their source.
    */
   compare?: LocalModelFigures
 }
@@ -47,8 +47,6 @@ export interface LocalModelFigures {
   languages?: { count: number; name?: string }
   /** Average English word error rate in percent, from a published benchmark. */
   englishWer?: number
-  /** Dictation: measured time from the stop click to the text, in milliseconds. */
-  stopWaitMs?: number
 }
 
 export function localModelFileUrl(model: LocalModelManifest, path: string): string {

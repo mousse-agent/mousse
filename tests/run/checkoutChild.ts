@@ -9,9 +9,11 @@ function running(pid: number): boolean {
 }
 
 async function main(): Promise<void> {
-  const [operation, one, two, three] = process.argv.slice(2)
+  const [operation, one, two, three, stopFile] = process.argv.slice(2)
   if (operation === 'provision') {
-    await new ThreadWorkspaceManager(two!).provision(one!, 'main', three!, undefined, undefined, undefined, { prepared: {} })
+    const stop = new AbortController()
+    if (stopFile) setInterval(() => { if (existsSync(stopFile)) stop.abort() }, 20).unref()
+    await new ThreadWorkspaceManager(two!).provision(one!, 'main', three!, stop.signal, undefined, undefined, { prepared: {} })
   } else if (operation === 'slot') {
     const test = process.ppid
     await withCheckoutSlot(one!, async () => {

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
-import { PROCESS_LIST_TIMEOUT_MS, SPAWN_ANCHOR_SLACK_MS, WINDOWS_TABLE_SCRIPT } from '../git/stoppedGitTree'
+import { GIT_END_WAIT_MS, PROCESS_LIST_TIMEOUT_MS, SPAWN_ANCHOR_SLACK_MS, WINDOWS_TABLE_SCRIPT } from '../git/stoppedGitTree'
 
 interface CheckoutCommand {
   file: string
@@ -11,6 +11,8 @@ interface CheckoutCommand {
   env: NodeJS.ProcessEnv
   input?: string
   limit: number
+  /** The lock files Git may take. The slot removes those of a Git it had to kill. */
+  locks: readonly string[]
 }
 
 interface CheckoutResult {
@@ -44,10 +46,12 @@ export function activeCheckoutSlot(cwd: string, argv: readonly string[]): Checko
 // This runs in plain Node, including when the parent is the packaged executable. The process
 // that owns the SQLite locks also starts Git and keeps its output pipes open until Git is done.
 // An IPC disconnect (including a hard daemon exit) closes admission and drains the active Git
-// command. An explicit cancellation stops the writer and waits for its process tree to exit.
+// command. An explicit cancellation stops the writer and waits for its process tree to exit. It also
+// removes the lock files of a Git it had to kill, so that a daemon that died meanwhile leaves none.
 const SLOT_PROCESS = String.raw`
 const { DatabaseSync } = require('node:sqlite')
 const { execFile, spawn } = require('node:child_process')
+const { lstatSync, unlinkSync } = require('node:fs')
 const { setTimeout: delay } = require('node:timers/promises')
 const [gatePath, ...slotPaths] = JSON.parse(process.argv[1])
 const exclusiveGate = slotPaths.length === 0
@@ -90,7 +94,15 @@ async function windowsProcesses() {
   return rows?.trim().split(/\r?\n/).map(row => row.trim().split(/\s+/).map(Number))
 }
 
-async function stopWindowsTree(child, startedAt) {
+const hasExited = child => child.exitCode !== null || child.signalCode !== null
+
+// The time a file was made tells it from a later one with the same number.
+function fileIdentity(path) {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return file && [file.dev, file.ino, file.birthtimeNs].join()
+}
+
+async function stopWindowsTree(child, startedAt, killing) {
   const pid = child.pid
   const table = await windowsProcesses()
   const root = table?.find(([id]) => id === pid)
@@ -109,9 +121,10 @@ async function stopWindowsTree(child, startedAt) {
       }
     }
   }
-  if (child.exitCode === null && child.signalCode === null) {
+  if (!hasExited(child)) {
+    killing()
     await runTool('taskkill.exe', ['/PID', String(pid), '/T', '/F'])
-    if (child.exitCode === null && child.signalCode === null) child.kill()
+    if (!hasExited(child)) child.kill()
   }
   // Output can close while a descendant with redirected streams is still exiting.
   while ([...owned.keys()].some(isLive)) {
@@ -130,7 +143,13 @@ async function stopWindowsTree(child, startedAt) {
   return Boolean(table)
 }
 
-async function stopProcessGroup(pid) {
+async function stopProcessGroup(child, killing) {
+  const pid = child.pid
+  // Git removes its lock files when it is asked to end, and none when it is killed.
+  try { process.kill(-pid, 'SIGTERM') } catch (error) { if (error.code === 'ESRCH') return true }
+  const deadline = Date.now() + ${GIT_END_WAIT_MS}
+  while (!hasExited(child) && Date.now() < deadline) await delay(5)
+  if (!hasExited(child)) killing()
   try { process.kill(-pid, 'SIGKILL') } catch (error) { if (error.code === 'ESRCH') return true }
   while (isLive(-pid)) {
     // A defunct process holds no files and can remain visible until its new parent reaps it.
@@ -144,13 +163,16 @@ async function stopProcessGroup(pid) {
   return true
 }
 
-function run({ file, argv, cwd, env, input, limit }) {
+function run({ file, argv, cwd, env, input, limit, locks }) {
   if (cancel) throw new Error('A Git checkout is already running in this slot')
   const startedAt = Date.now()
   const child = spawn(file, argv, { cwd, env, windowsHide: true, detached: !windows, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
   let stopping
+  // The locks that are there while Git still runs. One that comes after it is somebody else's.
+  const held = new Map()
+  const killing = () => { for (const path of locks) held.set(path, fileIdentity(path)) }
   cancel = () => {
-    if (child.pid) stopping ??= windows ? stopWindowsTree(child, startedAt) : stopProcessGroup(child.pid)
+    if (child.pid) stopping ??= windows ? stopWindowsTree(child, startedAt, killing) : stopProcessGroup(child, killing)
   }
   const stdout = [], stderr = []
   let outSize = 0, errSize = 0, failure
@@ -160,6 +182,8 @@ function run({ file, argv, cwd, env, input, limit }) {
   child.on('error', error => { failure = { message: error.message, code: error.code } })
   child.on('close', async status => {
     const stopped = await stopping === true
+    // A lock that cannot be removed makes the next checkout say that the index is locked.
+    if (stopped) for (const [path, identity] of held) try { if (identity && identity === fileIdentity(path)) unlinkSync(path) } catch {}
     cancel = undefined
     report({ status, stdoutBytes: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString('utf8'), failure, stopped })
   })
