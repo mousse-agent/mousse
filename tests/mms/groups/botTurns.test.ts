@@ -221,29 +221,29 @@ describe('GroupBotRunner', () => {
     return { runner, waits, next, watch, deliver: (event: { reason: string; error?: string }) => deliver(event) }
   }
 
-  it('tries a failed read again in seconds, then less often, until it works', async () => {
-    let fail = true
-    const poll = vi.fn(async () => {
-      if (fail) throw new Error('pass')
-      return 'ok' as const
-    })
+  it('tries a lost connection again in seconds, then less often, and reads nothing until it is back', async () => {
+    const poll = vi.fn(async () => 'ok' as const)
     const r = retried(poll)
     await r.runner.start()
-    await vi.waitFor(() => expect(r.waits).toHaveLength(1))
-    expect(r.waits[0].ms).toBeLessThanOrEqual(5_000)
+    poll.mockClear()
+    r.watch.mockRejectedValueOnce(new Error('gone')).mockRejectedValueOnce(new Error('gone'))
+    r.deliver({ reason: 'ended', error: 'unavailable' })
     const first = r.waits[0].ms
+    expect(first).toBeLessThanOrEqual(5_000)
     await r.next()
     expect(r.waits[0].ms).toBeGreaterThan(first)
-    fail = false
+    await r.next()
+    expect(r.waits).toHaveLength(1)
     await r.next()
     expect(r.waits).toHaveLength(0)
+    expect(poll).toHaveBeenCalledTimes(1)
     r.runner.stop()
   })
 
-  it('never asks again by itself after a refusal, only when the Group or the list of Groups changes', async () => {
+  it.each(['pass_required', 'unavailable', 'busy'])('never reads again by itself after %s, only when the Group or the list of Groups changes', async (code) => {
     let refuse = true
     const poll = vi.fn(async () => {
-      if (refuse) throw Object.assign(new Error('pass'), { code: 'pass_required' })
+      if (refuse) throw Object.assign(new Error('refused'), { code })
       return 'ok' as const
     })
     const r = retried(poll)

@@ -24,8 +24,8 @@ const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.
 /**
  * Runs the bot bridge for the profile's bound Group bots (issue #3287, D5): reads a bot's mentions when its Group reports
  * a new message (`groups.watch`), and once whenever that watch starts, for what came before it. Nothing is read on a
- * timer. A lost connection is tried again within seconds, then less often. A refusal is not: that bot is read again when
- * its Group or the list of Groups changes. Starts nothing when the client lacks the bot ops.
+ * timer. A lost connection is tried again within seconds, then less often. A read that failed is not: that bot is read
+ * again when its Group changes or the service says that it may work now. Starts nothing when the client lacks the bot ops.
  */
 export class GroupBotRunner {
   /** Its own watch name: a runner stopped while its watch still starts never drops its replacement's. */
@@ -33,7 +33,7 @@ export class GroupBotRunner {
   private readonly watched = new Set<string>()
   /** The next try of each binding, and how long it waited. */
   private readonly retries = new Map<GroupBotBinding, { handle?: unknown; ms: number }>()
-  /** Bindings refused last time, read again at the next word. */
+  /** Bindings owed a read: done at the next word. */
   private readonly refused = new Set<GroupBotBinding>()
   private stopped = false
   private canWatch = false
@@ -75,14 +75,14 @@ export class GroupBotRunner {
       (error: unknown) => {
         const code = (error as { code?: unknown } | null)?.code
         this.deps.log?.(`group bot bridge: ${error instanceof Error ? error.message : 'poll failed'}${typeof code === 'string' ? ` (${code})` : ''}`)
-        this.failed(binding, code)
+        this.failed(binding)
       }
     )
   }
 
-  private failed(binding: GroupBotBinding, code: unknown) {
-    if (REFUSED.has(code)) this.refused.add(binding)
-    else this.retry(binding)
+  /** A read that failed is owed until the next word: the service makes a broken connection again and says so. */
+  private failed(binding: GroupBotBinding) {
+    if (!this.stopped) this.refused.add(binding)
   }
 
   /** The list of Groups changed: what was refused before may be allowed now. */
@@ -95,7 +95,11 @@ export class GroupBotRunner {
 
   /** Watch the binding's Group, then read what came before that, for every bot in it when the watch is new. */
   private connect(binding: GroupBotBinding) {
-    void this.watch(binding).then((started) => (started ? this.pollGroup(binding.groupId) : this.poll(binding)))
+    void this.watch(binding).then((watch) => {
+      if (watch === 'started') this.pollGroup(binding.groupId)
+      // Nothing is read over a connection that is not there.
+      else if (watch !== 'failed') this.poll(binding)
+    })
   }
 
   /** Watch and read a binding again after a wait that doubles while it keeps failing. */
@@ -110,14 +114,14 @@ export class GroupBotRunner {
     this.retries.set(binding, { ms, handle: this.timers.once(fire, ms) ?? true })
   }
 
-  /** Watch the binding's Group, unless it is watched already or that is not offered; whether it started one. */
-  private async watch(binding: GroupBotBinding): Promise<boolean> {
+  /** Watch the binding's Group, unless it is watched already or that is not offered; or it could not be. */
+  private async watch(binding: GroupBotBinding): Promise<'started' | 'none' | 'failed'> {
     const { groupId } = binding
-    if (this.stopped || !this.canWatch || this.revoked.has(binding) || this.watched.has(groupId)) return false
+    if (this.stopped || !this.canWatch || this.revoked.has(binding) || this.watched.has(groupId)) return 'none'
     try {
       const info = await this.deps.groups.call('groups.info', { groupId })
       const channelIds = info.channels.map((c) => c.channelId)
-      if (this.stopped || !channelIds.length || this.watched.has(groupId)) return false
+      if (this.stopped || !channelIds.length || this.watched.has(groupId)) return 'none'
       this.watched.add(groupId)
       await this.deps.groups.watch({ groupId, channelIds }, this.connection, (event) => {
         if (event.reason === 'message') this.pollGroup(groupId)
@@ -132,11 +136,12 @@ export class GroupBotRunner {
       })
       // Stopped while the client answered: this runner's watch is not left behind.
       if (this.stopped) this.deps.groups.unwatch(groupId, this.connection)
-      return !this.stopped
+      return 'started'
     } catch (error) {
       this.watched.delete(groupId)
-      this.failed(binding, (error as { code?: unknown } | null)?.code)
-      return false
+      if (REFUSED.has((error as { code?: unknown } | null)?.code)) this.failed(binding)
+      else this.retry(binding)
+      return 'failed'
     }
   }
 
@@ -155,8 +160,7 @@ export class GroupBotRunner {
     for (const binding of this.bound) {
       // Read at once, so a bot just added notes where its channels stand, then again for what came before the watch.
       this.poll(binding)
-      await this.watch(binding)
-      this.poll(binding)
+      if ((await this.watch(binding)) !== 'failed') this.poll(binding)
     }
   }
 
