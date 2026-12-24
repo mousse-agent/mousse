@@ -172,6 +172,27 @@ describe('profile child transport', () => {
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
   })
+  it('refuses a request too large for the client alone, and the ones around it go on', async () => {
+    const child = new Child()
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    const before = groups.call('groups.list', {})
+    const id = (n: number) => n.toString(16).padStart(32, '0')
+    const large = groups.call('groups.channels.create', {
+      groupId: send.groupId, opId: 'save', expectedRevision: '1', name: 'Everyone',
+      memberIds: Array.from({ length: 8000 }, (_, n) => id(n)), botIds: []
+    })
+    const after = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.channels.create'] } }))
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await expect(before).resolves.toEqual(page)
+    await expect(large).rejects.toMatchObject({ code: 'limit', unsent: true })
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 4, result: page }))
+    await expect(after).resolves.toEqual(page)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
   it('rejects a coalesced reply for a send that has not been dispatched', async () => {
     const { child, groups } = setup()
     const results = Promise.allSettled([

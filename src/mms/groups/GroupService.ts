@@ -191,7 +191,7 @@ type Pending = {
   events: PassNeeded[]
   /** The pieces of a reply too large for one frame that have come so far. */
   parts?: string[]
-  write: () => void
+  frame: () => Uint8Array
   accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
   // Asked right before it is written: why it must not be (its window closed, or it was taken back).
@@ -421,19 +421,28 @@ class Session {
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], write: () => this.child.stdin.write(command(id, op, input, this.inParts)), ...settle })
+    this.queue.push({ id, events: [], frame: () => command(id, op, input, this.inParts), ...settle })
     this.dispatch()
   }
 
   private dispatch() {
     // Asked right before each write: a request held back is never sent.
+    let frame: Uint8Array | undefined
     while (!this.stopped && !this.timer && this.queue[0]) {
-      const held = this.queue[0].hold?.()
-      if (!held) break
+      let held = this.queue[0].hold?.()
+      if (!held) {
+        try {
+          frame = this.queue[0].frame()
+          break
+        } catch {
+          // Too large for one frame. Only this request is refused: the client never saw it.
+          held = new Unsent('limit')
+        }
+      }
       this.queue.shift()!.reject(held)
     }
     const request = this.queue[0]
-    if (this.stopped || this.timer || !request) return
+    if (this.stopped || this.timer || !request || !frame) return
     this.timer = setTimeout(() => {
       console.warn('[groups] request timed out; stopping client', {
         op: request.id === 1 ? 'hello' : 'request'
@@ -441,7 +450,7 @@ class Session {
       this.stop()
     }, request.id === 1 ? 5000 : 35000)
     try {
-      request.write()
+      this.child.stdin.write(frame)
     } catch {
       console.warn('[groups] request write failed; stopping client')
       this.stop()
