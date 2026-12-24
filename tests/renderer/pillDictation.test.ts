@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   transcribeRecording: vi.fn(),
   /** This computer's clean-up of a finished live transcript; it passes text through as is. */
   postProcessDictation: vi.fn((text: string) => text),
-  transcribeOnRemoteComputer: vi.fn(),
+  transcribeThere: vi.fn(),
   warmLocalEngine: vi.fn(),
   setVocabulary: vi.fn(),
   /** The dictation runtime (engine, model, microphone) was imported. It loads once per file. */
@@ -45,9 +45,9 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({
 vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
-  postProcessDictation: mocks.postProcessDictation
+  postProcessDictation: mocks.postProcessDictation,
+  transcribeThere: mocks.transcribeThere
 }))
-vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/renderer/dictation/localEngine')>()
   return {
@@ -477,18 +477,15 @@ describe('finishing dictation', () => {
       }
     }
     vi.stubGlobal('MediaRecorder', FakeRecorder)
-    mocks.transcribeOnRemoteComputer.mockResolvedValue('From the studio.')
-    mocks.postProcessDictation.mockClear()
+    mocks.transcribeThere.mockResolvedValue('From the studio.')
     await mount()
     await dictate()
     expect(toastText()).not.toContain('needs a dictation model')
     expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
     await bridge.action('dictate')
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the studio.'))
-    expect(mocks.transcribeOnRemoteComputer).toHaveBeenCalledWith('studio', expect.any(Blob))
+    expect(mocks.transcribeThere).toHaveBeenCalledWith('studio', expect.any(Blob))
     expect(mocks.transcribeRecording).not.toHaveBeenCalled()
-    // The serving computer cleaned the text up with its own preferences; it is not cleaned again here.
-    expect(mocks.postProcessDictation).not.toHaveBeenCalled()
     released()
   })
 })

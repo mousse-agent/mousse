@@ -1,0 +1,266 @@
+import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import type { PhoneSpeechKind } from '../../shared/speechRelay'
+import { Modal } from '../components/ui/Modal'
+import { errorText } from '../lib/errorText'
+import { ArrowDown, ArrowUp, Check, Cloud, Download, Laptop, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
+import { openSettingsSection } from '../lib/settingsNavigation'
+import { cancelDownload } from './modelStates'
+import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
+import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
+import '../styles/speech.css'
+
+const PLACE_ICONS: Record<ModelPlace['kind'], IconComponent> = { here: Monitor, computer: Laptop, online: Cloud }
+
+const TITLES: Record<PhoneSpeechKind, string> = { dictation: 'Listening models', readAloud: 'Speaking models' }
+
+/** Who gets the voice or the text, in one line. */
+function sentTo(kind: PhoneSpeechKind, provider: string): string {
+  const what = kind === 'dictation' ? 'Your voice' : 'The text of replies'
+  return `${what} is sent to ${provider === 'OpenRouter' ? 'OpenRouter and the model’s maker' : provider}.`
+}
+
+/**
+ * "Browse all models": every listening or speaking model, by where it runs. One click downloads a model or uses it.
+ * It is also what a first recording or a first message to read opens, and goes on with that once a model is chosen.
+ */
+export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose: () => void }) {
+  const catalogue = useSpeechCatalogue(kind)
+  const { places, current } = catalogue
+  // Opens where the choice runs; until its models are read that place may not be there yet.
+  const [chosenPlace, setPlace] = useState<string | null>(null)
+  const place = places.find((entry) => entry.id === (chosenPlace ?? current?.place)) ?? places[0]!
+  const [text, setText] = useState('')
+  const [sort, setSort] = useState<ModelSort | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [focusedKey, setFocusedKey] = useState<string | null>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const find = text.trim()
+  const rankOf = useFrozenRanks(catalogue)
+
+  const show = (id: string): void => {
+    setPlace(id)
+    setText('')
+    setSort(null)
+    setProblem(null)
+  }
+
+  const shown = (find ? places : [place]).flatMap((entry) => {
+    const columns = columnsOf(kind, entry)
+    const rows = sortRows(find ? entry.rows.filter((row) => matches(row, find)) : entry.rows, columns, find ? null : sort, rankOf)
+    return rows.length > 0 ? [{ place: entry, columns, sections: sectionsOf(kind, entry, rows) }] : []
+  })
+  const rows = shown.flatMap(({ sections }) => sections.flatMap((section) => section.rows))
+  // One tab stop in the list: the row last focused, else the first.
+  const stop = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key
+  const failed = (find ? places : [place]).flatMap((entry) => entry.rows).find((row) => row.state?.status === 'error')
+  const alert = problem ?? (failed?.state?.status === 'error' ? `Could not download ${failed.name}: ${failed.state.message}` : null)
+
+  const focusRow = (index: number): void => {
+    const target = list.current?.querySelectorAll<HTMLElement>('.sp-pick')[index]
+    target?.focus()
+    target?.scrollIntoView({ block: 'nearest' })
+  }
+  const move = (event: KeyboardEvent, from: number): void => {
+    const to = { ArrowDown: from + 1, ArrowUp: from - 1, Home: 0, End: rows.length - 1 }[event.key]
+    if (to === undefined || (from < 0 && event.key !== 'ArrowDown')) return
+    event.preventDefault()
+    if (to < 0) search.current?.focus()
+    else focusRow(Math.min(to, rows.length - 1))
+  }
+
+  const remove = (row: ModelRow): void => {
+    setProblem(null)
+    deleteRow(kind, row).catch((error: unknown) => setProblem(`Could not delete ${row.name}: ${errorText(error)}`))
+    // The button that was pressed is gone with the files.
+    focusRow(rows.indexOf(row))
+  }
+
+  return (
+    <Modal open title={TITLES[kind]} className={`sp-browse sp-${kind === 'dictation' ? 'listen' : 'speak'}`} onClose={onClose}>
+      <nav className="sp-rail" aria-label="Where models run">
+        {(['Your computers', 'Online'] as const).map((title) => (
+          <div key={title} className="sp-rail-group" role="group" aria-label={title}>
+            <p className="sp-rail-title" aria-hidden="true">{title}</p>
+            {places.filter((entry) => (entry.kind === 'online') === (title === 'Online')).map((entry) => (
+              <PlaceButton key={entry.id} place={entry} on={!find && entry === place} onClick={() => show(entry.id)} />
+            ))}
+            {title === 'Online' && (
+              <button type="button" onClick={() => { onClose(); openSettingsSection('providers') }}>
+                <Plus size={14} aria-hidden="true" />
+                <span>Connect provider</span>
+              </button>
+            )}
+          </div>
+        ))}
+      </nav>
+      <div className="sp-main">
+        <label className="sp-search">
+          <Search size={14} aria-hidden="true" />
+          <input ref={search} value={text} placeholder="Search all models" aria-label="Search all models" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown') move(event, -1) }} />
+        </label>
+        {alert && <p className="sp-note sp-problem" role="alert">{alert}</p>}
+        {!find && place.kind === 'online' && <p className="sp-note">{sentTo(kind, place.name)}</p>}
+        {!find && place.note && <p className="sp-note">{place.note}</p>}
+        <div className="sp-table" role="table" aria-label={find ? 'Models found' : `Models: ${place.name}`} aria-busy={(!find && place.loading) || undefined}>
+          {!find && place.rows.length > 0 && <Head columns={columnsOf(kind, place)} sort={sort} onSort={setSort} />}
+          <div className="sp-scroll" ref={list} role="rowgroup">
+            {shown.map(({ place: entry, columns, sections }) => sections.map(({ title, rows: listed }) => (
+              <div key={`${entry.id}|${title ?? ''}`} role="presentation">
+                {find && title === sections[0]!.title && <p className="sp-g">{entry.name}</p>}
+                {title && <p className="sp-g">{title}</p>}
+                {listed.map((row) => (
+                  <Row
+                    key={row.key}
+                    row={row}
+                    columns={columns}
+                    used={row === current?.row}
+                    stop={row.key === stop}
+                    onFocus={() => setFocusedKey(row.key)}
+                    onKeyDown={(event) => move(event, rows.indexOf(row))}
+                    onPick={() => { setProblem(null); pickRow(kind, row) }}
+                    onCancel={() => { void cancelDownload(kind, row.node, row.model.modelId); focusRow(rows.indexOf(row)) }}
+                    onDelete={() => remove(row)}
+                  />
+                ))}
+              </div>
+            )))}
+            {find && rows.length === 0 && <p className="sp-empty">No models match.</p>}
+          </div>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** The order rows had when they were first shown, so none jumps while it downloads or after a click. */
+function useFrozenRanks({ places, current, menu }: Catalogue): (row: ModelRow) => number {
+  const ranks = useRef(new Map<string, number>())
+  return useMemo(() => {
+    for (const place of places) {
+      if (place.loading) continue
+      for (const row of place.rows) {
+        if (ranks.current.has(row.key)) continue
+        ranks.current.set(row.key, row === current?.row ? 3 : menu.includes(row) ? 2 : row.state?.status === 'downloading' ? 1 : 0)
+      }
+    }
+    return (row) => ranks.current.get(row.key) ?? 0
+  }, [places, current, menu])
+}
+
+interface Section {
+  title?: string
+  rows: ModelRow[]
+}
+
+/** The rows of a place: its own first, then what another provider or an unclear server adds, under what that means. */
+function sectionsOf(kind: PhoneSpeechKind, place: ModelPlace, rows: readonly ModelRow[]): Section[] {
+  const titled = (row: ModelRow): string | undefined =>
+    row.through ? `${row.through}, signed in on ${place.name}. ${sentTo(kind, row.through)}` : row.unsaid ? `${place.name} does not say if these can ${kind === 'dictation' ? 'listen' : 'speak'}` : undefined
+  const sections: Section[] = []
+  for (const row of rows) {
+    const title = titled(row)
+    const section = sections.find((entry) => entry.title === title)
+    if (section) section.rows.push(row)
+    else sections.push({ ...(title ? { title } : {}), rows: [row] })
+  }
+  return sections.sort((a, b) => Number(a.title !== undefined) - Number(b.title !== undefined))
+}
+
+function PlaceButton({ place, on, onClick }: { place: ModelPlace; on: boolean; onClick: () => void }) {
+  const Icon = PLACE_ICONS[place.kind]
+  return (
+    <button type="button" className={`${on ? 'on' : ''}${place.offline ? ' offline' : ''}`} aria-current={on || undefined} title={place.offline ? `${place.name} (offline)` : place.name} onClick={onClick}>
+      <Icon size={14} aria-hidden="true" />
+      <span>{place.name}</span>
+      {place.rows.length > 0 && <span className="sp-n">{place.rows.length}</span>}
+    </button>
+  )
+}
+
+const columnsStyle = (columns: readonly ModelColumn[]): CSSProperties => ({ gridTemplateColumns: columns.map(({ id }) => (id === 'name' ? 'minmax(0, 1fr)' : `var(--sp-${id})`)).join(' ') })
+
+function Head({ columns, sort, onSort }: { columns: readonly ModelColumn[]; sort: ModelSort | null; onSort: (sort: ModelSort | null) => void }) {
+  return (
+    <div className="sp-tr sp-th" role="row" style={columnsStyle(columns)}>
+      {columns.map(({ id, title, hint }) => {
+        const now = sort?.column === id ? sort : null
+        return (
+          <span key={id} role="columnheader" data-column={id} aria-sort={now ? (now.down ? 'descending' : 'ascending') : 'none'}>
+            {title && (
+              <button type="button" title={hint} onClick={() => onSort(!now ? { column: id, down: false } : now.down ? null : { column: id, down: true })}>
+                {title}
+                {now && (now.down ? <ArrowDown size={12} aria-hidden="true" /> : <ArrowUp size={12} aria-hidden="true" />)}
+              </button>
+            )}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+interface RowProps {
+  row: ModelRow
+  columns: readonly ModelColumn[]
+  used: boolean
+  stop: boolean
+  onFocus: () => void
+  onKeyDown: (event: KeyboardEvent) => void
+  onPick: () => void
+  onCancel: () => void
+  onDelete: () => void
+}
+
+function Row({ row, columns, used, stop, onFocus, onKeyDown, onPick, onCancel, onDelete }: RowProps) {
+  const { state } = row
+  const tabIndex = stop ? 0 : -1
+  const busy = state?.status === 'downloading'
+  const deletable = canDelete(row)
+  const does = row.ready ? 'use it' : busy ? '' : row.blocked ? '' : 'download it'
+  return (
+    <div className={`sp-tr${used ? ' on' : ''}${deletable ? ' deletable' : ''}`} role="row" style={columnsStyle(columns)} onFocus={onFocus} onKeyDown={onKeyDown}>
+      {columns.slice(0, -1).map((column) =>
+        column.id === 'name' ? (
+          <span key="name" role="cell" className="sp-name">
+            {/* The button covers the whole row; the one at its end lies above it. */}
+            <button type="button" className="sp-pick" tabIndex={tabIndex} title={row.title} aria-current={used || undefined} aria-disabled={!does || undefined} onClick={onPick}>
+              {row.name}
+            </button>
+            {row.recommended && <span className="sp-tag">Recommended</span>}
+          </span>
+        ) : (
+          <span key={column.id} role="cell" data-column={column.id}>{column.text(row)}</span>
+        )
+      )}
+      <span role="cell" className="sp-end">
+        <End row={row} used={used} text={columns.at(-1)!.text(row)} />
+        {busy && (
+          <button type="button" className="sp-act" tabIndex={tabIndex} title="Cancel download" aria-label={`Cancel the download of ${row.name}`} onClick={onCancel}><X size={13} aria-hidden="true" /></button>
+        )}
+        {deletable && (
+          <button type="button" className="sp-act" tabIndex={tabIndex} title={row.bytes ? 'Delete the download' : 'Delete'} aria-label={`Delete ${row.name}`} onClick={onDelete}><Trash2 size={13} aria-hidden="true" /></button>
+        )}
+      </span>
+    </div>
+  )
+}
+
+/** What a model is now, in the last column: in use, on its way, ready, or what it costs in space or money. */
+function End({ row, used, text }: { row: ModelRow; used: boolean; text: string }) {
+  const { state } = row
+  if (state?.status === 'downloading') {
+    const percent = state.totalBytes > 0 ? Math.min(100, Math.floor((state.receivedBytes / state.totalBytes) * 100)) : 0
+    return (
+      <span className="sp-get busy" role="progressbar" aria-label={`Downloading ${row.name}`} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+        <span className="sp-bar"><i style={{ width: `${percent}%` }} /></span>
+        <span className="sp-state">{percent}%</span>
+      </span>
+    )
+  }
+  if (used && row.ready) return <span className="sp-use sp-state"><i />In use</span>
+  if (state?.status === 'error') return <span className="sp-get"><RotateCcw size={13} aria-hidden="true" />Try again</span>
+  if (row.model.source === 'provider') return <span>{text}</span>
+  if (row.ready) return <span className="sp-get sp-state"><Check size={13} aria-hidden="true" />Ready</span>
+  return <span className="sp-get">{!row.blocked && <Download size={13} aria-label="Download" />}{text}</span>
+}

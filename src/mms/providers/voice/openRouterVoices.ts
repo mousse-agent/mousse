@@ -1,11 +1,17 @@
 import { readFileSync } from 'node:fs'
-import { UNSAID_VOICE_ABILITY, savedVoiceAbility, type VoiceAbility } from '../../../shared/voiceModels'
+import { UNSAID_VOICE_ABILITY, savedVoiceAbility, type VoiceAbility, type VoicePrices } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { saidVoiceAbility } from './saidVoiceAbility'
 
 /** OpenRouter's two public lists of voice models; its ordinary list leaves these models out. */
 const LISTS = ['/audio/transcriptions/models', '/audio/speech/models'] as const
-/** Voice models change rarely, and the two lists are large. */
+/**
+ * The same models with what each costs, which the lists above leave out. It also names the free variant of a model
+ * (`<id>:free`), but not which sound files a model gives, so a model is taken from here only when `LISTS` knows it.
+ */
+const PRICES = { '/audio/transcriptions/models': '/models?output_modalities=transcription', '/audio/speech/models': '/models?output_modalities=speech' } as const
+type ListPath = (typeof LISTS)[number]
+/** Voice models change rarely, and the lists are large. */
 const REFRESH_MS = 60 * 60_000
 /** Models that take a whole file of requests and answer hours later. */
 const BATCH = /:batch$/
@@ -14,17 +20,44 @@ interface ListedVoiceModel {
   id: string
   label: string
   can: VoiceAbility
+  price?: VoicePrices
 }
 
-/** One of the two lists as it was last read. */
-interface SavedList {
+interface PricedModel {
+  id: string
+  label: string
+  price: number | 'varies'
+}
+
+/** One of the lists as it was last read. */
+interface SavedList<Model = ListedVoiceModel> {
   readAt: number
-  models: ListedVoiceModel[]
+  models: Model[]
 }
 
 interface CacheFile {
   version: 1
-  lists: Partial<Record<(typeof LISTS)[number], SavedList>>
+  lists: Partial<Record<ListPath, SavedList>>
+  prices?: Partial<Record<ListPath, SavedList<PricedModel>>>
+}
+
+const nameOf = (row: { id?: unknown; name?: unknown }): string => (typeof row.name === 'string' && row.name.trim() ? row.name.trim() : String(row.id))
+
+/**
+ * A row's price. OpenRouter gives one number for what goes in and one for what comes out, without a unit. Listening is
+ * priced per second of sound, but for a few models per hour: a cent or more can only be that, since a second costs far
+ * less. Reading aloud is priced per character. A price on what comes out depends on how long the answer gets.
+ */
+function readPrices(path: ListPath, body: unknown): PricedModel[] {
+  const rows = (body as { data?: unknown } | null)?.data
+  if (!Array.isArray(rows)) throw new Error('OpenRouter sent no list of prices')
+  return rows.flatMap((row: { id?: unknown; name?: unknown; pricing?: { prompt?: unknown; completion?: unknown } | null } | null) => {
+    if (typeof row?.id !== 'string' || !row.id || row.id.length > 256 || BATCH.test(row.id)) return []
+    const [into, out] = [row.pricing?.prompt, row.pricing?.completion].map((value) => (typeof value === 'string' && value.trim() ? Number(value) : typeof value === 'number' ? value : NaN))
+    if (!(into! >= 0) || !Number.isFinite(into)) return []
+    const price = out! > 0 ? 'varies' : path === '/audio/speech/models' || into! >= 0.01 ? into! : into! * 3600
+    return [{ id: row.id, label: nameOf(row), price }]
+  })
 }
 
 function readRows(body: unknown): ListedVoiceModel[] {
@@ -34,7 +67,7 @@ function readRows(body: unknown): ListedVoiceModel[] {
     const id = row?.id
     if (typeof id !== 'string' || !id || id.length > 256 || BATCH.test(id)) return []
     const can = saidVoiceAbility(row)
-    return can?.listen || can?.speak ? [{ id, label: typeof row!.name === 'string' && row!.name.trim() ? row!.name.trim() : id, can }] : []
+    return can?.listen || can?.speak ? [{ id, label: nameOf(row!), can }] : []
   })
 }
 
@@ -50,9 +83,21 @@ function savedList(value: unknown): SavedList {
   return { readAt: typeof readAt === 'number' && whole.length === rows.length ? readAt : 0, models: whole }
 }
 
+/** Saved prices; a damaged one is left out, and the list is then read again. */
+function savedPrices(value: unknown): SavedList<PricedModel> {
+  const { readAt, models } = (value ?? {}) as { readAt?: unknown; models?: unknown }
+  const rows: unknown[] = Array.isArray(models) ? models : []
+  const whole = rows.flatMap((row) => {
+    const { id, label, price } = (row ?? {}) as Partial<Record<keyof PricedModel, unknown>>
+    return typeof id === 'string' && typeof label === 'string' && (price === 'varies' || (typeof price === 'number' && price >= 0)) ? [{ id, label, price: price as PricedModel['price'] }] : []
+  })
+  return { readAt: typeof readAt === 'number' && whole.length === rows.length ? readAt : 0, models: whole }
+}
+
 /** OpenRouter's voice models, kept on disk so a restart, a lost network or a sign-out does not lose what they can do. */
 export class OpenRouterVoices {
   private lists: CacheFile['lists'] | undefined
+  private prices: NonNullable<CacheFile['prices']> = {}
   private byId = new Map<string, ListedVoiceModel>()
 
   constructor(private readonly path: string) {}
@@ -63,6 +108,7 @@ export class OpenRouterVoices {
     try {
       const saved = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<CacheFile>
       if (saved.version === 1) this.lists = Object.fromEntries(LISTS.map((path) => [path, savedList(saved.lists?.[path])]))
+      if (saved.version === 1) this.prices = Object.fromEntries(LISTS.map((path) => [path, savedPrices(saved.prices?.[path])]))
     } catch {
       // No list saved yet, or one that cannot be read: the next refresh writes it.
     }
@@ -70,10 +116,18 @@ export class OpenRouterVoices {
     return this.lists
   }
 
-  /** One model per id: a model in both lists does both. */
+  /** One model per id: a model in both lists does both. A priced variant (`<id>:free`) does what its model does. */
   private join(): void {
     this.byId = new Map()
     for (const path of LISTS) for (const model of this.lists?.[path]?.models ?? []) this.byId.set(model.id, { ...model, can: { ...this.byId.get(model.id)?.can, ...model.can } })
+    for (const path of LISTS) {
+      const what = path === '/audio/speech/models' ? 'speak' : 'listen'
+      for (const { id, label, price } of this.prices[path]?.models ?? []) {
+        const known = this.byId.get(id)
+        const can = known?.can ?? { [what]: this.byId.get(id.replace(/:[^:/]*$/, ''))?.can[what] }
+        if (can[what]) this.byId.set(id, { id, label: known?.label ?? label, can, price: { ...known?.price, [what]: price } })
+      }
+    }
   }
 
   models(): ListedVoiceModel[] {
@@ -96,24 +150,34 @@ export class OpenRouterVoices {
   async refresh(baseUrl: string, signal: AbortSignal, changed: () => void): Promise<void> {
     const saved = this.load()
     const now = Date.now()
-    const old = LISTS.filter((path) => {
-      const readAt = saved[path]?.readAt ?? 0
-      return now < readAt || now - readAt >= REFRESH_MS
-    })
-    await Promise.all(
-      old.map(async (path) => {
-        try {
-          const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
-          const models = response.ok ? readRows(await response.json()) : []
-          if (signal.aborted || models.length === 0) return
-          this.lists = { ...this.lists, [path]: { readAt: now, models } }
-        } catch {
-          return
-        }
-        this.join()
-        atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
-        changed()
-      })
-    )
+    const isOld = (list: { readAt: number } | undefined): boolean => now < (list?.readAt ?? 0) || now - (list?.readAt ?? 0) >= REFRESH_MS
+    const read = async (path: string, keep: (body: unknown) => boolean): Promise<void> => {
+      try {
+        const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
+        const body: unknown = response.ok ? await response.json() : undefined
+        if (signal.aborted || !response.ok || !keep(body)) return
+      } catch {
+        return
+      }
+      this.join()
+      atomicWriteJsonSync(this.path, { version: 1, lists: this.lists ?? {}, prices: this.prices } satisfies CacheFile)
+      changed()
+    }
+    await Promise.all([
+      ...LISTS.filter((path) => isOld(saved[path])).map((path) =>
+        read(path, (body) => {
+          const models = readRows(body)
+          if (models.length > 0) this.lists = { ...this.lists, [path]: { readAt: now, models } }
+          return models.length > 0
+        })
+      ),
+      ...LISTS.filter((path) => isOld(this.prices[path])).map((path) =>
+        read(PRICES[path], (body) => {
+          const models = readPrices(path, body)
+          if (models.length > 0) this.prices = { ...this.prices, [path]: { readAt: now, models } }
+          return models.length > 0
+        })
+      )
+    ])
   }
 }

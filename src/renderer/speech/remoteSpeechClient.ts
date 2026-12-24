@@ -140,19 +140,6 @@ export async function fetchRemoteSpeechOptions(
   }
 }
 
-export async function chooseRemoteSpeechModel(
-  node: string,
-  kind: PhoneSpeechKind,
-  selection: PhoneSpeechChoice
-): Promise<PhoneSpeechSelection> {
-  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.choose, { kind, selection })
-  const ok = unwrapSpeechAnswer<{ ok: true; selection: PhoneSpeechSelection }>(
-    answer,
-    'Could not save model selection on the remote computer.'
-  )
-  return ok.selection
-}
-
 export async function downloadRemoteSpeechModel(
   node: string,
   kind: PhoneSpeechKind,
@@ -202,15 +189,6 @@ export async function deleteRemoteSpeechModel(
     'Could not delete the model on the remote computer.'
   )
   return { state: ok.state, selection: ok.selection }
-}
-
-export async function configureRemoteSpeech(node: string, patch: SpeechConfigureParams): Promise<void> {
-  const answer = await remoteSpeechCall<unknown>(
-    node,
-    PHONE_SPEECH_METHODS.configure,
-    patch as unknown as Record<string, unknown>
-  )
-  unwrapSpeechAnswer<{ ok: true }>(answer, 'Could not update speech settings on the remote computer.')
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -617,8 +595,6 @@ export interface RemoteSpeakTuning {
   retryDelays?: readonly number[]
   /** Waits out the silence after a part; resolves early when `signal` aborts. */
   wait?: (ms: number, signal: AbortSignal) => Promise<void>
-  /** The model to read with; null for the other computer's own choice. By default the one this computer asks it for. */
-  named?: NamedSpeechModel | null
 }
 
 /**
@@ -632,10 +608,10 @@ async function playRemoteSegments(
   node: string,
   nextSegment: (signal: AbortSignal) => Promise<RemoteSegment | null>,
   options: SpeakOptions,
-  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep, named }: RemoteSpeakTuning
+  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep }: RemoteSpeakTuning
 ): Promise<void> {
-  const asked = named === undefined ? modelAskedOf(node, 'readAloud') : undefined
-  const wished = asked ? { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) } : named
+  const asked = modelAskedOf(node, 'readAloud')
+  const wished: NamedSpeechModel | undefined = asked && { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) }
   let started = false
   let playError: unknown = null
   // Ends the fetches of this reading however it ends, so no part is read on the other computer for nobody.

@@ -4,7 +4,6 @@ import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
-import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { useDictationStore } from './dictationStore'
 import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
@@ -12,7 +11,7 @@ import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { listenLive, prepareToListen } from './listen'
 import type { LiveTranscription } from './liveTranscription'
-import { postProcessDictation, transcribeRecording } from './transcribe'
+import { postProcessDictation, transcribeRecording, transcribeThere } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
@@ -135,7 +134,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       const controller = new AbortController()
       transcribeAbortRef.current = controller
       try {
-        return await transcribeOnRemoteComputer(remoteNode, blob, { signal: controller.signal })
+        return await transcribeThere(remoteNode, blob, { signal: controller.signal })
       } finally {
         if (transcribeAbortRef.current === controller) transcribeAbortRef.current = null
       }

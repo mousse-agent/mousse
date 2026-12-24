@@ -297,6 +297,27 @@ describe('OpenRouter and addresses the person added', () => {
     expect(requests.at(-1)).toMatchObject({ url: `${OR}/audio/speech`, authorization: 'Bearer sk-or-browser' })
   })
 
+  it('takes what OpenRouter\'s models cost from its own price lists, and offers the free variant of a model', async () => {
+    const priced = (id: string, prompt: string, completion = '0', name = `Name of ${id}`) => ({ id, name, pricing: { prompt, completion } })
+    web[`${OR}/models?output_modalities=transcription`] = { data: [priced('openai/whisper-1', '0.0001'), priced('openai/whisper-1:batch', '0.00005'), priced('openai/whisper-1:free', '0', '0', 'Whisper (free)'), priced('unknown/one', '0.1')] }
+    web[`${OR}/models?output_modalities=speech`] = { data: [priced('hexgrad/kokoro-82m', '0.00000062'), priced('google/gemini-tts', '0.000001', '0.00002'), priced('sesame/csm-1b', 'soon')] }
+    await signInToOpenRouter()
+    const prices = () => Object.fromEntries(service.voiceModels([openRouter]).map((model) => [model.modelId, model.price]))
+    const expected = { 'openai/whisper-1': { listen: expect.closeTo(0.36) }, 'openai/whisper-1:free': { listen: 0 }, 'hexgrad/kokoro-82m': { speak: 0.00000062 }, 'google/gemini-tts': { speak: 'varies' }, 'sesame/csm-1b': undefined }
+    expect(prices()).toEqual(expected)
+    // An hour's price, where OpenRouter gives that instead of a second's.
+    service.stop()
+    for (const url of Object.keys(web)) if (url.includes('/models')) delete web[url]
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    expect(prices()).toEqual(expected)
+    rmSync(join(dir, 'openrouter-voices.json'))
+    service.stop()
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    web[`${OR}/models?output_modalities=transcription`] = { data: [priced('openai/whisper-1', '0.2')] }
+    await signInToOpenRouter()
+    expect(prices()['openai/whisper-1']).toEqual({ listen: 0.2 })
+  })
+
   const voiceFile = () => join(dir, 'openrouter-voices.json')
   const restart = (): void => {
     service.stop()

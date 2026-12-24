@@ -18,6 +18,16 @@ export interface RemoteSpeechModel extends NamedSpeechModel {
   label: string
 }
 
+/** An online model picked before, which stays in the model menu; with `node`, one that computer is signed in to. */
+export interface PickedOnlineModel {
+  node?: string
+  providerId: string
+  modelId: string
+}
+
+/** The most online models of a kind the menu keeps. */
+const MAX_PICKED = 6
+
 /** How read aloud sounds, how dictation records, and remote speech routing, per profile (Settings, Speech). */
 export interface SpeechPreferences {
   /** Read aloud pace; 1 is the model's normal speed. */
@@ -44,6 +54,8 @@ export interface SpeechPreferences {
   dictationNode: string | null
   /** The model asked for on each other computer, by its node id; without one that computer uses its own choice. */
   remoteModels: Record<string, Partial<Record<PhoneSpeechKind, RemoteSpeechModel>>>
+  /** Online models picked before, the last one first. */
+  pickedOnline: Partial<Record<PhoneSpeechKind, PickedOnlineModel[]>>
 }
 
 export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
@@ -58,7 +70,8 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   serveRemoteSpeech: true,
   readAloudNode: null,
   dictationNode: null,
-  remoteModels: {}
+  remoteModels: {},
+  pickedOnline: {}
 }
 
 const PREFERENCE_NAME = 'speech'
@@ -133,6 +146,19 @@ function parseRemoteModels(value: unknown): SpeechPreferences['remoteModels'] {
   return byNode
 }
 
+function parsePickedOnline(value: unknown): SpeechPreferences['pickedOnline'] {
+  const byKind: SpeechPreferences['pickedOnline'] = {}
+  for (const kind of PHONE_SPEECH_KINDS) {
+    const models = (value as Partial<Record<PhoneSpeechKind, unknown>> | null | undefined)?.[kind]
+    if (!Array.isArray(models)) continue
+    byKind[kind] = (models as (Partial<Record<keyof PickedOnlineModel, unknown>> | null)[]).slice(0, MAX_PICKED).flatMap((model) => {
+      if (typeof model?.providerId !== 'string' || typeof model.modelId !== 'string') return []
+      return [{ providerId: model.providerId, modelId: model.modelId, ...(typeof model.node === 'string' ? { node: model.node } : {}) }]
+    })
+  }
+  return byKind
+}
+
 /** Fills in defaults and drops values Mousse cannot use. */
 export function parseSpeechPreferences(value: unknown): SpeechPreferences {
   const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -163,7 +189,8 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     serveRemoteSpeech,
     readAloudNode: parseNodeId(record.readAloudNode),
     dictationNode: parseNodeId(record.dictationNode),
-    remoteModels: parseRemoteModels(record.remoteModels)
+    remoteModels: parseRemoteModels(record.remoteModels),
+    pickedOnline: parsePickedOnline(record.pickedOnline)
   }
 }
 
@@ -210,6 +237,7 @@ interface SpeechPreferencesState {
   setReadAloudNode: (node: string | null) => void
   setDictationNode: (node: string | null) => void
   setRemoteModel: (node: string, kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => void
+  rememberOnline: (kind: PhoneSpeechKind, model: PickedOnlineModel) => void
 }
 
 export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) => {
@@ -262,6 +290,11 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setRemoteModel: (node, kind, model) => {
       const { remoteModels } = get().preferences
       update({ remoteModels: { ...remoteModels, [node]: { ...remoteModels[node], [kind]: model ?? undefined } } })
+    },
+    rememberOnline: (kind, model) => {
+      const { pickedOnline } = get().preferences
+      const others = (pickedOnline[kind] ?? []).filter((entry) => entry.node !== model.node || entry.providerId !== model.providerId || entry.modelId !== model.modelId)
+      update({ pickedOnline: { ...pickedOnline, [kind]: [model, ...others].slice(0, MAX_PICKED) } })
     }
   }
 })

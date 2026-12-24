@@ -139,18 +139,4 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     const chunks = splitRemoteSpeechText('para one\n\npara two\n\npara three', 16)
     expect(chunks).toEqual(['para one', 'para two', 'para three'])
   })
-
-  it('uses an explicit speed override when previewing another computer instead of local speed', async () => {
-    useSpeechPreferences.setState({ profileId: 'default', preferences: { ...DEFAULT_SPEECH_PREFERENCES, speed: 1 } })
-    const sent: Array<Record<string, unknown>> = []
-    platformRequest.mockImplementation(async (method: string, params: Record<string, unknown>) => {
-      if (method === 'speech.remote.call') {
-        sent.push(params.params as Record<string, unknown>)
-        return { ok: true, clips: 0 }
-      }
-      return { ok: true }
-    })
-    useReadAloudStore.getState().toggle('preview:node_mac', 'Preview text.', { inThread: false, node: 'node_mac', speed: 2.25 })
-    await vi.waitFor(() => expect(sent).toEqual([{ text: 'Preview text.', speed: 2.25 }]))
-  })
 })

@@ -1,12 +1,12 @@
 import { findLocalSttModel, type DictationSelection, type LocalSttModel } from '../../shared/dictation'
 import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
-import type { SpeechProviderModel } from '../speechModels/SpeechModelPicker'
+import type { NamedOnlineModel } from '../speechModels/onlineVoiceModels'
 import { recallVoiceAbility, saveVoiceAbility } from '../speechModels/savedAbility'
 
 const PREFERENCE_NAME = 'dictationModel'
 
-export function providerSelection(model: SpeechProviderModel): DictationSelection {
+export function providerSelection(model: NamedOnlineModel): DictationSelection {
   return {
     source: 'provider',
     providerId: model.providerId,
@@ -57,10 +57,4 @@ export function saveDictationSelection(profileId: string, selection: DictationSe
   } catch {
     /* ignore quota / private mode */
   }
-}
-
-export function sameDictationSelection(a: DictationSelection | null, b: DictationSelection | null): boolean {
-  if (!a || !b) return a === b
-  if (a.source === 'local') return b.source === 'local' && a.modelId === b.modelId
-  return b.source === 'provider' && a.providerId === b.providerId && a.modelId === b.modelId
 }

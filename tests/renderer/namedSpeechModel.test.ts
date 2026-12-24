@@ -10,9 +10,9 @@ import { registerSpeechHostMethods } from '../../src/mms/speech/registerSpeechHo
 import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
-import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 import { fetchRemoteSpeechOptions, remoteSpeechCall, speakOnRemoteComputer, transcribeOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
-import { useModelsThere, voicesThere, type ModelsThere } from '../../src/renderer/speech/RemoteModelSelect'
+import { useSpeechCatalogue, useVoiceChoice, voicesThere, type Catalogue, type VoiceChoice } from '../../src/renderer/speechModels/speechCatalogue'
 import { DEFAULT_SPEECH_PREFERENCES, parseSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel, type SpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../../src/renderer/speechRelay/phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from '../../src/renderer/speechRelay/startPhoneSpeechHost'
@@ -241,15 +241,6 @@ describe('a request that names the model another computer runs', () => {
     expect(await there.net('speech.transcribe', { upload, parts: 1, mimeType: 'audio/webm', model: TINY.model })).toEqual({ ok: true, text: 'by moonshine-tiny' })
     expect(there.ran.filter((entry) => !entry.startsWith('stopped'))).toEqual(['whole moonshine-base', 'whole moonshine-tiny'])
   })
-
-  it("plays a sample of that computer's own settings with its own model", async () => {
-    await connect()
-    ask('readAloud', TTS1)
-    useReadAloudStore.getState().toggle('sample', 'Hello.', { inThread: false, node: STUDIO, ownChoice: true })
-    await vi.waitFor(() => expect(there.ran).toEqual(['kokoro-82m af_heart']))
-    useReadAloudStore.getState().toggle('sample', 'Hello.', { inThread: false, node: STUDIO })
-    await vi.waitFor(() => expect(there.ran).toEqual(['kokoro-82m af_heart', 'tts-1 nova']))
-  })
 })
 
 describe('a computer from before requests named a model', () => {
@@ -302,15 +293,18 @@ describe('what a computer says about its models', () => {
 
   it('offers a voice for the model asked for there, but none on a computer that would not use it', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open' }] as never })
     for (const old of [false, true]) {
       await connect({ old })
+      Object.assign((window as unknown as { mousse: object }).mousse, { settings: { getOptions: async () => ({}) }, readAloud: { localModels: async () => [], onLocalModelStatus: () => () => undefined }, providers: { onSnapshots: () => () => undefined } })
       ask('readAloud', { ...TTS1, voice: 'onyx' })
-      let shown: ModelsThere | undefined
-      const Page = () => ((shown = useModelsThere(STUDIO, true, 'readAloud')), null)
+      useSpeechPreferences.getState().setReadAloudNode(STUDIO)
+      let shown: (VoiceChoice & Pick<Catalogue, 'current'>) | undefined
+      const Page = () => ((shown = { ...useVoiceChoice(), current: useSpeechCatalogue('readAloud').current }), null)
       const root = createRoot(document.createElement('div'))
       await act(async () => root.render(createElement(Page)))
-      await vi.waitFor(() => expect(shown?.offer).toBeTruthy())
-      expect([shown?.voice, shown?.voices.length]).toEqual(old ? [undefined, 0] : ['onyx', expect.any(Number)])
+      await vi.waitFor(() => expect(shown?.current?.reason ?? shown?.current?.row).toEqual(old ? expect.stringContaining('Update Mousse there') : expect.anything()))
+      expect([shown?.voice, (shown?.voices.length ?? 0) > 1]).toEqual(old ? ['onyx', false] : ['onyx', true])
       act(() => root.unmount())
       there.close()
     }

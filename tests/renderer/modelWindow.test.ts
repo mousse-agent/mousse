@@ -1,0 +1,253 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
+import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
+import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import type { VoiceModel } from '../../src/shared/voiceModels'
+import { cells, click, closePage, dialog, fakes, model, models, openPage, pickModel, place, press, setUpPage, studioOffer, STUDIO, theirs, type, type RemoteCall } from './speechPage'
+
+const BASE = { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' } as const
+const heard = (modelId: string, label: string, listen?: number | 'varies'): VoiceModel => ({ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId, label, can: { listen: { live: false } }, ...(listen === undefined ? {} : { price: { listen } }) })
+const ONLINE = [heard('el/scribe', 'ElevenLabs: Scribe', 0.2), heard('qwen/asr', 'Qwen: ASR Flash', 'varies'), heard('nv/parakeet', 'NVIDIA: Parakeet Cloud', 0.012), heard('fish/pro:free', 'Fish Audio: Pro (free)', 0), heard('new/one', 'New: One')]
+const opened = (kind: 'dictation' | 'readAloud' = 'dictation') => act(async () => (kind === 'dictation' ? useDictationStore : useReadAloudStore).getState().openPicker())
+const names = () => models().map((row) => row.querySelector('.sp-pick')!.textContent)
+const search = () => dialog()!.querySelector<HTMLInputElement>('input')!
+const heads = () => [...dialog()!.querySelectorAll('[role=columnheader]')].map((head) => head.textContent)
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  setUpPage()
+})
+afterEach(async () => {
+  await closePage()
+  vi.useRealTimers()
+})
+
+describe('Browse all models', () => {
+  it('shows this computer’s models: the one in use first, then the ready ones, with what tells them apart', async () => {
+    fakes.ready = ['moonshine-base', 'whisper-small']
+    await openPage({ dictation: BASE })
+    await opened()
+    expect(heads()).toEqual(['Model', 'Languages', 'Wrong words', 'Size'])
+    expect(cells(models()[0]!)).toEqual(['Moonshine Base', 'English', '1 in 10', 'In use'])
+    expect(cells(models()[1]!)).toEqual(['Whisper Small', '99', '—', 'Ready'])
+    expect(cells(model('Parakeet Unified English')!)).toEqual(['Parakeet Unified EnglishRecommended', 'English', '1 in 17', expect.stringMatching(/^\d+ MB$/)])
+    expect(place('This computer')!.textContent).toBe(`This computer${models().length}`)
+  })
+
+  it('uses a ready model with one click, and closes', async () => {
+    fakes.ready = ['moonshine-base', 'whisper-small']
+    await openPage({ dictation: BASE })
+    await opened()
+    await pickModel('Whisper Small')
+    expect(useDictationStore.getState().selection).toEqual({ source: 'local', modelId: 'whisper-small', label: 'Whisper Small' })
+    expect(dialog()).toBeNull()
+  })
+
+  it('downloads a model with one click, shows how far it is, and cancels it on that line', async () => {
+    fakes.ready = ['moonshine-base']
+    await openPage({ dictation: BASE })
+    await opened()
+    const before = names()
+    await pickModel('Whisper Small')
+    await pickModel('Whisper Small')
+    expect(fakes.download.mock.calls).toEqual([['whisper-small']])
+    await act(async () => fakes.status({ modelId: 'whisper-small', state: { status: 'downloading', receivedBytes: 62, totalBytes: 100 } }))
+    expect(model('Whisper Small')!.querySelector('[role=progressbar]')!.getAttribute('aria-valuenow')).toBe('62')
+    expect(names()).toEqual(before)
+    await click(model('Whisper Small')!.querySelector('[aria-label="Cancel the download of Whisper Small"]'))
+    expect(fakes.cancel).toHaveBeenCalledWith('whisper-small')
+    expect(useDictationStore.getState().selection).toEqual(BASE)
+  })
+
+  it('keeps the model in use when another download ends, but uses the first one ever', async () => {
+    fakes.download.mockImplementation(async (modelId) => ({ modelId, state: { status: 'downloaded' } }))
+    await openPage()
+    await opened()
+    await pickModel('Whisper Small')
+    expect(useDictationStore.getState().selection!.modelId).toBe('whisper-small')
+    expect(dialog()).not.toBeNull()
+    await pickModel('Moonshine Base')
+    expect(cells(model('Moonshine Base')!).at(-1)).toBe('Ready')
+    expect(useDictationStore.getState().selection!.modelId).toBe('whisper-small')
+  })
+
+  it('goes on with the recording that waited for a first model', async () => {
+    fakes.download.mockImplementation(async (modelId) => ({ modelId, state: { status: 'downloaded' } }))
+    await openPage()
+    const record = vi.fn()
+    await act(async () => useDictationStore.getState().openPicker(record))
+    await pickModel('Whisper Small')
+    expect(record).toHaveBeenCalledOnce()
+    expect(dialog()).toBeNull()
+  })
+
+  it('says what went wrong with a download, and tries it again', async () => {
+    fakes.download.mockImplementation(async (modelId) => ({ modelId, state: { status: 'error', message: 'The disk is full.' } }))
+    await openPage()
+    await opened()
+    await pickModel('Whisper Small')
+    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('Could not download Whisper Small: The disk is full.')
+    expect(cells(model('Whisper Small')!).at(-1)).toBe('Try again')
+    await pickModel('Whisper Small')
+    expect(fakes.download).toHaveBeenCalledTimes(2)
+  })
+
+  it('deletes a downloaded model, and leaves it in the list when that fails', async () => {
+    fakes.ready = ['moonshine-base', 'whisper-small']
+    await openPage({ dictation: BASE })
+    await opened()
+    fakes.remove.mockRejectedValueOnce(new Error('In use by another program.'))
+    await click(model('Whisper Small')!.querySelector('[aria-label="Delete Whisper Small"]'))
+    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('Could not delete Whisper Small: In use by another program.')
+    expect(cells(model('Whisper Small')!).at(-1)).toBe('Ready')
+    await click(model('Moonshine Base')!.querySelector('[aria-label="Delete Moonshine Base"]'))
+    expect(cells(model('Moonshine Base')!).at(-1)).toMatch(/MB$/)
+    expect(useDictationStore.getState().selection).toBeNull()
+    expect(document.activeElement).toBe(model('Moonshine Base')!.querySelector('.sp-pick'))
+  })
+
+  it('says who gets your voice, and shows makers and prices without guessing one', async () => {
+    fakes.online = ONLINE
+    await openPage()
+    await opened()
+    await click(place('OpenRouter'))
+    expect(dialog()!.querySelector('.sp-note')!.textContent).toBe('Your voice is sent to OpenRouter and the model’s maker.')
+    expect(heads()).toEqual(['Model', 'Maker', 'Per hour'])
+    expect(models().map(cells)).toEqual([['Scribe', 'ElevenLabs', '$0.20'], ['ASR Flash', 'Qwen', 'Varies'], ['Parakeet Cloud', 'NVIDIA', '$0.012'], ['Pro', 'Fish Audio', 'Free'], ['One', 'New', '']])
+    const price = () => [...dialog()!.querySelectorAll<HTMLElement>('[role=columnheader]')].at(-1)!
+    const sort = () => click(price().querySelector('button'))
+    await sort()
+    expect([price().getAttribute('aria-sort'), ...names()]).toEqual(['ascending', 'Pro', 'Parakeet Cloud', 'Scribe', 'ASR Flash', 'One'])
+    await sort()
+    expect([price().getAttribute('aria-sort'), ...names()]).toEqual(['descending', 'Scribe', 'Parakeet Cloud', 'Pro', 'ASR Flash', 'One'])
+    await sort()
+    expect([price().getAttribute('aria-sort'), names()[0]]).toEqual(['none', 'Scribe'])
+  })
+
+  it('leaves out the columns a provider fills with nothing', async () => {
+    fakes.online = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: { live: false } } }]
+    await openPage()
+    await opened()
+    await click(place('OpenAI'))
+    expect(heads()).toEqual(['Model', ''])
+    expect(dialog()!.querySelector('.sp-note')!.textContent).toBe('Your voice is sent to OpenAI.')
+  })
+
+  it('searches every place at once', async () => {
+    fakes.online = ONLINE
+    await openPage()
+    await opened()
+    await type(search(), 'parakeet')
+    expect([...dialog()!.querySelectorAll('.sp-g')].map((title) => title.textContent)).toEqual(['This computer', 'OpenRouter'])
+    expect(names()).toEqual(expect.arrayContaining(['Parakeet Unified English', 'Parakeet Cloud']))
+    expect(dialog()!.querySelector('.sp-rail .on')).toBeNull()
+    await type(search(), 'nothing like this')
+    expect(dialog()!.querySelector('.sp-empty')!.textContent).toBe('No models match.')
+  })
+
+  it('works from the keyboard alone', async () => {
+    fakes.ready = ['moonshine-base', 'whisper-small']
+    await openPage({ dictation: BASE })
+    await opened()
+    expect(document.activeElement).toBe(search())
+    await press('ArrowDown')
+    await press('ArrowDown')
+    expect(document.activeElement!.textContent).toBe('Whisper Small')
+    // One tab stop: the row in focus, and what it offers.
+    expect([...dialog()!.querySelectorAll<HTMLElement>('.sp-scroll button')].filter((button) => button.tabIndex === 0).map((button) => button.getAttribute('aria-label') ?? button.textContent)).toEqual(['Whisper Small', 'Delete Whisper Small'])
+    await press('ArrowUp')
+    await press('ArrowUp')
+    expect(document.activeElement).toBe(search())
+  })
+
+  it('downloads a model onto another computer and uses it there, with its progress', async () => {
+    let finish = (_answer: unknown): void => undefined
+    const calls: RemoteCall[] = []
+    let there = false
+    fakes.studio = (call) => {
+      if (call.method === 'speech.options') return studioOffer(there ? { local: [theirs('kokoro-82m', 'Kokoro 82M', 'downloaded'), theirs('kitten-tts-nano', 'Kitten TTS Nano', 'downloaded')] } : {})
+      calls.push(call)
+      return new Promise((resolve) => (finish = resolve))
+    }
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('90 MB')
+    await pickModel('Kitten TTS Nano')
+    expect(calls.map(({ method, params }) => [method, params])).toEqual([['speech.download', { kind: 'readAloud', modelId: 'kitten-tts-nano' }]])
+    await act(async () => fakes.progress({ requestId: calls[0]!.requestId, node: STUDIO, data: { type: 'status', state: { status: 'downloading', receivedBytes: 40, totalBytes: 100 } } }))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('40%')
+    there = true
+    await act(async () => finish({ ok: true, state: { status: 'downloaded' } }))
+    // The first model ever is used, where it is.
+    expect(useSpeechPreferences.getState().preferences.readAloudNode).toBe(STUDIO)
+    expect(useSpeechPreferences.getState().preferences.remoteModels[STUDIO]!.readAloud!.model).toEqual({ source: 'local', modelId: 'kitten-tts-nano' })
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('In use')
+    // That computer reads with Kokoro itself: it is not deleted from here.
+    expect(model('Kokoro 82M')!.querySelector('[aria-label^=Delete]')).toBeNull()
+    expect(model('Kitten TTS Nano')!.querySelector('[aria-label^=Delete]')).not.toBeNull()
+  })
+
+  it('follows a download that computer started by itself', async () => {
+    let done = false
+    fakes.studio = () => studioOffer({ local: [theirs('kitten-tts-nano', 'Kitten TTS Nano', done ? 'downloaded' : 'downloading')] })
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('0%')
+    done = true
+    await act(async () => vi.advanceTimersByTimeAsync(3_000))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('Ready')
+  })
+
+  it('offers what another computer is signed in to, and says who gets the text', async () => {
+    fakes.studio = () => studioOffer({ providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS One' }, { providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'el/flash', label: 'ElevenLabs: Flash' }] })
+    fakes.online = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS One', can: { speak: { voices: [] } } }]
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    // OpenAI is connected here too, so its models are under OpenAI.
+    expect(names()).not.toContain('TTS One')
+    expect([...dialog()!.querySelectorAll('.sp-g')].map((title) => title.textContent)).toEqual(['OpenRouter, signed in on Studio. The text of replies is sent to OpenRouter and the model’s maker.'])
+    await pickModel('Flash')
+    expect(useSpeechPreferences.getState().preferences.remoteModels[STUDIO]!.readAloud).toEqual({ model: { source: 'provider', providerId: 'openrouter', modelId: 'el/flash' }, label: 'ElevenLabs: Flash' })
+  })
+
+  it('says why a computer that is away or shares nothing cannot be used, and does nothing on a click', async () => {
+    await openPage({ studio: 'closed' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    expect([place('Studio')!.className, dialog()!.querySelector('.sp-note')!.textContent]).toEqual(['on offline', 'Studio is offline.'])
+    await closePage()
+    setUpPage()
+    const asked: string[] = []
+    fakes.studio = ({ method }) => (asked.push(method), studioOffer({ serveRemoteSpeech: false }))
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    await pickModel('Kitten TTS Nano')
+    await pickModel('Kokoro 82M')
+    expect(new Set(asked)).toEqual(new Set(['speech.options']))
+    expect(useSpeechPreferences.getState().preferences.readAloudNode).toBeNull()
+  })
+
+  it('deletes every language of Pocket TTS, shown as one model', async () => {
+    fakes.ready = ['pocket-tts-en', 'pocket-tts-de']
+    await openPage()
+    await opened('readAloud')
+    expect(cells(model('Pocket TTS')!)).toEqual(['Pocket TTS', '7', '8', 'Ready'])
+    await click(model('Pocket TTS')!.querySelector('[aria-label="Delete Pocket TTS"]'))
+    expect(fakes.remove.mock.calls.map(([id]) => id).sort()).toEqual(['pocket-tts-de', 'pocket-tts-en'])
+  })
+
+  it('leads to the providers', async () => {
+    await openPage()
+    await opened()
+    await click(place('Connect provider'))
+    expect(dialog()).toBeNull()
+    expect(useAppStore.getState().settingsOpen).toBe(true)
+  })
+})

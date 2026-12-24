@@ -1,10 +1,9 @@
 import { useDictationStore } from '../dictation/dictationStore'
 import { listenLive, prepareToListen } from '../dictation/listen'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
-import { postProcessDictation, transcribeRecording } from '../dictation/transcribe'
+import { postProcessDictation, transcribeRecording, transcribeThere } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
-import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { speechRoute, type DictationRoute } from '../speech/speechRoute'
 import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
@@ -144,7 +143,7 @@ export async function openDictationCapture(
       }).then((blob) => {
         // Cancelled during the tail: nothing goes to a provider or another computer.
         if (cancelled || blob.size === 0) return ''
-        return selection.source === 'remote' ? transcribeOnRemoteComputer(selection.node, blob) : transcribeRecording(blob, selection)
+        return selection.source === 'remote' ? transcribeThere(selection.node, blob) : transcribeRecording(blob, selection)
       }),
       cancel: () => {
         cancelled = true

@@ -27,13 +27,9 @@ interface PendingRead extends SpokenMessage {
 export interface ReadAloudOptions {
   inThread?: boolean
   node?: string | null
-  /** With `node`: its own model and voice, not the one this computer asks it for (a sample of its settings). */
-  ownChoice?: boolean
   botId?: string
   surface?: SpeechSurface
   attachments?: SpeechAttachments
-  /** Overrides this window's saved speed (e.g. previewing another computer's configured speed). */
-  speed?: number
 }
 
 export interface StreamingReadOptions {
@@ -70,7 +66,8 @@ interface ReadAloudState {
   togglePause: () => void
   openPicker: () => void
   closePicker: () => void
-  confirmPicker: (selection: ReadAloudSelection) => void
+  /** Closes the dialog once a model was chosen, and reads the message that waited for it. */
+  confirmPicker: () => void
   setSelection: (selection: ReadAloudSelection | null) => void
   deleteLocalModel: (modelId: LocalTtsModelId) => Promise<LocalTtsModelStatus>
 }
@@ -125,8 +122,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     botId: string | null,
     route: ReadAloudRoute,
     run: (options: SpeakOptions) => Promise<void>,
-    lifecycle?: StreamingReadOptions,
-    speedOverride?: number
+    lifecycle?: StreamingReadOptions
   ) => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
@@ -143,7 +139,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
-      speed: speedOverride !== undefined ? () => speedOverride : () => currentSpeechPreferences().speed,
+      speed: () => currentSpeechPreferences().speed,
       pause: mine.pause,
       onPlaying: () => {
         if (session !== mine) return
@@ -219,8 +215,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const botId = options?.botId ?? null
       const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
       const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
-      const chosen = speechRoute(targetNode, get().selection)
-      const route = chosen?.source === 'remote' && options?.ownChoice ? { ...chosen, ownChoice: true as const } : chosen
+      const route = speechRoute(targetNode, get().selection)
       const message: SpokenMessage = { markdown, surface, attachments }
       if (!markdownToSpeechText(markdown, { surface, attachments, capabilities: speechCapabilitiesFor(route) })) {
         endSession()
@@ -232,7 +227,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         set({ pickerOpen: true, pending: { key, threadId, botId, ...message } })
         return
       }
-      beginSession(key, threadId, botId, route, (speakOpts) => speakMessage(route, message, speakOpts), undefined, options?.speed)
+      beginSession(key, threadId, botId, route, (speakOpts) => speakMessage(route, message, speakOpts))
     },
 
     startStreaming: (key, threadId, speak, lifecycle) => {
@@ -277,12 +272,12 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
     closePicker: () => set({ pickerOpen: false, pending: null }),
 
-    confirmPicker: (selection) => {
+    confirmPicker: () => {
       const { pending } = get()
-      get().setSelection(selection)
+      const route = speechRoute(currentSpeechPreferences().readAloudNode, get().selection)
       set({ pickerOpen: false, pending: null })
-      if (!pending) return
-      beginSession(pending.key, pending.threadId, pending.botId, selection, (speakOpts) => speakMessage(selection, pending, speakOpts))
+      if (!pending || !route) return
+      beginSession(pending.key, pending.threadId, pending.botId, route, (speakOpts) => speakMessage(route, pending, speakOpts))
     },
 
     setSelection: (selection) => {

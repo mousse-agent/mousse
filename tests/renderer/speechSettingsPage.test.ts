@@ -1,0 +1,188 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
+import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
+import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
+import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioOffer, STUDIO, update, type RemoteCall } from './speechPage'
+
+const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
+const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
+const SCRIBE = { providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'elevenlabs/scribe', label: 'ElevenLabs: Scribe', can: { listen: { live: false } } } as never
+const preferences = () => useSpeechPreferences.getState().preferences
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  setUpPage()
+})
+afterEach(async () => {
+  await closePage()
+  vi.useRealTimers()
+})
+
+describe('Settings, Speech', () => {
+  it('has one line per setting, with nothing chosen yet', async () => {
+    await openPage()
+    expect([...page.querySelectorAll('.settings-item-title')].map((title) => title.textContent)).toEqual([
+      'Listening', 'Speaking',
+      'Pause before sending', 'Leave out “um” and “uh”', 'Ignore other voices', 'Names to spell right',
+      'Say when a reply is slow', 'Share this computer’s models with your devices'
+    ])
+    expect(menu('Listening')!.textContent).toBe('Choose a model')
+    expect(await openMenu('Listening')).toEqual(['  Browse all models'])
+    expect(page.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('lists only models that are ready, by where they run, and picking one picks where it runs', async () => {
+    fakes.ready = ['kitten-tts-nano', 'kokoro-82m']
+    fakes.online = [SCRIBE]
+    await openPage({ readAloud: KOKORO, studio: 'open' })
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MThis computer')
+    const [here, ...rest] = await openMenu('Speaking')
+    expect([here, ...rest.filter((entry) => !entry.startsWith('  '))]).toEqual(['This computer', 'Studio'])
+    expect(rest.slice(-3)).toEqual(['Studio', '  Kokoro 82M', '  Browse all models'])
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].at(-2)!.click())
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MStudio')
+    expect([preferences().readAloudNode, preferences().remoteModels[STUDIO]?.readAloud]).toEqual([STUDIO, { model: { source: 'local', modelId: 'kokoro-82m' }, label: 'Kokoro 82M' }])
+    // This computer keeps its own model, one click away.
+    expect(useReadAloudStore.getState().selection).toEqual(KOKORO)
+    await openMenu('Speaking')
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent === 'Kokoro 82M')!.click())
+    expect(preferences().readAloudNode).toBeNull()
+  })
+
+  it('keeps an online model in the menu once it was picked, also after another one took its place', async () => {
+    fakes.ready = ['moonshine-base']
+    fakes.online = [SCRIBE]
+    await openPage({ dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/scribe', label: 'OpenRouter · ElevenLabs: Scribe' } })
+    expect(menu('Listening')!.textContent).toBe('ScribeOpenRouter')
+    await pick('Listening', 'Moonshine Base')
+    expect(await openMenu('Listening')).toEqual(['This computer', '  Moonshine Base', 'OpenRouter', '  Scribe', '  Browse all models'])
+  })
+
+  it.each([
+    ['is offline', 'closed', () => undefined, 'Studio is offline.'],
+    ['has no window open', 'open', () => ({ ok: false, code: 'no_host', error: 'No window' }), 'Mousse is not open on Studio. Open it there to use its models.'],
+    ['does not answer', 'open', () => Promise.reject(new Error('lost')), 'Could not read the models on Studio. Trying again.'],
+    ['is on an older version', 'open', () => studioOffer({ takesModel: undefined }), 'Studio uses the model chosen there. Update Mousse there to pick another one here.'],
+    ['shares nothing', 'open', () => studioOffer({ serveRemoteSpeech: false }), 'Studio does not share its models. Turn it on there in Settings, Speech.'],
+    ['no longer has it', 'open', () => studioOffer(), 'TTS One is not ready on Studio.']
+  ] as const)('keeps a model picked on another computer in sight, says why it is not used, and lets it be undone, while that computer %s', async (_case, state, answer, reason) => {
+    fakes.ready = ['kokoro-82m']
+    fakes.studio = answer
+    await openPage({ studio: state, readAloud: KOKORO, preferences: { readAloudNode: STUDIO, remoteModels: { [STUDIO]: { readAloud: TTS1 } } } })
+    expect(menu('Speaking')!.textContent).toBe('TTS OneStudio')
+    expect(row('Speaking')!.querySelector('.settings-item-desc')!.textContent).toBe(reason)
+    expect(await openMenu('Speaking')).toEqual(expect.arrayContaining(['Studio', '  TTS One']))
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')][0]!.click())
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MThis computer')
+    expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('says nothing is wrong while that computer has yet to answer, and lists its models by itself once it can', async () => {
+    fakes.studio = () => new Promise(() => undefined)
+    await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO, remoteModels: { [STUDIO]: { readAloud: TTS1 } } } })
+    expect(menu('Speaking')!.textContent).toBe('TTS OneStudio')
+    expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+    await closePage()
+    setUpPage()
+    fakes.studio = () => ({ ok: false, code: 'no_host', error: 'No window' })
+    await openPage({ studio: 'open' })
+    expect(await openMenu('Speaking')).toEqual(['  Browse all models'])
+    fakes.studio = () => studioOffer()
+    await act(async () => vi.advanceTimersByTimeAsync(3_000))
+    expect([...document.querySelectorAll('[role=option]')].map((option) => option.textContent)).toEqual(['Kokoro 82M', 'Browse all models'])
+  })
+
+  it.each([
+    ['a computer whose own model was used', { preferences: { readAloudNode: STUDIO } }, 'Kokoro 82MStudio', undefined],
+    ['a computer that is gone', { preferences: { readAloudNode: 'node_gone' } }, 'Its own choiceUnavailable computer', 'That computer is no longer connected. Choose another model.'],
+    ['a provider that is signed out', { readAloud: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS-1' } }, 'TTS-1OpenAI', 'OpenAI is not connected.'],
+    ['a model that was deleted', { readAloud: KOKORO }, 'Kokoro 82MThis computer', 'Not on this computer any more. Download it again or choose another model.']
+  ] as const)('still shows a choice saved before: %s', async (_case, start, shown, reason) => {
+    await openPage({ studio: 'open', ...start } as never)
+    expect(menu('Speaking')!.textContent).toBe(shown)
+    expect(row('Speaking')!.querySelector('.settings-item-desc')?.textContent).toBe(reason)
+  })
+
+  it("offers an older computer's own choice, the one model it runs for others", async () => {
+    fakes.studio = () => studioOffer({ takesModel: undefined })
+    await openPage({ studio: 'open', preferences: { remoteModels: { [STUDIO]: { readAloud: TTS1 } } } })
+    await pick('Speaking', 'Kokoro 82M')
+    expect(preferences().readAloudNode).toBe(STUDIO)
+    expect(preferences().remoteModels[STUDIO]?.readAloud).toBeUndefined()
+    expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('picks a voice for the model in use, here and on another computer', async () => {
+    fakes.ready = ['kokoro-82m']
+    await openPage({ readAloud: KOKORO })
+    const voices = () => page.querySelector<HTMLElement>('[aria-label="Voice"]')
+    await act(async () => voices()!.click())
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].at(-1)!.click())
+    expect(Object.keys(preferences().voices)).toHaveLength(1)
+    await closePage()
+    setUpPage()
+    fakes.studio = ({ params }: RemoteCall) => studioOffer({ providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS One' }], ...(params.model ? { voice: 'nova', modelVoices: ['nova', 'onyx'] } : {}) })
+    await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO, remoteModels: { [STUDIO]: { readAloud: TTS1 } } } })
+    expect(voices()!.textContent).toBe('Onyx')
+    await act(async () => voices()!.click())
+    await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
+    expect(preferences().remoteModels[STUDIO]!.readAloud!.voice).toBe('nova')
+  })
+
+  it('downloads a language of Pocket TTS when it is chosen, and then speaks it', async () => {
+    fakes.ready = ['pocket-tts-en']
+    let done = (_: { modelId: string; state: { status: 'downloaded' } }): void => undefined
+    fakes.download.mockImplementation(() => new Promise((resolve) => (done = resolve)))
+    await openPage({ readAloud: { source: 'local', modelId: 'pocket-tts-en', label: 'Pocket TTS English' } })
+    expect(menu('Speaking')!.textContent).toBe('Pocket TTSThis computer')
+    await openMenu('Language')
+    const german = [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent!.startsWith('German'))!
+    expect(german.textContent).toMatch(/^GermanDownloads \d+ MB$/)
+    await act(async () => german.click())
+    expect(fakes.download).toHaveBeenCalledWith('pocket-tts-de')
+    expect(row('Language')!.textContent).toContain('Downloading German, 0%')
+    expect(useReadAloudStore.getState().selection!.modelId).toBe('pocket-tts-en')
+    await act(async () => done({ modelId: 'pocket-tts-de', state: { status: 'downloaded' } }))
+    expect(useReadAloudStore.getState().selection!.modelId).toBe('pocket-tts-de')
+    expect(menu('Language')!.textContent).toBe('German')
+  })
+
+  it('asks for the language you speak only with a model that takes one', async () => {
+    fakes.ready = ['whisper-small', 'moonshine-base']
+    await openPage({ dictation: { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' } })
+    expect(menu('Language')!.textContent).toBe('Auto-detect')
+    await pick('Listening', 'Moonshine Base')
+    expect(row('Language')).toBeUndefined()
+  })
+
+  it("saves voice chat's settings, and says when one was not saved", async () => {
+    await openPage()
+    await act(async () => page.querySelector<HTMLElement>('[aria-label="Pause before sending"]')!.click())
+    await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
+    expect(update).toHaveBeenLastCalledWith({ pill: { voice: { endOfTurnMs: 500 } } })
+    update.mockRejectedValueOnce(new Error('full disk'))
+    await act(async () => row('Say when a reply is slow')!.querySelector<HTMLElement>('[role=switch]')!.click())
+    expect(update).toHaveBeenLastCalledWith({ pill: { voice: { processingCues: false } } })
+    expect(page.querySelector('[role=alert]')!.textContent).toBe('Could not save the setting. Try again.')
+  })
+
+  it('opens the model window from the last line of a menu', async () => {
+    await openPage()
+    await pick('Listening', 'Browse all models')
+    expect(dialog()!.querySelector('h3')!.textContent).toBe('Listening models')
+    expect(useDictationStore.getState().selection).toBeNull()
+  })
+
+  it('has every row the settings search names', async () => {
+    fakes.ready = ['pocket-tts-en', 'whisper-small']
+    await openPage({ dictation: { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' }, readAloud: { source: 'local', modelId: 'pocket-tts-en', label: 'Pocket TTS English' } })
+    const entries = SETTINGS_SEARCH_INDEX.filter((entry) => entry.section === 'speech')
+    expect(entries.filter((entry) => !page.querySelector(`[data-settings-anchor="${entry.anchor}"]`)).map((entry) => entry.title)).toEqual([])
+    const words = entries.flatMap((entry) => [entry.title, ...(entry.keywords ?? [])]).map((word) => word.toLowerCase())
+    for (const old of ['Read aloud', 'Dictation', 'Run on', 'Vocabulary', 'Remove filler words', 'Serve speech to other devices', 'Speech service', 'Language', 'Speed'])
+      expect(words, old).toContain(old.toLowerCase())
+  })
+})

@@ -22,7 +22,8 @@ vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.o
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
-  postProcessDictation: mocks.postProcessDictation
+  postProcessDictation: mocks.postProcessDictation,
+  transcribeThere: vi.fn()
 }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true }) }))
