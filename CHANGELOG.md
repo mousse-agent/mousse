@@ -580,6 +580,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
 - Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
+- With a speech model on this computer, words now appear while you speak: in the message box, in the pill and in voice chat. Words that may still change are dimmed. Before, a dictation showed nothing until you stopped.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
 - Typing, streaming replies and switching chats are smoother.
 - The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.

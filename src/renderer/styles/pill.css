@@ -585,6 +585,12 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   color: var(--text-primary);
 }
 
+/* Beside the dot and the time, a shorter wave leaves the line to the words. */
+.pill-page .pill-dictation .pill-voice-wave {
+  width: 28px;
+  color: var(--text-primary);
+}
+
 .pill-page .pill-dictation-label {
   overflow: hidden;
   text-overflow: ellipsis;

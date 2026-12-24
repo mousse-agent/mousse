@@ -776,7 +776,7 @@ export function ChatComposer({
     const node = composerInputRef.current
     return { start: node?.selectionStart ?? current.length, end: node?.selectionEnd ?? current.length }
   }, [])
-  // Then the box gets focus.
+  // The finished text goes there, and the box gets focus.
   const insertDictation = (text: string) => {
     const current = composerInputRef.current?.value ?? inputValueRef.current
     const { start, end } = dictationSpot(current)
