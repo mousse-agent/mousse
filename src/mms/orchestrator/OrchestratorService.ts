@@ -4479,7 +4479,7 @@ export class OrchestratorService extends EventEmitter {
       if (!commands.length) return undefined
       for (const { callId, taskId, end, outputFile } of commands)
         this.noteProviderTaskEnded(threadId, { toolUseId: callId, taskId, status: commandEndStatus(end), ...(outputFile ? { outputFile } : {}) })
-      const cleared = session.messages.findLastIndex((message) => message.kind === 'context_cleared' && message.hiddenBeforeUndo === undefined)
+      const cleared = session.messages.map((message) => message.kind === 'context_cleared' && message.hiddenBeforeUndo === undefined).lastIndexOf(true)
       const known = new Set(session.messages.slice(cleared + 1).map((message) => message.turnId))
       const told = commands.filter((command) => cleared < 0 || (command.turn !== undefined && known.has(command.turn)))
       const text = told.length ? formatMovedCommandNote(told) : ''
