@@ -1513,7 +1513,10 @@ export class GuiMmsController extends EventEmitter {
       attempts: unanswered.attempts,
       unansweredMs: since - unanswered.since
     })
-    writeStopRequest(this.homeDir, owner.token, unanswered.tookBackStop ? undefined : UNRESPONSIVE_STOP_REASON)
+    // A stop someone else asked for (`mousse service stop`, an update) stands: it is not for the service to take back.
+    if (!askedToLeave(this.homeDir, owner.token)) {
+      writeStopRequest(this.homeDir, owner.token, unanswered.tookBackStop ? undefined : UNRESPONSIVE_STOP_REASON)
+    }
     let ended = false
     for (let waited = 0; ; waited += SERVICE_POLL_INTERVAL_MS) {
       this.assertMayConnect()

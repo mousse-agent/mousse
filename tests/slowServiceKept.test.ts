@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { buildPiRuntime } from '../scripts/build-pi-runtime.mjs'
 import { endDaemonProcess } from '../src/cli/daemonExitWatchdog'
-import { readStopRequest } from '../src/cli/mmsRuntime'
+import { readStopRequest, writeStopRequest } from '../src/cli/mmsRuntime'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { productBuild } from './support/build'
@@ -114,7 +114,7 @@ async function madeUpModel(temp: OwnedTemp, command: string) {
       const holds = Boolean(body.tools?.length) && !check && last.role === 'tool'
       const delta = check && last.role === 'user'
         ? { role: 'assistant', tool_calls: [{ index: 0, id: 'c0', type: 'function', function: { name: check.function.name, arguments: JSON.stringify({ word: /ok\d+/.exec(words)?.[0] }) } }] }
-        : calls ? { role: 'assistant', tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: tool, arguments: JSON.stringify({ name: 'background_run', arguments: { description: 'the build', command } }) } }] }
+        : calls ? { role: 'assistant', tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: tool, arguments: JSON.stringify({ tool: 'background_run', arguments: { description: 'the build', command } }) } }] }
         : { role: 'assistant', content: holds ? 'The reply went on to its end.' : check ? /ok\d+/.exec(JSON.stringify(body.messages))?.[0] : 'Noted.' }
       const finish = 'tool_calls' in delta ? 'tool_calls' : 'stop'
       const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
@@ -187,6 +187,19 @@ linux('its main thread held, then the whole process: the time held does not coun
   await sleep(1_500)
   writeFileSync(w.release, '')
   await expectKept(w)
+}, 120_000)
+
+linux('asked to stop by someone else meanwhile: that stop stands, and it stops once it runs again', async () => {
+  const w = await world(300_000)
+  w.service.child.kill('SIGSTOP')
+  writeStopRequest(w.home, w.service.owner!.token, 'service-stop')
+  await w.said('service.unresponsive')
+  await sleep(500)
+  expect(readStopRequest(w.home, w.service.owner!.token)?.reason).toBe('service-stop')
+  w.service.child.kill('SIGCONT')
+  await w.service.exited
+  await w.said('service.replaced')
+  expect(w.events).not.toContain('service.answers-again')
 }, 120_000)
 
 linux('really stuck: its own watchdog ends it, and a new service serves the app', async () => {

@@ -13,7 +13,7 @@ export const CONNECTING_SHOWN_AFTER_MS = 400
 /** What a composer says in its box while the app is not connected to its service. */
 export const CONNECTING_TEXT = 'Connecting…'
 /** The same while the service runs but answers nothing (main's `slow`), which can last minutes. */
-export const SERVICE_SLOW_TEXT = 'This computer is very busy. Waiting for Mousse to answer…'
+export const SERVICE_SLOW_TEXT = 'Mousse is slow to answer. Waiting for it…'
 
 let shown = false
 let text = CONNECTING_TEXT

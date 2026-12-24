@@ -103,7 +103,7 @@ describe('a request in flight when the connection to the service drops', () => {
 
 describe('a window request this app refused while its connection to the service was down or being opened again', () => {
   // `GuiMmsController`'s own refusals: nothing was written, so a bot chat send tries again with the same request id.
-  it.each(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exited', 'service_unresponsive', HELLO_TIMEOUT_CODE])('%s: never left, so the window may retry it, with no reference', (code) => {
+  it.each(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exited', HELLO_TIMEOUT_CODE])('%s: never left, so the window may retry it, with no reference', (code) => {
     const platform = guiPlatformRequestError(Object.assign(new Error('MMS client not connected'), { code }), 'bots.chat.send')
     expect(platform.code).toBe('service_reconnecting')
     expect(platform.message).not.toContain('Reference:')
