@@ -51,7 +51,7 @@ function stubBridge(): void {
     orchestrator: section('orchestrator', orchestrator),
     skills: section('skills', { list: () => Promise.resolve({ skills: [] }) }),
     // Each inline image also goes as its file: a pasted one is written to a temporary file.
-    threads: section('threads', { attachmentPath: async (file: File) => `/tmp/mousse-attachments/${file.name}` }),
+    threads: section('threads', { attachmentPath: async (file: File) => `/tmp/mousse-pasted/1/${file.name}`, keepAttachment: async (_threadId: string, path: string) => path }),
     fileDrag: section('fileDrag', { pathOf: () => '' })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {

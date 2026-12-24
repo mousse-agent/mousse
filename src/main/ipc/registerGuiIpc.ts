@@ -130,7 +130,7 @@ import { setPageKeyboard } from '../zoomShortcuts'
 import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
-import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { dropPastedFile, stagePastedFile } from './pastedFiles'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
@@ -5042,27 +5042,17 @@ export function registerGuiIpc(
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
-  // A file pasted into a composer has no path: it is written to the temporary folder. A bot's waits there until the
-  // service copies it; a thread's is read there by the thread's agent.
-  registerHandler('attachments:stage', async (_event, target: unknown, name: unknown, bytes: unknown) => {
-    const scope = target as { kind?: unknown; threadId?: unknown } | null
-    if (scope?.kind === 'bot') return stageBotAttachment(app.getPath('temp'), name, bytes)
-    if (scope?.kind === 'thread') return stageThreadAttachment(app.getPath('temp'), scope.threadId, name, bytes)
-    throw new Error('A pasted file needs a bot or a thread.')
+  // A file pasted into a composer has no path: it is written to the temporary folder, and waits there until the message
+  // is sent and the service copies it.
+  registerHandler('attachments:stage', async (_event, composer: unknown, name: unknown, bytes: unknown) =>
+    stagePastedFile(app.getPath('temp'), composer, name, bytes))
+  // A file attached in a thread's composer, as its message is sent: the path the message names for it, which is the
+  // copy the service keeps with the thread (`thread.keepFile`), or the file's own path when it keeps none.
+  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => {
+    const kept = await guiMms.request<{ path: string }>('thread.keepFile', { threadId: String(threadId), path: String(path) })
+    if (kept.path !== path) await dropPastedFile(app.getPath('temp'), String(path))
+    return kept.path
   })
-  // A file picked or dropped into a thread's composer from outside the thread's folder: a copy is kept with the
-  // thread, so its other devices can open it (`keepAttachedFile`); otherwise, or when the copy fails, its own path.
-  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => keepAttachedFile({
-    temp: app.getPath('temp'),
-    workspace: async (id) => {
-      const { thread } = await guiMms.request<{ thread?: { projectId?: string } }>('threads.get', { threadId: id })
-      if (!thread) throw new Error('Thread not found')
-      // A chat without a project has no folder of its own (its Files panel shows the home folder).
-      return thread.projectId ? (await guiMms.request<{ root?: string }>('files.root', { threadId: id })).root : undefined
-    }
-  }, threadId, path))
-  // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
-  registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)

@@ -1,4 +1,4 @@
-import { Children, memo, useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { Children, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BotFilesContext, reason, resolveInBotFolder, type BotFilesHost } from './botFilesHost'
 import type { Components } from 'streamdown'
 import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
@@ -7,6 +7,7 @@ import { LinkLabel, threadLinkLabel } from '../../chat/components/agent-elements
 import { ThreadChip } from '../ThreadChip'
 import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
+import { useLinkClick } from '../../hooks/useLinkClick'
 import { isBinaryContent, isDocumentView, viewKindForPath, type DocumentViewKind } from '../../utils/fileEditor'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { DocumentViewer } from '../documents/DocumentViewer'
@@ -24,8 +25,6 @@ import { readMathClass } from '../../markdown/math/math-markup'
 import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
 import { parseRef } from '../../../shared/ref'
 import { useAppStore } from '../../stores/appStore'
-import { useBotsStore } from '../../stores/botsStore'
-import { openNativeWebTab } from '../../stores/nativeBrowserStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
 import { botFileKind } from './botFileKinds'
@@ -37,9 +36,9 @@ import { botFileKind } from './botFileKinds'
 
 export { reason, useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, openBrowser, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
+export function BotFilesProvider({ botId, open, failed, openLink, remote, computer, filesFolder, children }: BotFilesHost & { children: ReactNode }) {
   // Kept while its parts are the same: every link, file chip and picture of the chat reads it, and draws again when it changes.
-  const value = useMemo<BotFilesHost>(() => ({ botId, open, ...(failed ? { failed } : {}), ...(openBrowser ? { openBrowser } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }), [botId, open, failed, openBrowser, remote, computer, filesFolder])
+  const value = useMemo<BotFilesHost>(() => ({ botId, open, ...(failed ? { failed } : {}), ...(openLink ? { openLink } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}), ...(filesFolder ? { filesFolder } : {}) }), [botId, open, failed, openLink, remote, computer, filesFolder])
   return <BotFilesContext.Provider value={value}>{children}</BotFilesContext.Provider>
 }
 
@@ -168,6 +167,7 @@ export function useChatBotId(botId: string | undefined, chatBot: string | undefi
  */
 export function BotLink({ href: written, children, byOwner = false, ...props }: { href?: string; children?: ReactNode; byOwner?: boolean } & Record<string, unknown>) {
   const host = useContext(BotFilesContext)
+  const follow = useLinkClick()
   const path = linkedPath(written)
   const href = written && restoreMousseHref(written)
   const route = !path && href ? classifyLink(href) : undefined
@@ -187,29 +187,8 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot' && !route.messageId) return <BotTag botId={botId ?? route.botId}>{children}</BotTag>
   // One message of a bot's chat: that bot as this window names it.
-  if (route.kind === 'web') {
-    const open = (event: MouseEvent<HTMLAnchorElement>) => {
-      event.preventDefault()
-      if (!event.metaKey && !event.ctrlKey && host?.openBrowser && !host.remote) {
-        // A web link opens as a new tab of the bot's own native browser, which its side panel then shows.
-        const homeThreadId = useBotsStore.getState().bots.find((entry) => entry.id === host.botId)?.homeThreadId
-        if (homeThreadId) {
-          const shown = host.openBrowser
-          void openNativeWebTab(homeThreadId, route.url).then(() => shown(), (error: unknown) => {
-            const message = (error as { message?: unknown } | null)?.message
-            host.failed?.(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
-          })
-          return
-        }
-      }
-      window.open(route.url, '_blank', 'noopener,noreferrer')
-    }
-    return <a {...props} href={href} className="an-md-link" onClick={open}>
-      <LinkLabel href={href}>{children}</LinkLabel>
-    </a>
-  }
-  const follow = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : () => routeLink(href)
-  return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); follow() }}>
+  const openMessage = route.kind === 'bot' && route.messageId ? () => void openBotMessage(botId ?? route.botId, route.messageId!) : undefined
+  return <a {...props} href={href} className="an-md-link" onClick={openMessage ? (event) => { event.preventDefault(); openMessage() } : (event) => follow(href, event)}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
 }
