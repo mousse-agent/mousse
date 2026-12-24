@@ -1886,9 +1886,8 @@ html[data-theme='high-contrast'] .notification-channel.on {
   background-image: var(--ui-focus-layer);
 }
 
-/* The column labels, on the heading line, over their columns (the rows' inset is --space-16). */
+/* The column labels, on the heading line, over their columns. */
 .notification-channel-labels {
-  margin-right: var(--space-16);
   align-self: flex-end;
 }
 
