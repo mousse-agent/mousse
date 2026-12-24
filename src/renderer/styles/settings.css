@@ -41,8 +41,8 @@
        hairline divider (--ui-line) between rows, none after the last row.
     8. Every control is --settings-control-h tall with --ui-control-radius
        and control text size. Same control type, same width in a section.
-       Switches are the exception: the bare tick mark (tick.css), centred
-       in the row.
+       Switches are the exception: a 28x22 key (tick.css), centred in the
+       row.
     9. Selection is a filled background only: in a list beside a pane the
        selected row's band of light (specular.css), elsewhere
        --ui-selected-fill plus the shared specular top light. No side or edge

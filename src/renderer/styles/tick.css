@@ -1,10 +1,10 @@
-/* The app's on/off mark (ui/Tick.tsx): a flat, dim line that folds into a lit tick. No track and no box, so on and off
-   differ in shape as well as in light. A Switch shows it at 21x15, a Checkbox at 17x12. */
+/* The app's on/off mark (ui/Tick.tsx): a flat line that folds into a tick. A Checkbox is the bare mark, dim when off and
+   lit when on. A Switch is a small key with the mark on its cap: raised when off, held down and lit when on. */
 .toggle-switch,
 .tick-box {
-  --tick-off: color-mix(in srgb, var(--text-primary) 42%, transparent);
-  --tick-hover: color-mix(in srgb, var(--text-primary) 66%, transparent);
-  --tick-on: color-mix(in srgb, var(--accent) 38%, var(--text-primary));
+  --tick-off: color-mix(in srgb, var(--text-primary) 44%, transparent);
+  --tick-hover: color-mix(in srgb, var(--text-primary) 74%, transparent);
+  --tick-on: color-mix(in srgb, var(--accent) 72%, var(--text-primary));
   --tick-glow: color-mix(in srgb, var(--accent) 60%, transparent);
   position: relative;
   flex-shrink: 0;
@@ -18,27 +18,7 @@ html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
   --tick-glow: transparent;
 }
 
-.toggle-switch {
-  display: inline-grid;
-  place-items: center;
-  box-sizing: content-box;
-  width: 21px;
-  height: 16px;
-  /* A larger hit area, which also takes the keyboard focus fill, in the same 21x16 of the row. */
-  padding: 6px 7px;
-  margin: -6px -7px;
-  border: 0;
-  border-radius: var(--ui-row-radius);
-  background: none;
-  cursor: pointer;
-}
-
-.tick-box {
-  display: inline-block;
-  width: 17px;
-  height: 12px;
-}
-
+/* ---------- The mark ---------- */
 .tick-mark {
   display: block;
   width: 100%;
@@ -59,6 +39,110 @@ html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
     filter var(--ui-dur-slow, 200ms);
 }
 
+.toggle-switch.on path,
+.tick-box :checked + .tick-mark path {
+  d: path('M1.5 7.5L7.5 13.5L19.5 1.5');
+}
+
+/* ---------- Switch: the key ---------- */
+.toggle-switch {
+  box-sizing: content-box;
+  width: 28px;
+  height: 22px;
+  /* A larger hit area, which also takes the keyboard focus fill, in the same 28x22 of the row. */
+  padding: 4px;
+  margin: -4px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  cursor: pointer;
+}
+
+/* The well the cap sinks into. */
+.toggle-switch::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 6.5px;
+  background: color-mix(in srgb, var(--text-primary) 9%, var(--bg-primary));
+  transition: box-shadow var(--ui-dur-slow, 200ms);
+}
+
+.switch-cap {
+  position: absolute;
+  inset: 3px 5px 8px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 5.5px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text-primary) 30%, var(--bg-primary)),
+    color-mix(in srgb, var(--text-primary) 19%, var(--bg-primary))
+  );
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+  transition: transform calc(130ms * var(--ui-motion-scale, 1)) ease-out;
+}
+
+/* The light in the cap: neutral under the pointer, the accent when on. */
+.switch-cap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  opacity: 0;
+  transition: opacity var(--ui-dur-slow, 200ms);
+}
+
+.switch-cap .tick-mark {
+  position: relative;
+  width: 12px;
+  stroke-width: 3;
+}
+
+.toggle-switch:hover:not(:disabled) .switch-cap::before,
+.toggle-switch.on .switch-cap::before {
+  opacity: 1;
+}
+
+.toggle-switch:hover:not(:disabled, .on) {
+  color: var(--tick-hover);
+}
+
+.toggle-switch.on .switch-cap,
+.toggle-switch:active:not(:disabled) .switch-cap {
+  transform: translateY(3px);
+}
+
+.toggle-switch.on {
+  color: var(--bg-primary);
+}
+
+.toggle-switch.on::before {
+  box-shadow: 0 0 10px -3px var(--tick-glow);
+}
+
+.toggle-switch.on .switch-cap::before {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tick-on) 92%, #ffffff), color-mix(in srgb, var(--tick-on) 86%, var(--bg-primary)));
+}
+
+/* High contrast: a plain outlined key when off, a plain filled one when on. */
+html[data-theme='high-contrast'] .switch-cap {
+  background: var(--bg-primary);
+  box-shadow: inset 0 0 0 1px var(--text-primary);
+}
+
+html[data-theme='high-contrast'] .toggle-switch.on .switch-cap::before {
+  background: var(--tick-on);
+}
+
+/* ---------- Checkbox: the bare mark ---------- */
+.tick-box {
+  display: inline-block;
+  width: 17px;
+  height: 12px;
+}
+
 /* The real tick box lies over its mark, unseen: it takes the clicks, the keys and the focus. */
 .tick-box input[type='checkbox'] {
   appearance: none;
@@ -75,20 +159,15 @@ html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
   cursor: inherit;
 }
 
-.toggle-switch:hover:not(:disabled, .on),
-label:hover .tick-box:has(:enabled:not(:checked)),
-.tick-box:has(:enabled:not(:checked):hover) {
-  color: var(--tick-hover);
+.tick-box input:focus-visible {
+  background-image: var(--ui-focus-layer);
 }
 
-.toggle-switch.on,
 .tick-box:has(:checked, :indeterminate) {
   color: var(--tick-on);
 }
 
-.toggle-switch.on path,
 .tick-box :checked + .tick-mark path {
-  d: path('M1.5 7.5L7.5 13.5L19.5 1.5');
   filter: drop-shadow(0 0 4px var(--tick-glow));
 }
 
@@ -97,10 +176,16 @@ label:hover .tick-box:has(:enabled:not(:checked)),
   d: path('M1.5 4.5L7.5 10.5L19.5 10.5');
 }
 
-.tick-box input:focus-visible {
-  background-image: var(--ui-focus-layer);
+/* An off line starts to bend under the pointer: it can be ticked. */
+:is(label:hover .tick-box, .tick-box:hover):has(:enabled:not(:checked, :indeterminate)) {
+  color: var(--tick-hover);
 }
 
+:is(label:hover .tick-box, .tick-box:hover) :enabled:not(:checked, :indeterminate) + .tick-mark path {
+  d: path('M1.5 6.5L7.5 10L19.5 4.5');
+}
+
+/* ---------- Both ---------- */
 .toggle-switch:disabled,
 .tick-box:has(:disabled) {
   opacity: 0.45;
@@ -109,8 +194,12 @@ label:hover .tick-box:has(:enabled:not(:checked)),
 
 @media (forced-colors: active) {
   :is(.toggle-switch, .tick-box) { --tick-off: ButtonText; --tick-hover: Highlight; --tick-on: Highlight; --tick-glow: transparent; }
+  .switch-cap { border: 1px solid currentColor; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tick-mark path { transition: none; }
+  .tick-mark path,
+  .switch-cap,
+  .switch-cap::before,
+  .toggle-switch::before { transition: none; }
 }

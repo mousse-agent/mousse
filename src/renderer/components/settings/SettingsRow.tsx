@@ -212,7 +212,7 @@ export function Segmented<T extends string | number>({
   )
 }
 
-/** A setting that is on or off: the app's tick mark as a switch (styles/tick.css). */
+/** A setting that is on or off: a small key that stays down and lights up when on (styles/tick.css). */
 export function Switch({
   checked,
   onChange,
@@ -241,7 +241,9 @@ export function Switch({
       className={`toggle-switch${checked ? ' on' : ''}`}
       onClick={() => onChange(!checked)}
     >
-      <TickMark />
+      <span className="switch-cap">
+        <TickMark />
+      </span>
     </button>
   )
 }

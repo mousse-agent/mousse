@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react'
 import '../../styles/tick.css'
 
-/** The app's on/off mark, drawn by tick.css: a flat line that folds into a tick. `Switch` and `Checkbox` both show it. */
+/** The app's on/off mark, drawn by tick.css: a flat line that folds into a tick. A `Checkbox` is the bare mark; a `Switch` has it on its key. */
 export function TickMark() {
   return (
     <svg className="tick-mark" viewBox="0 0 21 15" aria-hidden="true">

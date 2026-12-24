@@ -52,7 +52,7 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 
 ## 6. Controls
 
-- **Same height for every control** (28px), same radius, same text size. A switch is the bare tick mark, 21×16.
+- **Same height for every control** (28px), same radius, same text size. A switch is a 28×22 key, raised when off, held down and lit when on; a tick box is the bare tick mark (`styles/tick.css`).
 - **On/off is always the shared `Switch`** in a row (title left, switch right), never a native checkbox. The only checkbox allowed is an explicit consent in a destructive flow, and it is the shared `Checkbox` (`ui/Tick`). Every control must actually work: verify it toggles and saves.
 - **One dropdown language** for every menu (custom `ui/Select`, the model menu, context menus): themed raised surface, compact rows, neutral hover, checkmark or neutral raised fill for the selected item, never an accent tint, never the OS-drawn native popup.
 - **Buttons** are neutral (`.settings-btn`) by default; common actions are icon buttons (`.settings-icon-btn`, 28px square, tooltip required). An action on the owner's own things takes one click; one that can be undone acts at once and offers Undo in a toast. Only irreversible data loss, or something that affects other people, confirms.
