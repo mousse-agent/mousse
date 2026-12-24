@@ -43,8 +43,17 @@ Windows: `session/close` leaves the database open, and an `agy` whose input ends
 
 Two minutes after the daemon is ready, and every 30 minutes after that, `idleConversations.ts` opens, reads and closes
 each conversation of the profile whose log was last written over ten minutes ago. SQLite then checkpoints and removes
-the log, unless another connection is open: a running agent's conversation is left as it is. Mousse never
-deletes a log or a conversation here, and never touches the user's own `~/.gemini`.
+the log, unless another connection is open: a running agent's conversation is left as it is. Before SQLite reads
+anything, a conversation is left alone when:
+
+- its main file is not a WAL database (empty or damaged);
+- the log has anything after its last undamaged commit (an unfinished write, older frames or a damaged commit), or
+  SQLite's own index of it (`-shm`) is missing or names another commit;
+- one of its files is also linked from elsewhere, or its folder has moved.
+
+This runs on Windows only. There a file SQLite has open can be neither moved nor replaced, nor a folder above it moved,
+so a pass cannot be led out of the profile. Elsewhere the logs stay. Mousse never deletes a log or a conversation here,
+and never touches the user's own `~/.gemini`.
 
 ## Sign-in
 
