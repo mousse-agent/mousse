@@ -28,19 +28,6 @@
       "expiresAt": "2026-12-24T15:11:10.588Z"
     },
     {
-      "task": "speech-names-its-model",
-      "session": "pc-aa00cb-7",
-      "machine": "pc-aa00cb",
-      "branch": "speech-names-its-model",
-      "paths": [
-        "src/renderer/speech",
-        "src/renderer/speechRelay/phoneSpeechJobs.ts",
-        "src/shared/speechRelay.ts"
-      ],
-      "claimedAt": "2026-12-24T07:10:57.018Z",
-      "expiresAt": "2026-12-24T15:10:57.018Z"
-    },
-    {
       "task": "stop-while-registering",
       "session": "pc-d706ba-3471f9",
       "machine": "pc-d706ba",
