@@ -40,6 +40,21 @@
       ],
       "claimedAt": "2026-12-24T06:25:33.783Z",
       "expiresAt": "2026-12-24T14:25:33.783Z"
+    },
+    {
+      "task": "stop-while-registering",
+      "session": "pc-d706ba-3471f9",
+      "machine": "pc-d706ba",
+      "branch": "stop-while-registering",
+      "paths": [
+        "src/mms/workspace/ThreadWorkspaceManager.ts",
+        "src/mms/workspace/checkoutProcess.ts",
+        "src/mms/worktree/worktreeCheckout.ts",
+        "src/mms/workspace/WorkspaceResolver.ts",
+        "tests/run"
+      ],
+      "claimedAt": "2026-12-24T06:39:22.066Z",
+      "expiresAt": "2026-12-24T08:39:22.066Z"
     }
   ]
 }
