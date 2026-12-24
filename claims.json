@@ -25,17 +25,6 @@
       "expiresAt": "2026-12-25T00:55:06.140Z"
     },
     {
-      "task": "faster-database-check",
-      "session": "pc-0db3bc-85a672",
-      "machine": "pc-0db3bc",
-      "branch": "faster-database-check",
-      "paths": [
-        "src/mms/run/db/ProfileDatabase.ts"
-      ],
-      "claimedAt": "2026-12-24T22:50:52.940Z",
-      "expiresAt": "2026-12-25T00:50:52.940Z"
-    },
-    {
       "task": "local-server-levels",
       "session": "pc-0db3bc-931fc6",
       "machine": "pc-0db3bc",
