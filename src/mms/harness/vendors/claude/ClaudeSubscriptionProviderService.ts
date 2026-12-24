@@ -4710,7 +4710,7 @@ export class ClaudeSubscriptionProviderService {
               metrics.observe(message)
               oneShotMode = claudeReportedMode(message) ?? oneShotMode
               // Seen before an older Claude Code's unlabelled frames are held back: the turn is not sent again after it.
-              if (mainTurnAnswered(message)) modelBegan = true
+              if (mainTurnModelOutput(message)) modelBegan = true
               const routed = turnOutput.take(message)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()

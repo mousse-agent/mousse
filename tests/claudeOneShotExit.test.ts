@@ -299,6 +299,21 @@ it('a missing session is still recovered from when a message cut the start short
   f.service.stop()
 })
 
+// The result of a background task's turn is no answer to this request.
+it('a missing session is recovered from after the result of another turn', async () => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  f.cli.reply = (message, process) => process.options.resume
+    ? process.emit(resultFrame({ origin: 'task-notification', text: 'Task done.' }), resultFrame({ uuids: [String(message.uuid)], error: `No conversation found with session ID: ${SESSION}` }))
+    : process.answer(String(message.uuid), 'Recovered.')
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'again', replacement: () => ({ turnPreamble: 'Whole pack.', history: '' }) })).resolves.toBe('Recovered.')
+  f.service.stop()
+})
+
 it('a turn stopped as Claude Code names another session is not started again', async () => {
   const f = fixture()
   const locked = lockedTurn()
