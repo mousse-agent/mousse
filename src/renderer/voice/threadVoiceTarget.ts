@@ -116,6 +116,8 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
   const itemOf = new Map<string, string>()
   /** Everything said, with the messages the transcript had then: none of those is it. */
   const sent = new Map<string, { text: string; before: ReadonlySet<string> }>()
+  /** The turn that ran when a row without one came. */
+  const cameIn = new Map<string, string>()
   const noteQueue = (items: readonly QueuedMessage[]): void => {
     queue = items
     for (const item of items) {
@@ -126,6 +128,16 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
         if (itemOf.has(id) && !items.some((entry) => entry.id === itemOf.get(id)) && sameWords(item.content, words.text)) itemOf.set(id, item.id)
       }
     }
+  }
+
+  /**
+   * A row is told its turn only when that turn ends. Until then it is the one that ran when the row came: a turn nobody
+   * wrote a message for (a goal, a resumed run) has no message above it to name it.
+   */
+  const turnOf = (message: ChatMessage, turn: VoiceThreadSnapshot['turn'], lastTurnId: string): string => {
+    if (message.turnId) return message.turnId
+    if (turn?.turnId && !cameIn.has(message.id)) cameIn.set(message.id, turn.turnId)
+    return cameIn.get(message.id) ?? lastTurnId
   }
 
   /** Where the turn read `words`: its row, which a queued message gets only once a turn takes it. */
@@ -202,15 +214,23 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
             })
           }
         }
+        const kind = message.kind
+        const tool = kind?.endsWith('tool_call') || kind?.endsWith('_tool_result')
+        if (tool) {
+          // A subagent's tools say nothing of the reply, which may go on in the middle of a sentence.
+          if (message.activity?.parentId) continue
+          rows.push({
+            threadId, turnId: turnOf(message, turn, lastTurnId), rowId: message.id, text: '', kind: 'tool',
+            toolCategory: toolCueCategory(message.toolCall?.toolName ?? kind)
+          })
+          continue
+        }
         if (message.role !== 'assistant' || message.error || message.turnEnd) continue
-        const turnId = message.turnId ?? lastTurnId
+        const turnId = turnOf(message, turn, lastTurnId)
         if (message.streaming) streamingTurnId = turnId
         addAttachments(turnId, message)
-        const kind = message.kind
         if (!kind || kind === 'message' || kind === 'plan_card') {
           rows.push({ threadId, turnId, rowId: message.id, text: assistantDisplayText(liveTextOver(message.id, message.content)) })
-        } else if (kind.endsWith('_tool_call') || kind === 'tool_call' || kind.endsWith('_tool_result')) {
-          rows.push({ threadId, turnId, rowId: message.id, text: '', kind: 'tool', toolCategory: toolCueCategory(message.toolCall?.toolName ?? kind) })
         }
       }
       const paused = turn?.phase === 'paused' || activity === 'paused'

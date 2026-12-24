@@ -394,7 +394,7 @@ describe('every other way to send', () => {
 
   it('one with a picture, which stays with it', async () => {
     bridge.fileDrag = { pathOf: () => '' }
-    bridge.threads = { attachmentPath: async () => '/tmp/mousse-attachments/shot.png' }
+    bridge.threads = { attachmentPath: async () => '/tmp/mousse-pasted/1/shot.png', keepAttachment: async (_threadId: string, path: string) => path }
     await mount()
     const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
     const paste = new Event('paste', { bubbles: true, cancelable: true })

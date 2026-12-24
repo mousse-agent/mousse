@@ -1,5 +1,5 @@
 import { Image as ImageIcon } from "../../../lib/icons";
-import { routeLink } from "../../../utils/chatLinks";
+import { useLinkClick } from "../../../hooks/useLinkClick";
 
 /**
  * A picture that can't be shown: its name, quiet, and why when that is known ("File not found", "Laptop is
@@ -17,10 +17,11 @@ export function PictureNotShown({ label, title, why }: { label?: string; title?:
 }
 
 /**
- * A picture from the web that can't be shown: why, and its address as a link that opens in the person's own browser
- * (the picture itself is never loaded by the window). `href` is an `https:` address (`webPictureLink`).
+ * A picture from the web that can't be shown: why, and its address as a link, followed as any web link of the text
+ * is (the picture itself is never loaded by the window). `href` is an `https:` address (`webPictureLink`).
  */
 export function WebPictureNotShown({ label, href, why }: { label?: string; href: string; why?: string }) {
+  const follow = useLinkClick();
   let host = href;
   try {
     host = new URL(href).hostname;
@@ -36,10 +37,7 @@ export function WebPictureNotShown({ label, href, why }: { label?: string; href:
       href={href}
       title={href}
       aria-label={why ? `${text} (${why}, open link)` : `${text} (open link)`}
-      onClick={(event) => {
-        event.preventDefault();
-        routeLink(href);
-      }}
+      onClick={(event) => follow(href, event)}
     >
       <ImageIcon size={13} aria-hidden />
       <span>{text}</span>

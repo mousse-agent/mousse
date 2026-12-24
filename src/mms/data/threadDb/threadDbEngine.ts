@@ -25,8 +25,7 @@ export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
 /**
  * Format 2 whose large payloads may be compressed (`payloadCodec.ts`). Only `convertPayloads` makes one.
- * Not 3: `docs/plans/binary-attachments.md` reserves that for rows whose blobs this build would not know to keep, so a
- * format-3 database is refused here.
+ * Not 3: that was planned for rows with other blobs and never written, so a format-3 database is refused here.
  */
 export const THREAD_DB_FORMAT_COMPRESSED = 4
 /** Rows are spaced this far apart, so a message inserted between two others rarely moves anything. */

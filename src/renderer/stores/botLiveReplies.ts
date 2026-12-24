@@ -162,11 +162,13 @@ interface ReplyNote {
   timestamp?: string
   /** A tool row's tool name, when the thread message names it. */
   toolName?: string
+  /** Whose step it is: a subagent's says nothing of the reply. */
+  activity?: { parentId?: string }
 }
 
 function isToolRow(message: ReplyNote): boolean {
   const kind = message.kind
-  return message.role === 'assistant' && !message.hidden && kind !== undefined &&
+  return !message.hidden && !message.activity?.parentId && kind !== undefined &&
     (kind === 'tool_call' || kind.endsWith('_tool_call') || kind.endsWith('_tool_result'))
 }
 

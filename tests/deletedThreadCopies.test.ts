@@ -3,7 +3,7 @@
  * outside its own folder remains:
  * 1. the folder each agent worked in while the thread had no project (`ProviderAdapter.standaloneWorkspace`), on every
  *    agent it ran on, and the Claude Code session each Claude entry kept for it;
- * 2. the copies of files attached to it (`<temp>/mousse-attachments/<thread id>`);
+ * 2. the copies of files attached to it, which are in its own folder and go with it;
  * 3. the text the run database kept of it: its effects (a `turn.start`'s message, a `turn.steer`'s text), its subagents'
  *    results (as parent or child), its notices, its fork records, and the events that repeat each;
  * 4. for an incognito chat, its snapshot store, at once instead of after an hour in the snapshot trash.
@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { stageThreadAttachment } from '../src/main/ipc/botAttachments'
+import { keepAttachedFile } from '../src/mms/threadFiles/keepCopy'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { Delegations } from '../src/mms/run/Delegations'
 import { Inbox } from '../src/mms/run/Inbox'
@@ -36,7 +36,6 @@ import { deleteThreadSnapshotsNow } from '../src/mms/workspace/SnapshotWorkspace
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { removeOwnedEntry, type OwnedEntryFs } from '../src/mms/data/removeOwnedEntry'
 import * as fsPromises from 'node:fs/promises'
-import { removeThreadAttachments } from '../src/mms/bridge/routed/threadFiles'
 import { readProviderInstances } from '../src/shared/providerInstances'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
 import { setup } from './harness/piRpcEngineFixture'
@@ -69,8 +68,11 @@ async function leaveCopies(services: MmsProfileServices, threadId: string): Prom
     .map((instanceId) => services.harness!.standaloneWorkspace!(instanceId, threadId))
     .filter((folder): folder is string => typeof folder === 'string')
   for (const folder of workspaces) writeFileSync(join(folder, 'notes.txt'), secret)
-  // A file pasted into its composer, staged where the window stages it.
-  const attachment = await stageThreadAttachment(tmpdir(), threadId, 'pasted.txt', new TextEncoder().encode(secret))
+  // A file attached in its composer, kept with the thread.
+  const picked = join(tmpdir(), `${threadId}.txt`)
+  writeFileSync(picked, secret)
+  const attachment = await keepAttachedFile({ threadId, threadDir: services.threads.getThreadDir(threadId), path: picked })
+  expect(attachment).not.toBe(picked)
   // A turn and a steer, as the outbox records them, with their `effect.status` events.
   const runId = `run:thread:${threadId}:ordinal:1`
   services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.start', payload: { runId, threadId, queueItemId: 'queued-1', input: { text: secret } } })
@@ -116,8 +118,7 @@ describe('a deleted thread leaves no copies behind', () => {
   const TEMP_VARIABLES = ['TMPDIR', 'TEMP', 'TMP'] as const
   let previousTemp: Partial<Record<(typeof TEMP_VARIABLES)[number], string>> = {}
 
-  // The attachment folder is the system's temporary folder's (`os.tmpdir`), as for the app: one of the test's own. POSIX
-  // reads `TMPDIR`, Windows `TEMP` then `TMP`: all three point at it, so staging and its sweep stay inside it.
+  // A temporary folder of the test's own. POSIX reads `TMPDIR`, Windows `TEMP` then `TMP`: all three point at it.
   beforeEach(() => {
     previousTemp = Object.fromEntries(TEMP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))
     temp = mkdtempSync(join(tmpdir(), 'deleted-thread-copies-'))
@@ -345,11 +346,8 @@ describe('removing a deleted thread\'s folder never leaves its owner', () => {
     symlinkSync(join(owner(), 'providers', 'codex', 'workspaces'), join(owner(), 'harness', 'opencode', 'workspaces'))
     expect(await removeOwnedEntry(owner(), join(owner(), 'harness', 'opencode', 'workspaces', hash))).toMatchObject({ result: 'refused' })
     expect(readFileSync(join(owner(), 'providers', 'codex', 'workspaces', hash, 'precious.txt'), 'utf8')).toBe('kept')
-    // The same for each caller: the attachment folder, and an incognito chat's snapshot store.
+    // The same for another caller: an incognito chat's snapshot store.
     place(join(root, 'elsewhere', 'thread-1'), 'precious.txt')
-    mkdirSync(join(root, 'temp'))
-    symlinkSync(join(root, 'elsewhere'), join(root, 'temp', 'mousse-attachments'))
-    expect(await removeThreadAttachments('thread-1', join(root, 'temp'))).toMatchObject({ result: 'refused' })
     mkdirSync(join(root, 'home'))
     symlinkSync(join(root, 'elsewhere'), join(root, 'home', 'thread-snapshots'))
     expect(await deleteThreadSnapshotsNow('thread-1', join(root, 'home'))).toMatchObject({ result: 'refused' })
@@ -371,13 +369,13 @@ describe('removing a deleted thread\'s folder never leaves its owner', () => {
     mkdirSync(join(root, 'real', 'deep'), { recursive: true })
     symlinkSync(join(root, 'real', 'deep'), join(root, 'link'))
     const spelled = `${join(root, 'link')}${sep}..${sep}owner`
-    const written = join(spelled, 'mousse-attachments', 'thread-1')
-    expect(written).toBe(join(root, 'owner', 'mousse-attachments', 'thread-1'))
+    const written = join(spelled, 'thread-snapshots', 'thread-1')
+    expect(written).toBe(join(root, 'owner', 'thread-snapshots', 'thread-1'))
     place(written, 'pasted.txt')
-    place(join(root, 'real', 'owner', 'mousse-attachments', 'thread-1'), 'other.txt')
-    expect(await removeThreadAttachments('thread-1', spelled)).toEqual({ result: 'removed' })
+    place(join(root, 'real', 'owner', 'thread-snapshots', 'thread-1'), 'other.txt')
+    expect(await deleteThreadSnapshotsNow('thread-1', spelled)).toEqual({ result: 'removed' })
     expect(existsSync(written)).toBe(false)
-    expect(readFileSync(join(root, 'real', 'owner', 'mousse-attachments', 'thread-1', 'other.txt'), 'utf8')).toBe('kept')
+    expect(readFileSync(join(root, 'real', 'owner', 'thread-snapshots', 'thread-1', 'other.txt'), 'utf8')).toBe('kept')
     // A relative owner, read from where the service runs.
     place(join(root, 'relative', 'thread-snapshots', 'thread-2'))
     const relativeOwner = relative(process.cwd(), join(root, 'relative'))

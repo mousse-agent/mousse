@@ -1,4 +1,5 @@
 import { ipcErrorLine } from './errorText'
+import { errorCodeOf } from './threadSetup'
 import { isInlineCandidate } from './attachmentPreparation'
 
 /** What a thread's composer says when a message is longer than a thread takes. */
@@ -19,6 +20,8 @@ interface ComposerFile {
   label?: string
   /** An image sent as its path, not inline (`preparedSend`). */
   asPath?: boolean
+  /** The file of an image that also goes inline (`preparedSend`). */
+  alsoInline?: boolean
 }
 
 /** An image the model receives inline (a vision payload, fitted at attach: `attachmentPreparation.ts`); every other file is sent as its path. */
@@ -32,66 +35,67 @@ export function fileAttachments<T extends ComposerFile>(files: readonly T[]): T[
 }
 
 /**
- * Each path-sent file's path on this computer, by attached id: its own path when it has one (dropped, picked, or
- * given back with a path), else a temporary copy written for the thread. Throws with a line to show when a file
- * can't be staged, after removing the copies it kept for the files before it.
+ * The path a message names for each path-sent file, by attached id. For a message to the thread `threadId` of this
+ * computer it is the copy kept with the thread, or the file's own path when none is kept (`threads.keepAttachment`);
+ * without a thread (a new chat, whose thread is made by its send) it is where the file is now. A file given back with a
+ * path (from a queued message) keeps it. Throws with a line to show when a file is gone or can't be attached.
  */
 export async function composerFilePaths(files: readonly ComposerFile[], threadId: string | null | undefined): Promise<Map<string, string>> {
-  const pending = fileAttachments(files)
   const paths = new Map<string, string>()
-  if (!pending.length) return paths
-  if (typeof window.mousse.threads.attachmentPath !== 'function') throw new Error('Restart Mousse to attach files.')
-  for (const attached of pending) {
+  for (const attached of fileAttachments(files)) {
     if (attached.path) {
       paths.set(attached.id, attached.path)
       continue
     }
     try {
-      paths.set(attached.id, await stagedPath(attached.file, threadId ?? null))
+      paths.set(attached.id, threadId ? await keptPath(attached, threadId) : await stagedPath(attached.file))
     } catch (error) {
-      // The message does not go: the copies kept for the files before this one are removed again.
-      discardComposerCopies(pending, threadId, paths)
       throw new Error(ipcErrorLine(error) || `${attached.file.name} couldn't be attached.`)
     }
   }
   return paths
 }
 
-/**
- * Drops the copies `composerFilePaths` kept (a picked or dropped file from outside the thread's folder is named by a
- * copy kept with the thread) for a message that was certainly not sent: each copy is removed, and a send again makes a
- * new one. A file's own path and a pasted file's temporary file are left alone. Call it only when the send is known
- * not to have gone; a send that may have arrived keeps its copies.
- */
-export function discardComposerCopies(files: readonly ComposerFile[], threadId: string | null | undefined, paths: ReadonlyMap<string, string>): void {
-  const discard = window.mousse?.threads?.discardAttachmentCopy as ((path: string) => Promise<boolean>) | undefined
-  for (const attached of fileAttachments(files)) {
-    if (attached.path) continue
-    const path = paths.get(attached.id)
-    const own = window.mousse?.fileDrag?.pathOf?.(attached.file)
-    if (!path || !own || path === own) continue
-    staged.get(attached.file)?.delete(threadId ?? '')
-    if (typeof discard === 'function') void discard(path).catch(() => undefined)
+/** `text` with each file named by its path in `to` instead of the one in `from`. */
+export function withFilePaths(text: string, from: ReadonlyMap<string, string>, to: ReadonlyMap<string, string>): string {
+  for (const [id, path] of from) text = text.replaceAll(` (${path})`, () => ` (${to.get(id) ?? path})`)
+  return text
+}
+
+async function keptPath(attached: ComposerFile, threadId: string): Promise<string> {
+  const { file } = attached
+  const path = await stagedPath(file)
+  try {
+    const kept = await window.mousse.threads.keepAttachment(threadId, path)
+    // The copy took the place of a pasted file's temporary one; the same file sent again is written, and found, again.
+    if (kept !== path) staged.delete(file)
+    return kept
+  } catch (error) {
+    if (errorCodeOf(error) !== 'file_not_found') throw error
+    // The message has the image itself, so it goes without its file.
+    if (window.mousse.fileDrag.pathOf(file)) {
+      if (attached.alsoInline) return path
+      throw error
+    }
+    // A pasted file whose temporary copy was cleaned away meanwhile: the composer still has its bytes.
+    staged.delete(file)
+    return await window.mousse.threads.keepAttachment(threadId, await stagedPath(file))
   }
 }
 
 /**
- * Each file's path for a thread, asked once: a dropped or picked file answers its own path (no copy), a pasted one is
- * written to a temporary file. Kept by file while it is held, so staging at attach (`prestageImages`) is not done
- * again at send; a failed one is asked again.
+ * Where each file is on this computer: a dropped or picked one answers its own path, a pasted one is written to a
+ * temporary file. Kept by file while it waits to be sent, so staging at attach (`prestageImages`) is not done again at
+ * send; a failed one is asked again.
  */
-const staged = new WeakMap<File, Map<string, Promise<string>>>()
+const staged = new WeakMap<File, Promise<string>>()
 
-function stagedPath(file: File, threadId: string | null): Promise<string> {
-  const byThread = staged.get(file) ?? new Map<string, Promise<string>>()
-  staged.set(file, byThread)
-  const key = threadId ?? ''
-  let path = byThread.get(key)
+function stagedPath(file: File): Promise<string> {
+  let path = staged.get(file)
   if (!path) {
-    const stage = window.mousse.threads.attachmentPath as (file: File, threadId?: string | null) => Promise<string>
-    path = stage(file, threadId)
-    byThread.set(key, path)
-    path.catch(() => { if (byThread.get(key) === path) byThread.delete(key) })
+    path = window.mousse.threads.attachmentPath(file)
+    staged.set(file, path)
+    path.catch(() => { if (staged.get(file) === path) staged.delete(file) })
   }
   return path
 }
@@ -101,11 +105,10 @@ function stagedPath(file: File, threadId: string | null): Promise<string> {
  * so the send, which names every inline image's file as well, does not wait for it. Failures wait for the send,
  * which tries again and says why.
  */
-export function prestageImages(files: readonly ComposerFile[], threadId: string | null | undefined): void {
-  if (typeof window.mousse?.threads?.attachmentPath !== 'function') return
+export function prestageImages(files: readonly ComposerFile[]): void {
   for (const attached of files) {
     if (attached.path || attached.asPath || !sentInline(attached.file)) continue
-    if (window.mousse.fileDrag?.pathOf?.(attached.file)) continue
-    void stagedPath(attached.file, threadId ?? null).catch(() => undefined)
+    if (window.mousse.fileDrag.pathOf(attached.file)) continue
+    void stagedPath(attached.file).catch(() => undefined)
   }
 }

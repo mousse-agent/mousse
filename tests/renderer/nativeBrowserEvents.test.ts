@@ -79,6 +79,17 @@ it('lights up Take control when a held page is pressed, for a moment, and takes 
   expect(calls).toEqual([['control', 't1', tab.id, 'take', 3]])
 })
 
+it('asks for an address in a new blank tab, and leaves the keyboard alone in one opened for a link', () => {
+  const box = document.body.appendChild(document.createElement('textarea'))
+  box.focus()
+  const on = (id: string, loading: boolean) => act(() => hear({ ...locked, controls: {}, tabs: [{ ...tab, id, url: '', loading }], selectedId: id }))
+  on('linked', true)
+  expect(document.activeElement).toBe(box)
+  on('blank', false)
+  expect(document.activeElement).toBe(host.querySelector('form input'))
+  box.remove()
+})
+
 it('says nothing on a press while the person has the page', () => {
   act(() => hear({ ...locked, controls: { [tab.id]: { holder: 'you', epoch: 4 } } }))
   act(() => say({ kind: 'blocked', threadId: 't1', tabId: tab.id }))
