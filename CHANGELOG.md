@@ -6,12 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both.
+- An applet that fits itself to its width no longer shakes without end in the chat.
+- A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
+- Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer does the work. When speech fails, the message now says why and where to change it.
 - On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.
 - On Linux, when Mousse is started at login and is killed, agents and background commands it left running are ended before your chats go on. Before, an old agent could keep working beside the new one.
 - A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
 - When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
+- OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
 - When this computer is so busy that Mousse stops for a while, Mousse now waits for it and your running work goes on. Before, it was restarted just as it came back, and everything running was cut off.
 - The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.

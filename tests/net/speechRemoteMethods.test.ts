@@ -152,7 +152,7 @@ describe('registerSpeechRemoteMethods', () => {
           return answer()
         })
       })
-      return { client: () => client, name: () => 'PC', cutOff: () => undefined }
+      return { client: () => client, name: () => 'PC', cutOff: () => undefined, whereNow: (node) => ({ now: node }) }
     }
   }
 
@@ -198,7 +198,7 @@ describe('registerSpeechRemoteMethods', () => {
       })
     })
     const registry = new DomainHandlerRegistry()
-    registerSpeechRemoteMethods(registry, () => ({ client: () => client, name: () => 'PC', cutOff: () => undefined }))
+    registerSpeechRemoteMethods(registry, () => ({ client: () => client, name: () => 'PC', cutOff: () => undefined, whereNow: (node) => ({ now: node }) }))
     const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
       node: newId('node'),
       method: 'speech.download',
@@ -224,7 +224,7 @@ describe('registerSpeechRemoteMethods', () => {
     const peers: SpeechRemotePeersPort = {
       client: () => client,
       name: () => 'Studio',
-      cutOff: () => undefined
+      cutOff: () => undefined, whereNow: (node) => ({ now: node })
     }
     const registry = new DomainHandlerRegistry()
     registerSpeechRemoteMethods(registry, () => peers)
@@ -267,7 +267,8 @@ describe('registerSpeechRemoteMethods', () => {
         return makeClient({ state: () => 'closed' })
       },
       name: () => 'LabBox',
-      cutOff: () => cutOff
+      cutOff: () => cutOff,
+      whereNow: (at) => ({ now: at })
     }
     const registry = new DomainHandlerRegistry()
     registerSpeechRemoteMethods(registry, () => peers)
@@ -286,7 +287,7 @@ describe('registerSpeechRemoteMethods', () => {
         method: 'speech.options',
         params: { kind: 'dictation' }
       })
-    ).rejects.toMatchObject({ code: 'computer_offline', message: 'LabBox is offline.' })
+    ).rejects.toMatchObject({ code: 'computer_offline', message: expect.stringMatching(/^LabBox is offline\. .*Settings, Speech/) })
 
     offline = false
     await expect(
@@ -295,7 +296,7 @@ describe('registerSpeechRemoteMethods', () => {
         method: 'speech.options',
         params: { kind: 'dictation' }
       })
-    ).rejects.toMatchObject({ code: 'computer_offline', message: 'LabBox is offline.' })
+    ).rejects.toMatchObject({ code: 'computer_offline', message: expect.stringMatching(/^LabBox is offline\. .*Settings, Speech/) })
 
     cutOff = 'there'
     await expect(
@@ -305,5 +306,28 @@ describe('registerSpeechRemoteMethods', () => {
         params: { kind: 'dictation' }
       })
     ).rejects.toMatchObject({ code: 'computer_needs_update', message: 'LabBox needs a Mousse update.' })
+  })
+
+  // A chosen computer whose connection, access or networking is off: what the person reads is about speech.
+  it.each([
+    ['networking is off here', 'client', new NetError('disabled')],
+    ['that computer turned it off', 'rpc', new NetError('disabled')],
+    ['it no longer works for this one', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'setting_off' } })],
+    ['it takes no work from this one', 'rpc', new NetError('forbidden', undefined, { details: { reason: 'work_off' } })],
+    ['its pairing was revoked', 'rpc', new NetError('revoked')]
+  ])('says what is wrong with speech and where to change it, never about threads: %s', async (_name, at, error) => {
+    const registry = new DomainHandlerRegistry()
+    const fail = () => { throw error }
+    registerSpeechRemoteMethods(registry, () => ({
+      client: at === 'client' ? fail : () => makeClient({ rpc: vi.fn(async () => fail()) }),
+      name: () => 'LabBox',
+      cutOff: () => undefined,
+      whereNow: () => ({})
+    }))
+    const said = await registry
+      .dispatch(makeContext(), 'speech.remote.call', { node: newId('node'), method: 'speech.warm', params: { kind: 'dictation' } })
+      .then(() => '', (failure: Error) => failure.message)
+    expect(said).toMatch(/speech.*Settings, Speech/)
+    expect(said).not.toMatch(/thread/i)
   })
 })

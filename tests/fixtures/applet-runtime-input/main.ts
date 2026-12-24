@@ -8,8 +8,8 @@ import { hostAppletWebviews } from '../appletWebviews'
 
 /**
  * Real applet pages in real webviews, for what only real layout and real input show: how host styles lay out an
- * author's buttons, which wheel turns go on to the conversation around an applet (and are reported for it), and which
- * pages the watchdog stops.
+ * author's buttons, how much width a page has, which wheel turns go on to the conversation around an applet
+ * (and are reported for it), and which pages the watchdog stops.
  */
 const directory = process.env.MOUSSE_APPLET_INPUT_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -53,6 +53,17 @@ async function main() {
         btn:{display:style('btn').display,justify:style('btn').justifyContent,background:style('btn').backgroundColor}}})()`)
     manager.unmount('layout')
     await host.remove('layout')
+
+    // Width: the room a short page has beside its scrollbar, by what its own style says of the page's overflow.
+    const styles = { plain: '', visible: 'html,body{overflow:visible}', auto: 'body{overflow:auto}', hidden: 'html{overflow:hidden}' }
+    const widths: Record<string, unknown> = {}
+    for (const [name, css] of Object.entries(styles)) {
+      const page = await mount(name, '<p>Short</p>', css)
+      widths[name] = await ask(page, 'document.documentElement.clientWidth', null)
+      manager.unmount(name)
+      await host.remove(name)
+    }
+    evidence.widths = widths
 
     // Wheel: the body, an inner scroller with room, one at its end, one that keeps its turns, and ctrl+wheel.
     const wheel = await mount(
