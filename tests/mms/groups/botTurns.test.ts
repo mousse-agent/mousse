@@ -204,11 +204,12 @@ describe('GroupBotRunner', () => {
   /** A runner whose retries the test fires by hand. */
   function retried(poll: (binding: GroupBotBinding) => Promise<'ok'>, bound = [binding]) {
     const waits: { fn: () => void; ms: number }[] = []
-    let deliver!: (event: { reason: string; error?: string }) => void
-    const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver) => void (deliver = fn))
+    let deliver!: (event: { reason: string; error?: string; revision?: string; channelsAdded?: string[] }) => void
+    const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver): Promise<unknown> => void (deliver = fn))
+    const call = vi.fn(async (): Promise<{ revision?: string; channels: { channelId: string }[] }> => ({ channels: [{ channelId: 'c'.repeat(32) }] }))
     const groups = {
       capabilities: async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'],
-      call: async () => ({ channels: [{ channelId: 'c'.repeat(32) }] }),
+      call,
       watch,
       unwatch: vi.fn()
     }
@@ -218,32 +219,32 @@ describe('GroupBotRunner', () => {
       waits.shift()!.fn()
       await new Promise((resolve) => setImmediate(resolve))
     }
-    return { runner, waits, next, watch, deliver: (event: { reason: string; error?: string }) => deliver(event) }
+    return { runner, waits, next, watch, call, took: (fn: typeof deliver) => void (deliver = fn), deliver: (event: Parameters<typeof deliver>[0]) => deliver(event) }
   }
 
-  it('tries a failed read again in seconds, then less often, until it works', async () => {
-    let fail = true
-    const poll = vi.fn(async () => {
-      if (fail) throw new Error('pass')
-      return 'ok' as const
-    })
+  it('tries a lost connection again in seconds, then less often, and reads nothing until it is back', async () => {
+    const poll = vi.fn(async () => 'ok' as const)
     const r = retried(poll)
     await r.runner.start()
-    await vi.waitFor(() => expect(r.waits).toHaveLength(1))
-    expect(r.waits[0].ms).toBeLessThanOrEqual(5_000)
+    poll.mockClear()
+    r.watch.mockRejectedValueOnce(refusal('unavailable')).mockRejectedValueOnce(refusal('unavailable'))
+    r.deliver({ reason: 'ended', error: 'unavailable' })
     const first = r.waits[0].ms
+    expect(first).toBeLessThanOrEqual(5_000)
     await r.next()
     expect(r.waits[0].ms).toBeGreaterThan(first)
-    fail = false
+    await r.next()
+    expect(r.waits).toHaveLength(1)
     await r.next()
     expect(r.waits).toHaveLength(0)
+    expect(poll).toHaveBeenCalledTimes(1)
     r.runner.stop()
   })
 
-  it('never asks again by itself after a refusal, only when the Group or the list of Groups changes', async () => {
+  it.each(['pass_required', 'unavailable', 'busy'])('never reads again by itself after %s, only when the Group or the list of Groups changes', async (code) => {
     let refuse = true
     const poll = vi.fn(async () => {
-      if (refuse) throw Object.assign(new Error('pass'), { code: 'pass_required' })
+      if (refuse) throw Object.assign(new Error('refused'), { code })
       return 'ok' as const
     })
     const r = retried(poll)
@@ -263,6 +264,80 @@ describe('GroupBotRunner', () => {
     r.deliver({ reason: 'revision' })
     await new Promise((resolve) => setImmediate(resolve))
     expect(poll).toHaveBeenCalledTimes(2)
+    r.runner.stop()
+  })
+
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  const refusal = (code: string) => Object.assign(new Error(code), { code })
+
+  it.each(['busy', 'storage_unavailable', 'access_denied', ''])('reads which channels a Group has once, and after %s again only at a word', async (code) => {
+    const poll = vi.fn(async () => 'ok' as const)
+    const r = retried(poll)
+    r.call.mockRejectedValue(refusal(code))
+    await r.runner.start()
+    await settle()
+    expect(r.call).toHaveBeenCalledTimes(1)
+    expect(r.waits).toHaveLength(0)
+    r.runner.wake()
+    await settle()
+    expect(r.call).toHaveBeenCalledTimes(2)
+    expect(r.waits).toHaveLength(0)
+    expect(r.watch).not.toHaveBeenCalled()
+    r.call.mockResolvedValue({ channels: [{ channelId: 'c'.repeat(32) }] })
+    r.runner.wake()
+    await vi.waitFor(() => expect(r.watch).toHaveBeenCalledTimes(1))
+    r.runner.stop()
+  })
+
+  it('tries only the connection after a loss, with the channels it knows, and reads them again only when the Group changed', async () => {
+    const poll = vi.fn(async () => 'ok' as const)
+    const r = retried(poll)
+    const [one, two, three] = ['1', '2', '3'].map((c) => c.repeat(32))
+    r.call.mockResolvedValue({ revision: '4', channels: [{ channelId: one }] })
+    await r.runner.start()
+    r.deliver({ reason: 'revision', revision: '5', channelsAdded: [two] })
+    r.watch.mockRejectedValueOnce(refusal('unavailable')).mockRejectedValueOnce(refusal('unavailable'))
+    r.deliver({ reason: 'ended', error: 'unavailable' })
+    await r.next()
+    await r.next()
+    expect(r.watch).toHaveBeenCalledTimes(3)
+    expect(r.call).toHaveBeenCalledTimes(1)
+    // Back, and nothing changed.
+    const answer = (revision: string) => r.watch.mockImplementationOnce(async (_i, _c, fn) => (r.took(fn), { revision }))
+    answer('5')
+    await r.next()
+    expect(r.watch.mock.calls.at(-1)![0]).toEqual({ groupId, channelIds: [one, two] })
+    expect(r.call).toHaveBeenCalledTimes(1)
+    // Lost again. Meanwhile there is one more channel, and the server is too busy to say so: owed until a word.
+    r.deliver({ reason: 'ended', error: 'unavailable' })
+    answer('6')
+    r.call.mockRejectedValueOnce(refusal('busy'))
+    await r.next()
+    expect(r.call).toHaveBeenCalledTimes(2)
+    expect(r.waits).toHaveLength(0)
+    r.call.mockResolvedValue({ revision: '6', channels: [{ channelId: one }, { channelId: two }, { channelId: three }] })
+    poll.mockClear()
+    r.runner.wake()
+    await vi.waitFor(() => expect(r.watch.mock.calls.at(-1)![0]).toEqual({ groupId, channelIds: [one, two, three] }))
+    await settle()
+    expect(poll).toHaveBeenCalledTimes(1)
+    r.runner.wake()
+    await settle()
+    expect(r.call).toHaveBeenCalledTimes(3)
+    r.runner.stop()
+  })
+
+  it('reads the channels once more when the known ones are refused, and waits for a word when the new ones are too', async () => {
+    const poll = vi.fn(async () => 'ok' as const)
+    const r = retried(poll)
+    await r.runner.start()
+    r.deliver({ reason: 'ended', error: 'unavailable' })
+    r.watch.mockRejectedValueOnce(refusal('stale_revision')).mockRejectedValueOnce(refusal('stale_revision'))
+    await r.next()
+    expect(r.call).toHaveBeenCalledTimes(2)
+    expect(r.waits).toHaveLength(0)
+    r.runner.wake()
+    await vi.waitFor(() => expect(r.watch).toHaveBeenCalledTimes(4))
     r.runner.stop()
   })
 

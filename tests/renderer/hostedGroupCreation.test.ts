@@ -62,7 +62,7 @@ async function mount(initial: HostedGroupsState | 'older', answer?: (method: str
       if (hosted === 'older') throw Object.assign(new Error(), { code: 'unsupported' })
       return hosted
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   }))
   const bots = fakeBots()
   installPreload(bots, {
@@ -234,7 +234,7 @@ function freshProfile(enable: 'on' | 'refused' | 'slow' = 'on') {
     if (method === 'groups.hosted.state') return state(on)
     if (method === 'groups.capabilities') return { capabilities: [] }
     if (method === 'groups.hosted.prepare') return { state: 'ready' }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   }
   return { answer, enabled, turnOn: () => act(async () => turnOn()) }
 }
@@ -429,7 +429,7 @@ it.each(['a hosted read', 'a discovery'] as const)('a networking signal during %
       if (during === 'a discovery' && !capabilities) return new Promise((resolve) => (capabilities = resolve))
       return { capabilities: [] }
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   await mount(state(false), hosted.answer)
   if (during === 'a hosted read') {
@@ -466,7 +466,7 @@ it('keeps open Groups and creation when a transient groups.hosted.state probe fa
       if (failHosted) throw Object.assign(new Error('helper busy'), { code: 'unavailable' })
       return state(true)
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
@@ -493,7 +493,7 @@ it('attaches hosted creation without wiping already-listed Groups when the helpe
   await mount(state(false), async (method) => {
     if (method === 'groups.list') return { groups: [sampleGroup] }
     if (method === 'groups.hosted.state') return state(ready)
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
   expect(useGroupsStore.getState().creation).toBeNull()

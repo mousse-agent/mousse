@@ -45,7 +45,6 @@ export type ReadingPlace = { messageId: string; offset: number }
 /** Channels whose messages a window keeps, so switching back shows them at once. */
 const SHOWN_CHANNELS = 20
 /** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
-const OWNER_RETRY_MS = [2000, 4000, 8000, 15_000, 30_000]
 /** Older pages read to close a gap before starting over at the latest messages. */
 const GAP_PAGES = 4
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -54,13 +53,16 @@ const channelKey = (group: GroupSummary, channelId: string) =>
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
+export const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
 function conversation(
   call: <M extends GroupMethod | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   includeMeta: () => boolean = () => false,
   online: () => boolean = () => true,
   readsOlder: () => boolean = () => false,
-  parked?: ParkedMessages
+  parked?: ParkedMessages,
+  /** Until MMS knows that the window shows again: it would refuse what is asked before. */
+  shown: () => Promise<unknown> | undefined = () => undefined
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -195,6 +197,10 @@ function conversation(
   async function read(view: GroupView, since: string, after?: string) {
     const groupId = view.group.groupId,
       channelId = view.channel.channelId
+    const told = shown()
+    if (told) await told
+    // Reading marks as read, and nobody can see it: MMS answers the same for one that was on its way.
+    if (pageHidden()) throw Object.assign(new Error(), { code: 'withdrawn' })
     const page = await ask(view, 'groups.open', {
       groupId,
       channelId,
@@ -540,6 +546,8 @@ export type ChatPort = Pick<
   }
 
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
+/** How a service from before a method answers it. */
+const NOT_ASKED_YET = new Set<unknown>(['method_not_found', 'method_not_available', 'unknown_method', 'unsupported'])
 const PASSING = new Set<unknown>(['unavailable', 'busy', 'offline'])
 
 /** What each profile left behind still held when this window left it, for when it comes back. */
@@ -585,10 +593,11 @@ export function profileGroups(profile: string) {
     if (!current() || token !== generation) throw offline()
     return result
   }
+  let showing: Promise<unknown> | undefined
   let botLook = false
   let messageMeta = false
   let olderPages = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile))
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), () => showing)
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -601,7 +610,6 @@ export function profileGroups(profile: string) {
     showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Close again to close anyway.' })
   }
   const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
-  const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
   let watchable = false
   // The Group this window asked to watch; it stays set while reconnecting, until the window opens another Group.
@@ -618,7 +626,7 @@ export function profileGroups(profile: string) {
   // This watch replaces one that stopped, so what came between them is read once.
   let interrupted = false
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
-  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
+  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
@@ -666,7 +674,9 @@ export function profileGroups(profile: string) {
     others.follow(
       // One refused is watched again at the next word, with the channels it had.
       listed.map((g) => ({ groupId: g.groupId, channelIds: refused.get(g.groupId)?.channelIds ?? g.channels.map((c) => c.channelId) })),
-      watching ?? state().target?.groupId ?? null
+      // The Group on screen has its own, but for one that could not be read: its connection is made from here, and
+      // MMS says when that worked.
+      watching ?? (state().channelError ? null : (state().target?.groupId ?? null))
     )
   }
   function clearWatchRetry() {
@@ -699,6 +709,7 @@ export function profileGroups(profile: string) {
       openWatch(target)
     }, delay)
   }
+  const opening = () => useGroupsStore.setState((now) => ({ openings: now.openings + 1 }))
   /** Asking again after a wait would only repeat the question: something has to change first. */
   function waitForWord() {
     clearWatchRetry()
@@ -737,6 +748,9 @@ export function profileGroups(profile: string) {
         // the channel too, how far it was read elsewhere, and what an ownership offer came to.
         const missed = interrupted
         interrupted = false
+        // What could not be read on the way is read now.
+        opening()
+        state().resumeOwed('back')
         const details = missed && here && (revision === undefined || revision !== shown.group.revision)
         // Messages that arrived between the first read and the watch's start are read now, after the shown head.
         if (!details && here && covered.has(shown.channel.channelId)) chat.invalidate()
@@ -808,6 +822,8 @@ export function profileGroups(profile: string) {
   // while it just stays there.
   function onFocusSync() {
     if (pageHidden()) return
+    heard()
+    if (ownerOwed) void rehost()
     if (owed) void relist()
     if (!current() || !ready || !hostedState?.linked) return
     void call('groups.hosted.sync', {}).catch(() => undefined)
@@ -832,6 +848,16 @@ export function profileGroups(profile: string) {
     if (!owed || state().chat !== chat) return
     if ((before.refreshing && !now.refreshing) || (now.connected && !before.connected) || (now.online && !before.online))
       void relist()
+  }
+  /** Tells MMS whether anyone can see this window, before anything else is asked. An older service does not know it. */
+  function sayVisible() {
+    if (!current() || !ready || !requested) return
+    const away = pageHidden()
+    const said: Promise<unknown> = request('groups.away', { away }).catch(() => undefined)
+    showing = away ? undefined : said
+    void said.then(() => {
+      if (showing === said) showing = undefined
+    })
   }
   function onVisibilityChange() {
     if (pageHidden()) return
@@ -1005,16 +1031,19 @@ export function profileGroups(profile: string) {
       // Not known is not none: a window that took it so would send a bot's tag as plain text until it reconnects.
       let advertised: GroupCapabilities | undefined
       let waited = false
-      for (let ms = 1000; ; ms = Math.min(ms * 2, 30_000)) {
-        let passing = false
+      for (;;) {
+        let known = true
+        const since = words
         advertised = await call('groups.capabilities', {}).catch((error: unknown) => {
-          passing = PASSING.has((error as { code?: unknown } | null)?.code)
+          // Only a service from before this question offers nothing. After any other failure it is not known.
+          known = NOT_ASKED_YET.has((error as { code?: unknown } | null)?.code)
           return undefined
         })
         if (token !== generation || !current() || state().connected) return
-        if (!passing) break
+        if (known) break
         waited = true
-        await new Promise((resolve) => setTimeout(resolve, ms))
+        // MMS starts its client again by itself, and says when it runs.
+        if (since === words) await word()
         if (token !== generation || !current() || state().connected) return
       }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
@@ -1028,6 +1057,17 @@ export function profileGroups(profile: string) {
       if (token === generation) probing = false
       if (again) void rehost()
     }
+  }
+  // Whoever waits for something to change: MMS says something, the window comes back, or this ends.
+  const waiting = new Set<() => void>()
+  // One said while a question was on its way counts too.
+  let words = 0
+  const word = () => new Promise<void>((resolve) => void waiting.add(resolve))
+  function heard() {
+    words++
+    const all = [...waiting]
+    waiting.clear()
+    for (const go of all) go()
   }
   let hostedKey = ''
   // The scope last served, kept while no helper serves one.
@@ -1050,11 +1090,11 @@ export function profileGroups(profile: string) {
   // The helper can start after this window attached, and a sign-in or sign-out rotates the account scope: read the
   // hosted state again on those signals and reconnect only when it changed, as `connect` rotates `creation`.
   let rereading = false
-  let askLater: ReturnType<typeof setTimeout> | undefined
+  // MMS could not say whose Groups these are: it is asked once more at its next word, or when the helper changes.
+  let ownerOwed = false
   // False once an older service shows it says nothing about the owner: then text is kept by Group, channel and
   // membership alone. Until then no answer means not known.
   let ownerTold: boolean | undefined
-  let ownerAsks = 0
   // Only the answer to the newest question says whose Groups these are: an older one can be about the account before.
   let hostedAsks = 0
   /** The hosted state, or undefined when it can't be read now. */
@@ -1068,12 +1108,10 @@ export function profileGroups(profile: string) {
       return undefined
     }
   }
-  /** Notes whose Groups these are. True when text waits for a new list. While MMS can't tell, or did not answer, it is asked again. */
+  /** Notes whose Groups these are. True when text waits for a new list. While MMS can't tell, or did not answer, that is owed. */
   function whose(hosted: HostedGroupsState | undefined): boolean {
     const now = hosted?.groupsOwner ?? (ownerTold === false ? '' : null)
-    clearTimeout(askLater)
-    if (now !== null) ownerAsks = 0
-    else askLater = setTimeout(() => void rehost(), OWNER_RETRY_MS[Math.min(ownerAsks++, OWNER_RETRY_MS.length - 1)])
+    ownerOwed = now === null
     return chat.identify(now)
   }
   async function rehost() {
@@ -1138,7 +1176,10 @@ export function profileGroups(profile: string) {
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', sayVisible, true)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
   if (typeof window !== 'undefined') {
     window.addEventListener('focus', onFocusSync)
     window.addEventListener('beforeunload', onUnload)
@@ -1149,7 +1190,10 @@ export function profileGroups(profile: string) {
     },
     useGroupsStore.subscribe(owedCanRun),
     () => {
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', sayVisible, true)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', onFocusSync)
         window.removeEventListener('beforeunload', onUnload)
@@ -1168,10 +1212,15 @@ export function profileGroups(profile: string) {
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile) return
       useGroupsStore.setState((now) => ({ words: now.words + 1 }))
+      heard()
+      if (ownerOwed) void rehost()
       if (change.reason === 'list') {
+        opening()
+        state().resumeOwed('list')
         owed++
         return void relist()
       }
+      if (change.reason === 'send') state().resumeOwed('answer')
       if (!notify) return
       if (change.reason === 'send') chat.invalidate()
       else {
@@ -1196,7 +1245,7 @@ export function profileGroups(profile: string) {
   return {
     discover,
     dispose() {
-      clearTimeout(askLater)
+      queueMicrotask(heard)
       off.forEach((stop) => stop?.())
       unwatch()
       others.reset(true)

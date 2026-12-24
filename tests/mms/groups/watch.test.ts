@@ -1,10 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
-import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { registerGroupMethods, registerGroupWatch } from '../../../src/mms/groups/registerMethods'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
@@ -585,6 +585,59 @@ describe('groups.watch dispatch', () => {
     await groups.close()
   })
 
+  it('sends no waiting read of a window that was hidden meanwhile, and answers it so', async () => {
+    const { child, groups } = await started()
+    const domains = new DomainHandlerRegistry()
+    registerGroupWatch(domains, async () => groups)
+    registerGroupMethods(domains, async () => groups)
+    const lifetime = new AbortController()
+    const win = ctx({ lifetime: lifetime.signal })
+    const second = ctx({ id: 'other window' } as never)
+    const ops = () => child.requests.map((r) => r.op).filter((op) => op !== 'hello')
+    const open = { groupId, channelId }
+    const page = { groupId, channelId, head: '0', messages: [] }
+    // Another request keeps the client, and both windows wait.
+    const slow = domains.dispatch(win, 'groups.info', { groupId }).catch(() => undefined)
+    await tick()
+    const mine = domains.dispatch(win, 'groups.open', open)
+    const theirs = domains.dispatch(second, 'groups.open', open)
+    const refused = expect(mine).rejects.toMatchObject({ code: 'withdrawn' })
+    await tick()
+    await domains.dispatch(win, 'groups.away', { away: true })
+    child.receive({ re: child.requests.at(-1)!.id, error: 'busy' })
+    await slow
+    await refused
+    await tick()
+    expect(ops()).toEqual(['groups.info', 'groups.open'])
+    child.receive({ re: child.requests.at(-1)!.id, result: page })
+    await expect(theirs).resolves.toEqual(page)
+    // It shows again.
+    await domains.dispatch(win, 'groups.away', { away: false })
+    const again = domains.dispatch(win, 'groups.open', open)
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: page })
+    await expect(again).resolves.toEqual(page)
+    for (const params of [{}, { away: 1 }, { away: true, more: 1 }])
+      await expect(domains.dispatch(win, 'groups.away', params)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(domains.dispatch(ctx({ clientType: 'cli' }), 'groups.away', { away: true })).rejects.toMatchObject({ code: 'access_denied' })
+    // A window that closed leaves nothing behind.
+    await domains.dispatch(win, 'groups.away', { away: true })
+    lifetime.abort()
+    expect(groups.seen(win.connection!.id)).toBe(true)
+    // Nor does one that closed while its profile was being found.
+    const closing = new AbortController()
+    const late = Promise.withResolvers<GroupService>()
+    const slowly = new DomainHandlerRegistry()
+    registerGroupWatch(slowly, () => late.promise)
+    const gone = expect(slowly.dispatch(ctx({ lifetime: closing.signal }), 'groups.away', { away: true })).rejects.toMatchObject({ code: 'unavailable' })
+    await tick()
+    closing.abort()
+    late.resolve(groups)
+    await gone
+    expect(groups.seen(win.connection!.id)).toBe(true)
+    await groups.close()
+  })
+
   it('makes every window read its Groups again when a change cannot reach one', async () => {
     const { child, groups, invalidate } = await started()
     const domains = new DomainHandlerRegistry()
@@ -843,3 +896,154 @@ describe('a client whose watches resume', () => {
     await groups.close()
   })
 })
+
+describe('a request that failed', () => {
+  const caps = [...pinned, 'groups.watch.resume', 'groups.unwatch']
+  /** Answers each request the client got since, by its operation. */
+  function clientOf(children: Child[], answers: Record<string, (input: { groupId?: string }) => object>) {
+    const seen = new WeakMap<Child, number>()
+    return async () => {
+      for (let turn = 0; turn < 12; turn++) {
+        await Promise.resolve()
+        for (const child of children)
+          for (let at = seen.get(child) ?? 0; at < child.requests.length; seen.set(child, ++at)) {
+            const { id, op, input } = child.requests[at]
+            const reply = op === 'hello' ? { result: { version: 2, capabilities: caps } } : answers[op]?.(input as never)
+            if (reply) child.receive({ re: id, ...reply })
+          }
+        await vi.advanceTimersByTimeAsync(0)
+      }
+    }
+  }
+  const watchOk = (input: { groupId?: string }) => ({ result: { groupId: input.groupId, revision: '1', channels: [{ channelId, head: '4' }] } })
+  function setup(answers: Record<string, (input: { groupId?: string }) => object>, starts: () => boolean = () => true) {
+    const children: Child[] = []
+    const invalidate = vi.fn()
+    const groups = new GroupService('p', 'home', invalidate, () => {
+      if (!starts()) throw new Error('no client')
+      const child = new Child()
+      children.push(child)
+      return child
+    })
+    const run = clientOf(children, answers)
+    const info = async () => {
+      const asked = groups.call('groups.info', { groupId }).catch((error: { code: string }) => error.code)
+      await run()
+      return asked
+    }
+    const lists = () => invalidate.mock.calls.filter(([reason]) => reason === 'list').length
+    const asked = (op: string) => children.flatMap((c) => c.requests).filter((r) => r.op === op).length
+    return { groups, children, run, info, lists, asked }
+  }
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it.each(['busy', 'storage_unavailable', 'unavailable'])('makes the live connection again once after %s, says so when it works, and asks nothing for a day', async (code) => {
+    const t = setup({ 'groups.info': () => ({ error: code }), 'groups.watch': watchOk, 'groups.unwatch': () => ({ result: { groupId, unwatched: true } }) })
+    const live = t.groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await t.run()
+    await live
+    expect(t.lists()).toBe(0)
+    expect(await t.info()).toBe(code)
+    await t.run()
+    expect(t.asked('groups.watch')).toBe(2)
+    expect(t.lists()).toBe(1)
+    // The windows asked once more, and it fails again: the connection was not the trouble.
+    expect(await t.info()).toBe(code)
+    await t.run()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    await t.run()
+    expect(t.asked('groups.watch')).toBe(2)
+    expect(t.lists()).toBe(1)
+    expect(t.asked('groups.info')).toBe(2)
+    await t.groups.close()
+  })
+
+  it.each(['access_denied', 'pass_required'])('says nothing by itself after %s, and once when Plus answered', async (code) => {
+    const t = setup({ 'groups.info': () => ({ error: code }), 'groups.watch': watchOk })
+    const live = t.groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await t.run()
+    await live
+    await t.info()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    await t.run()
+    expect(t.lists()).toBe(0)
+    expect(t.asked('groups.watch')).toBe(1)
+    t.groups.mayWorkNow()
+    t.groups.mayWorkNow()
+    expect(t.lists()).toBe(1)
+    await t.groups.close()
+  })
+
+  it('says nothing about a Group that never failed, or that nothing can change', async () => {
+    let code = 'unsupported'
+    const t = setup({ 'groups.info': () => ({ error: code }), 'groups.watch': watchOk })
+    await t.info()
+    t.groups.mayWorkNow()
+    expect(t.lists()).toBe(0)
+    code = 'unavailable'
+    await t.info()
+    t.groups.mayWorkNow('e'.repeat(32))
+    expect(t.lists()).toBe(0)
+    // The first live connection to it since.
+    const live = t.groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await t.run()
+    await live
+    expect(t.lists()).toBe(1)
+    await t.groups.close()
+  })
+
+  it('starts the client again after growing waits, and says once that it runs', async () => {
+    let runs = false
+    let tries = 0
+    const t = setup({}, () => (tries++, runs))
+    expect(await t.info()).toBe('unavailable')
+    const at: number[] = []
+    for (let second = 1; second <= 200; second++) {
+      const before = tries
+      await vi.advanceTimersByTimeAsync(1000)
+      if (tries > before) at.push(second)
+    }
+    expect(at).toEqual([2, 6, 14, 30, 62, 122, 182])
+    expect(t.lists()).toBe(0)
+    runs = true
+    for (let second = 0; second < 60; second++) {
+      await vi.advanceTimersByTimeAsync(1000)
+      await t.run()
+    }
+    expect(t.lists()).toBe(1)
+    const last = tries
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(tries).toBe(last)
+    await t.groups.close()
+  })
+
+  it('says that the client runs to a window that could not be told what it offers', async () => {
+    let runs = false
+    const t = setup({}, () => runs)
+    await expect(t.groups.capabilities()).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.lists()).toBe(0)
+    runs = true
+    await vi.advanceTimersByTimeAsync(1000)
+    await t.run()
+    expect(t.lists()).toBe(1)
+    await t.groups.close()
+  })
+
+  it('says when a slot is free after one found them all taken', async () => {
+    let answers = false
+    const t = setup({ 'groups.info': () => (answers ? { error: 'not_found' } : (undefined as never)) })
+    const held = Array.from({ length: 8 }, () => t.groups.call('groups.info', { groupId }).catch(() => undefined))
+    await t.run()
+    await expect(t.groups.call('groups.info', { groupId })).rejects.toMatchObject({ code: 'busy' })
+    expect(t.lists()).toBe(0)
+    void held
+    t.children[0].receive({ re: t.children[0].requests.at(-1)!.id, error: 'not_found' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.lists()).toBe(1)
+    answers = true
+    await t.groups.close()
+  })
+})
+
