@@ -46,6 +46,7 @@ vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTran
 vi.mock('../../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
   postProcessDictation: mocks.postProcessDictation,
+  postProcessWords: (words: unknown) => words,
   transcribeThere: mocks.transcribeThere
 }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => {
