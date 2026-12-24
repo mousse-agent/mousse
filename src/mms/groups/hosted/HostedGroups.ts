@@ -128,8 +128,8 @@ export class HostedGroups {
   }
 
   async cancel(operationId: string): Promise<CancelCreation> {
-    if (!this.creator?.owns(operationId)) return { state: 'cancelled' }
-    return this.creator.cancel(operationId)
+    // Also one it never received: the create can still be on its way, from this window or another.
+    return this.creator ? this.creator.cancel(operationId) : { state: 'cancelled' }
   }
 
   async sync(): Promise<HostedSyncResult> {

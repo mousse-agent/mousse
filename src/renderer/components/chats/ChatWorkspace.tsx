@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { useAppStore } from '../../stores/appStore'
 import { useChatsStore } from '../../stores/chatsStore'
-import { GroupAgentsConsent, GroupCreationDialog } from '../groups/GroupCreationDialog'
+import { GroupCreationDialog } from '../groups/GroupCreationDialog'
 import { PendingGroupWorkspace } from '../groups/PendingGroupWorkspace'
 import { GroupWorkspace } from '../groups/GroupWorkspace'
 import { useGroupCreations } from '../../stores/groupCreations'
@@ -60,9 +59,5 @@ function GroupCreationHost() {
  */
 export function ChatDialogsHost() {
   const newChatOpen = useChatsStore((s) => s.newChatOpen)
-  const groupId = useGroupsStore((s) => s.target?.groupId)
-  const consent = useGroupCreations((s) => s.consents.find((waiting) => waiting.groupId === groupId))
-  // Settings or a thread can cover the Group: the question waits until it is what the person sees.
-  const inChats = useAppStore((s) => s.sidebarMode === 'chats')
-  return <>{newChatOpen && <GroupCreationHost />}{consent && inChats && !newChatOpen && <GroupAgentsConsent key={consent.opId} consent={consent} />}<BotDialogs /></>
+  return <>{newChatOpen && <GroupCreationHost />}<BotDialogs /></>
 }

@@ -201,6 +201,16 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(post.mock.calls.map(([,body]) => (decodeCbor(body) as CborMap).get(2))).toEqual(['cancel','cancel'])
   })
 
+  it('makes nothing when a cancel arrives before its create, also after a restart', async () => {
+    const { managed, plus, groups, dir } = setup(creationChild())
+    const hosted = (creator: ManagedHosted) => new HostedGroups('p', plus.transport, () => 'Mina', creator)
+    expect(await hosted(managed).cancel(OP)).toEqual({state:'cancelled'})
+    const reopened = hosted(new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir))
+    expect(await reopened.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(await reopened.status(OP)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(plus.posted.filter(({route}) => route === 'reserve')).toEqual([])
+  })
+
   it('replays only cancellation after both reserve and cancel lose their replies', async () => {
     const { managed, plus, groups, dir } = setup(creationChild(), {
       reserve: () => { throw new Error('offline') }, status: () => 'proxy'

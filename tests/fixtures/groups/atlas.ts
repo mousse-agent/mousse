@@ -168,6 +168,7 @@ export function atlas() {
       recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
       servers: true,
+      addsAgents: true,
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
       'groups.connect': async () => ({

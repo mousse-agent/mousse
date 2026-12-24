@@ -68,6 +68,24 @@
   flex: none;
   margin-left: auto;
 }
+.group-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--ui-hover);
+}
+.group-consent > div {
+  flex: 1;
+  min-width: 0;
+}
+.group-consent p {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+.group-consent button {
+  flex: none;
+}
 .group-pending-actions {
   display: flex;
   gap: 8px;

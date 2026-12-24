@@ -5,8 +5,6 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import '../../styles/groups.css'
 
 const reasons: Record<string, string> = {
-  limit: 'You have reached your Group limit.',
-  group_limit: 'You have reached your Group limit.',
   not_plus: 'Hosted Groups need Mousse Plus.',
   no_capacity: 'Mousse has no room for new Groups right now. Try again later.',
   unauthorized: 'Sign in to your Mousse ID, then try again.',

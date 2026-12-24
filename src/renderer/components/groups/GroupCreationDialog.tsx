@@ -7,12 +7,11 @@ import {
   useGroupsStore,
   validName
 } from '../../stores/groupsStore'
-import { answerConsent, type AgentConsent } from '../../stores/groupCreations'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { RosterAvatar } from './GroupEditors'
-import { bounded } from './groupReview'
 import { useGroupCreation } from './useGroupCreation'
 import type { AgentDefinitionSummary } from '../../../shared/agents/types'
 import '../../styles/groups.css'
@@ -25,7 +24,7 @@ const titles = {
 }
 
 /** This computer's published agents, under the names they were published with, read once as the dialog opens. */
-function useSavedAgents(): { id: string; name: string; available: boolean }[] {
+export function useSavedAgents(): { id: string; name: string; available: boolean }[] {
   const [agents, setAgents] = useState<AgentDefinitionSummary[]>([])
   useEffect(() => {
     let current = true
@@ -54,12 +53,14 @@ export function GroupCreationDialog({
   const online = useGroupsStore((s) => s.online)
   const join = useGroupsStore((s) => s.join)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
+  const refusals = useGroupCreations((s) => s.refusals)
   useEffect(() => {
     if (step !== 'draft' || server || !online) return
     let current = true
     void session.port.usage?.().then(value => { if (current) setUsage(value) }).catch(() => {})
     return () => { current = false }
-  }, [session, step, server, online])
+  }, [session, step, server, online, refusals])
+  const full = !server && !!usage && usage.used >= usage.limit
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -74,8 +75,8 @@ export function GroupCreationDialog({
     [input]
   )
   const valid = validName(name, false)
-  // Adding agents is not offered on your own server yet: its client has no consent step for them.
-  const localAgents = server ? [] : agents
+  // Only where they can be added afterwards: never on your own server, whose client has no consent step for them.
+  const localAgents = server || !session.port.addsAgents ? [] : agents
   const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
   const choicesValid =
     // Agents are not offered on your own server, so a choice made before picking it does not count there.
@@ -100,7 +101,7 @@ export function GroupCreationDialog({
 
   function submit() {
     if (!valid) return nameField.current?.focus()
-    if (disabled || !choicesValid) return
+    if (disabled || full || !choicesValid) return
     flow.create({
       name: normalizeName(name),
       ...(projectId ? { projectId } : {}),
@@ -157,7 +158,7 @@ export function GroupCreationDialog({
               {action(
                 server ? 'Create on ' + server.host : 'Create Group',
                 submit,
-                disabled || !valid || !choicesValid
+                disabled || full || !valid || !choicesValid
               )}
             </>
           )}
@@ -321,62 +322,6 @@ export function GroupCreationDialog({
       <div role="status" className="group-create-status">
         {busy ? 'Working…' : !online ? 'Reconnect to continue.' : ''}
       </div>
-    </Modal>
-  )
-}
-
-/** Asked once the new Group is open: its agents join only on a yes. */
-export function GroupAgentsConsent({ consent }: { consent: AgentConsent }) {
-  const agents = useSavedAgents()
-  const creation = useGroupsStore((s) => s.creation)
-  const online = useGroupsStore((s) => s.online)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const done = () => answerConsent(consent)
-  async function add() {
-    if (busy || !creation) return
-    setBusy(true)
-    setError('')
-    const result = await bounded(
-      creation.port['groups.confirm']({ operationId: consent.opId, decision: 'add_agents' })
-    ).catch(() => undefined)
-    if (result?.state !== 'ready') {
-      setBusy(false)
-      setError('Your Group is ready. Could not add agents.')
-      return
-    }
-    // The agents are in. A slow refresh must not ask for them again.
-    await bounded(useGroupsStore.getState().refresh()).catch(() => undefined)
-    done()
-  }
-  const named = consent.agentIds.map((id) => agents.find((a) => a.id === id))
-  return (
-    <Modal
-      open
-      className="group-dialog group-creation"
-      title="Add agents to your Group?"
-      onClose={done}
-      footer={
-        <>
-          <button className="settings-btn" onClick={done}>
-            {busy ? 'Close' : 'Not now'}
-          </button>
-          <button
-            className="settings-btn ui-btn-primary"
-            disabled={busy || !online || !creation || !named.every((a) => a?.available)}
-            onClick={() => void add()}
-          >
-            Add agents
-          </button>
-        </>
-      }
-    >
-      <p>
-        Everyone in this Group can ask these agents to work. Agents can read messages in #general.
-      </p>
-      <strong>{named.map((a) => a?.name ?? 'Unavailable agent').join(', ')}</strong>
-      <p>Your Group is ready even if you skip this step.</p>
-      {error && <p role="alert">{error}</p>}
     </Modal>
   )
 }
