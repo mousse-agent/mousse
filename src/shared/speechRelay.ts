@@ -20,6 +20,17 @@ export type PhoneSpeechChoice =
   | { source: 'provider'; providerId: string; modelId: string }
   | { source: 'local'; modelId: string }
 
+/**
+ * The model a request names (`speech.speak`, `speech.warm`, and `speech.upload` with `speech.transcribe`), and for
+ * reading aloud one of its voices. It runs once with that model and changes no choice on the computer that runs it;
+ * without a name the computer uses its own choice. A computer older than this refuses the extra fields as a bad
+ * request, and the sender asks again without them only when its options lack `takesModel`.
+ */
+export interface NamedSpeechModel {
+  model: PhoneSpeechChoice
+  voice?: string
+}
+
 /** Methods a paired phone or another computer calls over Net. */
 export const PHONE_SPEECH_METHODS = {
   options: 'speech.options',
@@ -187,7 +198,17 @@ export interface PhoneSpeechOptions {
   reduceNoise?: boolean
   /** Whether the computer currently serves remote TTS/STT requests from other devices. */
   serveRemoteSpeech?: boolean
+  /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
+  takesModel?: true
+  /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
+  modelVoices?: string[]
+  /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
   providers: PhoneSpeechProviderModel[]
+  /**
+   * While no dictation model is chosen: the online models a recording goes to only once a person picked one
+   * (`dictation/firstModel.ts`). Kept out of `providers`, so that no phone uses one by itself.
+   */
+  onlyWhenPicked?: PhoneSpeechProviderModel[]
   local: PhoneSpeechLocalModel[]
 }
 
@@ -245,7 +266,10 @@ export interface SpeechAudioAnswer {
 
 /** A job as `speech.host.take` hands it over. */
 export interface SpeechJobInput extends SpeechJobNotice {
-  /** `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. */
+  /**
+   * `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. A request that
+   * names its model (`NamedSpeechModel`) adds `model`, and `voice` to read aloud.
+   */
   params: Record<string, unknown>
   /** The device that asked; absent from a daemon that predates it. */
   from?: SpeechJobCaller

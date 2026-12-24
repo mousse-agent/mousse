@@ -19,7 +19,9 @@ import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
   SPEECH_SPEEDS,
+  type NamedSpeechModel,
   type PhoneSpeechAudioPart,
+  type PhoneSpeechChoice,
   type PhoneSpeechErrorCode,
   type PhoneSpeechKind,
   type PhoneSpeechLocalModel,
@@ -31,8 +33,10 @@ import {
   type SpeechAudioAnswer,
   type SpeechJobInput
 } from '../../shared/speechRelay'
+import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
-import type { SpeechPreferences } from '../speech/speechPreferences'
+import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
+import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -86,6 +90,8 @@ export interface PhoneSpeechDeps {
    * loaded while idle for its usual few minutes. A failure is left for the next real request to report.
    */
   warmLocal(kind: PhoneSpeechKind, modelId: string, voice: string | undefined): void
+  /** Saves which model this computer asks `node` for (`SpeechPreferences.remoteModels`). */
+  setRemoteModel?(node: string, kind: PhoneSpeechKind, model: RemoteSpeechModel): void
   /** Reaches the computer chosen under "Run on"; without it every job runs in this window. */
   route?: PhoneSpeechRoute
 }
@@ -100,7 +106,11 @@ export interface PhoneSpeechRoute {
     options: { signal: AbortSignal; onProgress?: (data: unknown) => void }
   ): Promise<unknown>
   /** Uploads a recording to `node` and transcribes it there; a refusal throws an error with its `code`. */
-  transcribe(node: string, recording: Blob, options: { signal: AbortSignal; onPartial: (text: string) => void }): Promise<string>
+  transcribe(
+    node: string,
+    recording: Blob,
+    options: { signal: AbortSignal; onPartial: (text: string) => void; model?: PhoneSpeechChoice }
+  ): Promise<string>
   /** What `node` is called, for messages. */
   name(node: string): string
 }
@@ -175,7 +185,11 @@ function publicSelection(selection: DictationSelection | ReadAloudSelection | nu
     : { source: 'local', modelId: selection.modelId, label: selection.label }
 }
 
-async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
+/** Bytes of voice ids an answer has room for beside the rest (`SPEECH_HOST_MAX_MESSAGE_BYTES`). */
+const MAX_VOICE_BYTES = 36 * 1024
+
+async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
+  const { kind } = job
   const [online, states] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps)])
   const local: PhoneSpeechLocalModel[] = localManifests(kind).map((model) => ({
     id: model.id,
@@ -191,17 +205,26 @@ async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Ph
   }))
   const selection = selectionOf(kind, deps)
   const preferences = deps.preferences()
-  const voice = kind === 'readAloud' && selection ? deps.voiceFor(preferences, selection as ReadAloudSelection) : undefined
+  const asked = kind === 'readAloud' && job.params.model ? await chosenModel('readAloud', job, deps) : selection
+  const speaker = kind === 'readAloud' && asked && !('ok' in asked) ? (asked as ReadAloudSelection) : null
+  const voice = speaker ? deps.voiceFor(preferences, speaker) : undefined
+  const voiceIds = speaker ? (voiceAbility(speaker).speak?.voices ?? []).map((entry) => entry.id) : []
+  const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
+  // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
+  const apart = kind === 'dictation' && !selection ? offered.filter((model) => listsItsVoiceModels(model.providerId)) : []
   return {
     ok: true,
+    takesModel: true,
     kind,
     selection: publicSelection(selection),
     ...(voice ? { voice } : {}),
+    ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
       : { reduceNoise: false }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
-    providers: online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label })),
+    providers: offered.filter((model) => !apart.includes(model)),
+    ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
     local
   }
 }
@@ -369,12 +392,34 @@ async function localModelReady(kind: PhoneSpeechKind, selection: DictationSelect
   return refuse('no_model', `${selection.label} is not downloaded on this computer. Choose a model or download it again.`)
 }
 
+type ChosenModel<K extends PhoneSpeechKind> = K extends 'dictation' ? DictationSelection : ReadAloudSelection
+
+/**
+ * The model a job runs with: the one it names (`NamedSpeechModel`), or this computer's own choice. A named model that
+ * is not offered or not downloaded here is refused, never replaced: other words or another voice than asked for would
+ * come back with no sign of it.
+ */
+async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<ChosenModel<K> | PhoneSpeechRefusal> {
+  const named = job.params.model as PhoneSpeechChoice | undefined
+  if (!named) {
+    const selection = selectionOf(kind, deps)
+    if (!selection) return refuse('no_model', `No ${kind === 'dictation' ? 'dictation model' : 'read aloud voice'} is chosen on this computer yet.`)
+    return (await localModelReady(kind, selection, deps)) ?? (selection as ChosenModel<K>)
+  }
+  if (named.source === 'provider') {
+    const model = (await deps.onlineModels(kind)).find((entry) => entry.providerId === named.providerId && entry.modelId === named.modelId)
+    if (model) return { ...named, label: model.label } as ChosenModel<K>
+  }
+  const manifest = named.source === 'local' ? localManifests(kind).find((model) => model.id === named.modelId) : undefined
+  if (manifest && (await localStates(kind, deps)).get(manifest.id)?.status === 'downloaded')
+    return { source: 'local', modelId: manifest.id, label: manifest.label } as ChosenModel<K>
+  return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
+}
+
 async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = deps.dictationSelection()
-  if (!selection) return refuse('no_model', 'No dictation model is chosen on this computer yet.')
-  const missing = await localModelReady('dictation', selection, deps)
-  if (missing) return missing
+  const selection = await chosenModel('dictation', job, deps)
+  if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   if (!job.audioBase64) return refuse('invalid', 'The recording is empty.')
   const notify = latestOnly(io)
@@ -396,11 +441,9 @@ async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
  */
 async function listen(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = deps.dictationSelection()
-  if (!selection) return refuse('no_model', 'No dictation model is chosen on this computer yet.')
+  const selection = await chosenModel('dictation', job, deps)
+  if ('ok' in selection) return selection
   if (selection.source !== 'local' || !io.audio) return refuse('unavailable', 'This model transcribes whole recordings.')
-  const missing = await localModelReady('dictation', selection, deps)
-  if (missing) return missing
   if (io.signal.aborted) return cancelled()
   const notify = latestOnly(io)
   let listening: ListeningDictation | undefined
@@ -433,13 +476,13 @@ async function listen(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeec
 
 /**
  * A refusal when the settings a `listen` job started with no longer hold once the phone asks for the text: speech
- * service turned off, another dictation model chosen, or dictation moved to another computer under "Run on". The
+ * service turned off, another dictation model chosen (unless the job names its own), or dictation moved to another computer under "Run on". The
  * whole recording is then transcribed under the current settings instead.
  */
 function settingsChanged(job: SpeechJobInput, started: LocalDictationSelection, deps: PhoneSpeechDeps): PhoneSpeechRefusal | null {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
   const current = deps.dictationSelection()
-  if (current?.source !== 'local' || current.modelId !== started.modelId)
+  if (!job.params.model && (current?.source !== 'local' || current.modelId !== started.modelId))
     return refuse('unavailable', 'The dictation model changed while the recording arrived.')
   if (forwardNode(job, deps)) return refuse('unavailable', 'Dictation runs on another computer.')
   return null
@@ -457,12 +500,17 @@ async function sendClip(io: PhoneSpeechIo, clip: number, bytes: Uint8Array, mime
   return true
 }
 
+/** The voice a job names, when the model has it. */
+function askedVoice(job: SpeechJobInput, selection: ReadAloudSelection): string | undefined {
+  const asked = typeof job.params.voice === 'string' ? job.params.voice : undefined
+  const { speak } = voiceAbility(selection)
+  return speak && asked !== undefined && voiceOf(speak, asked) === asked ? asked : undefined
+}
+
 async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = deps.readAloudSelection()
-  if (!selection) return refuse('no_model', 'No read aloud voice is chosen on this computer yet.')
-  const missing = await localModelReady('readAloud', selection, deps)
-  if (missing) return missing
+  const selection = await chosenModel('readAloud', job, deps)
+  if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   const asked = String(job.params.text ?? '')
   const rawText = withoutChatOnly(asked)
@@ -476,7 +524,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   const preferences = deps.preferences()
   const requestedSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed) ? job.params.speed : undefined
   const speed = requestedSpeed ?? preferences.speed
-  const voice = deps.voiceFor(preferences, selection)
+  const voice = askedVoice(job, selection) ?? deps.voiceFor(preferences, selection)
   const stop = new AbortController()
   const onAbort = (): void => stop.abort()
   io.signal.addEventListener('abort', onAbort, { once: true })
@@ -523,17 +571,17 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
 }
 
 /**
- * Loads the chosen local model now, so the phone's first turn of voice mode does not wait for it.
+ * Loads the local model the phone will use now, so the phone's first turn of voice mode does not wait for it.
  * Answers as soon as loading has started. A provider model has nothing to load; nothing is downloaded.
  */
-async function warm(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<unknown> {
+async function warm(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<unknown> {
   if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
-  const selection = selectionOf(kind, deps)
-  if (!selection) return refuse('no_model', `No ${kind === 'dictation' ? 'dictation model' : 'read aloud voice'} is chosen on this computer yet.`)
+  const { kind } = job
+  const selection = await chosenModel(kind, job, deps)
+  if ('ok' in selection) return selection
   if (selection.source !== 'local') return { ok: true }
-  const missing = await localModelReady(kind, selection, deps)
-  if (missing) return missing
-  const voice = kind === 'readAloud' ? deps.voiceFor(deps.preferences(), selection as ReadAloudSelection) : undefined
+  const speaker = kind === 'readAloud' ? (selection as ReadAloudSelection) : null
+  const voice = speaker ? (askedVoice(job, speaker) ?? deps.voiceFor(deps.preferences(), speaker)) : undefined
   deps.warmLocal(kind, selection.modelId, voice)
   return { ok: true }
 }
@@ -571,27 +619,78 @@ function refusalOf(value: unknown): PhoneSpeechRefusal | null {
   return refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
 }
 
+/**
+ * The model to ask `node` for on a phone's behalf: the one the phone names, else the one this computer asks it for, so
+ * the phone uses what this computer uses. Undefined for that computer's own choice.
+ */
+function namedFor(job: SpeechJobInput, mine: RemoteSpeechModel | undefined): NamedSpeechModel | undefined {
+  const model = job.params.model as PhoneSpeechChoice | undefined
+  const { voice } = model ? job.params : (mine ?? {})
+  const asked = model ?? mine?.model
+  return asked && { model: asked, ...(typeof voice === 'string' ? { voice } : {}) }
+}
+
+/** A phone's choice while this computer asks `node` for a model by name: that name changes, not the choice made there. */
+function chooseThere(choice: PhoneSpeechChoice, offer: PhoneSpeechOptions): RemoteSpeechModel | null {
+  if (choice.source === 'local') {
+    const model = offer.local.find((entry) => entry.id === choice.modelId && entry.state.status === 'downloaded')
+    return model ? { model: choice, label: model.label } : null
+  }
+  const model = [...offer.providers, ...(offer.onlyWhenPicked ?? [])].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
+  return model ? { model: choice, label: `${model.providerLabel} · ${model.label}` } : null
+}
+
 /** Runs a phone's job on the computer chosen under "Run on" and returns that computer's answer. */
-async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
+async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps, io: PhoneSpeechIo, profileId: string): Promise<unknown> {
   // This computer's "Serve speech" switch covers only its own models; the computer chosen under "Run on" decides for itself.
   const route = deps.route!
   const name = route.name(node)
   const stop = new AbortController()
   const onAbort = (): void => stop.abort()
   io.signal.addEventListener('abort', onAbort, { once: true })
-  const call = (method: PhoneSpeechMethod, params: Record<string, unknown>, onProgress?: (data: unknown) => void) =>
-    route.call(node, method, params, { signal: stop.signal, ...(onProgress ? { onProgress } : {}) })
+  let answeredAny = false
+  const readOffer = async (): Promise<Partial<PhoneSpeechOptions>> => {
+    const offer = await route.call(node, PHONE_SPEECH_METHODS.options, { kind: job.kind }, { signal: stop.signal })
+    const refusal = refusalOf(offer)
+    if (refusal) throw new RemoteSpeechError(refusal.code, refusal.error)
+    return offer as Partial<PhoneSpeechOptions>
+  }
+  /** Asks again without the newest fields when that computer is too old for them (`forOlderComputer`). */
+  const call = async (method: PhoneSpeechMethod, params: Record<string, unknown>, onProgress?: (data: unknown) => void): Promise<unknown> => {
+    try {
+      return await route.call(node, method, params, { signal: stop.signal, ...(onProgress ? { onProgress } : {}) })
+    } catch (error) {
+      const fewer = answeredAny || stop.signal.aborted ? null : await forOlderComputer(params, error, readOffer)
+      if (!fewer) throw error
+      return call(method, fewer, onProgress)
+    }
+  }
   const kind = job.kind
+  /** A refusal from there, with the name of the model this computer asks for when that one is not ready. */
+  const worded = (refusal: PhoneSpeechRefusal): PhoneSpeechRefusal =>
+    refusal.code === 'no_model' && mine && !job.params.model ? refuse('no_model', notReadyText(mine.label)) : forwardedRefusal(refusal, name, kind)
+  const mine = deps.preferences().remoteModels?.[node]?.[kind]
+  const named = namedFor(job, mine)
   const modelId = String(job.params.modelId ?? '')
   try {
     let answer: unknown
     switch (job.op) {
       case 'options':
-        answer = await call(PHONE_SPEECH_METHODS.options, { kind })
+        answer = await call(PHONE_SPEECH_METHODS.options, { kind, ...(named ? { model: named.model } : {}) })
         break
-      case 'choose':
-        answer = await call(PHONE_SPEECH_METHODS.choose, { kind, selection: job.params.selection })
-        break
+      case 'choose': {
+        // Not told what that computer takes, this throws: a guess could change the choice made there.
+        const offer = mine && deps.setRemoteModel ? await readOffer() : null
+        if (!offer?.takesModel) {
+          answer = await call(PHONE_SPEECH_METHODS.choose, { kind, selection: job.params.selection })
+          break
+        }
+        const next = chooseThere(job.params.selection as PhoneSpeechChoice, offer as PhoneSpeechOptions)
+        if (!next) return refuse('invalid', `That model is not ready on ${name}.`)
+        if (io.signal.aborted || deps.profileId() !== profileId) return refuse('failed', 'This window switched profiles before the choice was saved.')
+        deps.setRemoteModel!(node, kind, next)
+        return { ok: true, selection: { ...next.model, label: next.label } }
+      }
       case 'download':
         answer = await call(PHONE_SPEECH_METHODS.download, { kind, modelId }, latestOnly(io))
         break
@@ -607,33 +706,26 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         const recording = new Blob([base64ToBytes(job.audioBase64)], { type: String(job.params.mimeType ?? 'audio/webm') })
         const text = await route.transcribe(node, recording, {
           signal: stop.signal,
-          onPartial: (partial) => notify({ type: 'partial', text: partial })
+          onPartial: (partial) => notify({ type: 'partial', text: partial }),
+          ...(named ? { model: named.model } : {})
         })
         return { ok: true, text: text.trim() }
       }
       case 'warm':
-        answer = await call(PHONE_SPEECH_METHODS.warm, { kind })
+        answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
         break
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
         let sending: Promise<void> = Promise.resolve()
-        let forwardedAny = false
         const onAudio = (data: unknown): void => {
-          forwardedAny = true
+          answeredAny = true
           sending = sending.then(async () => {
             if (!stop.signal.aborted && !(await io.progress(data))) stop.abort()
           })
         }
         const text = String(job.params.text ?? '')
         const hasSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed)
-        const speakParams: Record<string, unknown> = hasSpeed ? { text, speed: job.params.speed } : { text }
-        try {
-          answer = await call(PHONE_SPEECH_METHODS.speak, speakParams, onAudio)
-        } catch (error) {
-          const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
-          if (!hasSpeed || forwardedAny || stop.signal.aborted || (code !== 'bad_request' && code !== 'invalid')) throw error
-          answer = await call(PHONE_SPEECH_METHODS.speak, { text }, onAudio)
-        }
+        answer = await call(PHONE_SPEECH_METHODS.speak, { text, ...(hasSpeed ? { speed: job.params.speed } : {}), ...named }, onAudio)
         await sending
         break
       }
@@ -642,17 +734,19 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
     }
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(answer)
-    if (refusal) return forwardedRefusal(refusal, name, kind)
+    if (refusal) return worded(refusal)
     // Only the other computer's switch counts; an older one that does not report it serves speech.
     if (job.op === 'options' && answer && typeof answer === 'object') {
-      const remote = (answer as { serveRemoteSpeech?: unknown }).serveRemoteSpeech
-      return { ...answer, serveRemoteSpeech: remote !== false }
+      const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
+      // What runs is what this computer asks for there, not that computer's own choice.
+      const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
+      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false }
     }
     return answer
   } catch (error) {
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(error)
-    if (refusal) return forwardedRefusal(refusal, name, kind)
+    if (refusal) return worded(refusal)
     const feature = kind === 'dictation' ? 'dictation' : 'read aloud'
     return refuse('unavailable', `${ipcErrorMessage(error) || `${name} did not answer.`} It runs ${feature} for this computer.`)
   } finally {
@@ -669,10 +763,10 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
     const node = forwardNode(job, deps)
     // The other computer gets the whole recording when the phone asks for the text.
     if (node && job.op === 'listen') return refuse('unavailable', 'Dictation runs on another computer.')
-    if (node) return await forward(job, node, deps, io)
+    if (node) return await forward(job, node, deps, io, profileId)
     switch (job.op) {
       case 'options':
-        return await options(job.kind, deps)
+        return await options(job, deps)
       case 'choose':
         return await choose(job.kind, (job.params.selection ?? {}) as Record<string, unknown>, deps, io, profileId)
       case 'download':
@@ -690,7 +784,7 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
       case 'speak':
         return await speak(job, deps, io)
       case 'warm':
-        return await warm(job.kind, deps)
+        return await warm(job, deps)
     }
     return refuse('invalid', 'Unknown speech request.')
   } catch (error) {

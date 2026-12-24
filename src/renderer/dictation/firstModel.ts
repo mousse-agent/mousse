@@ -1,16 +1,18 @@
 import { RECOMMENDED_STT_MODEL_ID, findLocalSttModel, type DictationSelection } from '../../shared/dictation'
+import { listsItsVoiceModels } from '../../shared/voiceModels'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { localSelection, providerSelection } from './selection'
 
 /**
- * The model the first recording uses when none is chosen yet: the first speech-to-text model a provider that is set up
- * lists, else the recommended local model, downloaded first when it is not on this computer (`onDownloading` names it
- * then). Null when neither can be had: no provider model, and the download failed, was cancelled or could not start.
- * The model dialog opens then.
+ * The model the first recording uses when none is chosen yet: OpenAI's or Groq's first speech-to-text model when one of
+ * them is set up (any other provider's is used only once picked), else the recommended local model, downloaded first
+ * when it is not on this computer (`onDownloading` names it then). Null when neither can be had: no provider model, and
+ * the download failed, was cancelled or could not start. The model dialog opens then.
  */
 export async function firstDictationModel(onDownloading: (label: string) => void): Promise<DictationSelection | null> {
   const listed = await onlineVoiceModels('listen').catch(() => [])
-  if (listed[0]) return providerSelection(listed[0])
+  const first = listed.find((model) => !listsItsVoiceModels(model.providerId))
+  if (first) return providerSelection(first)
   const local = findLocalSttModel(RECOMMENDED_STT_MODEL_ID)
   if (!local) return null
   try {

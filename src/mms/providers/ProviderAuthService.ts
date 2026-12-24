@@ -19,7 +19,7 @@ import type {
 import { usageText } from './usageText'
 import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
-import { voiceOf, type VoiceModel } from '../../shared/voiceModels'
+import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
@@ -36,6 +36,7 @@ import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleMod
 import { PiCatalogOverlay } from './piCatalogOverlay'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
 import { openAiVoicePlug } from './voice/openAiVoicePlug'
+import { OpenRouterVoices } from './voice/openRouterVoices'
 import type { VoiceConnection, VoicePlug } from './voice/voicePlug'
 import { fetchGrokCreditsViaGrpc, grokCliBillingHeaders } from './xaiBilling'
 
@@ -102,6 +103,7 @@ export class ProviderAuthService {
   /** Local model servers (`pi:local-<slug>`): registered from their saved records, read again only when asked. */
   readonly local: LocalConnections
   private readonly modelsStore: FileModelsStore
+  private readonly openRouterVoices: OpenRouterVoices
   private readonly catalogOverlay: PiCatalogOverlay
   private readonly catalogListeners = new Set<() => void>()
   private readonly credentialListeners = new Set<(providerId: string) => void>()
@@ -122,6 +124,7 @@ export class ProviderAuthService {
       }
     })
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
+    this.openRouterVoices = new OpenRouterVoices(join(home, 'openrouter-voices.json'))
     this.models = builtinModels({ credentials: this.credentials, modelsStore: this.modelsStore })
     for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
     enhanceProvidersWithOpenAiCompatibleFetch(this.models.getProviders())
@@ -215,7 +218,8 @@ export class ProviderAuthService {
         // once at startup so late discovery cannot replace a newer provider.
         await Promise.all([
           this.models.refresh({ allowNetwork: true, signal }),
-          this.catalogOverlay.refresh({ signal }).catch(() => false)
+          this.catalogOverlay.refresh({ signal }).catch(() => false),
+          this.refreshOpenRouterVoices(signal).catch(() => undefined)
         ])
         if (!this.stopped) this.notifyIfCatalogChanged()
       } finally {
@@ -227,11 +231,18 @@ export class ProviderAuthService {
     return this.refreshInFlight
   }
 
+  /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
+  private async refreshOpenRouterVoices(signal: AbortSignal): Promise<void> {
+    const baseUrl = this.openAiBaseUrl('openrouter')
+    if (baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, signal)
+  }
+
   private computeCatalogSignature(): string {
-    return JSON.stringify(this.models.getProviders().map((provider) => ({
-      id: provider.id,
-      models: this.models.getModels(provider.id)
-    })))
+    return JSON.stringify([
+      this.models.getProviders().map((provider) => ({ id: provider.id, models: this.models.getModels(provider.id) })),
+      this.openRouterVoices.models(),
+      this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])
+    ])
   }
 
   /** A local connection was added, read again or changed: listeners see its catalogue at once. */
@@ -336,6 +347,7 @@ export class ProviderAuthService {
     const models = this.models.getModels(id).map((model) => {
       // A local model's window is the one the server runs it at; unknown is shown as unknown, not as the 4K plan.
       const local = isLocal ? this.local.facts(id, model.id) : undefined
+      const voice = isLocal ? this.local.voiceAbility(id, model.id) : undefined
       const efforts =
         getModelEffortLevels(model) ??
         (model.reasoning ? getSupportedThinkingLevels(model).filter((level) => level !== 'off') : undefined)
@@ -348,6 +360,7 @@ export class ProviderAuthService {
         ...(localDefault ? { defaultEffort: localDefault } : {}),
         ...(model.input.includes('image') ? { images: true as const } : {}),
         ...(model.contextWindow > 0 && !(local && !local.loadedWindow && !local.windowOverride) ? { contextWindow: model.contextWindow } : {}),
+        ...(voice && voice !== UNSAID_VOICE_ABILITY && (voice.listen || voice.speak) ? { speech: true as const } : {}),
         ...(local ? { local } : {})
       }
     })
@@ -620,7 +633,9 @@ export class ProviderAuthService {
 
   /** The plug that runs a provider's voice models. */
   private voicePlug(providerId: string): VoicePlug {
-    return openAiVoicePlug(providerId)
+    if (providerId.startsWith('local-')) return openAiVoicePlug((modelId) => this.local.voiceAbility(providerId, modelId))
+    if (providerId === 'openrouter') return openAiVoicePlug((modelId) => this.openRouterVoices.can(modelId), () => this.openRouterVoices.models())
+    return openAiVoicePlug((modelId) => onlineVoiceAbility(providerId, modelId))
   }
 
   /** The voice models among the models `providers` list, in their order. */
@@ -628,10 +643,22 @@ export class ProviderAuthService {
     return providers.flatMap((provider) => this.voicePlug(provider.id).list(provider))
   }
 
+  /** Where a provider's OpenAI-style endpoints are; OpenRouter also lists models at an address of another kind. */
+  private openAiBaseUrl(providerId: string, modelId?: string): string | undefined {
+    const models = this.models.getModels(providerId)
+    const openAi = models.filter((model) => model.api.startsWith('openai-'))
+    return (openAi.find((model) => model.id === modelId) ?? openAi[0] ?? models[0])?.baseUrl
+  }
+
   private voiceConnection(providerId: string, modelId: string, use: string, fetchImpl: typeof fetch): VoiceConnection {
     const label = this.getProviderDisplayName(providerId)
-    const models = this.models.getModels(providerId)
-    const baseUrl = (models.find((model) => model.id === modelId) ?? models[0])?.baseUrl
+    if (providerId.startsWith('local-')) {
+      // A server the person runs may have no key.
+      const server = this.local.voiceAddress(providerId)
+      if (!server) throw new Error('The server of this model was removed. Add it again in Settings, or choose another model.')
+      return { label, ...server, fetch: fetchImpl }
+    }
+    const baseUrl = this.openAiBaseUrl(providerId, modelId)
     if (!baseUrl) throw new Error(`${label} has no known API address for ${use}`)
     const apiKey = this.getStoredApiKey(providerId)
     if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
@@ -658,7 +685,10 @@ export class ProviderAuthService {
   /** Stored API key with env fallback (e.g. OPENCODE_API_KEY for OpenCode Go). */
   private getStoredApiKey(providerId: string): string | undefined {
     const credential = this.credentials.get(providerId) as unknown as Record<string, unknown> | undefined
-    const stored = credential && readString(credential, 'key', 'apiKey', 'api_key')
+    // OpenRouter's browser sign-in gives an ordinary key that never expires, kept as an OAuth credential. The token of
+    // any other sign-in expires and is no API key.
+    const signedInKey = credential?.type === 'oauth' && credential.expires === Number.MAX_SAFE_INTEGER ? readString(credential, 'access') : undefined
+    const stored = signedInKey ?? (credential && readString(credential, 'key', 'apiKey', 'api_key'))
     if (stored?.trim()) return stored.trim()
     try {
       const envKey = getEnvApiKey(providerId)
