@@ -239,7 +239,7 @@ beforeEach(() => {
   mocks.startStreamingSpeaker.mockImplementation((_key: string, _thread: string | null, options: StreamingReadOptions) => {
     speaker = options
     const { promise: done, resolve } = Promise.withResolvers<void>()
-    return { done, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
+    return { done, whole: () => true, signal: new AbortController().signal, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
   })
 })
 

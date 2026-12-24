@@ -223,10 +223,10 @@ export async function showBrowserTab(threadId: string, tabId: string): Promise<v
 }
 
 /**
- * A new native tab of the active thread, shown in the panel once main has it. A thread of another computer shows that
- * computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
+ * A new native tab of the active thread, blank or on `url`, shown in the panel once main has it. A thread of another
+ * computer shows that computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
  */
-async function openBrowserTab(): Promise<void> {
+export async function openBrowserTab(url?: string): Promise<void> {
   const { activeThreadId: threadId, profileId, threads } = useAppStore.getState()
   const thread = threads.find((entry) => entry.id === threadId)
   if (thread?.node && threadId?.includes(':')) {
@@ -235,7 +235,7 @@ async function openBrowserTab(): Promise<void> {
   }
   if (!threadId || !threadHasBrowser(threads.find((thread) => thread.id === threadId))) return
   try {
-    await openNativeTab(threadId)
+    await openNativeTab(threadId, url)
   } catch (error) {
     // Main's refusal arrives as plain data with its message (`ipcResult`).
     const message = (error as { message?: unknown } | null)?.message

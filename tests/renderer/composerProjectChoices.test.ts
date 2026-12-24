@@ -396,6 +396,43 @@ describe('the first send of a new chat runs with what the composer shows', () =>
   })
 })
 
+describe('a file attached before the chat has a thread', () => {
+  it('is kept with the thread its send makes, and one gone by then sends nothing and says so', async () => {
+    await listModels(['remembers'])
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({
+      projects: [project('remembers')], threads: [], activeThreadId: null, messages: [],
+      composerWorkspaceDrafts: { __blank__: { projectId: 'remembers', worktreeEnabled: false } }
+    })
+    daemonForSend(threadRow('made', { modelOverride: OPUS }))
+    let gone = true
+    bridge.fileDrag = { pathOf: () => '/Downloads/report.pdf' }
+    bridge.threads.attachmentPath = async () => '/Downloads/report.pdf'
+    bridge.threads.keepAttachment = vi.fn(async (threadId: string, path: string) => {
+      if (gone) throw Object.assign(new Error('report.pdf is no longer on this computer.'), { code: 'file_not_found' })
+      return path.replace('/Downloads/', `/kept/${threadId}/`)
+    })
+    stubBridge()
+    await mountComposer()
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    const report = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', type: report.type, getAsFile: () => report }], files: [report], types: [], getData: () => '' } })
+    await act(async () => { host.querySelector('.composer-input')!.dispatchEvent(paste) })
+
+    await send('Sum this up')
+    expect(host.textContent).toContain('report.pdf is no longer on this computer.')
+    expect(bridge.orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(host.querySelector<HTMLTextAreaElement>('.composer-input')!.value).toBe('Sum this up')
+
+    // Put back where it was: the message goes, and names the copy.
+    gone = false
+    await send('Sum this up')
+    const [threadId, request] = vi.mocked(bridge.orchestrator.sendToThread as (...args: unknown[]) => unknown).mock.calls[0] as [string, { content: string }]
+    expect(threadId).toBe('made')
+    expect(request.content).toBe('Sum this up\n\n[Attached files: report.pdf (/kept/made/report.pdf)]')
+  })
+})
+
 describe("a chat that runs in the profile's permission mode", () => {
   /**
    * An empty chat in a project where nothing was picked yet (a project just added): no mode of its own, so it runs in the

@@ -176,10 +176,11 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
     setAddress(url)
     setInvalid(false)
   }, [url, tabId])
-  // A new blank tab asks for an address at once.
+  // A new blank tab asks for an address at once; one opened for a link is on its way to a page.
+  const blank = Boolean(tab && !tab.url && !tab.loading)
   useEffect(() => {
-    if (tabId && !url && showing) input.current?.focus()
-  }, [tabId, url, showing])
+    if (tabId && blank && showing) input.current?.focus()
+  }, [tabId, blank, showing])
 
   const submit = (event: FormEvent) => {
     event.preventDefault()

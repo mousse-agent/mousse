@@ -91,6 +91,7 @@ const THIS_FILE = 'tests/windowThreadApis.test.ts'
  * window then says which computer the action happens on), or they read this computer's service without the thread.
  */
 const LOCAL_ONLY: Readonly<Record<string, string>> = {
+  'threads.keepAttachment': 'Copies a file of this computer into a thread of this computer; a message to a thread elsewhere carries the file’s bytes.',
   'app.getFilesRoot': 'The folder of a thread of this computer, for its Files panel; another computer’s thread is browsed through files.list.',
   'editors.remoteRoute': 'Reads how this computer reaches the thread’s computer for an editor (its own SSH settings), by the computer the id names.'
 }
@@ -107,7 +108,6 @@ const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
   'nativeBrowser.pick': 'Picks an element of a page in this window.',
   'nativeBrowser.place': 'Mounts a local view in this window.',
-  'threads.attachmentPath': 'A file picked in this window is a file of this computer; the window reads its path (a pasted one is staged by main).',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
   'pill.openThread': 'The pill asks the main window to show the thread; that window then reads it.',

@@ -180,7 +180,7 @@ export function preparedSend<T extends PreparableFile>(
     images.push(state.fit.image)
     if (!snapshot.remote) {
       const name = attached.label ?? attached.file.name
-      out.push({ ...attached, id: `${attached.id}:file`, asPath: true, label: state.fit.changed ? `${name} (original)` : name })
+      out.push({ ...attached, id: `${attached.id}:file`, asPath: true, alsoInline: true, label: state.fit.changed ? `${name} (original)` : name })
     }
   }
   return { files: out, images }
