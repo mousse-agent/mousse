@@ -4735,6 +4735,8 @@ export class ClaudeSubscriptionProviderService {
                 }
                 steerUnanswered = resumedWithSteer && !frames.text.slice(turnTextLength).trim()
                 success = true
+                // Answered, also in the result alone: a query a steer starts after it never sends the request again.
+                modelBegan = true
                 // The answer is complete. Claude Code still writes its session and exits, which the turn does not wait
                 // for: the thread's next start does. A steer taken meanwhile restarts the query once it has exited.
                 if (!steers.length && !interruptRequested) {

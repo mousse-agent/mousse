@@ -243,6 +243,40 @@ it('a message that waited in the abandoned session is handed back once, not read
   f.service.stop()
 })
 
+// An older Claude Code can give its answer in the result alone. A message that waited for the turn's end then starts a
+// second query: whatever session that one names, the request is answered and is never sent again.
+it.each(['First answer.', ''])('a turn answered in its result alone ("%s") is not sent again when the message after it lands in another session', async (answer) => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  let offer: ((batch: never, trigger: never) => void) | undefined
+  let waiting = true
+  const none = () => undefined
+  const delivery = {
+    register: (port: { offer: typeof offer }) => { offer = port.offer; return none },
+    atBoundary: async () => {
+      if (waiting) offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'boundary' as never)
+      waiting = false
+    },
+    taken: none, consumed: none, rejected: none, held: none, uncertain: none, providerOwned: none
+  }
+  f.cli.reply = (message, process) => {
+    const uuids = [String(message.uuid)]
+    if (f.cli.processes.length === 2) return process.emit({ type: 'system', subtype: 'init', session_id: SESSION }, resultFrame({ uuids, text: answer }))
+    const other = { session_id: 'another-session' }
+    process.emit({ type: 'system', subtype: 'init', ...other }, { ...textDelta('Second answer.', uuids[0]), ...other }, { ...resultFrame({ uuids, text: 'Second answer.' }), ...other })
+  }
+  const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'Do it once.', delivery: delivery as never, replacement })).resolves.toContain('Second answer.')
+  expect(f.cli.processes.filter((process) => process.text(0).includes('Do it once.'))).toHaveLength(1)
+  expect(f.cli.processes).toHaveLength(3)
+  expect(replacement).not.toHaveBeenCalled()
+  f.service.stop()
+})
+
 it('a turn stopped as Claude Code names another session is not started again', async () => {
   const f = fixture()
   const locked = lockedTurn()
