@@ -31,9 +31,17 @@ this adapter.
   once and reads only what came after them. The composer opens once the server
   answered. A channel keeps up to 240 messages. Older history cannot be requested
   through this interface.
-- A channel keeps itself up to date; there is nothing to press. Live updates bring new
-  messages. While they do not cover the channel it is read again every 10 seconds, and
-  after a failed read again with growing pauses of up to 30 seconds.
+- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
+  every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
+  connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
+  once: new messages, how far the Group was read elsewhere, and its details if its revision changed. After access was
+  refused twice within a minute, Mousse waits until the list of Groups changes or the window comes back.
+- MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
+  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
+  8 channels; the others are read when they are opened and when the window comes back.
+- A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
+  looked at when a message arrives, and once when its time is over.
+- A read that failed is tried again with growing pauses of up to 30 seconds.
 - More new messages than one page holds are read as up to four older pages. If that
   does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New
