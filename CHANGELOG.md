@@ -545,6 +545,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
 - Typing, streaming replies and switching chats are smoother.
+- The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

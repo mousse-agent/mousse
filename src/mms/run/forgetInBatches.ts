@@ -1,3 +1,4 @@
+import { payloadText } from './eventPayload'
 import { stableStringify } from './json'
 import type { ProfileDatabase } from './db/ProfileDatabase'
 
@@ -81,8 +82,9 @@ export function rowsPass(db: ProfileDatabase, table: string, key: string, column
 
 /**
  * The events of `type` on `threadId` that `matches` picks, their `field` blanked, read in order of `seq` through the
- * thread index. `unreadable: 'blank'`: an event that cannot be read keeps its place with a blank `field`; otherwise it
- * names no row of this thread and stays as it is.
+ * thread index. An event whose compressed text is damaged is picked by the fields it keeps beside it. `unreadable: 'blank'`:
+ * any other event that cannot be read keeps its place with a blank `field`; otherwise it names no row of this thread and
+ * stays as it is.
  */
 export function eventsPass(db: ProfileDatabase, threadId: string, type: string, field: string, blank: Blank, options: { matches?: (event: Record<string, unknown>) => boolean; unreadable?: 'blank' | 'skip' } = {}): ForgetPass {
   return {
@@ -91,31 +93,53 @@ export function eventsPass(db: ProfileDatabase, threadId: string, type: string, 
       // Ids first, then each payload sized as it comes up, as `rowsPass` does: neither the sizing nor the reading ever goes
       // past the budget by more than the one row that does not fit.
       const page = db.statement('SELECT seq FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
-      const sizeOf = db.statement('SELECT length(CAST(payload AS BLOB)) AS size FROM thread_events WHERE seq = ?')
-      const read = db.statement('SELECT payload FROM thread_events WHERE seq = ?')
-      const write = db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
+      const sizeOf = db.statement('SELECT length(CAST(payload AS BLOB)) + coalesce(length(packed), 0) AS size FROM thread_events WHERE seq = ?')
+      const read = db.statement('SELECT payload, packed FROM thread_events WHERE seq = ?')
+      const write = db.statement('UPDATE thread_events SET payload = ?, packed = NULL WHERE seq = ?')
       let changed = 0
       let bytes = 0
       let taken = 0
       let last = after
       for (const entry of page) {
-        const size = Number(sizeOf.get(Number(entry.seq))?.size ?? 0)
+        const seq = Number(entry.seq)
+        const stored = Number(sizeOf.get(seq)?.size ?? 0)
+        if (taken > 0 && bytes + stored > budget.bytes) break
+        const row = read.get(seq)
+        const text = eventText(row)
+        // A compressed event counts as what it holds, which only shows once it is read.
+        const size = Math.max(stored, text === undefined ? 0 : Buffer.byteLength(text))
         if (taken > 0 && bytes + size > budget.bytes) break
         taken++
+        last = seq
         bytes += size
-        last = Number(entry.seq)
-        const event = parsed(read.get(last)?.payload)
-        const record = event && typeof event === 'object' && !Array.isArray(event) ? event as Record<string, unknown> : undefined
-        if (!record ? options.unreadable !== 'blank' : options.matches && !options.matches(record)) continue
+        const record = recordOf(text)
+        const kept = record ? undefined : recordOf(row?.payload)
+        const picked = record ? !options.matches || options.matches(record) : options.unreadable === 'blank' || Boolean(kept && options.matches?.(kept))
+        if (!picked) continue
         const value = record?.[field]
         const next = record && (value === null || value === undefined) ? undefined : blank(value)
         if (next === undefined) continue
-        write.run(stableStringify({ ...(record ?? {}), [field]: next }), last)
+        write.run(stableStringify({ ...(record ?? kept ?? {}), [field]: next }), last)
         changed++
       }
       return { next: last, done: page.length === 0 || (taken === page.length && page.length < budget.rows), changed }
     }
   }
+}
+
+/** The event's JSON, or undefined when it cannot be read. */
+function eventText(row: Record<string, unknown> | undefined): string | undefined {
+  if (!row) return undefined
+  try {
+    return payloadText(row)
+  } catch {
+    return undefined
+  }
+}
+
+function recordOf(text: unknown): Record<string, unknown> | undefined {
+  const value = parsed(text)
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
 export function parsed(text: unknown): unknown {
