@@ -569,28 +569,27 @@ describe('the first turn in a new worktree', () => {
     await stall.running()
     const cwd = draft.manager.load()!.worktreePath
     const admin = w.git(cwd, 'rev-parse', '--absolute-git-dir')
-    const [index, settings, taken] = [join(admin, 'index.lock'), join(admin, 'config.worktree.lock'), join(home!, 'taken')]
+    const [index, settings, trying] = [join(admin, 'index.lock'), join(admin, 'config.worktree.lock'), join(home!, 'trying')]
     writeFileSync(settings, 'theirs')
     // Takes the index lock as soon as the stopped Git lets go of it.
     const other = spawn(process.execPath, ['-e', [
       'const fs = require("node:fs")',
       END_WITH_TEST,
-      'for (let n = 0; ; n++) { if (n % 1000 === 0) endWithTest(); try { fs.writeFileSync(process.argv[1], "theirs", { flag: "wx" }); break } catch {} }',
-      'fs.writeFileSync(process.argv[2], "")'
-    ].join('\n'), index, taken], { windowsHide: true, stdio: 'ignore' })
+      'fs.writeFileSync(process.argv[2], "")',
+      'for (let n = 0; ; n++) { if (n % 1000 === 0) endWithTest(); try { fs.writeFileSync(process.argv[1], "theirs", { flag: "wx" }); break } catch {} }'
+    ].join('\n'), index, trying], { windowsHide: true, stdio: 'ignore' })
     const ended = once(other, 'exit')
     pending.push(ended)
-    await once(other, 'spawn')
+    await waitFor(() => existsSync(trying), 'the other command to wait for the lock')
     abort.abort()
     expect(await stopped).toBe('AbortError')
     await ended
-    expect(existsSync(taken)).toBe(true)
     expect([index, settings].map((lock) => existsSync(lock) && readFileSync(lock, 'utf8'))).toEqual(['theirs', 'theirs'])
   }, 60_000)
 
   it.skipIf(process.platform === 'win32').each([
-    { what: 'removes the lock of a Git that had to be killed', replaced: false }, { what: 'leaves a lock that came after a Git that had to be killed', replaced: true }
-  ])('$what, also when Mousse ends meanwhile', async ({ replaced }) => {
+    { lock: 'its own lock', replaced: false }, { lock: 'not a later one', replaced: true }
+  ])('cleans up after a Git that had to be killed, also when Mousse ends meanwhile: $lock', async ({ replaced }) => {
     const w = world()
     await checkout.withCheckoutSlot(w.repo, async () => undefined)
     const stall = stallingCheckout(w, true)

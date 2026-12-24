@@ -81,6 +81,9 @@ beforeEach(async () => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-spare-')))
   repo = join(base, 'repo'); home = join(base, 'home')
   mkdirSync(repo)
+  // The computer's own settings are left out from the start. A spare is not used once they change, and Git asks a Git LFS
+  // `process` there, even an empty one, instead of a test's `smudge` and `clean`.
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(base, 'none'))
   git(repo, 'init', '-q', '-b', 'main'); git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@example.test'); git(repo, 'config', 'core.autocrlf', 'false')
   write('root.txt', 'root\n'); write('app/a.txt', 'a\n'); write('app/deep/b.txt', 'b\n'); write('other/c.txt', 'c\n'); write('.gitignore', '.env\n'); write('empty', '')
   write('run.sh', '#!/bin/sh\n'); chmodSync(join(repo, 'run.sh'), 0o755)
@@ -186,13 +189,11 @@ function stampFilter(): void {
   commit('first'); trustRepositoryPrograms(repo)
 }
 /**
- * A stand-in for the Git LFS program that answers as `cat` does, after `first`. The computer's own settings are left out:
- * Git asks a `process` there, even an empty one, instead of `smudge` and `clean`.
+ * A stand-in for the Git LFS program that answers as `cat` does, after `first`.
  */
 function gitLfs(first = ''): void {
   const bin = join(base, 'bin'); mkdirSync(bin); writeFileSync(join(bin, 'git-lfs'), `#!/bin/sh\n${first}\nexec cat\n`); chmodSync(join(bin, 'git-lfs'), 0o755)
   vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
-  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(base, 'none'))
 }
 /** Git LFS's own commands. `smudge` and `clean` go after them. */
 function lfsFilter(smudge = '', clean = ''): void {
