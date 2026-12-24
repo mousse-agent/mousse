@@ -737,6 +737,8 @@ export type CodexChatInput = {
    */
   onToolNotification?: (event: { phase: 'start' | 'complete'; callId: string; toolName?: string }) => void
   onLineEdits?: (lines: number) => void
+  /** Codex compacts the thread inside the turn (its `contextCompaction` item), as `TurnSink.compaction` takes it. */
+  onCompaction?: (phase: 'start' | 'complete' | 'failed') => void
   /** The server retries a failed model call itself (`error` with `willRetry`). */
   onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
@@ -899,6 +901,10 @@ class TurnRun {
   /** The reasoning summary part (`itemId:summaryIndex`) the last summary delta belonged to. */
   private lastReasoningKey: string | undefined
   private readonly items = new Map<string, ThreadItem>()
+  /** The compaction Codex runs now, by its item id. */
+  private compacting: string | undefined
+  /** Compactions reported complete: a repeated event is not another one. */
+  private readonly compacted = new Set<string>()
   /** Calls open on the timeline, by the call id the timeline knows: what closing one needs. */
   private readonly openTools = new Map<string, OpenCall>()
   /** One row per native helper thread (and per episode of work it is sent), by helper thread id. */
@@ -1366,6 +1372,31 @@ class TurnRun {
     else if (this.openTools.delete(callId)) this.input.onTool?.({ ...event, callId })
   }
 
+  /**
+   * One `start` and one end for each `contextCompaction` item of the turn that runs. A late item of a turn that ended
+   * neither starts nor ends one. Codex reports no end for a compaction that failed: the next item, or the turn's end, says it is over.
+   */
+  private observeCompaction(turnId: string, item: ThreadItem, done: boolean): void {
+    if (turnId !== this.turnId || this.completedTurns.has(turnId)) return
+    if (item.type !== 'contextCompaction') return this.compactionFailed()
+    if (this.compacted.has(item.id)) return
+    if (this.compacting !== item.id) {
+      this.compactionFailed()
+      this.compacting = item.id
+      this.input.onCompaction?.('start')
+    }
+    if (!done) return
+    this.compacting = undefined
+    this.compacted.add(item.id)
+    this.input.onCompaction?.('complete')
+  }
+
+  private compactionFailed(): void {
+    if (this.compacting === undefined) return
+    this.compacting = undefined
+    this.input.onCompaction?.('failed')
+  }
+
   handle(notification: CodexNotification): void {
     if (this.timing && notification.method.startsWith('item/')) this.timing.mark('firstOutput')
     const started = notificationParams(notification, 'turn/started')
@@ -1384,6 +1415,8 @@ class TurnRun {
     const completed = notificationParams(notification, 'turn/completed')
     if (completed) {
       if (!this.turnId || completed.turn.id === this.turnId) this.clearRetryTimers()
+      // One a Stop cut is shown as stopped by the orchestrator. One a steer cut is over: what waits goes in next.
+      if (!this.muted && completed.turn.id === this.turnId && !this.stopRequested()) this.compactionFailed()
       this.completedTurns.set(completed.turn.id, completed.turn)
       // A stopped or failed turn leaves its plan open for `closeTools`, which ends it as stopped.
       // Nor does a turn that completed after Stop was requested: Stop ends what it shows.
@@ -1464,6 +1497,7 @@ class TurnRun {
         const clientId = (item as { clientId?: unknown }).clientId
         if (typeof clientId === 'string' && clientId) this.onUserMessage?.(clientId)
       }
+      this.observeCompaction(itemStarted.turnId, item, false)
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage' && !this.parts.has(item.id)) {
@@ -1480,6 +1514,7 @@ class TurnRun {
     const itemCompleted = notificationParams(notification, 'item/completed')
     if (itemCompleted) {
       const { item } = itemCompleted
+      if (item.type === 'contextCompaction') this.observeCompaction(itemCompleted.turnId, item, true)
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage') {
