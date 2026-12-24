@@ -66,7 +66,7 @@ app.whenReady().then(async () => {
       }
       await during('driven: typed', async () => assert.deepEqual(await typed('hello'), ['hello', '']))
       await during('driven: clicked and typed', async () => {
-        const { x, y } = await page.executeJavaScript('(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(other.getBoundingClientRect())')
+        const { x, y } = await page.executeJavaScript('(({ x, y, width, height }) => ({ x: (x + width / 2) / innerWidth, y: (y + height / 2) / innerHeight }))(other.getBoundingClientRect())')
         await tabs.input(id, tabs.documentVersion(id), { kind: 'click', x, y })
         await wait(100)
         assert.deepEqual(await typed('there'), ['hello', 'there'])
