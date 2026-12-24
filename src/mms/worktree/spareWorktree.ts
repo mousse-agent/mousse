@@ -14,7 +14,7 @@ import { measureTree, skipKey } from '../lifecycle/diskMeasure'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
 import { canonicalPathAsync } from '../lifecycle/canonicalPath'
 import { isProcessAlive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
-import { withCheckoutSlot } from './checkoutSlots'
+import { onSeparateDisks, withCheckoutSlot } from './checkoutSlots'
 import { changeSpareUses, checkoutBytes, inUse, readSpareUses, SPARE_LIMITS, spareDrive, sparesThatFit, type SpareUse } from './spareLimits'
 import { checkoutConfig, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, LONG_PATHS, populateWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from './worktreeCheckout'
 import { assertWorktreeFolderConnected, spareWorktreeBases, worktreeFolderFreeFor } from './worktreeLayout'
@@ -50,8 +50,12 @@ const MOVABLE_INDEX = ['-c', 'core.splitIndex=false', '-c', 'core.untrackedCache
 /** Above this many changed files, and a quarter of all files, a spare can take longer than a checkout on a busy drive. */
 const FEW_CHANGES = 1_000
 
-/** How long after a thread's files are written the next spare is built, and after the project moved it is refreshed. */
-export const SPARE_TIMING = { afterThreadMs: 2_000, afterMoveMs: 5_000 }
+/**
+ * How long after a thread's files are written the next spare is built, and after the project moved it is refreshed. A
+ * refresh gets `refreshEndMs` to end when another repository's thread needs the drive: most take less, and one that is
+ * stopped costs a whole build.
+ */
+export const SPARE_TIMING = { afterThreadMs: 2_000, afterMoveMs: 5_000, refreshEndMs: 1_000 }
 /** For tests: runs at each step of making or using a spare, with the folder it works on. */
 export const spareProbe: { step?: (step: SpareStep, folder: string) => void | Promise<void> } = {}
 export type SpareStep = 'build-made' | 'build-written' | 'refresh-taken' | 'refresh-written' | 'claim-taken' | 'claim-written' | 'claim-parts' | 'claim-moving' | 'claim-moved' | 'drop'
@@ -88,7 +92,16 @@ export interface SpareRepository {
   top: string
 }
 
-interface Work { stop: AbortController; writing: boolean; awaited: boolean; done: Promise<void> }
+interface Work {
+  stop: AbortController
+  /** It began to write, so a thread of this repository waits for it. */
+  writing: boolean
+  /** What it does in its drive's checkout slot now. Another thread's checkout there would wait for it. */
+  holding?: 'build' | 'refresh'
+  /** A thread waits for it. */
+  awaited: boolean
+  done: Promise<void>
+}
 interface RepositoryState {
   repository: SpareRepository
   prefix: readonly string[]
@@ -99,6 +112,10 @@ interface RepositoryState {
   /** Spares in a row that did not fit a thread's settings, and builds in a row that failed. See {@link givenUp}. */
   refused: number
   failed: number
+  /** The last try gave no spare, so it keeps no place for one ({@link comingSpares}). */
+  without?: boolean
+  /** There was no place for it beside the spares of repositories used later. */
+  gaveWay?: boolean
   /** The settings and trust those were counted with ({@link currentPlan}). */
   settings?: string
   /** The space the files of a commit take with some settings (`key`), so that it is not counted again. */
@@ -112,6 +129,8 @@ const states = new Map<string, RepositoryState>()
 /** Threads whose files are being written now. No spare is built meanwhile: it would take the drive's checkout slot from them. */
 let threadsWriting = 0
 const drops = new Set<Promise<void>>()
+/** Spares that could not be deleted, by folder, with their repository's id. The next clean-up tries again. */
+const undeleted = new Map<string, string>()
 /** Ends the wait of each delete that waits for a thread to start ({@link dropAfterStart}). */
 const waitingDrops = new Set<() => void>()
 
@@ -184,7 +203,10 @@ function dropSpare(folder: string, repositoryId: string, after?: Promise<void>):
     for (const part of ['files', 'git']) await rm(join(folder, part), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     await unlink(join(folder, RECORD))
     await removeEmpty(folder)
-  })().catch((error: unknown) => { console.warn('[spare] a used spare worktree could not be deleted; the next start tries again', { error: errorText(error) }) })
+  })().then(() => { undeleted.delete(folder) }, (error: unknown) => {
+    if (!undeleted.has(folder)) console.warn('[spare] a used spare worktree could not be deleted; the next clean-up tries again', { error: errorText(error) })
+    undeleted.set(folder, repositoryId)
+  })
   drops.add(work)
   void work.finally(() => { drops.delete(work) })
 }
@@ -361,6 +383,15 @@ async function putReady(folder: string, base: string): Promise<boolean> {
   }
 }
 
+/** Runs what writes a spare in the slot of its drive. */
+function holdingSlot<T>(path: string, work: Work, step: 'build' | 'refresh', write: () => Promise<T>): Promise<T> {
+  return withCheckoutSlot(path, async () => {
+    work.writing = true
+    work.holding = step
+    try { return await write() } finally { work.holding = undefined }
+  }, work.stop.signal)
+}
+
 /** Builds the repository's spare at its project's HEAD. */
 async function build(state: RepositoryState, work: Work, current: Awaited<ReturnType<typeof currentPlan>>, key: string): Promise<void> {
   const { repository, prefix } = state
@@ -385,13 +416,12 @@ async function build(state: RepositoryState, work: Work, current: Awaited<Return
     if (plan.sparse) await worktreeGit(files, [...prefix, 'sparse-checkout', 'set', plan.sparse.cone ? '--cone' : '--no-cone', '--stdin'], plan.sparse.patterns)
     if (state.size?.key !== key) await assertSize(state, key, await checkoutBytes(files, commit))
     const { bytes } = state.size!
-    await withCheckoutSlot(files, async () => {
-      work.writing = true
+    await holdingSlot(files, work, 'build', async () => {
       before = await inputs()
       await assertRoom(state, bytes)
       work.stop.signal.throwIfAborted()
       await worktreeGit(files, [...prefix, ...plan.settings, ...MOVABLE_INDEX, 'checkout', 'HEAD'])
-    }, work.stop.signal)
+    })
     await spareProbe.step?.('build-written', folder)
     await assertClean(files, prefix)
     if (before !== await inputs()) throw new Error('Git\'s settings changed while the spare was built.')
@@ -423,29 +453,51 @@ async function assertSize(state: RepositoryState, key: string, bytes: number): P
   const tooLarge = bytes > SPARE_LIMITS.spareBytes
   await changeSpareUses(home, (uses) => {
     const use = uses[repositoryId]
-    if (use && tooLarge) use.tooLargeBytes = bytes
-    else delete use?.tooLargeBytes
+    if (!use) return
+    use.bytes = bytes
+    if (tooLarge) use.tooLargeBytes = bytes
+    else delete use.tooLargeBytes
   })
   if (tooLarge) throw new NoRoom(`The files take ${inGb(bytes)}, which is too large for a spare.`)
 }
 
+/**
+ * The spares that are not ready now but will be, as while a thread takes one or it is built again. A repository whose last
+ * try gave no spare is left out until one does: it must not keep the place of one that can have a spare.
+ */
+async function comingSpares(uses: Record<string, SpareUse>, device: string): Promise<Array<{ repositoryId: string; bytes: number; lastUsedAt: number }>> {
+  const coming = []
+  for (const { repository: { base, repositoryId }, without, size } of states.values()) {
+    const use = uses[repositoryId]
+    const bytes = size?.bytes ?? use?.bytes
+    if (without || !use || !inUse(use) || resolve(use.base) !== resolve(base) || !bytes || bytes > SPARE_LIMITS.spareBytes) continue
+    if (await spareDrive.device(base).catch(() => undefined) === device) coming.push({ repositoryId, bytes, lastUsedAt: use.lastUsedAt })
+  }
+  return coming
+}
+
 /** Throws unless a spare of this size leaves enough free. Spares of repositories used longer ago make way for it. */
-async function assertRoom({ repository: { home, base, repositoryId } }: RepositoryState, bytes: number): Promise<void> {
+async function assertRoom(state: RepositoryState, bytes: number): Promise<void> {
+  const { home, base, repositoryId } = state.repository
   const free = await spareDrive.free(base)
   if (free - bytes < SPARE_LIMITS.leaveFreeBytes) throw new NoRoom(`Only ${inGb(free)} is free on the drive.`)
   const device = await spareDrive.device(base)
+  const uses = await readSpareUses(home)
   const others = (await readySpares(home)).filter((spare) => spare.device === device && spare.repositoryId !== repositoryId)
-  const own = { bytes, lastUsedAt: (await readSpareUses(home))[repositoryId]?.lastUsedAt ?? Date.now() }
-  const kept = sparesThatFit<{ bytes: number; lastUsedAt: number }>([own, ...others])
-  if (!kept.has(own)) throw new NoRoom('Spares of repositories used later fill the drive\'s share.')
+  const coming = (await comingSpares(uses, device)).filter((spare) => ![repositoryId, ...others.map((other) => other.repositoryId)].includes(spare.repositoryId))
+  const own = { bytes, lastUsedAt: uses[repositoryId]?.lastUsedAt ?? Date.now() }
+  const fitting = (spares: Array<{ bytes: number; lastUsedAt: number }>) => sparesThatFit([own, ...spares])
+  const kept = fitting(others)
+  // One that is still coming would have this one deleted.
+  state.gaveWay = !kept.has(own) || !fitting([...others, ...coming]).has(own)
+  if (state.gaveWay) throw new NoRoom('Spares of repositories used later fill the drive\'s share.')
   for (const spare of others) if (!kept.has(spare)) await dropReady(spare)
 }
 
 /** Brings the ready spare to the project's HEAD. False when it was taken or thrown away instead, and none is ready. */
 async function refresh(state: RepositoryState, work: Work, current: Awaited<ReturnType<typeof currentPlan>>, key: string): Promise<boolean> {
   const { repository, prefix } = state
-  return withCheckoutSlot(repository.base, async () => {
-    work.writing = true
+  return holdingSlot(repository.base, work, 'refresh', async () => {
     const folder = await takeFolder(repository, READY, 'refresh')
     if (!folder) return false
     const scope = gitCancellationScope(work.stop.signal)
@@ -470,28 +522,28 @@ async function refresh(state: RepositoryState, work: Work, current: Awaited<Retu
       if (!done) dropSpare(folder, repository.repositoryId, scope.survivorsGone())
       await scope.survivorsGone()
     }
-  }, work.stop.signal)
+  })
 }
 
-/** Makes sure the repository has a spare at its project's HEAD. */
-async function prepare(state: RepositoryState, work: Work): Promise<void> {
+/** Makes sure the repository has a spare at its project's HEAD. False when it can have none now. */
+async function prepare(state: RepositoryState, work: Work): Promise<boolean> {
   const { base, repositoryId, checkout } = state.repository
   await assertWorktreeFolderConnected(base)
-  if (!await isFolder(dirname(base))) return
+  if (!await isFolder(dirname(base))) return false
   await mkdir(base).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error })
-  if (!await isFolder(base)) return
+  if (!await isFolder(base)) return false
   await clearBase(base, repositoryId)
   const current = await currentPlan(state.repository)
   if (state.settings !== current.settings) Object.assign(state, { settings: current.settings, refused: 0, failed: 0 })
-  if (givenUp(state)) return
+  if (givenUp(state)) return false
   const key = `${current.commit}\n${current.settings}`
   const ready = join(base, READY)
   if (await exists(ready)) {
     const made = (await readRecord(ready, repositoryId))?.made
     // Not Mousse's: it stays, and this repository gets no spare.
-    if (!made) { console.warn('[spare] something else is in the place of the spare worktree', { checkout }); return }
+    if (!made) { console.warn('[spare] something else is in the place of the spare worktree', { checkout }); return false }
     if (madeThisBoot(made) && made.layout === current.layout && made.trust === current.trust) {
-      if (made.commit === current.commit || await refresh(state, work, current, key)) return
+      if (made.commit === current.commit || await refresh(state, work, current, key)) return true
     } else {
       const old = await takeFolder(state.repository, READY, 'drop')
       if (old) dropSpare(old, repositoryId)
@@ -506,6 +558,7 @@ async function prepare(state: RepositoryState, work: Work): Promise<void> {
     }
     await build(state, work, current, key)
     state.failed = 0
+    return true
   } catch (error) {
     // One that made way for a thread, or for Mousse to stop, did not fail.
     if (!work.stop.signal.aborted && !(error instanceof NoRoom)) state.failed++
@@ -523,11 +576,16 @@ function schedule(state: RepositoryState, delay: number): void {
     if (state.work) { state.again = true; return }
     const work: Work = { stop: new AbortController(), writing: false, awaited: false, done: Promise.resolve() }
     state.work = work
-    work.done = inBackgroundGitLane(() => prepare(state, work)).catch((error: unknown) => {
+    const hadPlace = !state.without
+    work.done = inBackgroundGitLane(() => prepare(state, work)).then((made) => { state.without = !made }, (error: unknown) => {
       if (error instanceof NoRoom) console.info('[spare] no spare worktree was made', { reason: error.message })
-      else if (!work.stop.signal.aborted) console.warn('[spare] no spare worktree was made', { error: errorText(error) })
+      else if (work.stop.signal.aborted) return
+      else console.warn('[spare] no spare worktree was made', { error: errorText(error) })
+      state.without = true
     }).finally(() => {
       state.work = undefined
+      // Its place is free for one that gave way to it.
+      if (hadPlace && state.without) for (const other of states.values()) if (other !== state && other.gaveWay) schedule(other, 0)
       if (work.writing) void tidySpares(state.repository.home)
       if (state.again && states.get(state.repository.base) === state) schedule(state, 0)
       state.again = false
@@ -567,6 +625,7 @@ async function claim(state: RepositoryState, signal: AbortSignal | undefined): P
     signal?.addEventListener('abort', () => resolve(), { once: true })
     void work.done.then(resolve)
   })
+  if (signal?.aborted) work.awaited = false
   signal?.throwIfAborted()
   folder = await takeFolder(state.repository, READY, 'claim')
   return { folder, waitedMs: Math.round(performance.now() - startedAt) }
@@ -688,6 +747,21 @@ async function useSpare(folder: string, input: WorktreeFilesInput & { spare: Non
   await run(worktreePath, [...prefix, ...plan.settings, 'checkout', 'HEAD'])
 }
 
+const threadNeedsDrive = (work: Work): void => { work.stop.abort(new DOMException('A thread needs the drive', 'AbortError')) }
+
+/**
+ * Before a thread's checkout: stops the spares that are being written on its drive, which it would wait for. They are built
+ * again after the thread. One that another thread waits for goes on, and so does one known to be on another drive.
+ */
+async function freeDrive(worktreePath: string): Promise<void> {
+  await Promise.all([...states.values()].map(async ({ work, repository }) => {
+    if (!work?.holding || await onSeparateDisks(repository.base, worktreePath)) return
+    const stop = (): void => { if (work.holding && !work.awaited) threadNeedsDrive(work) }
+    if (work.holding === 'refresh') setTimeout(stop, SPARE_TIMING.refreshEndMs).unref()
+    else stop()
+  }))
+}
+
 /** Remembers that the repository got a new worktree now. */
 function noteUsed({ home, repositoryId, base, commonDir, checkout, top }: SpareRepository): void {
   changeSpareUses(home, (uses) => { uses[repositoryId] = { ...uses[repositoryId], base, commonDir, checkout, top, lastUsedAt: Date.now() } })
@@ -704,7 +778,7 @@ class SpareRefused extends Error {}
 export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ from: 'spare' | 'checkout'; waitedMs: number }> {
   threadsWriting++
   // Spares that wait for their turn on a drive make way for this thread; one of them may be on its drive.
-  for (const other of states.values()) if (other.work && !other.work.writing) other.work.stop.abort(new DOMException('A thread needs the drive', 'AbortError'))
+  for (const { work } of states.values()) if (work && !work.writing) threadNeedsDrive(work)
   const { spare } = input
   let state: RepositoryState | undefined
   let waitedMs = 0
@@ -715,6 +789,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
       const { adminDir: _adminDir, clearStopped: _clearStopped, ...repository } = spare
       state = states.get(spare.base) ?? { repository, prefix: input.prefix ?? [], refused: 0, failed: 0 }
       state.repository = repository
+      state.without = false
       states.set(spare.base, state)
       noteUsed(repository)
       const claimed = await claim(state, input.signal).catch((error: unknown) => {
@@ -741,6 +816,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
         }
       }
     }
+    await freeDrive(input.worktreePath)
     await populateWorktree({
       ...input,
       beforeCheckout: async () => {
@@ -773,7 +849,9 @@ async function readySpares(home: string): Promise<ReadySpare[]> {
   return spares
 }
 
+/** Deletes a ready spare that has no place now. */
 async function dropReady(spare: Pick<SpareRepository, 'base' | 'repositoryId'>): Promise<void> {
+  Object.assign(states.get(spare.base) ?? {}, { without: true, gaveWay: true } satisfies Partial<RepositoryState>)
   const folder = await takeFolder(spare, READY, 'drop')
   if (folder) dropSpare(folder, spare.repositoryId)
 }
@@ -812,6 +890,8 @@ function tidyInTurn(work: () => Promise<void>): Promise<void> {
  */
 export function tidySpares(home: string): Promise<void> {
   return tidyInTurn(async () => {
+    // A folder that is not there can be on a drive that is not connected.
+    for (const [folder, repositoryId] of undeleted) if (await isFolder(folder)) dropSpare(folder, repositoryId)
     if (unwanted) { await removeReady(await readySpares(home)); return }
     // A thread notes its repository as used right when its state is made, so a state here has its note before the read below.
     const known = [...states]
@@ -910,12 +990,18 @@ export async function startSpares(home: string): Promise<number> {
   await tidySpares(home)
   if (!enabled) return cleared
   const uses = Object.entries(await readSpareUses(home))
+  const found: RepositoryState[] = []
   for (const { path, repositoryId, current } of await spareWorktreeBases(home)) {
     const [, use] = uses.find(([id, { base }]) => id === repositoryId && resolve(base) === resolve(path)) ?? []
     if (!use || !current || !await isFolder(use.checkout) || !enabled || states.has(path)) continue
     const { commonDir, checkout, top } = use
     const state: RepositoryState = { repository: { home, base: path, repositoryId, commonDir, checkout, top }, prefix: LONG_PATHS, refused: 0, failed: 0 }
     states.set(path, state)
+    found.push(state)
+  }
+  // Once all are known: each looks at the others for its place.
+  for (const state of found) {
+    if (states.get(state.repository.base) !== state) continue
     follow(state)
     schedule(state, SPARE_TIMING.afterThreadMs)
   }

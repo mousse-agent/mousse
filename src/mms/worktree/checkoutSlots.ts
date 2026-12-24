@@ -57,13 +57,29 @@ async function macDisk(path: string): Promise<string | undefined> {
   return /<key>ParentWholeDisk<\/key>\s*<string>(disk[0-9]+)<\/string>/.exec(plist)?.[1]
 }
 
+/** The disk each volume (`stat().dev`) was found on last. */
+const disksFound = new Map<number, string>()
+
 async function physicalDisk(path: string): Promise<string> {
   try {
-    if (process.platform === 'win32') return await windowsDisk(await realpath(path)) ?? 'unknown'
-    if (process.platform === 'darwin') return await macDisk(path) ?? 'unknown'
-    if (process.platform === 'linux') return await linuxDisk(path) ?? 'unknown'
+    const disk = process.platform === 'win32' ? await windowsDisk(await realpath(path))
+      : process.platform === 'darwin' ? await macDisk(path)
+        : process.platform === 'linux' ? await linuxDisk(path) : undefined
+    if (disk) {
+      disksFound.set((await stat(path)).dev, disk)
+      return disk
+    }
   } catch { /* Multiple unresolved volumes share the conservative fallback. */ }
   return 'unknown'
+}
+
+/**
+ * Whether checkouts at the two paths are known not to wait for each other. The system is not asked, which takes a while:
+ * false until a checkout was made on both disks.
+ */
+export async function onSeparateDisks(one: string, other: string): Promise<boolean> {
+  const [first, second] = await Promise.all([one, other].map((path) => stat(path).then(({ dev }) => disksFound.get(dev), () => undefined)))
+  return Boolean(first && second && first !== second)
 }
 
 /**
