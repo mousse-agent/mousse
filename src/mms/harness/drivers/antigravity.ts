@@ -115,8 +115,8 @@ export function antigravityDriver(options: {
     mcpImageResults: (modelId) => modelId === 'gemini-helium',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
-    // Sign-in and sign-out run in Mousse, whichever executable runs.
-    ownsSignIn: true,
+    // The first entry's sign-in is this computer's `agy` one, whichever executable runs; an added one's is in its home.
+    sharedSignIn: true,
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
@@ -159,7 +159,7 @@ export function antigravityDriver(options: {
           // The account's email shows hidden beside the status, so a second entry's account can be told apart.
           const email = signedIn ? service.accountEmail() : undefined
           return signedIn
-            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ...(email ? { account: { label: email } } : {}) }
+            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ownedByMousse: true, ...(email ? { account: { label: email } } : {}) }
             : { state: 'signed_out', methodLabel: 'Google sign-in', ...(shared ? { message: shared } : {}) }
         },
         // Turn admission reads the recorded sign-in only: it never starts the agent.

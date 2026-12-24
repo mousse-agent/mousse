@@ -959,36 +959,27 @@ export class AntigravityProviderService {
   }
 
   /**
-   * Signs the agent out. On the first entry's `agy` that is this computer's `agy` sign-in, which every profile shares.
-   * An entry with a home of its own deletes the agent's folders in that home instead (its sign-in file with them):
-   * `agy`'s own sign-out may also clear the computer's keyring, which is another entry's sign-in.
+   * Signs the entry out in this profile. `agy`'s own sign-out never runs: it would end this computer's sign-in, which
+   * the user's own `agy` and other profiles use. An entry with a home of its own deletes the agent's folders in that
+   * home, its sign-in file with them. The first entry deletes the file `agy` keeps in the profile's folders where the
+   * computer has no keyring, and otherwise only stops using the computer's sign-in.
    */
   async logout(): Promise<void> {
     for (const session of this.loginSessions) session.abort.abort()
     this.closeAll()
-    // A sign-in file still in the home would stay signed in: a failed delete fails the sign-out, and nothing is reset.
+    // A sign-in file that stayed would stay signed in: a failed delete fails the sign-out, and nothing is reset.
     if (this.options.entry) await this.deleteAgentFolders()
-    try {
-      if (!this.options.entry && this.binary()) {
-        const active = this.acp.launch('sign_out')
-        try {
-          await this.acp.initialize(active)
-          await active.connection.agent.request(methods.agent.logout, {})
-        } finally { this.acp.close(active) }
-      }
-    } catch {
-      // A revoked or expired Google session makes the agent refuse (or ask for sign-in again); the local reset below is what counts.
-    } finally {
-      this.settings.nativeSignedIn = false
-      delete this.settings.homeSignIn
-      this.isolationError = undefined
-      this.settings.models = []
-      delete this.settings.modelsRefreshedAt
-      this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
-      this.settings.sessions = {}
-      this.save()
-      this.notifyChanged()
-    }
+    else for (const bot of [false, true])
+      await rm(join(antigravityGeminiHome(this.geminiRoot, bot), ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_TOKEN_FILE), { force: true, maxRetries: 25, retryDelay: 200 })
+    this.settings.nativeSignedIn = false
+    delete this.settings.homeSignIn
+    this.isolationError = undefined
+    this.settings.models = []
+    delete this.settings.modelsRefreshedAt
+    this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
+    this.settings.sessions = {}
+    this.save()
+    this.notifyChanged()
   }
 
   /**
@@ -1329,7 +1320,7 @@ async function removeAgentHome(home: string, folders?: readonly string[]): Promi
 const AGY_AUTH_LINE = /applyAuthResult: email=([^\s,]+),/g
 /** `agy`'s log names: `cli-<YYYYMMDD_HHMMSS>.log` and `acp-server-<YYYYMMDD_HHMMSS>-<pid>.log`. */
 const AGY_LOG_NAME = /^(?:cli|acp-server)-(\d{8}_\d{6})(?:-\d+)?\.log$/
-/** The newest logs looked at: a launch that names no account (a sign-out, a failed start) is passed over, not many. */
+/** The newest logs looked at: a launch that names no account (a failed start) is passed over, not many. */
 const AGY_LOGS_READ = 8
 /** The start of a log holds its sign-in line; more than any log's start. */
 const AGY_LOG_HEAD_BYTES = 256 * 1024

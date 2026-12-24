@@ -8,10 +8,10 @@
  */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AntigravityProviderService, SHARED_SIGN_IN_MESSAGE, type AntigravityEntry } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
+import { ANTIGRAVITY_TOKEN_FILE, AntigravityProviderService, SHARED_SIGN_IN_MESSAGE, type AntigravityEntry } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import type { HarnessGatewayEvent } from '../src/mms/harness/gateway'
 import { instanceStateDir } from '../src/mms/harness/instances'
@@ -93,12 +93,11 @@ function entryService(home: string, entry: AntigravityEntry | undefined, agent: 
 }
 
 describe('Antigravity entries in the gateway', () => {
-  function profile() {
+  function profile(first: Agent = { signedIn: false, requests: [] }) {
     const home = newHome()
     let stored: unknown
     let seedVersion: number | undefined
     const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
-    const first: Agent = { signedIn: false, requests: [] }
     const agents = new Map<string, Agent>()
     const entryRuntimes = new Map<string, AntigravityProviderService>()
     const builtIn = entryService(home, undefined, first)
@@ -167,6 +166,39 @@ describe('Antigravity entries in the gateway', () => {
     expect(readFileSync(join(skills, 'SKILL.md'), 'utf8')).toBe('mine')
     expect(existsSync(join(homeOf(third.instanceId), 'gemini-home', 'antigravity-acp', 'token'))).toBe(true)
     expect(existsSync(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp', 'token'))).toBe(true)
+  })
+
+  it('signing the first entry out stays in its profile: agy is not signed out, and another profile still runs on it', async () => {
+    const computer: Agent = { signedIn: true, requests: [] }
+    const [one, two] = [profile(computer), profile(computer)]
+    // Where the computer has no keyring, agy keeps the sign-in in the folders of the profile it runs in.
+    const signInFile = (home: string, folder: string) => join(home, 'providers', 'antigravity', folder, 'antigravity-acp', ANTIGRAVITY_TOKEN_FILE)
+    const files = (home: string) => ['gemini-home', 'bot-gemini-home'].map((folder) => signInFile(home, folder))
+    for (const file of [...files(one.home), ...files(two.home)]) {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, 'sign-in')
+    }
+    for (const { signIn } of [one, two]) await signIn('antigravity')
+    const run = ({ harness }: typeof one) => harness.bind(harness.resolveStored({ instanceId: 'antigravity', llmProvider: 'antigravity', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
+
+    const signedOut = await one.harness.instances.signOut('antigravity')
+    expect(signedOut.auth).toMatchObject({ state: 'signed_out', message: 'Signed out in Mousse. Your Google Antigravity sign-in on this computer is unchanged.' })
+    expect(computer.requests).not.toContain(methods.agent.logout)
+    await expect(run(one)).rejects.toMatchObject({ code: 'signed_out' })
+    expect(files(one.home).map((file) => existsSync(file))).toEqual([false, false])
+    expect((await two.harness.instances.recheck('antigravity')).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
+    await expect(run(two)).resolves.toBeDefined()
+    expect(files(two.home).map((file) => existsSync(file))).toEqual([true, true])
+
+    // Signing in again uses the computer's sign-in while it works, and asks Google when it does not.
+    await one.signIn('antigravity')
+    expect(computer.requests).not.toContain(methods.agent.authenticate)
+    await expect(run(one)).resolves.toBeDefined()
+    await one.harness.instances.signOut('antigravity')
+    computer.signedIn = false
+    await one.signIn('antigravity')
+    expect(computer.requests).toContain(methods.agent.authenticate)
+    await expect(run(one)).resolves.toBeDefined()
   })
 
   it('removing the first entry deletes nothing of agy\'s', async () => {
@@ -293,9 +325,5 @@ describe('the sign-in of an entry with a home of its own', () => {
     expect(existsSync(join(entry.home, 'gemini-home'))).toBe(false)
     expect(lstatSync(join(userConfig, 'skills')).isSymbolicLink()).toBe(true)
     expect(readFileSync(join(userConfig, 'skills', 'SKILL.md'), 'utf8')).toBe('mine')
-    // The first entry still signs agy out on this computer.
-    const firstAgent: Agent = { signedIn: true, requests: [] }
-    await entryService(newHome(), undefined, firstAgent).logout()
-    expect(firstAgent.requests).toContain(methods.agent.logout)
   })
 })

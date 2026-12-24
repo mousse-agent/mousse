@@ -3369,14 +3369,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * Whether Mousse owns the instance's sign-in: a private home, a Mousse-managed agent, or a pi
-   * provider key Mousse stores, or a driver whose sign-in is always Mousse's (Antigravity's Google
-   * session, whichever executable runs). The built-in CLIs use the user's own terminal login.
+   * provider key Mousse stores. The built-in CLIs use the user's own terminal login.
    */
   private ownsSignIn(record: InstanceRecord): boolean {
-    if (record.entry.driver === 'pi' || record.driver.ownsSignIn) return true
-    // One sign-in per computer: Mousse's own copy uses the user's sign-in too.
+    if (record.entry.driver === 'pi' || record.env.home) return true
+    // This computer's sign-in: Mousse's own copy uses it too.
     if (record.driver.sharedSignIn) return false
-    if (record.env.home) return true
     return Boolean(record.runtime.managed?.()) && !record.config.binaryPath
   }
 
@@ -4474,8 +4472,9 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     // Signed out in Mousse on the user's own sign-in (their CLI's home): reconnecting only clears the
-    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command.
-    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record)
+    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command. A
+    // `sharedSignIn` driver's own sign-in checks that itself, and signs in only when it has to.
+    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record) && !(record.driver.sharedSignIn && runtime.signIn)
     if (!reconnecting && !runtime.signIn) return harnessFail('unsupported', 'This provider has no sign-in.', instanceId)
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind === 'sign_in'))
       return harnessFail('operation_busy', 'A sign-in is already running for this provider.', instanceId)
