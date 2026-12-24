@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ACCENT_COLORS, APP_GLASS_INTENSITY_DEFAULT, ACRYLIC_INTENSITY_DEFAULT, appGlassTokens, getDefaultSettings, normalizeAppearance, THEME_OPTIONS } from '../../src/shared/settings'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/settings/AppearanceSettings') }, 120_000)
 
 describe('window transparency and in-app glass settings', () => {
   it('keeps the current look on upgrade and for new installs: in-app glass off, window transparency as stored', () => {

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { guiSendFailureAnswer } from '../../src/main/mms/requestErrors'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -118,6 +119,9 @@ async function send(text: string): Promise<void> {
 }
 
 const savedDraft = () => (JSON.parse(window.localStorage.getItem(`mousse-profile-${PROFILE}-workspace`) ?? '{}') as { composerDrafts?: Record<string, string> }).composerDrafts?.[THREAD]
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
