@@ -8,6 +8,7 @@ import {
 import { errorText } from '../devices/useDaemonCall'
 import { showToast } from '../ui/Toast'
 import { Modal } from '../ui/Modal'
+import { Checkbox } from '../ui/Tick'
 import { accountQuestion } from './accountPhones'
 import { AllowPrompt } from './AllowPrompt'
 import { useEngineStatus } from './useEngineStatus'
@@ -45,8 +46,7 @@ function AlsoAllowOn({
       <p className="settings-muted">The selected computers get the same access when they receive the approval.</p>
       {computers.map((computer) => (
         <label key={computer.endpoint} className="engine-share-item">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={!unticked.has(computer.endpoint)}
             disabled={busy}
             onChange={(event) => onTick(computer.endpoint, event.target.checked)}

@@ -49,7 +49,6 @@
   column-gap: var(--space-16);
 }
 .skills-mcp-access-labels {
-  margin-right: var(--space-16);
   align-self: flex-end;
   color: var(--text-secondary);
   font-size: 12px;
