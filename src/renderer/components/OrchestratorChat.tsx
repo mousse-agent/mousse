@@ -135,11 +135,12 @@ import { mayAnswerCard } from '../../shared/spokenWords'
 import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine, watchSendTaken } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
+import { describeStatus } from '../../shared/harness/status'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
+import { openAddProvider, openProvider, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast, useToastObstruction } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
@@ -2041,9 +2042,22 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // its text stays in that thread's draft.
   const handleSendRef = useRef<typeof handleSend | null>(null)
   const selectionRead = profileDefault !== undefined
+  // Nothing can answer: no model is chosen, none is offered, and no provider is ready or still to be checked.
+  const noAi = selectionRead && !activeThread?.runsOn && !selectedModel.model && providers.length === 0 &&
+    (remoteNode ? remoteOptions.loaded : Boolean(providerSnapshots) && !providerSnapshots!.some((entry) =>
+      entry.enabled.effective && (describeStatus(entry).tone === 'ready' || awaitsFirstCheck(entry.instanceId, providerSnapshots))))
+  const noAiRef = useRef(noAi)
+  noAiRef.current = noAi
+  const connectAi = () => {
+    if (remoteNode) return openProvidersOf(remoteNode)
+    // An agent that only needs its sign-in is shown with it, rather than offered as another account.
+    const signedOut = providerSnapshots?.find((entry) => entry.enabled.effective && entry.install.state === 'installed' && describeStatus(entry).nextStep?.action === 'sign_in')
+    if (signedOut) openProvider(signedOut.instanceId)
+    else openAddProvider({ andReturn: true })
+  }
   useEffect(() => {
     if (sidePanel || !workspaceReady || !selectionRead) return
-    if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
+    if (pane.getState().takeWarmSend(activeThreadId) && !noAiRef.current) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
   // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
   // given goes as its first message, the draft it opened with.
@@ -3065,7 +3079,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
     ? 'Preparing message…'
-    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : noAi ? 'Connect an AI first' : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -3390,6 +3404,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),
                 // The models of a chat that runs on another computer are set up there, as is where it compacts.
                 onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
+                ...(noAi ? { onConnectAi: connectAi } : {}),
                 contextUsage,
                 contextOpen,
                 onContextOpenChange: setContextOpen,

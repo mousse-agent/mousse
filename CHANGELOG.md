@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
+- With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.
+- Add provider now finds Codex when you search for "ChatGPT", and no longer calls your first one "Codex 2". Close it and you are back where you were.
+- In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.

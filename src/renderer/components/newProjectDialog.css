@@ -1,5 +1,10 @@
 /* New project: the search palette's surface, header, rows and footer (thread-search.css), as wide as the New thread
    picker. Rows lead with an icon in a soft square; the highlight is a background only. */
+/* With the other dialogs, over first-run setup (999), whose Clone opens it. */
+.thread-search-overlay.new-project-overlay {
+  z-index: 1000;
+}
+
 .thread-search-dialog.new-project-dialog {
   width: min(720px, calc(100vw - 32px));
 }

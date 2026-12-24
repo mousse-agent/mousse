@@ -66,6 +66,8 @@ export interface DriverInfo {
    * with its defaults and starts that sign-in at once; Configure manually stays beside it.
    */
   signInLabel?: string
+  /** Names people know it by that its label and description do not say, for the Add dialog's search. */
+  knownAs?: string
 }
 
 /** The entry runs Mousse's own Codex download with Sign in with ChatGPT. */
@@ -95,7 +97,8 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     homeHint: '~/.codex',
     setups: true,
     managedTakesEnv: true,
-    signInLabel: 'Continue with ChatGPT'
+    signInLabel: 'Continue with ChatGPT',
+    knownAs: 'OpenAI'
   },
   antigravity: {
     label: 'Antigravity',
@@ -110,7 +113,8 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     // The first entry only: an entry with a home of its own signs out of that home alone.
     signOutHint: 'Also signs out agy on this computer',
     bestEffortNaming: 'Antigravity is told not to use tools; a few native actions could still run before Mousse stops them.',
-    signInLabel: 'Continue with Google'
+    signInLabel: 'Continue with Google',
+    knownAs: 'Gemini'
   },
   cursor: {
     label: 'Grok Build',
@@ -153,6 +157,17 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     multiInstance: false,
     customModels: true
   }
+}
+
+/** Mousse looked for the agent on this computer and it is not there. */
+export function isMissing(snapshot: InstanceSnapshot): boolean {
+  return Boolean(snapshot.checkedAt || snapshot.stale) && snapshot.install.state === 'not_installed'
+}
+
+/** On, signed out, and Mousse can sign it in; one still being installed counts, as its sign-in need not wait. */
+export function awaitsSignIn(snapshot: InstanceSnapshot): boolean {
+  if (!snapshot.enabled.effective || snapshot.auth.canSignIn === false) return false
+  return snapshot.auth.state === 'signed_out' || (snapshot.install.state === 'installing' && snapshot.auth.state === 'unknown')
 }
 
 export function isApiInstance(snapshot: Pick<InstanceSnapshot, 'driver'>): boolean {
