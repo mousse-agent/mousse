@@ -4,6 +4,7 @@ import type { ModelRouteView, SetModelRouteInput } from '../../shared/harness/mo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignIn,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -48,6 +49,8 @@ export interface ProvidersApi {
     setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
     /** The settings file an entry added with `input` would read there, before it is added. */
     addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview>
+    /** Which agents are installed and signed in there on their own. Starts them to ask: only for a page that shows it. */
+    computerSignIns(): Promise<ComputerSignIn[]>
   }
   /** Model servers running on that computer (Add provider → Local models). Detection runs only when called. */
   local: {
@@ -115,7 +118,8 @@ export function providersApi(node?: string): ProvidersApi {
       setModelPrefs: (instanceId, patch) => call('instances.setModelPrefs', { instanceId, patch }),
       modelRoute: (instanceId) => call('instances.modelRoute', { instanceId }),
       setModelRoute: ({ instanceId, route }) => call('instances.setModelRoute', { instanceId, route }),
-      addPreview: ({ driver, config }) => call('instances.addPreview', { driver, ...(config ? { config } : {}) })
+      addPreview: ({ driver, config }) => call('instances.addPreview', { driver, ...(config ? { config } : {}) }),
+      computerSignIns: () => call('instances.computerSignIns')
     },
     // Found on that computer's own loopback; a server's key goes there in `connect` and nowhere else.
     local: {

@@ -7,7 +7,7 @@ import type { HarnessCaps } from '../../../shared/harness/types'
 import type { PermissionLimits } from '../../../shared/permissionMode'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import { CODEX_INSTANCE_ID } from '../../../shared/providerInstances'
-import type { StoredCliConfig } from '../cliConfig'
+import { cliLaunch, type StoredCliConfig } from '../cliConfig'
 import { spawnCodexAppServer, type CodexLaunch, type CodexProcess } from '../vendors/codex/CodexAppServerClient'
 import { codexEnvironment, codexProviderDir, CodexProviderService } from '../vendors/codex/CodexProviderService'
 import type { LoginSession } from '../../providers/LoginSession'
@@ -401,6 +401,16 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
     decodeConfig: decodeCodexConfig,
+    // `codex login status` reads the sign-in without starting the app-server. Only a ChatGPT one counts: Mousse never
+    // runs Codex on its API key. Its words were seen on codex 0.180.0; others leave the answer open.
+    computerSignIn: async ({ env, findBinary, signal }) => {
+      const launch = cliLaunch(findBinary())
+      if (!launch) return 'not_installed'
+      const result = await runHarness({ ...env, env: codexEnvironment(env.env) }, 'auth', launch.command, [...launch.args, ...(env.enforcedArgs ?? []), 'login', 'status'], { timeoutMs: 15_000, signal })
+      const said = `${result.stdout}\n${result.stderr}`
+      if (result.code === 0 && /^Logged in using ChatGPT/m.test(said)) return 'signed_in'
+      return /^Not logged in|^API key configured|^Logged in using an API key/m.test(said) ? 'signed_out' : 'unknown'
+    },
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
 import type { CliProviderConfig, CliProviderConfigPatch, ConfiguredProvider, ProviderLoginOption, ProviderLoginResult } from '../../../../../shared/providerAuth'
@@ -8,7 +9,7 @@ import type { LlmModelOption, LlmProviderOption } from '../../../../../shared/se
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances'
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
-import { harnessAppError } from '../../../../../shared/harness/types'
+import { harnessAppError, type ComputerSignInState } from '../../../../../shared/harness/types'
 import { accountEmail } from '../../../../../shared/harness/status'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
@@ -723,7 +724,15 @@ export class AntigravityProviderService {
   private async signInOutsideHome(cwd: string): Promise<boolean> {
     const scratch = join(this.profileDir, 'sign-in-check', randomUUID())
     mkdirSync(scratch, { recursive: true, mode: 0o700 })
-    const active = this.connectionsIn(scratch)({ purpose: 'models', handlers: { requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) } })
+    return this.opensSession(this.connectionsIn(scratch), cwd).finally(() => removeAgentHome(scratch).catch(() => undefined))
+  }
+
+  /** Whether an agent on `connect` opens a session without signing in. Ends it at once when `signal` aborts. */
+  private async opensSession(connect: AcpConnectionFactory, cwd: string, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted()
+    const active = connect({ purpose: 'models', handlers: { requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) } })
+    const end = () => closeAcpConnection(active)
+    signal?.addEventListener('abort', end, { once: true })
     try {
       await initializeAgent(active.connection, { clientFs: false, label: ANTIGRAVITY_LABEL, strictProtocol: true })
       try {
@@ -734,7 +743,34 @@ export class AntigravityProviderService {
         throw error
       }
     } finally {
-      closeAcpConnection(active)
+      signal?.removeEventListener('abort', end)
+      end()
+    }
+  }
+
+  /**
+   * Whether this computer has an `agy` (the user's own, else Mousse's install) and a Google sign-in for it, whatever
+   * the profile recorded. The sign-in is the one `agy` keeps outside every home (the keyring), so it is asked in an
+   * empty home, away from the profile's folders. Where `agy` has no keyring it keeps the sign-in in one home's file,
+   * which no other home reads: that computer has none.
+   */
+  async computerSignIn(input: { findUserAgy(): string | undefined; telemetryArgs?: readonly string[]; signal: AbortSignal }): Promise<ComputerSignInState> {
+    const own = input.findUserAgy()
+    const version = own ? await this.versions.version(directLaunch(own), process.env) : undefined
+    const binary = own && !(version && compareVersions(version, NATIVE_MIN_VERSION) < 0) ? own : this.nativeRuntime()?.binary
+    if (!binary) return 'not_installed'
+    const scratch = mkdtempSync(join(tmpdir(), 'mousse-antigravity-'))
+    try {
+      const connect = this.options.connectIn?.(scratch) ?? antigravityConnectionFactory({
+        profileDir: scratch,
+        profileHome: scratch,
+        runtime: () => ({ binary, source: 'user' }),
+        args: () => [],
+        env: (base) => base,
+        telemetryArgs: () => input.telemetryArgs
+      })
+      return (await this.opensSession(connect, scratch, input.signal)) ? 'signed_in' : 'signed_out'
+    } finally {
       await removeAgentHome(scratch).catch(() => undefined)
     }
   }

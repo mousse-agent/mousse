@@ -279,6 +279,7 @@ const DECLARED = {
   'providers.instances.modelRoute': AS_ROUTED,
   'providers.instances.setModelRoute': AS_ROUTED,
   'providers.instances.addPreview': AS_ROUTED,
+  'providers.instances.computerSignIns': AS_ROUTED,
   'providers.instances.refreshModels': AS_ROUTED,
   'providers.instances.refreshAllModels': AS_ROUTED,
   'providers.instances.setModelPrefs': AS_ROUTED,

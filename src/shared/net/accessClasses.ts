@@ -423,6 +423,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.modelRoute': 'view',
     'providers.instances.setModelRoute': 'work',
     'providers.instances.addPreview': 'view',
+    // Starts the computer's agents to ask them, for a page that adds providers.
+    'providers.instances.computerSignIns': 'work',
     // Local model servers: finding them is a view; connecting one, setting a window or checking tools is work.
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',
