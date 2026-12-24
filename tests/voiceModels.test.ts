@@ -372,6 +372,24 @@ describe('OpenRouter and addresses the person added', () => {
     expect(offeredNow()).toEqual(offered)
   })
 
+  it('asks for a price list only once an hour, and keeps the prices it had when that list then comes back empty', async () => {
+    const list = `${OR}/models?output_modalities=transcription`
+    web[list] = { data: [{ id: 'openai/whisper-1', name: 'Whisper', pricing: { prompt: '0.0001', completion: '0' } }] }
+    await signInToOpenRouter()
+    const price = () => service.voiceModels([openRouter]).find((model) => model.modelId === 'openai/whisper-1')!.price
+    expect(price()).toEqual({ listen: expect.closeTo(0.36) })
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).not.toContain(list)
+    const saved = JSON.parse(readFileSync(voiceFile(), 'utf8'))
+    for (const kind of Object.values(saved.prices) as Array<{ readAt: number }>) kind.readAt = 1
+    writeFileSync(voiceFile(), JSON.stringify(saved))
+    restart()
+    web[list] = { data: [] }
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).toContain(list)
+    expect(price()).toEqual({ listen: expect.closeTo(0.36) })
+  })
+
   it('gives up on a silent list before long, and asks for it again at the next refresh', async () => {
     const list = `${OR}/audio/speech/models`
     await signInToOpenRouter()
