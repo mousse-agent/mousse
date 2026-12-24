@@ -101,6 +101,25 @@ describe('queued messages in the conversation', () => {
     expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('Look at this')
   })
 
+  it('shows and edits images sent without words as the images alone, and keeps what the agent reads for them', async () => {
+    const images = [{ name: 'chart.png', mimeType: 'image/png', data: 'aGk=' }]
+    await show([queued('a', '[Image attachment]', { images }), queued('b', '[Image attachment]\n\n[Attached files: notes.txt]', { images })])
+    for (const id of ['a', 'b']) {
+      expect(row(id).querySelector('.chat-user-bubble img')).not.toBeNull()
+      expect(row(id).textContent).not.toContain('Image attachment')
+      await click(button(id, 'Edit'))
+      expect(row(id).querySelector('textarea')!.value).toBe('')
+      await key(row(id).querySelector('textarea')!, { key: 'Enter' })
+      expect(host.querySelector('textarea')).toBeNull()
+    }
+    // Nothing was typed, so nothing was saved.
+    expect(api.edit).not.toHaveBeenCalled()
+    await click(button('b', 'Edit'))
+    await type(row('b').querySelector('textarea')!, 'What is this?')
+    await key(row('b').querySelector('textarea')!, { key: 'Enter' })
+    expect(api.edit).toHaveBeenCalledWith('t1', 'b', 'What is this?\n\n[Attached files: notes.txt]', '[Image attachment]\n\n[Attached files: notes.txt]')
+  })
+
   it('edits in place: Enter saves the new text and the message keeps its place', async () => {
     await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
     await click(button('b', 'Edit'))
