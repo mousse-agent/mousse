@@ -41,6 +41,20 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "browser-live-bot-view",
+      "session": "pc-0db3bc-8d548a",
+      "machine": "pc-0db3bc",
+      "branch": "browser-live-bot-view",
+      "paths": [
+        "src/mms/bridge/routed/remoteThreadBrowser.ts",
+        "src/renderer/components/bots/BotRemoteBrowser.tsx",
+        "src/mms/bridge/remote/legacyBotBrowser.ts",
+        "src/mms/bridge/routed/BotRouter.ts"
+      ],
+      "claimedAt": "2026-12-24T20:11:41.991Z",
+      "expiresAt": "2026-12-24T22:11:41.991Z"
+    },
+    {
       "task": "fix-bot-question-lifecycle",
       "session": "pc-edd4ed-96263d",
       "machine": "pc-edd4ed",
