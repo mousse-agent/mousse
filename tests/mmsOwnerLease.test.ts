@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs'
-import { execFileSync, spawnSync } from 'child_process'
+import { execFileSync, spawn, spawnSync } from 'child_process'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { grepWorkspace } from '../src/mms/files/WorkspaceGrep'
 import { listChangedFiles } from '../src/mms/git/reviewDiff'
 import { acquireMmsOwnerLease, getMmsOwnerPath, MMS_LOCK_FILENAME, MmsOwnerBusyError, readOwnerRecord, readyService, runningService } from '../src/mms/ownership/MmsOwnerLease'
+import { systemdRunId } from '../src/mms/ownership/leftBehind'
+import { programEnvironment } from '../src/mms/terminals/programEnvironment'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 
 let home: string
@@ -90,4 +92,37 @@ it.runIf(process.platform !== 'win32')('only this user may read the record, whic
   lease.setEndpoint('somewhere')
   expect(statSync(getMmsOwnerPath(home)).mode & 0o777).toBe(0o600)
   lease.release()
+})
+
+const RUN = 'a'.repeat(32)
+
+it.runIf(process.platform === 'linux')('what a dead service left is ended before the next one holds the home, and nothing else is', async () => {
+  const start = (env: Record<string, string>, script = 'sleep 60') => spawn('/bin/sh', ['-c', `${script}; :`], { env: { PATH: process.env.PATH, ...env }, stdio: 'ignore', detached: true })
+  const left = { agent: start({ INVOCATION_ID: RUN }), stubborn: start({ INVOCATION_ID: RUN }, "trap '' TERM; sleep 60") }
+  const others = {
+    'another service': start({ INVOCATION_ID: 'b'.repeat(32) }),
+    'started by the person': start(programEnvironment({ INVOCATION_ID: RUN, SYSTEMD_EXEC_PID: '1' })),
+    'serves a mount': start({ INVOCATION_ID: RUN }, 'exec 3<>/dev/fuse; exec sleep 60')
+  }
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    writeFileSync(getMmsOwnerPath(home), JSON.stringify({ pid: DEAD_PID, token: 'old', home, acquiredAt: '', kind: 'daemon', protocolVersion: 2, systemdRun: RUN }))
+    const lease = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const ended = (all: Record<string, ReturnType<typeof start>>) => Object.keys(all).filter((name) => all[name]!.exitCode !== null || all[name]!.signalCode !== null)
+    expect(ended(left)).toEqual(['agent', 'stubborn'])
+    expect(ended(others)).toEqual([])
+    lease.release()
+  } finally {
+    for (const child of [...Object.values(left), ...Object.values(others)]) try { process.kill(-child.pid!, 'SIGKILL') } catch { /* it ended */ }
+  }
+})
+
+it('only the process a unit started has the id of its run; one further down forgets it', () => {
+  const env = (pid: string) => ({ INVOCATION_ID: RUN, SYSTEMD_EXEC_PID: pid })
+  expect(systemdRunId(env('42'), 42)).toBe(RUN)
+  expect(systemdRunId({}, 42)).toBeUndefined()
+  const inherited: NodeJS.ProcessEnv = env('7')
+  expect(systemdRunId(inherited, 42)).toBeUndefined()
+  expect(inherited).toEqual({})
 })

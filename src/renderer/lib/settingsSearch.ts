@@ -1,7 +1,7 @@
 import { MOUSSE_BUILTIN_TOOL_GROUPS, MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
 import { COMMANDS_IN_DISPLAY_ORDER } from '../../shared/commands'
 import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
-import { EXTRA_TRIM_COPY, STORAGE_RULE_COPY } from './storageCopy'
+import { EXTRA_TRIM_COPY, SPARE_COPY, STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
 export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
@@ -171,6 +171,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.subagents.title, section: 'storage', anchor: 'storage-subagents', keywords: ['cleanup', 'node_modules', 'agents'] },
   { title: STORAGE_RULE_COPY.remove.title, section: 'storage', anchor: 'storage-remove', keywords: ['cleanup', 'retention', 'inactive', 'merged'] },
   { title: 'Trim worktrees when a drive is low', section: 'storage', anchor: 'storage-low-disk', keywords: ['cleanup', 'disk', 'space', 'free', 'low'] },
+  { title: SPARE_COPY.title, section: 'storage', anchor: 'storage-spares', keywords: ['new thread', 'faster', 'speed', 'disk', 'space'] },
   { title: EXTRA_TRIM_COPY.title, section: 'storage', anchor: 'storage-extra-trim', keywords: ['cleanup', '.venv', 'gradle', 'dependencies', 'project'] },
 
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },

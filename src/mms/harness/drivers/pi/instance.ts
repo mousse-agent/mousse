@@ -75,7 +75,7 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
     refreshModels: async () => {
       const auth = credentials()
       if (auth?.local?.has(providerId)) {
-        if (await auth.local.refresh(providerId)) auth.localChanged?.()
+        if (await auth.local.refresh(providerId, { voices: true })) auth.localChanged?.()
         return
       }
       await auth?.refreshDynamicModels?.()
@@ -100,7 +100,7 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
       if (!auth?.setApiKey) throw new Error('Mousse has no provider credentials loaded yet.')
       await auth.setApiKey(providerId, value)
       if (auth.local?.has(providerId)) {
-        if (await auth.local.refresh(providerId).catch(() => false)) auth.localChanged?.()
+        if (await auth.local.refresh(providerId, { voices: true }).catch(() => false)) auth.localChanged?.()
         return
       }
       await auth.refreshDynamicModels?.().catch(() => undefined)

@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { newId, type NodeId, type RpcId } from '../../shared/net'
+import { NetError, newId, type NodeId, type RpcId } from '../../shared/net'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import {
   PHONE_SPEECH_METHODS,
   SPEECH_REMOTE_METHODS,
   SPEECH_REMOTE_PROGRESS_EVENT,
+  SPEECH_WHERE_MAX,
   type PhoneSpeechMethod,
+  type SavedSpeechComputer,
+  type SpeechComputerNow,
   type SpeechRemoteMethod
 } from '../../shared/speechRelay'
 import { PHONE_SPEECH_CAPABILITIES, validatePhoneSpeechParams } from '../bridge/remote/speech'
@@ -100,6 +103,38 @@ export interface SpeechRemotePeersPort {
   client(node: NodeId): BridgeClient
   name(node: NodeId, fallback?: string): string
   cutOff(node: NodeId): 'there' | 'here' | undefined
+  whereNow(node: NodeId, device?: string): { now?: NodeId | null; device?: string }
+}
+
+const CHANGE_IT = 'choose another computer in Settings, Speech'
+/** Refusals about the access to threads there, which speech on that computer needs too. */
+const THREAD_ACCESS = new Set(['capability', 'setting_off', 'work_off', 'blocked', 'not_connected'])
+
+/** The computer is not one of the owner's devices any more. */
+function noLongerPaired(node: NodeId): DomainRpcError {
+  return new DomainRpcError('unknown_computer', `The computer that runs speech is no longer paired with this one. Pair it again, or ${CHANGE_IT}.`, { node })
+}
+
+/**
+ * Why speech did not run on `computer`, in words about speech: the shared words of a call to another computer
+ * (`translateNetError`) are about its threads. `sent`: that computer answered the call.
+ */
+function speechError(error: unknown, computer: ComputerRef, method: PhoneSpeechMethod, sent: boolean): DomainRpcError | undefined {
+  const said = translateNetError(error, computer, method)
+  if (!said) return undefined
+  const { name } = computer
+  const reason = (said.details as { reason?: unknown } | undefined)?.reason
+  const words =
+    error instanceof NetError && error.code === 'disabled'
+      ? sent
+        ? `${name} doesn't run speech for this computer right now. Try again later, or ${CHANGE_IT}.`
+        : `The computer that runs speech can't be reached. Check that networking is on in Settings, Devices, or ${CHANGE_IT}.`
+      : said.code === 'computer_offline'
+        ? `${name} is offline. Reconnect it, or ${CHANGE_IT}.`
+        : said.code === 'computer_forbidden' && typeof reason === 'string' && THREAD_ACCESS.has(reason)
+          ? `${name} doesn't let this computer use its speech. Allow it there in Settings, Devices, or ${CHANGE_IT}.`
+          : undefined
+  return words ? new DomainRpcError(said.code, words, said.details) : said
 }
 
 interface ActiveCall {
@@ -117,6 +152,17 @@ export function validateSpeechRemoteParams(
     const params = domainObject(value ?? {}, ['profileId', 'requestId'])
     if (typeof params.requestId !== 'string' || !REQUEST_ID.test(params.requestId))
       throw new DomainRpcError('invalid_params', 'A speech request id is required')
+    return params
+  }
+  if (method === 'speech.remote.where') {
+    const params = domainObject(value ?? {}, ['profileId', 'computers'])
+    const { computers } = params
+    const saved = (row: unknown): boolean => {
+      const { node, device } = domainObject(row, ['node', 'device'])
+      return typeof node === 'string' && !!node.trim() && node.length <= 128 && (device === undefined || (typeof device === 'string' && device.length <= 128))
+    }
+    if (!Array.isArray(computers) || computers.length > SPEECH_WHERE_MAX || !computers.every(saved))
+      throw new DomainRpcError('invalid_params', 'Name the computers to look for')
     return params
   }
   const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId'])
@@ -179,11 +225,19 @@ export function registerSpeechRemoteMethods(
           return { ok: true, cancelled: abortCall(callKey(connection.id, requestId)) }
         }
 
+        const peers = await forProfile(binding.profileId)
+        if (method === 'speech.remote.where') {
+          const computers = (params.computers as SavedSpeechComputer[]).map(({ node, device }): SpeechComputerNow => ({
+            node,
+            ...peers.whereNow(node as NodeId, device)
+          }))
+          return { computers }
+        }
+
         const node = params.node as NodeId
         const speechMethod = params.method as PhoneSpeechMethod
         const speechParams = params.params as Record<string, unknown>
         const requestId = typeof params.requestId === 'string' ? params.requestId : undefined
-        const peers = await forProfile(binding.profileId)
         const computer: ComputerRef = { node, name: peers.name(node, 'another computer') }
 
         const cutOff = peers.cutOff(node)
@@ -192,10 +246,11 @@ export function registerSpeechRemoteMethods(
         let client: BridgeClient
         try {
           client = peers.client(node)
+          if (client.state() !== 'open') throw new NetError('peer_offline')
         } catch (error) {
-          throw translateNetError(error, computer, speechMethod) ?? computerOffline(computer)
+          if (peers.whereNow(node).now === null) throw noLongerPaired(node)
+          throw speechError(error, computer, speechMethod, false) ?? computerOffline(computer)
         }
-        if (client.state() !== 'open') throw computerOffline(computer)
 
         const controller = new AbortController()
         const rpcId = newId('rpc')
@@ -237,7 +292,7 @@ export function registerSpeechRemoteMethods(
             throw new DomainRpcError('failed', `Part of the audio from ${computer.name} could not reach this window.`)
           return answer
         } catch (error) {
-          throw translateNetError(error, computer, speechMethod) ?? error
+          throw speechError(error, computer, speechMethod, true) ?? error
         } finally {
           forwarding.abort()
           if (key && activeCalls.get(key)?.rpcId === rpcId) activeCalls.delete(key)

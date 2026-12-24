@@ -44,30 +44,58 @@ export interface VoiceModel {
   modelId: string
   label: string
   can: VoiceAbility
+  /** Its server does not say what the model does, so `can` allows both and the person decides. */
+  unsaid?: true
 }
 
 /** `asked` when the model has that voice, otherwise its default. */
 export function voiceOf(speak: SpeakAbility, asked: string | undefined): string | undefined {
+  // With nothing known about the model, a voice saved while it was known still goes with the request.
+  if (speak === UNSAID_VOICE_ABILITY.speak) return asked
   return asked && speak.voices.some((voice) => voice.id === asked) ? asked : speak.defaultVoice
 }
 
 /** OpenAI's `/audio/speech` input limit; longer text is sent in several requests. */
 export const PROVIDER_TTS_MAX_CHARS = 4096
 
-const LISTENS: VoiceAbility = { listen: { live: false, maxBytes: PROVIDER_STT_MAX_BYTES } }
+/** Turns a finished recording into words. */
+export const LISTENS: VoiceAbility = { listen: { live: false, maxBytes: PROVIDER_STT_MAX_BYTES } }
 
-const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
+/** Turns text into sound with these voices, the first one by default; no names when the model names none. */
+export const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
   speak: {
     voices: names.map((id) => {
       const name = id.replace(/-PlayAI$/, '')
-      return { id, label: name.charAt(0).toUpperCase() + name.slice(1) }
+      return { id, label: /^[a-z]+$/.test(name) ? name.charAt(0).toUpperCase() + name.slice(1) : name }
     }),
-    defaultVoice: names[0],
+    ...(names[0] ? { defaultVoice: names[0] } : {}),
     maxChars: PROVIDER_TTS_MAX_CHARS,
     format: 'mp3',
     ...limits
   }
 })
+
+/** A model nothing is known about: it may do either, and names no voices. */
+export const UNSAID_VOICE_ABILITY: VoiceAbility = { ...LISTENS, ...speaks([]) }
+
+/** An ability read back from disk: what is damaged in it is left out, so a damaged file never stops a request. */
+export function savedVoiceAbility(value: unknown): VoiceAbility {
+  const { listen, speak } = (value ?? {}) as { listen?: unknown; speak?: Partial<Record<keyof NonNullable<VoiceAbility['speak']>, unknown>> | null }
+  if (!Array.isArray(speak?.voices)) return listen ? LISTENS : {}
+  const voices = (speak.voices as (Partial<Voice> | null)[]).flatMap((voice) =>
+    typeof voice?.id === 'string' ? [{ ...voice, id: voice.id, label: typeof voice.label === 'string' ? voice.label : voice.id }] : []
+  )
+  const defaultVoice = voices.find((voice) => voice.id === speak.defaultVoice)?.id ?? voices[0]?.id
+  return {
+    ...(listen ? LISTENS : {}),
+    speak: {
+      voices,
+      ...(defaultVoice ? { defaultVoice } : {}),
+      ...(typeof speak.maxChars === 'number' && speak.maxChars >= 1 ? { maxChars: speak.maxChars } : {}),
+      ...(speak.format === 'wav' || speak.format === 'mp3' ? { format: speak.format } : {})
+    }
+  }
+}
 
 const OPENAI_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
 const PLAYAI_VOICES = ['Fritz', 'Arista', 'Atlas', 'Basil', 'Briggs', 'Calum', 'Celeste', 'Cheyenne', 'Chip', 'Cillian', 'Deedee', 'Gail', 'Indigo', 'Mamaw', 'Mason', 'Mikail', 'Mitch', 'Quinn', 'Thunder']
@@ -99,8 +127,38 @@ const UNSAID: Readonly<Record<string, ReadonlyArray<readonly [RegExp, VoiceAbili
   ]
 }
 
-/** What an online model can do; empty for one that is not a voice model Mousse can use. Needs no sign-in or network. */
+/** What the usual names of voice models mean on a server that lists only names; undefined for any other name. */
+export function voiceAbilityByName(modelId: string): VoiceAbility | undefined {
+  if (LISTENS_BY_NAME[0].test(modelId)) return LISTENS
+  // OpenAI's own model names, which its imitators answer to as well.
+  const openAi = /^(tts-1|gpt-4o-mini-tts)/.test(modelId) ? UNSAID.openai!.find(([name]) => name.test(modelId)) : undefined
+  return openAi?.[1] ?? (/(^|[/_.-])(tts($|[/_.-]|\d)|kokoro|orpheus|piper)/i.test(modelId) ? speaks([]) : undefined)
+}
+
+/** The first model a chat may start on by itself: not one known to be for speech, which can still be picked by hand. */
+export function firstChatModel<T extends { id: string; speech?: true }>(models: readonly T[]): T | undefined {
+  return models.find((model) => !model.speech && !voiceAbilityByName(model.id))
+}
+
+/** Providers whose own list says what each model does: OpenRouter, and every address the person added. */
+export function listsItsVoiceModels(providerId: string): boolean {
+  return providerId === 'openrouter' || providerId.startsWith('local-')
+}
+
+const told = new Map<string, VoiceAbility>()
+const toldKey = (providerId: string, modelId: string): string => `${providerId}\n${modelId}`
+
+/** Keeps what a provider's list said about a model, for `onlineVoiceAbility` in this window. */
+export function tellVoiceAbility(providerId: string, modelId: string, can: VoiceAbility): void {
+  if (listsItsVoiceModels(providerId)) told.set(toldKey(providerId, modelId), can)
+}
+
+/**
+ * What an online model can do; empty for one that is not a voice model Mousse can use. Needs no sign-in or network: a
+ * model of a provider that says so itself, not heard of yet in this window, may do either.
+ */
 export function onlineVoiceAbility(providerId: string, modelId: string): VoiceAbility {
+  if (listsItsVoiceModels(providerId)) return told.get(toldKey(providerId, modelId)) ?? UNSAID_VOICE_ABILITY
   const known = Object.hasOwn(UNSAID, providerId) ? UNSAID[providerId]! : []
   return known.find(([name]) => name.test(modelId))?.[1] ?? {}
 }

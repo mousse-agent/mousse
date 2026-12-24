@@ -6,6 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
+- Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer does the work. When speech fails, the message now says why and where to change it.
+- On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.
+- On Linux, when Mousse is started at login and is killed, agents and background commands it left running are ended before your chats go on. Before, an old agent could keep working beside the new one.
+- A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
+- When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
+- OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
+- When this computer is so busy that Mousse stops for a while, Mousse now waits for it and your running work goes on. Before, it was restarted just as it came back, and everything running was cut off.
 - The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
 - A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
@@ -17,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message waiting in a chat with no messages yet now shows, and you can send, edit or remove it. Before, for example after you pressed Stop on the first message, the next one waited there without you knowing.
 - When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
 - When a workflow step waits for your permission or an answer, a card now shows in the thread, on your phone too, and the app on your computer notifies you. Press Allow or Refuse, or answer it there. It no longer runs out after an hour. Before, you could only answer from the command line.
+- A workflow goes on after a step inside a parallel step, a loop or a try waited for you. Before, it could stay "running" for good, lose earlier answers, or make Mousse stop responding.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
@@ -45,6 +54,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Claude sign-in of a local proxy that hit its limit no longer shows as "Sign-in expired" when Mousse may not read its usage. It shows its last known limits, or "Limit reached".
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
+- New threads start sooner in projects with many files: Mousse keeps a spare worktree ready for each project you use. Settings → Storage shows them with their size, and turns them off.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
 - Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
 - Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
@@ -553,6 +563,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
+- On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

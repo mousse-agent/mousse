@@ -9,8 +9,8 @@ import { NewBotDialog } from '../../bots/NewBotDialog'
 import { NEW_BOT_KEY, whoChoices } from '../DraftCard'
 import type { BotChoice } from '../whoDo'
 import { sendToManager } from './draftActions'
-import { useServiceConnecting } from '../../../lib/serviceConnection'
-import { CONNECTING_TEXT, ConnectingDots } from '../../ConnectingDots'
+import { useConnectingText, useServiceConnecting } from '../../../lib/serviceConnection'
+import { ConnectingDots } from '../../ConnectingDots'
 import { openDrafts, refreshInbox, useInboxStore } from './inboxStore'
 
 export interface InboxComposerHandle {
@@ -53,6 +53,7 @@ export const InboxComposer = forwardRef<InboxComposerHandle, { bots: BotChoice[]
   const request = useAutomationCreate((state) => state.request)
   // Not connected to the service: the box says Connecting…, keeps its words and sends nothing.
   const connecting = useServiceConnecting()
+  const connectingText = useConnectingText()
 
   useImperativeHandle(ref, () => ({ focus: () => inputRef.current?.focus() }), [])
 
@@ -108,7 +109,7 @@ export const InboxComposer = forwardRef<InboxComposerHandle, { bots: BotChoice[]
         <input
           ref={inputRef}
           data-testid="inbox-composer"
-          placeholder={connecting ? CONNECTING_TEXT : 'Describe an automation…'}
+          placeholder={connecting ? connectingText : 'Describe an automation…'}
           aria-label="Describe an automation"
           title={`New automation · ${newKey()} · ? for shortcuts`}
           value={text}

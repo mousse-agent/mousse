@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StorageSettings } from '../../../src/renderer/components/StorageSettings'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { STORAGE_POLICY_DEFAULTS, type StoragePolicy, type StorageWorktreeList, type StorageWorktreeRow } from '../../../src/shared/storage'
+import { STORAGE_POLICY_DEFAULTS, type SpareWorktrees, type StoragePolicy, type StorageWorktreeList, type StorageWorktreeRow } from '../../../src/shared/storage'
 // The page's own styles and theme tokens; global.css adds Tailwind, which this page does not use.
 import '../../../src/renderer/styles/themes/index.css'
 import '../../../src/renderer/styles/layout-tokens.css'
@@ -31,6 +31,14 @@ const daemon = {
   actionFailure: '',
   /** Settings → Storage → Worktree folder, as the daemon reports it. */
   worktreeFolder: { folder: null as string | null, defaultFolder: '/Users/you/.mousse/repositories', connected: true, previous: [] as Array<{ folder: string; connected: boolean }> },
+  /** Settings → Storage → Spare worktrees. A service from before them does not know the request. */
+  knowsSpares: false,
+  spares: {
+    on: true,
+    spares: [
+      { id: 'r1', label: 'Mousse', bytes: 91 * MB }, { id: 'r2', label: 'Website', bytes: 17 * MB }, { id: 'r3', label: 'Game', bytes: 3 * 1024 * MB, tooLarge: true }
+    ]
+  } as SpareWorktrees,
   /** The next pick is a folder on a drive the daemon refuses. */
   refusePick: false
 }
@@ -124,6 +132,9 @@ Object.assign(window, {
         daemon.worktreeFolder = { ...daemon.worktreeFolder, folder: null, connected: true, previous: before ? [{ folder: before, connected: true }] : [] }
         return { status: structuredClone(daemon.worktreeFolder) }
       }),
+      spareWorktrees: async () => { if (!daemon.knowsSpares) throw new Error('Unknown method'); return structuredClone(daemon.spares) },
+      setSpareWorktrees: record('storage.setSpareWorktrees', (on: boolean) => { daemon.spares = { on, spares: [] }; return structuredClone(daemon.spares) }),
+      removeSpareWorktree: record('storage.removeSpareWorktree', (id: string) => { daemon.spares.spares = daemon.spares.spares.filter((spare) => spare.id !== id); return structuredClone(daemon.spares) }),
       cleanupRun: record('storage.cleanupRun', () => {
         if (daemon.runMode === 'fail') throw Object.assign(new Error('The cleanup service stopped'), { code: 'internal' })
         worktreeList.lastCheck = { at: new Date().toISOString(), trimmed: { count: 1, bytes: 20 * MB }, removed: { count: 0, bytes: 0 } }
@@ -258,6 +269,25 @@ async function run() {
   folder.reset = text(tid('storage-worktree-folder'))
   folder.calls = [callsOf('storage.chooseWorktreeFolder').length, callsOf('storage.resetWorktreeFolder').length]
   evidence.worktreeFolder = folder
+
+  // Spare worktrees: no group with a service that has none; Remove and the switch act at once, with no question.
+  const spares: Record<string, unknown> = { older: Boolean($('#storage-spares')), page: pageOrder() }
+  daemon.knowsSpares = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  const spareRows = () => $$(tid('storage-spare-row')).map((row) => ({ text: (row.textContent ?? '').trim(), remove: Boolean(row.querySelector('button')) }))
+  const spareSwitch = () => $<HTMLButtonElement>('#storage-spares-switch')!
+  await until(() => spareRows().length === 3, 'spares shown')
+  Object.assign(spares, { shown: spareRows(), row: text(tid('storage-spares')), on: spareSwitch().getAttribute('aria-checked') })
+  const usageBefore = callsOf('storage.usage').length
+  $<HTMLButtonElement>('[aria-label="Remove the spare worktree of Website"]')!.click()
+  await until(() => spareRows().length === 2 && callsOf('storage.usage').length > usageBefore, 'spare removed and usage read again')
+  spares.removed = { rows: spareRows().map((row) => row.text), dialog: Boolean($('[role="dialog"]')), call: callsOf('storage.removeSpareWorktree')[0]!.args }
+  await until(() => !spareSwitch().disabled, 'spares free again')
+  spareSwitch().click()
+  await until(() => !spareRows().length && !spareSwitch().disabled, 'spares off')
+  spares.off = { on: spareSwitch().getAttribute('aria-checked'), calls: callsOf('storage.setSpareWorktrees').map((call) => call.args), dialog: Boolean($('[role="dialog"]')) }
+  evidence.spares = spares
+  await settled()
 
   // Policy editing: each setting is sent, saved by the daemon and read back.
   const policy: Record<string, unknown> = {}

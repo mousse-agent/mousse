@@ -11,7 +11,7 @@ import { writeRepoTrust } from '../src/mms/git/repoTrust'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { spareDrive } from '../src/mms/worktree/spareLimits'
-import { clearInterruptedSpares, setSpareWorktrees, spareProbe, SPARE_TIMING, spelledTwice, type SpareStep } from '../src/mms/worktree/spareWorktree'
+import { clearInterruptedSpares, setSpareWorktrees, spareProbe, SPARE_TIMING, spelledTwice, tidySpares, type SpareStep } from '../src/mms/worktree/spareWorktree'
 import { withCheckoutSlot } from '../src/mms/worktree/worktreeCheckout'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders, worktreeContainers } from '../src/mms/worktree/worktreeLayout'
 import { actionOptions } from './fixtures/gitFoundation'
@@ -45,6 +45,12 @@ vi.mock('../src/mms/workspace/checkoutProcess', async (original) => {
   })
   return { ...real, clearUnindexedCheckoutFiles }
 })
+/** Set to say whether two folders are known to be on separate disks. */
+const disks = vi.hoisted(() => ({ separate: undefined as boolean | undefined }))
+vi.mock('../src/mms/worktree/checkoutSlots', async (original) => {
+  const real = await original<typeof import('../src/mms/worktree/checkoutSlots')>()
+  return { ...real, onSeparateDisks: async (one: string, other: string) => disks.separate ?? await real.onSeparateDisks(one, other) }
+})
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
 
@@ -58,7 +64,7 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
  * - settings: line endings, Git LFS, a filter that depends on the commit, trust given since, split and untracked-cache indexes, a sparse checkout; changed since
  * - what is in a ready spare: its commit's files only; a changed, extra, ignored file; an empty folder; made before the
  *   computer started
- * - timing: a thread while the spare is refreshed or built; Mousse killed at each step; a move that fails, at each entry, and what can go wrong after it; files someone
+ * - timing: a thread while the spare is refreshed or built, or while another repository's is; Mousse killed at each step; a move that fails, at each entry, and what can go wrong after it; files someone
  *   writes in the worktree meanwhile, in every kind of folder; builds that always fail, and builds that another Mousse beats
  * - what else is in the spare folder: another running Mousse's work, folders Mousse did not make
  */
@@ -85,7 +91,7 @@ beforeEach(async () => {
   await setSpareWorktrees(true)
 })
 afterEach(async () => {
-  spareProbe.step = undefined; moves.before = undefined; clearing.before = clearing.after = undefined
+  spareProbe.step = undefined; moves.before = undefined; clearing.before = clearing.after = undefined; disks.separate = undefined
   await setSpareWorktrees(false)
   Object.assign(SPARE_TIMING, timing)
   vi.restoreAllMocks()
@@ -115,8 +121,9 @@ async function waitUntil(met: () => boolean, what: string): Promise<void> {
   }
 }
 /** The ready spare is of `commit`, and everything before it is deleted. */
-const spareAt = (commit: string): Promise<void> => waitUntil(() => {
-  try { return JSON.parse(readFileSync(join(ready(), 'spare.json'), 'utf8')).made.commit === commit && !left().length } catch { return false }
+const spareAt = (commit: string, place?: string): Promise<void> => waitUntil(() => {
+  const folder = place ?? spareBase()
+  try { return JSON.parse(readFileSync(join(folder, 'ready', 'spare.json'), 'utf8')).made.commit === commit && readdirSync(folder).length === 1 } catch { return false }
 }, 'the spare')
 
 function newThread(name = `t${++threads}`) {
@@ -170,13 +177,17 @@ function stampFilter(): void {
   commit('first'); trustRepositoryPrograms(repo)
 }
 /**
- * Git LFS's own commands; the program is a stand-in that answers as `cat` does. `smudge` and `clean` go after them. The
- * computer's own settings are left out: Git asks a `process` there, even an empty one, instead of these two.
+ * A stand-in for the Git LFS program that answers as `cat` does, after `first`. The computer's own settings are left out:
+ * Git asks a `process` there, even an empty one, instead of `smudge` and `clean`.
  */
-function lfsFilter(smudge = '', clean = ''): void {
-  const bin = join(base, 'bin'); mkdirSync(bin); writeFileSync(join(bin, 'git-lfs'), '#!/bin/sh\nexec cat\n'); chmodSync(join(bin, 'git-lfs'), 0o755)
+function gitLfs(first = ''): void {
+  const bin = join(base, 'bin'); mkdirSync(bin); writeFileSync(join(bin, 'git-lfs'), `#!/bin/sh\n${first}\nexec cat\n`); chmodSync(join(bin, 'git-lfs'), 0o755)
   vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(base, 'none'))
+}
+/** Git LFS's own commands. `smudge` and `clean` go after them. */
+function lfsFilter(smudge = '', clean = ''): void {
+  gitLfs()
   write('.gitattributes', 'windows.txt text eol=crlf\napp/** filter=lfs\n')
   git(repo, 'config', 'filter.lfs.smudge', `git-lfs smudge -- %f${smudge}`); git(repo, 'config', 'filter.lfs.clean', `git-lfs clean -- %f${clean}`)
   commit('lfs'); trustRepositoryPrograms(repo)
@@ -236,6 +247,30 @@ describe('a worktree made from a spare', () => {
     expect(Object.keys(state.tree).length).toBeGreaterThan(5)
     expect(state.status).toBe('')
     expect(state).toEqual(await fresh())
+  })
+
+  // On Windows a file's new place is no change to Git, so it does not hold the lock there.
+  it.skipIf(process.platform === 'win32')('is finished by the next message when Stop ended Git while it wrote the index', async () => {
+    const hold = join(base, 'hold')
+    gitLfs(`while [ -e '${hold}' ]; do sleep 0.05; done`)
+    write('.gitattributes', 'windows.txt text eol=crlf\nroot.txt filter=lfs\n')
+    git(repo, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f'); git(repo, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f')
+    commit('lfs'); trustRepositoryPrograms(repo)
+    await withSpare()
+    spareProbe.step = (step) => { if (step === 'claim-moved') writeFileSync(hold, '') }
+    const { name, directory, manager } = newThread(), stop = new AbortController()
+    const first = manager.provision(name, 'main', repo, stop.signal).then(() => 'made', (error: Error) => error.name)
+    try {
+      await waitUntil(() => existsSync(hold), 'the spare\'s files')
+      const lock = join(git(manager.load()!.worktreePath, 'rev-parse', '--absolute-git-dir'), 'index.lock')
+      await waitUntil(() => existsSync(lock), 'Git to write the index')
+      stop.abort()
+      expect(await first).toBe('AbortError')
+    } finally { rmSync(hold, { force: true }) }
+    const lease = tryAcquireExecutionLease(directory, { source: 'the next message' })!
+    try { expect(await manager.resumeInterruptedProvision(repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
+    expect(manager.load()!.lifecycle).toBe('ready')
+    expect(stateOf(manager.load()!.worktreePath)).toEqual(await fresh())
   })
 
   it('records a turn and undoes it, and leaves nothing in Git but the thread\'s own branch, worktree and ref', async () => {
@@ -636,6 +671,101 @@ describe('a spare that is being written', () => {
     expect((await thread).from).toBe('checkout')
   })
 
+  /** Another repository, whose checkouts write their file once `open` is called. */
+  function slowRepository() {
+    const path = join(base, 'slow'), gate = join(base, 'gate')
+    mkdirSync(path)
+    git(path, 'init', '-q', '-b', 'main'); git(path, 'config', 'user.name', 'Test'); git(path, 'config', 'user.email', 'test@example.test')
+    // As Git LFS, the one filter a spare is refreshed with.
+    gitLfs(`while [ ! -e '${gate.replaceAll('\\', '/')}' ]; do sleep 0.05; done`)
+    git(path, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f'); git(path, 'config', 'filter.lfs.clean', 'cat')
+    const change = (text: string): void => { writeFileSync(join(path, 'slow.txt'), text); git(path, 'add', '-A'); git(path, 'commit', '-qm', 'slow') }
+    writeFileSync(join(path, '.gitattributes'), 'slow.txt filter=lfs\n'); change('slow\n'); trustRepositoryPrograms(path)
+    let place = ''
+    const thread = async (): Promise<string> => {
+      const name = `t${++threads}`, directory = join(base, name)
+      mkdirSync(directory)
+      const { repositoryId } = await new ThreadWorkspaceManager(directory).provision(name, 'main', path)
+      place = join(home, 'repositories', repositoryId, 'worktrees', 'spare')
+      return (info.mock.calls.findLast(([line, detail]) => line === '[worktree] made' && (detail as { threadId: string }).threadId === name)![1] as { files: string }).files
+    }
+    const open = (): void => writeFileSync(gate, '')
+    const close = (): void => rmSync(gate)
+    /** The build of its spare writes files, and holds the drive's checkout slot. */
+    const writing = (step = 'build'): Promise<void> => waitUntil(() => existsSync(place) && readdirSync(place).some((name) => name.startsWith(step) && existsSync(join(place, name, 'git', 'index.lock'))), 'the slow repository')
+    return { path, change, thread, open, close, writing, place: () => place, ready: () => existsSync(join(place, 'ready')) }
+  }
+  /** One whose spare is being written. `builds` counts how often that began. */
+  async function writingElsewhere() {
+    const slow = slowRepository()
+    const count = { builds: 0 }
+    spareProbe.step = (step, folder) => { if (step === 'build-made' && folder.startsWith(slow.place()) && !count.builds++) slow.close() }
+    slow.open(); await slow.thread()
+    await slow.writing()
+    return { ...slow, count }
+  }
+
+  it('makes way for a thread in another repository, which does not wait for it, and is built after it', async () => {
+    const slow = await writingElsewhere()
+    try {
+      const made = newThread().provision()
+      let settled = false
+      void made.then(() => { settled = true })
+      await waitUntil(() => settled, 'the thread, while the other repository\'s files wait')
+      expect((await made).from).toBe('checkout')
+      expect(slow.ready()).toBe(false)
+    } finally { slow.open() }
+    await waitUntil(slow.ready, 'the spare that made way')
+    expect(await slow.thread()).toBe('spare')
+  })
+
+  it('goes on when the thread needs no checkout there: with a spare of its own, or known to be on another disk', async () => {
+    await withSpare()
+    const slow = await writingElsewhere()
+    try {
+      expect((await newThread().provision()).from).toBe('spare')
+      disks.separate = true
+      const checkout = newThread().provision()
+      await waitUntil(() => git(repo, 'worktree', 'list').split('\n').length === 4, 'the thread')
+      await new Promise((resolve) => { setTimeout(resolve, 300) })
+      slow.open()
+      await checkout
+    } finally { slow.open() }
+    await waitUntil(slow.ready, 'the spare')
+    expect(slow.count.builds).toBe(1)
+  })
+
+  it.each([{ takes: 'a moment, and goes on', ends: true }, { takes: 'long, and is built again', ends: false }])('that is only refreshed for another repository takes $takes', async ({ ends }) => {
+    const slow = await writingElsewhere()
+    slow.open(); await waitUntil(slow.ready, 'the spare')
+    SPARE_TIMING.refreshEndMs = ends ? 30_000 : 100
+    slow.close(); slow.change('changed\n'); await slow.writing('refresh')
+    try {
+      const made = newThread().provision()
+      if (ends) {
+        await waitUntil(() => existsSync(join(repo, '.git', 'worktrees')), 'the thread'); await new Promise((resolve) => { setTimeout(resolve, 300) })
+        slow.open()
+      }
+      let settled = false
+      void made.then(() => { settled = true })
+      await waitUntil(() => settled, 'the thread')
+      expect((await made).from).toBe('checkout')
+    } finally { slow.open() }
+    await spareAt(git(slow.path, 'rev-parse', 'HEAD'), slow.place())
+    expect(slow.count.builds).toBe(ends ? 1 : 2)
+  })
+
+  it('goes on when a thread of its own repository waits for it', async () => {
+    const slow = await writingElsewhere()
+    const waiting = slow.thread()
+    await new Promise((resolve) => { setTimeout(resolve, 500) })
+    const other = newThread().provision()
+    await new Promise((resolve) => { setTimeout(resolve, 500) })
+    slow.open()
+    expect(await waiting).toBe('spare')
+    expect((await other).from).toBe('checkout')
+  })
+
   it('follows the project after a commit', async () => {
     await withSpare()
     write('root.txt', 'one\n'); await spareAt(commit('one'))
@@ -814,8 +944,16 @@ describe('the next start', () => {
       // Named by a process number that another program has since.
       mkdirSync(join(spareBase(), name('claim', other.pid!, now - 60_000, 'eeeeeeee'))); writeFileSync(join(spareBase(), name('claim', other.pid!, now - 60_000, 'eeeeeeee'), 'spare.json'), record)
       mkdirSync(join(spareBase(), name('build', dead, now, 'ffffffff')))
+      // Killed while the record was written: the first one of a build, and the next one of a refresh, beside the old.
+      const unfinished = 'spare.json.01234567-89ab-cdef-0123-456789abcdef.tmp'
+      for (const [step, tail] of [['build', '11111111'], ['refresh', '22222222']] as const) {
+        const folder = join(spareBase(), name(step, dead, now, tail)); mkdirSync(folder); writeFileSync(join(folder, unfinished), '{"schema')
+        if (step === 'refresh') { writeFileSync(join(folder, 'spare.json'), record); mkdirSync(join(folder, 'files')) }
+      }
+      writeFileSync(join(spareBase(), kept[1]!, unfinished), '{"schema')
 
-      expect(await clearInterruptedSpares(home)).toBe(2)
+      expect(await clearInterruptedSpares(home)).toBe(4)
+      expect(existsSync(join(spareBase(), kept[1]!, unfinished))).toBe(true)
       expect(left().sort()).toEqual([...kept].sort())
       for (const folder of kept) expect(readFileSync(join(spareBase(), folder, 'keep.txt'), 'utf8')).toBe('keep\n')
       expect(existsSync(join(outside, 'spare.json'))).toBe(true)

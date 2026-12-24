@@ -23,6 +23,23 @@ Your own checkout of the project stays whole. A missing or empty file, or per-wo
 turned off, stops the new worktree before anything is made. If the file goes away later, a worktree
 restored from its snapshot comes back whole.
 
+## Spare worktrees
+
+Mousse keeps one spare worktree ready for each repository in use, so the files of a new thread's worktree
+are there sooner. Git does not list it and it has no branch. A new thread takes its files and Mousse makes the
+next one in the background. Settings → Storage → Spare worktrees shows each one with its size, removes one, and
+turns them off for this computer, which deletes them all.
+
+- Only a repository that got a new worktree in the last 7 days has one. It also goes when the repository's
+  project is removed, and when new worktrees go to another folder.
+- A repository whose files take more than 1 GB gets none. For a sparse checkout only its own paths count. The
+  size is worked out before anything is written.
+- All of them on one drive take at most 2 GB. The most recently used repositories come first.
+- One is made only when 20 GB stay free on its drive. With less than 10 GB free they are deleted before
+  anything else, also when that rule in Storage is off.
+
+They count under Worktrees in the disk usage, apart from the worktrees of threads.
+
 ## Packaging
 
 Packaging commands delete the reproducible `release/` staging tree before building. This

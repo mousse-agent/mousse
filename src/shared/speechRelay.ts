@@ -20,6 +20,17 @@ export type PhoneSpeechChoice =
   | { source: 'provider'; providerId: string; modelId: string }
   | { source: 'local'; modelId: string }
 
+/**
+ * The model a request names (`speech.speak`, `speech.warm`, and `speech.upload` with `speech.transcribe`), and for
+ * reading aloud one of its voices. It runs once with that model and changes no choice on the computer that runs it;
+ * without a name the computer uses its own choice. A computer older than this refuses the extra fields as a bad
+ * request, and the sender asks again without them only when its options lack `takesModel`.
+ */
+export interface NamedSpeechModel {
+  model: PhoneSpeechChoice
+  voice?: string
+}
+
 /** Methods a paired phone or another computer calls over Net. */
 export const PHONE_SPEECH_METHODS = {
   options: 'speech.options',
@@ -63,8 +74,22 @@ export const SPEECH_HOST_METHODS = [
 export type SpeechHostMethod = (typeof SPEECH_HOST_METHODS)[number]
 
 /** Methods a desktop window uses to call another computer's speech API (local GUI connection only). */
-export const SPEECH_REMOTE_METHODS = ['speech.remote.call', 'speech.remote.cancel'] as const
+export const SPEECH_REMOTE_METHODS = ['speech.remote.call', 'speech.remote.cancel', 'speech.remote.where'] as const
 export type SpeechRemoteMethod = (typeof SPEECH_REMOTE_METHODS)[number]
+
+/** The most computers one `speech.remote.where` asks about. */
+export const SPEECH_WHERE_MAX = 64
+
+/** A computer chosen for speech, as a window saved it: its id then, and its stable id when that was known. */
+export interface SavedSpeechComputer {
+  node: string
+  device?: string
+}
+
+/** `speech.remote.where`: where a saved computer is now. `now`: its id now, null when it is no longer paired, absent while not known. */
+export interface SpeechComputerNow extends SavedSpeechComputer {
+  now?: string | null
+}
 
 /** Connection event carrying live progress of a `speech.remote.call` back to the calling window. */
 export const SPEECH_REMOTE_PROGRESS_EVENT = 'speech.remote.progress' as const
@@ -187,7 +212,17 @@ export interface PhoneSpeechOptions {
   reduceNoise?: boolean
   /** Whether the computer currently serves remote TTS/STT requests from other devices. */
   serveRemoteSpeech?: boolean
+  /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
+  takesModel?: true
+  /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
+  modelVoices?: string[]
+  /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
   providers: PhoneSpeechProviderModel[]
+  /**
+   * While no dictation model is chosen: the online models a recording goes to only once a person picked one
+   * (`dictation/firstModel.ts`). Kept out of `providers`, so that no phone uses one by itself.
+   */
+  onlyWhenPicked?: PhoneSpeechProviderModel[]
   local: PhoneSpeechLocalModel[]
 }
 
@@ -245,7 +280,10 @@ export interface SpeechAudioAnswer {
 
 /** A job as `speech.host.take` hands it over. */
 export interface SpeechJobInput extends SpeechJobNotice {
-  /** `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. */
+  /**
+   * `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. A request that
+   * names its model (`NamedSpeechModel`) adds `model`, and `voice` to read aloud.
+   */
   params: Record<string, unknown>
   /** The device that asked; absent from a daemon that predates it. */
   from?: SpeechJobCaller

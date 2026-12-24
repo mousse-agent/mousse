@@ -217,6 +217,21 @@ describe('local model servers', () => {
     expect(service.local.facts('local-ollama', 'phi3:medium')?.tools).toBe('reported')
   })
 
+  it('has a new model list for a turn at once from a server that never says which voices it offers', async () => {
+    const list = (...ids: string[]): Route => (_r, res) => json(res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model' })) })
+    const speech = await server({ '/v1/models': list('kokoro'), '/v1/audio/voices': (_r, res) => json(res, 200, { voices: ['af_heart'] }) })
+    const { service } = await auth()
+    const connected = await service.local.connect({ address: speech.root })
+    if (!connected.ok) throw new Error(connected.message)
+    speech.route('/v1/models', list('kokoro', 'new-model'))
+    speech.route('/v1/audio/voices', () => undefined)
+    // As a turn does, which waits no longer than this.
+    expect(await service.local.refresh(connected.providerId, { signal: AbortSignal.timeout(400) })).toBe(true)
+    expect(service.local.views(connected.providerId).map((model) => model.id)).toEqual(['kokoro', 'new-model'])
+    expect(speech.seen.filter((request) => request.path === '/v1/audio/voices')).toHaveLength(1)
+    expect(service.local.voiceAbility(connected.providerId, 'kokoro').speak?.voices).toHaveLength(1)
+  })
+
   it('sends a model id with a colon as it is, never as a model at an effort', async () => {
     const ollama = await server(ollamaRoutes())
     const { service } = await auth()

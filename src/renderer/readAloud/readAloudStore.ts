@@ -27,6 +27,8 @@ interface PendingRead extends SpokenMessage {
 export interface ReadAloudOptions {
   inThread?: boolean
   node?: string | null
+  /** With `node`: its own model and voice, not the one this computer asks it for (a sample of its settings). */
+  ownChoice?: boolean
   botId?: string
   surface?: SpeechSurface
   attachments?: SpeechAttachments
@@ -217,7 +219,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const botId = options?.botId ?? null
       const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
       const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
-      const route = speechRoute(targetNode, get().selection)
+      const chosen = speechRoute(targetNode, get().selection)
+      const route = chosen?.source === 'remote' && options?.ownChoice ? { ...chosen, ownChoice: true as const } : chosen
       const message: SpokenMessage = { markdown, surface, attachments }
       if (!markdownToSpeechText(markdown, { surface, attachments, capabilities: speechCapabilitiesFor(route) })) {
         endSession()

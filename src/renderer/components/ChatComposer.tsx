@@ -71,8 +71,8 @@ import { formatBinding } from '../../shared/commands'
 import { registerComposerDraftFlush, useAppStore } from '../stores/appStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { COMPOSER_SEND_EVENT } from '../lib/composerEvents'
-import { takesConnectingHandover, useServiceConnecting } from '../lib/serviceConnection'
-import { CONNECTING_TEXT, ConnectingDots } from './ConnectingDots'
+import { takesConnectingHandover, useConnectingText, useServiceConnecting } from '../lib/serviceConnection'
+import { ConnectingDots } from './ConnectingDots'
 import { useComposerNotice } from './ComposerNotice'
 import { composerMarkdownSpans, listContinuation, type MarkdownKind } from '../lib/composerMarkdown'
 import {
@@ -609,6 +609,7 @@ export function ChatComposer({
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   const serviceConnecting = useServiceConnecting()
+  const connectingText = useConnectingText()
   // Taking the warm start composer's place, this one starts as that one ended (Connecting…) and fades to connected.
   const [handover, setHandover] = useState(() => connectingProp === undefined && takesConnectingHandover())
   useEffect(() => {
@@ -2478,7 +2479,7 @@ export function ChatComposer({
           placeholder={
             voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted'
               : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
-            : connecting ? CONNECTING_TEXT : placeholder ?? (loading
+            : connecting ? connectingText : placeholder ?? (loading
               ? sendMode === 'steer'
                 ? `Sends into this reply now · ${formatBinding(STEER_BINDING, platform)} sends it after`
                 : `Sends after this reply · ${formatBinding(STEER_BINDING, platform)} sends it now`
@@ -2682,7 +2683,7 @@ export function ChatComposer({
         permission={permission}
         extraActions={extraActions}
         connecting={connecting}
-        connectingNote={connecting && (input.length > 0 || hasAttachments) ? CONNECTING_TEXT : null}
+        connectingNote={connecting && (input.length > 0 || hasAttachments) ? connectingText : null}
         {...(sendModeShown ? { sendMode: { mode: sendMode, onSwitch: switchSendMode } } : {})}
       />
       {keyHint && keyShape && (
