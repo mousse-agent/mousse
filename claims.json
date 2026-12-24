@@ -59,18 +59,6 @@
       "expiresAt": "2026-12-24T15:51:51.349Z"
     },
     {
-      "task": "issue-3991-clean-stop",
-      "session": "pc-0db3bc-d56cab",
-      "machine": "pc-0db3bc",
-      "branch": "issue-3991-clean-stop",
-      "paths": [
-        "src/mms/startup/linuxSystemd.ts",
-        "src/mms/ownership"
-      ],
-      "claimedAt": "2026-12-24T09:38:44.056Z",
-      "expiresAt": "2026-12-24T11:46:16.103Z"
-    },
-    {
       "task": "issue-3996-after-stop",
       "session": "pc-d706ba-7672a8",
       "machine": "pc-d706ba",
