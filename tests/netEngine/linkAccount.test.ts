@@ -289,13 +289,16 @@ describe('a hand-made pairing whose computers sign in and out', () => {
     expect(stored(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
   }, 60_000)
 
-  it('says it was removed there once a second try is refused too', async () => {
+  it('leaves once a second try is refused too', async () => {
     const { owner, caller, ownerOnCaller, grant, tell, refused } = await signedIn('gone')
     fabric.network.revoke(owner.endpoint, grant)
     await eventually(() => expect(refused).toHaveBeenCalled())
-    expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
+    expect(device(caller, ownerOnCaller)).toBeDefined()
     tell()
-    await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
+    await eventually(() => {
+      expect(device(caller, ownerOnCaller)).toBeUndefined()
+      expect(caller.mms.netEngine.status().ended).toEqual([expect.objectContaining({ why: 'removed_there' })])
+    })
   }, 60_000)
 
   it('asks nothing about a computer it is paired with already, and still asks about a phone', async () => {

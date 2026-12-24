@@ -553,21 +553,31 @@ export class EnginePairing {
    * A dial was refused. The other computer may have been between two grants when it was asked: it takes the account's
    * away and gives the pairing its own back when this computer signs out. So it is asked once more, and only a second
    * refusal counts. The helper stops trying after a refusal, so this is also what connects the two again.
+   *
+   * Refused where this computer only uses the other one, nothing of the pairing is left: it ends, as when the other one
+   * says so itself (`EngineAccess.stated`). That is final, so it is asked only once a grant that couldn't be made again
+   * at first had its next try there (`retryEnd`).
    */
   private async checkRefusal(row: EnginePeerRow): Promise<void> {
+    const ends = (other: EnginePeerRow) =>
+      other.state === 'connected' && directionOf(other) === 'out' && other.source !== 'account'
     const refusedRows = () =>
       this.port.peers.all().filter((other) =>
-        other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in' && !other.notAccepted)
+        other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in' && (!other.notAccepted || ends(other)))
     if (this.checking.has(row.endpoint) || !refusedRows().length) return
     this.checking.add(row.endpoint)
     try {
+      if (refusedRows().some(ends)) await new Promise((resolve) => setTimeout(resolve, 2 * engineLimits().pairingRetryMs).unref?.())
+      if (this.stopped || this.crashed || !refusedRows().length) return
       await this.helper().dial(row.endpoint, row.localId)
     } catch (error) {
       const refused = isRefusal(error)
       if (!refused && !isAwaitingAllow(error)) return
       // One the Mousse ID links is still linked: it is called again when it says it lets this one in, and with each
       // account list (`callAccountAgain`).
-      for (const other of refusedRows()) if (refused || other.source === 'account') this.refused(other.localId)
+      for (const other of refusedRows())
+        if (refused && ends(other)) this.endedByOther(other.localId, 'removed_there')
+        else if (refused || other.source === 'account') this.refused(other.localId)
       this.port.changed()
     } finally {
       this.checking.delete(row.endpoint)
@@ -2476,26 +2486,25 @@ export class EnginePairing {
   }
 
   /**
-   * The account lets this device in no more: its row goes. A computer this one also calls is forgotten by the helper
-   * first, and the row says so until it is (`forgetting`): a record left behind would go on calling a computer the
-   * account linked, and keep the account from linking the two again. `keepAccess` as for `EnginePeerStore.prune`: not
-   * when this owner answered Block, or an owner of the account refused the device.
+   * The account lets this device in no more: its row goes. A computer this one also calls ends as at a Remove, which is
+   * tried again until the helper forgot it: a record left behind would go on calling a computer the account linked, and
+   * keep the account from linking the two again. `keepAccess` as for `EnginePeerStore.prune`: not when this owner
+   * answered Block, or an owner of the account refused the device.
    */
   async dropAccountRow(row: EnginePeerRow, keepAccess = false): Promise<void> {
     const { peers } = this.port
     const node = row.localId
     this.port.teardown(node)
-    if (letInByAccount(row)) {
-      if (!peers.advance(node, SERVING, { ways: 'in', forgetting: true })) return
-      this.port.changed()
-      await this.endAgain(node)
-      const now = peers.serving(node)
-      if (!now || now.forgetting || now.grant !== row.grant) return
-    }
     // A computer an Allow let in may be back by itself: with less than the default, when its owner gave it less. Its
     // block is kept apart, as the next Allow ends it.
     if (keepAccess && !row.deviceKind && row.source === 'account' && !row.computerBinding && peers.hasAccess(node) && !this.port.accessNow?.(node).blocked)
       this.narrowOwn(node, peers.pendingAccess(computerReservation(row.endpoint)))
+    if (letInByAccount(row)) {
+      peers.update(node, { accountOnly: keepAccess || null })
+      peers.markRemoving([node])
+      this.port.changed()
+      return this.endAgain(node)
+    }
     peers.prune(node, keepAccess)
     this.port.changed()
   }
@@ -3587,7 +3596,7 @@ export class EnginePairing {
       const grants = new Set<number>()
       const listed = await helper.request('grants.list')
       if (over()) return
-      for (const held of [row.grant, row.revoking ?? ''])
+      for (const held of row.source === 'account' ? [] : [row.grant, row.revoking ?? ''])
         if (held !== '' && Number.isSafeInteger(Number(held))) grants.add(Number(held))
       const newer = again().map((other) => other.grant)
       for (const grant of Array.isArray(listed.grants) ? listed.grants : []) {
@@ -3631,9 +3640,10 @@ export class EnginePairing {
     // Read again: a Remove here since then keeps nothing of it.
     if (peers.get(row.localId)?.ended) peers.endRow(row.localId)
     else {
-      // Still marked, it left the account and nobody here removed it: what its owner chose for it is kept.
+      // Still marked, it left the account and nobody here removed it: what its owner chose for it is kept. One the
+      // account refused (`dropAccountRow`) was not removed here either: its bots stay as they were picked.
       const leftAccount = !!peers.get(row.localId)?.accountOnly
-      if (!leftAccount) this.port.ownerRemoved?.(row)
+      if (!leftAccount && row.source !== 'account') this.port.ownerRemoved?.(row)
       peers.prune(row.localId, leftAccount)
     }
     this.port.changed()

@@ -251,6 +251,33 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     await has(desk, attic, 'none')
   })
 
+  it.each(['the next try', 'the next start'])('refused while the helper can’t forget it yet, is gone after %s', async (when) => {
+    const { desk, attic, account } = await signedIn(when === 'the next start' ? 'refused-start' : 'refused-try')
+    account.allow(desk)
+    await eventually(() => {
+      expect(stored(desk, nodeOf(desk, attic))).toMatchObject({ source: 'account', state: 'connected' })
+      expect(stored(desk, nodeOf(desk, attic))?.computerBinding).toBeUndefined()
+      expect(fabric.network.peersOf(desk.endpoint)).toContain(attic.endpoint)
+    })
+    const node = nodeOf(desk, attic)
+    account.end()
+    const refuse = () => desk.fake?.refuse('peer.forget', 'store_failed')
+    refuse()
+    const refusing = when === 'the next start' ? setInterval(refuse, 10) : undefined
+    fabric.network.revoke(desk.endpoint, Number(stored(desk, node)!.grant))
+    desk.fake!.emit({ ev: 'approval.ended', kind: 'account', request: `account-${attic.endpoint}-e1`, reason: 'denied' })
+    if (when === 'the next start') {
+      await eventually(() => expect(desk.fake!.requests.some(({ op }) => op === 'peer.forget')).toBe(true))
+      const { fake } = desk
+      const stopped = eventually(() => expect(desk.fake).not.toBe(fake)).then(() => clearInterval(refusing))
+      await Promise.all([stopped, fabric.restartEngine(desk)])
+    }
+    await eventually(() => {
+      expect(device(desk, node)).toBeUndefined()
+      expect(fabric.network.peersOf(desk.endpoint)).not.toContain(attic.endpoint)
+    })
+  })
+
   /**
    * Versions up to 387: `mac` had said yes to `pc` on its Mousse ID and was never told to use it back. `pc` let `mac`
    * work, and its page said that was on.
