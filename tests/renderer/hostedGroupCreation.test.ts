@@ -505,3 +505,50 @@ it('attaches hosted creation without wiping already-listed Groups when the helpe
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
   expect(useGroupsStore.getState().groups).toBe(listCallsBefore)
 })
+
+it('waits for a sign-in by its own word, also one that comes while it looks, and asks nothing by time', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    let listener = () => undefined as void
+    let linked = false
+    let during: (() => void) | undefined
+    let asked = 0
+    const call = async () => {
+      asked++
+      const answer = { state: linked ? 'ready' : 'sign_in' }
+      during?.()
+      return answer
+    }
+    const adapter = hostedCreation(state(true), call as never, {
+      signIn: async () => undefined,
+      onChanged: (heard) => ((listener = heard), () => (listener = () => undefined))
+    })
+    const confirm = () => adapter['groups.confirm']({ operationId: 'op', decision: 'sign_in' } as never)
+    // Signed in after a while: one look before, one at the start of the wait, one at the word.
+    const first = confirm()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked).toBe(2)
+    linked = true
+    listener()
+    expect(await first).toEqual({ state: 'ready' })
+    expect(asked).toBe(3)
+    // The word comes while the look that missed it is on its way.
+    linked = false
+    asked = 0
+    const second = confirm()
+    during = () => {
+      if (asked !== 2) return
+      linked = true
+      listener()
+    }
+    expect(await second).toEqual({ state: 'ready' })
+    // Nobody signs in: it ends by itself and says so.
+    linked = false
+    during = undefined
+    const third = confirm()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(await third).toEqual({ state: 'sign_in' })
+  } finally {
+    vi.useRealTimers()
+  }
+})

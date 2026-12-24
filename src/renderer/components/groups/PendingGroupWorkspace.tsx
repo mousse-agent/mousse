@@ -1,5 +1,5 @@
 import { Hash } from '../../lib/icons'
-import { cancelGroup, removeGroup, retryGroup, type PendingGroup } from '../../stores/groupCreations'
+import { cancelGroup, checkGroup, removeGroup, retryGroup, type PendingGroup } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import '../../styles/groups.css'
@@ -58,6 +58,11 @@ export function PendingGroupWorkspace({ item }: { item: PendingGroup }) {
                 <p role="status">Cancelling…</p>
               ) : (
                 slow && <p role="status">This is taking longer than usual. You can leave, it keeps going.</p>
+              )}
+              {slow && !cancelling && (
+                <button className="settings-btn" onClick={checkGroup}>
+                  Check now
+                </button>
               )}
               {slow && !cancelling && request.target === 'hosted' && (
                 <button className="settings-btn" onClick={() => void cancelGroup(opId)}>

@@ -50,16 +50,39 @@ type State = {
 const empty: State = { items: [], shown: null, consents: [], refusals: 0 }
 export const useGroupCreations = create<State>(() => empty)
 
-const WAITS_MS = [1000, 2000, 5000, 10_000, 20_000, 30_000, 60_000, 120_000, 300_000]
 const SLOW_MS = 20_000
-/** How often a Group that exists but cannot be read yet is asked before saying so. */
-const OPEN_TRIES = 6
 
 const state = useGroupCreations.getState
 const groups = useGroupsStore.getState
 const newId = () => crypto.randomUUID().replaceAll('-', '')
 const find = (opId: string) => state().items.find((item) => item.request.opId === opId)
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+// What can settle a creation that had no clear answer: MMS says that this profile's Groups changed (Plus prepared the
+// Group, or can be reached again), the Groups were read or connected again, or the window or the network came back.
+// Nothing is asked again by time.
+let words = 0
+const listening = new Set<() => void>()
+function word() {
+  words++
+  for (const wake of [...listening]) wake()
+}
+/** True at the first word after `since`, false when none came within `limit`. */
+async function wordAfter(since: number, limit?: number): Promise<boolean> {
+  if (words !== since) return true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await new Promise<void>((resolve) => {
+    const wake = () => {
+      listening.delete(wake)
+      clearTimeout(timer)
+      resolve()
+    }
+    listening.add(wake)
+    if (limit !== undefined) timer = setTimeout(wake, limit)
+  })
+  return words !== since
+}
+/** The person asks now for a creation that takes long. */
+export const checkGroup = word
 
 // One entry per creation, so two windows never overwrite each other's. Kept until the Group is open or removed: a
 // restart goes on with the same operation, and what was typed is not lost.
@@ -194,14 +217,16 @@ async function follow(opId: string, first: boolean, retrying = false) {
     if (live()) patch(opId, { slow: true })
   }, SLOW_MS)
   try {
-    let unopened = 0
     for (let attempt = 0; live(); attempt++) {
+      const since = words
       const result = await ask(find(opId)!, first && !attempt, live).catch((): CreationResult & { old?: boolean } => ({ state: 'pending' }))
       if (!live()) return
       if (result.state === 'created') {
         if (await take(opId, result, live)) return
         if (!live()) return
-        if (++unopened === OPEN_TRIES) return patch(opId, { error: 'unopened' })
+        // Plus says so once it can be opened. Said nothing for this long, the person is told and can try again.
+        if (!(await wordAfter(since, SLOW_MS))) return live() ? patch(opId, { error: 'unopened' }) : undefined
+        continue
       } else if (result.state === 'failed') {
         if (result.errorCode === 'cancelled') return drop(opId)
         if (result.errorCode === 'limit' || result.errorCode === 'group_limit') return refuse(opId)
@@ -210,11 +235,23 @@ async function follow(opId: string, first: boolean, retrying = false) {
         return patch(opId, { error: result.errorCode ?? 'failed', cancelling: undefined })
       }
       retrying = false
-      await sleep(WAITS_MS[Math.min(attempt, WAITS_MS.length - 1)])
+      await wordAfter(since)
     }
   } finally {
     clearTimeout(slow)
   }
+}
+
+/** Once no bot is about to open. */
+async function botOpened() {
+  if (!useChatsStore.getState().openingBotId) return
+  await new Promise<void>((resolve) => {
+    const off = useChatsStore.subscribe((now) => {
+      if (now.openingBotId) return
+      off()
+      resolve()
+    })
+  })
 }
 
 /** Puts the real Group in the pending one's place: open if its viewport is, otherwise only in the list. */
@@ -225,7 +262,7 @@ async function take(
 ): Promise<boolean> {
   await opening.get(opId)
   // A bot is about to open in this pane: the Group must not show, or ask anything, in between.
-  while (useChatsStore.getState().openingBotId) await sleep(50)
+  await botOpened()
   if (!live()) return false
   // Asked when the Group is about to show: a bot can have been clicked while it was read.
   const shown = () => state().shown === opId && !useChatsStore.getState().openingBotId
@@ -364,14 +401,15 @@ export async function cancelGroup(opId: string) {
   runs.set(opId, run)
   patch(opId, { cancelling: true })
   // Asked until it is answered. The create is never sent again meanwhile: it would make what was just cancelled.
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
+    const since = words
     // Without the helper another adapter answers, and knows nothing of this one: `sync` goes on when it is back.
     if (!reachable(find(opId))) return
     const answer = await groups().creation!.port['groups.cancel']({ operationId: opId }).catch(() => undefined)
     if (runs.get(opId) !== run) return
     if (answer?.state === 'cancelled') return drop(opId)
     if (answer?.state === 'active') break
-    await sleep(WAITS_MS[Math.min(attempt, WAITS_MS.length - 1)])
+    await wordAfter(since)
     if (runs.get(opId) !== run) return
   }
   // It was made first: it opens like any other.
@@ -456,6 +494,7 @@ useGroupsStore.subscribe((next, previous) => {
   if (next.creation !== previous.creation && !next.groups.length) listedInFull = false
   else if (previous.refreshing && !next.refreshing) listedInFull = !next.listError
   if (next.creation !== previous.creation || next.profile !== previous.profile) sync()
+  if (next.words !== previous.words || (previous.refreshing && !next.refreshing) || (next.connected && !previous.connected) || (next.online && !previous.online)) word()
   // The list that was being read when it was started is here.
   if (previous.refreshing && !next.refreshing && listedInFull)
     for (const { request, known } of state().items)
@@ -465,6 +504,10 @@ useGroupsStore.subscribe((next, previous) => {
 useChatsStore.subscribe((next, previous) => {
   if (next.activeBotId && next.activeBotId !== previous.activeBotId && state().shown) useGroupCreations.setState({ shown: null })
 })
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('focus', word)
+  window.addEventListener?.('online', word)
+}
 // Another window tried this failed one again, or removed it: trying it here too would make a second Group.
 if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key, newValue }) => {
   if (newValue !== null) return

@@ -1447,6 +1447,9 @@ function holdCreate(port: ReturnType<typeof api.enableCreation>) {
   })
   return { create, release: () => act(async () => gate.resolve()) }
 }
+/** MMS says that this profile's Groups changed. */
+const say = () => act(async () => useGroupsStore.setState((now) => ({ words: now.words + 1 })))
+
 async function onFakeTime(test: (pass: (ms: number) => Promise<void>) => Promise<void>) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   try {
@@ -1516,10 +1519,15 @@ it.each(['hosted', 'server'])('asks again by itself about a %s create that was n
   await onFakeTime(async (pass) => {
     await click(mode === 'server' ? 'Create on spaces.atlas.example' : 'Create Group')
     expect(document.body.textContent).not.toContain('internal transport detail')
-    await pass(1000)
+    // Nothing asks by time.
+    await pass(3_600_000)
+    expect(status).toHaveBeenCalledTimes(1)
+    await say()
     // Still not known: nothing is sent a second time.
     expect(create).toHaveBeenCalledTimes(1)
-    await pass(2000)
+    // The person asks.
+    await click('Check now')
+    await pass(20)
   })
   expect(status).toHaveBeenCalledTimes(3)
   expect(create).toHaveBeenCalledTimes(2)
@@ -1895,7 +1903,7 @@ it('sends nothing after a cancel that overtakes a status read', async () => {
   const status = vi.spyOn(port, 'groups.status').mockResolvedValueOnce({ state: 'pending' }).mockReturnValue(held.promise)
   await onFakeTime(async (pass) => {
     await click('Create Group')
-    await pass(1000)
+    await say()
     expect(status).toHaveBeenCalledTimes(2)
     const { cancelGroup } = await import('../../src/renderer/stores/groupCreations')
     await act(async () => cancelGroup(create.mock.calls[0][0].opId))
@@ -2017,7 +2025,8 @@ it('does not call a create over while the profile still holds it, so no second G
   await onFakeTime(async (pass) => {
     await click('Create Group')
     expect(find('Try again')).toBeUndefined()
-    await pass(1000)
+    await say()
+    await pass(20)
   })
   expect(create.mock.calls[1][0].opId).toBe(create.mock.calls[0][0].opId)
   expect(groupRows()).toHaveLength(1)
@@ -2029,7 +2038,8 @@ it('sends a create again that never reached the profile', async () => {
   await onFakeTime(async (pass) => {
     await click('Create Group')
     expect(find('Try again')).toBeUndefined()
-    await pass(1000)
+    await say()
+    await pass(20)
   })
   expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
   expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
@@ -2072,7 +2082,11 @@ it.each(['cancelled', 'cancelling', 'active', 'lost'] as const)('cancels a slow 
     }
     if (answer === 'lost') port['groups.status'] = async () => ({ state: 'failed', errorCode: 'not_found' })
     await click('Cancel')
-    await pass(400_000)
+    await pass(3_600_000)
+    // Not answered yet: it is asked again at the next word only.
+    expect(cancel).toHaveBeenCalledTimes(1)
+    await say()
+    await pass(20)
   })
   expect(cancel).toHaveBeenCalledTimes(answer === 'cancelling' || answer === 'lost' ? 2 : 1)
   expect(create).toHaveBeenCalledTimes(1)

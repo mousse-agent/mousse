@@ -260,13 +260,60 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code })
   })
 
-  it('retries initialization when the node has not loaded its assignment', async () => {
+  it('goes on with a create once Plus says the Group is prepared, and asks nothing meanwhile', async () => {
     const child = creationChild()
-    let attempts = 0
-    const { managed } = setup(req => req.op === 'groups.create' && ++attempts === 2
-      ? {error:'pass_required'} : child(req))
-    const result = await managed.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})
-    expect(result.state).toBe('created')
+    let ready = false
+    let asked = 0
+    const { managed } = setup(child, { resolve: () => (asked++, ready ? 200 : 409) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const request = { target: 'hosted' as const, opId: OP, name: 'Atlas', displayName: 'Mina' }
+      const making = managed.create(request)
+      await vi.waitFor(() => expect(asked).toBe(1))
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(asked).toBe(1)
+      // A word about something else: one more look, and it waits on.
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await vi.waitFor(() => expect(asked).toBe(2))
+      await vi.advanceTimersByTimeAsync(3_000)
+      ready = true
+      managed.heardFromPlus({ live: true, seq: 3 })
+      expect((await making).state).toBe('created')
+      expect(asked).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers pending when Plus does not say it in time or cannot say it, and has the windows go on at its next word', async () => {
+    const child = creationChild()
+    let asked = 0
+    const { managed, groups } = setup(child, { resolve: () => (asked++, 409) })
+    const relist = vi.spyOn(groups, 'relist')
+    const request = { target: 'hosted' as const, opId: OP, name: 'Atlas', displayName: 'Mina' }
+    // No stream: at once.
+    expect((await managed.create(request)).state).toBe('pending')
+    expect(asked).toBe(1)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const making = managed.create(request)
+      await vi.waitFor(() => expect(asked).toBe(2))
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await making).state).toBe('pending')
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(asked).toBe(2)
+      // Lost and back with the same number: the answer that was missing may be there now.
+      relist.mockClear()
+      managed.heardFromPlus({ live: false })
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.waitFor(() => expect(relist).toHaveBeenCalledTimes(1))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('maps the Plus wss origin to the https origin the child takes', () => {
@@ -1881,6 +1928,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       managed.heardFromPlus({ live: true, seq: 1 })
       await settled()
       asked = 0
+      changed.mockClear()
       // Longer than every wait there used to be, up to the hourly one.
       await vi.advanceTimersByTimeAsync(2 * 3_600_000)
       expect(asked).toBe(0)
