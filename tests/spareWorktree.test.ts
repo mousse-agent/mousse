@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { trustRepositoryPrograms } from '../src/mms/git/repoPrograms'
+import { GIT_STOP_TIMING, gitStopProbe } from '../src/mms/git/runGitProcess'
 import { writeRepoTrust } from '../src/mms/git/repoTrust'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
@@ -64,7 +65,8 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
  * - settings: line endings, Git LFS, a filter that depends on the commit, trust given since, split and untracked-cache indexes, a sparse checkout; changed since
  * - what is in a ready spare: its commit's files only; a changed, extra, ignored file; an empty folder; made before the
  *   computer started
- * - timing: a thread while the spare is refreshed or built, or while another repository's is; Mousse killed at each step; a move that fails, at each entry, and what can go wrong after it; files someone
+ * - timing: a thread while the spare is refreshed or built, or while another repository's is; a thread that goes on after a
+ *   Stop, or is restored, meanwhile; a Stop while Git holds the index lock, Git that does not end, a lock of another command; Mousse killed at each step; a move that fails, at each entry, and what can go wrong after it; files someone
  *   writes in the worktree meanwhile, in every kind of folder; builds that always fail, and builds that another Mousse beats
  * - what else is in the spare folder: another running Mousse's work, folders Mousse did not make
  */
@@ -73,6 +75,7 @@ const git = (cwd: string, ...args: string[]): string => execFileSync('git', args
 let base: string, repo: string, home: string, previousHome: string | undefined, info: ReturnType<typeof vi.spyOn>
 let threads = 0
 const timing = { ...SPARE_TIMING }
+const stopTiming = { ...GIT_STOP_TIMING }
 
 beforeEach(async () => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-spare-')))
@@ -93,7 +96,7 @@ beforeEach(async () => {
 afterEach(async () => {
   spareProbe.step = undefined; moves.before = undefined; clearing.before = clearing.after = undefined; disks.separate = undefined
   await setSpareWorktrees(false)
-  Object.assign(SPARE_TIMING, timing)
+  Object.assign(SPARE_TIMING, timing); Object.assign(GIT_STOP_TIMING, stopTiming); gitStopProbe.alive = undefined
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   forgetWorktreeFolders(home)
@@ -137,6 +140,12 @@ function newThread(name = `t${++threads}`) {
   }
   return { name, directory, manager, provision }
 }
+/** What a chat's next message does first for a worktree that a Stop or a restart left unfinished. */
+async function resume(directory: string, project: string): Promise<boolean> {
+  const lease = tryAcquireExecutionLease(directory, { source: 'the next message' })!
+  try { return await new ThreadWorkspaceManager(directory).resumeInterruptedProvision(project, lease) } finally { releaseExecutionLeaseHandle(lease) }
+}
+const processThere = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 /** A thread that leaves a ready spare of the project's HEAD behind. */
 async function withSpare(): Promise<void> {
   await newThread().provision()
@@ -249,28 +258,70 @@ describe('a worktree made from a spare', () => {
     expect(state).toEqual(await fresh())
   })
 
-  // On Windows a file's new place is no change to Git, so it does not hold the lock there.
-  it.skipIf(process.platform === 'win32')('is finished by the next message when Stop ended Git while it wrote the index', async () => {
-    const hold = join(base, 'hold')
-    gitLfs(`while [ -e '${hold}' ]; do sleep 0.05; done`)
+  /**
+   * A thread whose Git holds the index lock, once its files came from the spare. The filter Git waits for ends only when it
+   * is killed. On Windows a file's new place is no change to Git, so it does not hold the lock there.
+   */
+  async function writingIndex() {
+    const hold = join(base, 'hold'), filter = join(base, 'filter')
+    gitLfs(`trap '' TERM; [ -e '${hold}' ] && echo $$ > '${filter}'; while [ -e '${hold}' ]; do sleep 0.05; done`)
     write('.gitattributes', 'windows.txt text eol=crlf\nroot.txt filter=lfs\n')
     git(repo, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f'); git(repo, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f')
     commit('lfs'); trustRepositoryPrograms(repo)
     await withSpare()
     spareProbe.step = (step) => { if (step === 'claim-moved') writeFileSync(hold, '') }
     const { name, directory, manager } = newThread(), stop = new AbortController()
-    const first = manager.provision(name, 'main', repo, stop.signal).then(() => 'made', (error: Error) => error.name)
-    try {
-      await waitUntil(() => existsSync(hold), 'the spare\'s files')
-      const lock = join(git(manager.load()!.worktreePath, 'rev-parse', '--absolute-git-dir'), 'index.lock')
-      await waitUntil(() => existsSync(lock), 'Git to write the index')
-      stop.abort()
-      expect(await first).toBe('AbortError')
-    } finally { rmSync(hold, { force: true }) }
-    const lease = tryAcquireExecutionLease(directory, { source: 'the next message' })!
-    try { expect(await manager.resumeInterruptedProvision(repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
-    expect(manager.load()!.lifecycle).toBe('ready')
-    expect(stateOf(manager.load()!.worktreePath)).toEqual(await fresh())
+    const lease = tryAcquireExecutionLease(directory, { source: 'the thread' })!
+    const stopped = manager.provision(name, 'main', repo, stop.signal, lease).then(() => 'made', (error: Error) => error.name)
+    await waitUntil(() => existsSync(hold), 'the spare\'s files')
+    const cwd = manager.load()!.worktreePath
+    const lock = join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'index.lock')
+    await waitUntil(() => existsSync(lock) && existsSync(filter) && readFileSync(filter, 'utf8').endsWith('\n'), 'Git to write the index')
+    const writer = () => (JSON.parse(readFileSync(join(directory, 'workspace-checkout.json'), 'utf8')) as { writer: { pid: number; locks?: string[] } }).writer
+    /** What the next message does first, also after a restart: nothing here is known but what is on the disk. */
+    const next = () => new ThreadWorkspaceManager(directory).resumeInterruptedProvision(repo, lease)
+    return { manager, lease, cwd, lock, stop: () => stop.abort(), stopped, writer, next, filter: Number(readFileSync(filter, 'utf8')), letGo: () => rmSync(hold, { force: true }) }
+  }
+
+  it.skipIf(process.platform === 'win32').each([{ how: 'ended', frozen: false }, { how: 'killed', frozen: true }])('is finished by the next message when Stop $how Git while it wrote the index', async ({ frozen }) => {
+    const made = await writingIndex()
+    if (frozen) process.kill(made.writer().pid, 'SIGSTOP')
+    made.stop()
+    expect(await made.stopped).toBe('AbortError')
+    expect(() => process.kill(made.filter, 0)).toThrow('ESRCH')
+    made.letGo()
+    expect(await made.next()).toBe(true)
+    releaseExecutionLeaseHandle(made.lease)
+    expect(made.manager.load()!.lifecycle).toBe('ready')
+    expect(stateOf(made.cwd)).toEqual(await fresh())
+  })
+
+  it.skipIf(process.platform === 'win32')('is finished after a restart when Git had to be killed, and not while another command holds the lock', async () => {
+    Object.assign(GIT_STOP_TIMING, { endWaitMs: 100, slowPollMs: 50 })
+    const made = await writingIndex()
+    // Git cannot end by itself. Mousse is as gone as it is in a restart: it never gets to clean up after the kill.
+    gitStopProbe.alive = () => true
+    process.kill(made.writer().pid, 'SIGSTOP')
+    made.stop()
+    await waitUntil(() => Boolean(made.writer().locks) && !processThere(made.writer().pid), 'the kill')
+    made.letGo()
+    expect(existsSync(made.lock)).toBe(true)
+
+    renameSync(made.lock, `${made.lock}.left`)
+    const other = spawn('git', ['update-index', '--index-info'], { cwd: made.cwd, stdio: ['pipe', 'ignore', 'ignore'] })
+    const ended = once(other, 'exit')
+    await waitUntil(() => existsSync(made.lock), 'the other command\'s lock')
+    expect(await made.next()).toBe(false)
+    expect(existsSync(made.lock)).toBe(true)
+    other.stdin.end()
+    expect(await ended).toEqual([0, null])
+
+    renameSync(`${made.lock}.left`, made.lock)
+    expect(await made.next()).toBe(true)
+    gitStopProbe.alive = undefined
+    expect(await made.stopped).toBe('AbortError')
+    releaseExecutionLeaseHandle(made.lease)
+    expect(stateOf(made.cwd)).toEqual(await fresh())
   })
 
   it('records a turn and undoes it, and leaves nothing in Git but the thread\'s own branch, worktree and ref', async () => {
@@ -717,6 +768,50 @@ describe('a spare that is being written', () => {
     } finally { slow.open() }
     await waitUntil(slow.ready, 'the spare that made way')
     expect(await slow.thread()).toBe('spare')
+  })
+
+  it('makes way for a thread that goes on after a Stop, and is built once that has its files', async () => {
+    const slow = slowRepository()
+    let builds = 0
+    spareProbe.step = (step) => { if (step === 'build-made') builds++ }
+    const { name, directory, manager } = newThread(), stop = new AbortController()
+    try {
+      const stopped = manager.provision(name, 'main', slow.path, stop.signal).then(() => 'made', (error: Error) => error.name)
+      const thread = (): string => { const cwd = manager.load()?.worktreePath; return cwd && existsSync(cwd) ? join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'index.lock') : '' }
+      await waitUntil(() => existsSync(thread()), 'the thread\'s files')
+      stop.abort()
+      expect(await stopped).toBe('AbortError')
+      const lock = thread(), spare = join(home, 'repositories', manager.load()!.repositoryId, 'worktrees', 'spare')
+      await waitUntil(() => existsSync(spare) && readdirSync(spare).some((build) => existsSync(join(spare, build, 'git', 'index.lock'))), 'the spare\'s files')
+      expect(existsSync(lock)).toBe(false)
+
+      const resumed = resume(directory, slow.path)
+      await waitUntil(() => existsSync(lock), 'the thread, while the spare\'s files wait')
+      await new Promise((resolve) => { setTimeout(resolve, 300) })
+      expect(builds).toBe(1)
+      slow.open()
+      expect(await resumed).toBe(true)
+      expect(readFileSync(join(manager.load()!.worktreePath, 'slow.txt'), 'utf8')).toBe('slow\n')
+      await waitUntil(() => existsSync(join(spare, 'ready')), 'the spare')
+      expect(builds).toBe(2)
+    } finally { slow.open() }
+  })
+
+  it.each([
+    { what: 'with a sparse checkout', set: () => sparseCheckout('app'), untrusted: false },
+    { what: 'of a pull request from someone else', set: () => { git(repo, 'config', 'extensions.worktreeConfig', 'true') }, untrusted: true }
+  ])('makes way for a restored worktree $what', async ({ set, untrusted }) => {
+    set()
+    const thread = newThread()
+    const { cwd } = await thread.provision({ untrusted }, git(repo, 'rev-parse', 'HEAD'))
+    rmSync(cwd, { recursive: true })
+    const slow = await writingElsewhere()
+    try {
+      let restored = false
+      const restore = thread.manager.restore(repo).then(() => { restored = true })
+      await Promise.race([restore, waitUntil(() => restored, 'the worktree, while the other repository\'s files wait')])
+      expect([existsSync(join(cwd, 'app', 'a.txt')), slow.ready()]).toEqual([true, false])
+    } finally { slow.open() }
   })
 
   it('goes on when the thread needs no checkout there: with a spare of its own, or known to be on another disk', async () => {

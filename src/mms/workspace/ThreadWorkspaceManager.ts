@@ -15,7 +15,7 @@ import { movedFilesNotice, moveFilesToSnapshotAsync, snapshotOriginAsync, takeSn
 import { waitForFolderAccess } from '../files/folderAccess'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { runIsolatedCheckout } from './isolatedCheckout'
-import { addWorktree, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, LONG_PATHS, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
+import { addWorktree, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, LONG_PATHS, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { writeWorktreeFiles } from '../worktree/spareWorktree'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
 import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
@@ -206,7 +206,7 @@ async function addUntrustedWorktree(primaryCheckoutPath: string, addArguments: s
   const untrusted = await untrustedWorktreeGit(primaryCheckoutPath, worktreePath, enableWorktreeConfig, userRequested)
   await beforeAdd?.()
   await registerWorktree({ cwd: primaryCheckoutPath, add: addArguments, ...untrusted })
-  await populateWorktree({ worktreePath, plan, ...untrusted })
+  await writeWorktreeFiles({ worktreePath, plan, ...untrusted })
   await untrusted.verifyPinned()
 }
 
@@ -480,7 +480,7 @@ export class ThreadWorkspaceManager {
      * notes its first turn would otherwise have been given.
      *
      * Only registering the branch and the worktree (`git worktree add --no-checkout`) holds the repository's lease. The
-     * files are written after it is let go (`populateWorktree`, one checkout at a time per disk), so two new threads of
+     * files are written after it is let go (`writeWorktreeFiles`, one checkout at a time per disk), so two new threads of
      * one repository never wait for each other's checkout. The record stays `provisioning` until the files are written,
      * and a checkout a stop interrupted is finished by the next turn (`resumeInterruptedProvision`).
      */
@@ -617,7 +617,7 @@ export class ThreadWorkspaceManager {
       let effectiveCheckout: string | undefined
       const registeredAt = performance.now()
       const files = await writeWorktreeFiles({
-        worktreePath, commit: head, plan: checkoutPlan, ...writer, signal,
+        worktreePath, plan: checkoutPlan, ...writer, signal,
         beforeCheckout: async () => {
           if (registration.identity !== await checkoutRegistrationIdentity(await this.assertRegisteredAt(provisioning))) {
             throw new Error('The worktree registration changed before checkout.')
@@ -626,6 +626,7 @@ export class ThreadWorkspaceManager {
         beforeWorktreeFiles: options.prepared ? async () => { effectiveCheckout = await checkoutInputsKey(worktreePath) } : undefined,
         // A pull request's files are never written with the settings a spare is made with.
         spare: options.untrusted ? undefined : {
+          commit: head,
           home: getMousseHomeDir(),
           base: spareWorktreeBase(worktreePath, { home: getMousseHomeDir(), repositoryId: repository.repositoryId }),
           repositoryId: repository.repositoryId,
@@ -794,7 +795,7 @@ export class ThreadWorkspaceManager {
     if (last.state !== 'completed') {
       const adminDir = await validate()
       if (!adminDir || !await recoverCheckoutIndex(adminDir, processRecord)) return false
-      await populateWorktree({
+      await writeWorktreeFiles({
         worktreePath: metadata.worktreePath, plan: expected.checkoutPlan, prefix: LONG_PATHS, signal,
         run: trackCheckoutGit(this.threadDirectory, processRecord, worktreeGit, signal),
         beforeCheckout: async () => {

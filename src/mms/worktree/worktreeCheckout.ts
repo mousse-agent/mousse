@@ -9,6 +9,7 @@ import { withGitDiskAdmission } from '../git/gitSpawn'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess, type GitProcessObserver } from '../git/runGitProcess'
 
 import { withCheckoutSlot } from './checkoutSlots'
+import { writeWorktreeFiles } from './spareWorktree'
 export { CHECKOUTS_PER_DISK_DEFAULT, withCheckoutSlot } from './checkoutSlots'
 
 /**
@@ -189,7 +190,8 @@ export async function registerWorktree(input: {
 /**
  * Writes the files of a worktree {@link registerWorktree} made, as `plan` says: the sparse-checkout patterns first when
  * the project names them, then the checkout of HEAD, in a slot of its physical disk ({@link withCheckoutSlot}). It needs no
- * repository lease: only this worktree's own index, settings and folder are written.
+ * repository lease: only this worktree's own index, settings and folder are written. `writeWorktreeFiles` calls it, after
+ * it has made the spares give up the slot.
  */
 export async function populateWorktree(input: {
   worktreePath: string
@@ -213,7 +215,11 @@ export async function populateWorktree(input: {
   }, input.signal)
 }
 
-/** Makes a worktree for callers that own both steps (agents, workflow agents and rebuilds). */
+/**
+ * Makes a worktree for callers that own both steps (agents, workflow agents and rebuilds). None of them takes a spare: it
+ * is kept for the next new thread, and these come seldom, many at once, or at an older commit, for which much of a spare
+ * would have to be written again.
+ */
 export async function addWorktree(input: {
   cwd: string
   worktreePath: string
@@ -230,5 +236,5 @@ export async function addWorktree(input: {
     return
   }
   await registerWorktree(input)
-  await populateWorktree(input)
+  await writeWorktreeFiles(input)
 }
