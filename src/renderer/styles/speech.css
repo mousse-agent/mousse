@@ -561,6 +561,10 @@
 }
 
 @media (max-width: 760px) {
+  #speech .settings-item-control {
+    flex-wrap: wrap;
+  }
+
   .sp-browse .modal-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);

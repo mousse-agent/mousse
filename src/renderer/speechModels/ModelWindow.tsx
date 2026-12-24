@@ -3,7 +3,7 @@ import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { Modal } from '../components/ui/Modal'
 import { errorText } from '../lib/errorText'
 import { ArrowDown, ArrowUp, Check, Cloud, Download, Laptop, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
-import { openSettingsSection } from '../lib/settingsNavigation'
+import { openAddProvider } from '../lib/settingsNavigation'
 import { cancelDownload } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
@@ -86,7 +86,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
               <PlaceButton key={entry.id} place={entry} on={!find && entry === place} onClick={() => show(entry.id)} />
             ))}
             {title === 'Online' && (
-              <button type="button" onClick={() => { onClose(); openSettingsSection('providers') }}>
+              <button type="button" onClick={() => { onClose(); openAddProvider() }}>
                 <Plus size={14} aria-hidden="true" />
                 <span>Connect provider</span>
               </button>

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
+import { takePendingAddProvider, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { VoiceModel } from '../../src/shared/voiceModels'
 import { cells, click, closePage, dialog, fakes, model, models, openPage, pickModel, place, press, setUpPage, studioOffer, STUDIO, theirs, type, type RemoteCall } from './speechPage'
@@ -243,11 +244,13 @@ describe('Browse all models', () => {
     expect(fakes.remove.mock.calls.map(([id]) => id).sort()).toEqual(['pocket-tts-de', 'pocket-tts-en'])
   })
 
-  it('leads to the providers', async () => {
+  it('opens Add provider in Settings, Providers', async () => {
     await openPage()
     await opened()
     await click(place('Connect provider'))
     expect(dialog()).toBeNull()
     expect(useAppStore.getState().settingsOpen).toBe(true)
+    expect(takePendingSettingsRequest()?.section).toBe('providers')
+    expect(takePendingAddProvider()).toBe(true)
   })
 })
