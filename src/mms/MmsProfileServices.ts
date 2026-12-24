@@ -4256,8 +4256,15 @@ export class MmsProfileServices {
   }
 
   /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
-  groupsMovedOn(node: NodeId): void {
-    if (this.groupsMark.shared(node)) this.managedHosted?.heard()
+  groupsMovedOn(node: NodeId): boolean {
+    if (!this.groupsMark.shared(node)) return false
+    this.managedHosted?.heard()
+    return true
+  }
+
+  /** This profile deleted or left that Group. */
+  groupLeft(groupId: string): void {
+    this.managedHosted?.left(groupId)
   }
 
   /** What the bots keep from each chat Group, apart from their private memory. */

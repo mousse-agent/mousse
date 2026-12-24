@@ -99,6 +99,11 @@ describe('the mark of changed Groups', () => {
     expect(applyLists(held[0]!, readers[0]!.changes).groups).toBe(mark.revision())
     expect(mark.revision()).not.toBe(first)
     expect(JSON.stringify(readers[1]!.changes)).not.toContain(mark.revision())
+    // One that joins the Mousse ID after it first read the lists is told without a new change.
+    readers[1]!.changes.length = 0
+    rows[1]!.source = 'account'
+    vi.advanceTimersByTime(20_000)
+    expect(applyLists(held[1]!, readers[1]!.changes).groups).toBe(mark.revision())
     // Signed out here, or no longer on the account there: nobody is told.
     linked = false
     expect((readers[0]!.full() as ListsState).groups).toBeUndefined()

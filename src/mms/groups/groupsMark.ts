@@ -33,6 +33,15 @@ export class GroupsMark {
     }
   }
 
+  /** Who is told now, to notice a device that joined the Mousse ID after its lists were first read. Never sent. */
+  audience(): string {
+    try {
+      return this.linked() ? this.rows().filter(onThisAccount).map((row) => row.localId).sort().join() : ''
+    } catch {
+      return ''
+    }
+  }
+
   moved(): void {
     this.value = randomBytes(12).toString('base64url')
     for (const listener of [...this.listeners]) {

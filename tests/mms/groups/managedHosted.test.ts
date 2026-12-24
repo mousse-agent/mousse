@@ -1868,21 +1868,68 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await vi.advanceTimersByTimeAsync(1_000)
       expect(asked).toBe(1)
       expect(changed).not.toHaveBeenCalledWith('list')
+      const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(told()).toBe(0)
+      // Two were made. Its host settles a new one every 15 seconds, so they can show one after the other.
       listed = ['a'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(told()).toBe(1)
       await vi.advanceTimersByTimeAsync(6_000)
-      expect(changed.mock.calls.filter(([reason]) => reason === 'list')).toHaveLength(1)
+      listed = ['a'.repeat(32), 'b'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(told()).toBe(2)
+      // It is not asked for without end.
       await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(2)
-      // One that never shows is not asked for without end.
-      managed.heard()
+      const all = asked
+      expect(all).toBeLessThanOrEqual(6)
       await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(5)
+      expect(asked).toBe(all)
       managed.heard()
       gen++
       await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(5)
+      expect(asked).toBe(all)
     } finally {
       vi.useRealTimers()
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
+  it('speaks to the other devices of a hosted Group it joins, leaves and joins again, and not of a private one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-moved-'))
+    dirs.push(dir)
+    const row = {
+      groupId: GROUP, name: 'Trip', revision: '1', myMemberId: '7'.repeat(32), role: 'member', membersCanAddChannels: true,
+      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const open = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
+    let inside = true
+    const child = new Child((req) => {
+      if (req.op === 'groups.list') return inside ? { events: [open], result: { groups: [row] } } : { result: { groups: [] } }
+      if (req.op === 'groups.pass.supply') return { result: { accepted: true } }
+      return { error: 'unsupported' }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child, () => true, () => true)
+    const moved = vi.fn()
+    const managed = new ManagedHosted(join(dir, 'managed.json'), helper().transport, groups, dir, undefined, moved)
+    const list = async () => {
+      // The pass is supplied after the first answer, and the Group is noted as this device's own at the next one.
+      for (let i = 0; i < 3; i++) await groups.call('groups.list', {})
+    }
+    try {
+      await list()
+      expect(moved).toHaveBeenCalledTimes(1)
+      managed.left('9'.repeat(32))
+      expect(moved).toHaveBeenCalledTimes(1)
+      inside = false
+      managed.left(GROUP)
+      expect(moved).toHaveBeenCalledTimes(2)
+      await list()
+      inside = true
+      await list()
+      expect(moved).toHaveBeenCalledTimes(3)
+    } finally {
       managed.dispose()
       await groups.close()
     }

@@ -310,7 +310,7 @@ export class MousseMainService extends MmsProfileServices {
       async (profileId) => (await profile(profileId)).hostedGroups,
       async (profileId, groupId) => {
         const services = await profile(profileId)
-        services.groupsMark.moved()
+        services.groupLeft(groupId)
         await services.groupBotBindings.leave(groupId)
       }
     )

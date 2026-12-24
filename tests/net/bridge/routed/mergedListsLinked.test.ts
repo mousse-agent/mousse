@@ -51,8 +51,8 @@ describe('another computer’s lists over a real link', () => {
       t.owner.groupsMark.moved()
       await settle()
       expect(heard).not.toHaveBeenCalled()
+      // It learns of the account only now: what was said before is heard, without a new change.
       sides.caller = true
-      t.owner.groupsMark.moved()
       await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1), { timeout: 10_000 })
     } finally {
       vi.restoreAllMocks()

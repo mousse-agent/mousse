@@ -411,7 +411,8 @@ describe('a computer that is out of reach', () => {
 
 describe('Groups changed on another computer', () => {
   it('is told once, also when that happened while it was away, and never from the copy on disk', async () => {
-    const groupsMoved = vi.fn()
+    let known = true
+    const groupsMoved = vi.fn(() => known)
     const h = harness({ groupsMoved })
     await h.feed({ ...snapshot([]), groups: 'm1' })
     expect(groupsMoved.mock.calls).toEqual([[h.node]])
@@ -423,11 +424,20 @@ describe('Groups changed on another computer', () => {
     await h.back()
     h.view()!.full({ ...snapshot([]), groups: 'm2' })
     expect(groupsMoved).toHaveBeenCalledTimes(2)
+    // Said before this computer knew that the other is on its Mousse ID: heard once it does, without a new change.
+    known = false
+    h.view()!.full({ ...snapshot([]), groups: 'm3' })
+    known = true
+    groupsMoved.mockClear()
+    h.lists.reconcile()
+    h.lists.reconcile()
+    expect(groupsMoved).toHaveBeenCalledTimes(1)
+    groupsMoved.mockClear()
     await h.offline()
     h.restart()
     h.lists.reconcile()
     await h.turn()
-    expect(groupsMoved).toHaveBeenCalledTimes(2)
+    expect(groupsMoved).not.toHaveBeenCalled()
   })
 })
 

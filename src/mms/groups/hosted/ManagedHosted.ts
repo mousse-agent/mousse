@@ -173,8 +173,12 @@ const SYNC_SHARED_MS = 25_000
 /** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
 const RECHECK_FIRST_MS = 65_000
 const RECHECK_MAX_MS = 3_600_000
-/** Another device said its Groups changed. Plus can hear of it a little later than that device does. */
-const HEARD_MS = [500, 5_000, 20_000]
+/**
+ * Another device said its Groups changed. Plus lists a new one only once its host settled it, which it does every 15
+ * seconds: the waits between the looks, half a minute in all. A Group that showed does not end them, as the device may
+ * have spoken of two.
+ */
+const HEARD_MS = [500, 3_500, 5_000, 5_000, 6_000, 10_000]
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -198,8 +202,8 @@ export class ManagedHosted {
     private readonly home?: string,
     /** Plus's current issuer public keys (SEC1 hex), through the helper. */
     private readonly issuers?: () => Promise<PlusIssuers>,
-    /** This device made or joined a Group. */
-    private readonly gained?: () => void
+    /** This device made, joined, left or deleted a hosted Group. */
+    private readonly moved?: () => void
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
     child.setListFilter((groups) => this.offered(groups))
@@ -274,7 +278,7 @@ export class ManagedHosted {
       const joined = [...new Set([...(journal.joined ?? []), ...own])]
       if (joined.length > (journal.joined?.length ?? 0)) {
         this.write((journal = { ...journal, joined }))
-        this.gained?.()
+        this.moved?.()
       }
     } catch {
       /* what is not saved is noted at a later list */
@@ -301,10 +305,7 @@ export class ManagedHosted {
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
     this.told = new Set(complete ? active : [...known, ...active])
     for (const space of fresh) this.hidden.delete(space)
-    if (!fresh.length && !pruned) return
-    // What another device spoke of is here.
-    clearTimeout(this.heardTimer)
-    this.child.relist()
+    if (fresh.length || pruned) this.child.relist()
   }
 
   private recheckLater() {
@@ -587,7 +588,25 @@ export class ManagedHosted {
     void this.sync().catch(() => undefined)
   }
 
-  /** Another device of this Mousse ID made, joined, left or deleted a Group: Plus is asked until it shows, a few times. */
+  /**
+   * This device left or deleted a Group. Joined again, it is told as a new one. One on a server of the person's own is
+   * not for the other devices to look for.
+   */
+  left(groupId: string): void {
+    try {
+      const journal = this.load()
+      const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
+      const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+      if (!space) return
+      this.spaces.delete(groupId)
+      if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
+    } catch {
+      /* it still left */
+    }
+    this.moved?.()
+  }
+
+  /** Another device of this Mousse ID made, joined, left or deleted a Group: Plus is asked a few times. */
   heard(attempt = 0): void {
     clearTimeout(this.heardTimer)
     const gen = this.currentGen()
@@ -1230,7 +1249,7 @@ export class ManagedHosted {
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
     this.told?.add(creation.spaceId)
-    this.gained?.()
+    this.moved?.()
     return { state: 'created', groupId, channelId }
   }
 

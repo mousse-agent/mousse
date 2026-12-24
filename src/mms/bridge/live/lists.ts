@@ -113,6 +113,7 @@ export class ListsSource implements LiveSource {
   private models?: string
   private devices?: string
   private groups?: string
+  private groupsAudience?: string
   private sink?: LiveSink
 
   private readonly changed = new Set<string>()
@@ -126,7 +127,7 @@ export class ListsSource implements LiveSource {
 
   constructor(
     private readonly services: ListsServices,
-    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared'> } = {}
+    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'> } = {}
   ) {}
 
   full(reader: NodeId): ListsState {
@@ -207,6 +208,7 @@ export class ListsSource implements LiveSource {
       this.lookAtAll = true
       for (const name of ['projects', 'bots'] as const) this.partsChanged.add(name)
       this.flush()
+      this.lookAtGroups()
       refreshOrigins()
     }, LOOK_MS)
     look.unref?.()
@@ -471,10 +473,17 @@ export class ListsSource implements LiveSource {
     const devices = this.revisions.devices?.revision()
     if (models !== this.models) this.sink!.change('models', 'lists.models', (this.models = models) ?? null)
     if (devices !== this.devices) this.sink!.change('devices', 'lists.devices', (this.devices = devices) ?? null)
+    this.lookAtGroups()
+  }
+
+  private lookAtGroups(): void {
     const mark = this.revisions.groups
-    const groups = mark?.revision()
-    if (!mark || groups === this.groups) return
+    if (!mark || !this.sink) return
+    const groups = mark.revision()
+    const audience = mark.audience()
+    if (groups === this.groups && audience === this.groupsAudience) return
     this.groups = groups
+    this.groupsAudience = audience
     this.sink!.change('groups', 'lists.groups', new ForReader((reader) => (mark.shared(reader) ? groups : undefined)))
   }
 }
