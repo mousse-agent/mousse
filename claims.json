@@ -2,6 +2,21 @@
   "version": 1,
   "claims": [
     {
+      "task": "compact-speech-page",
+      "session": "pc-aa00cb-31",
+      "machine": "pc-aa00cb",
+      "branch": "compact-speech-page",
+      "paths": [
+        "src/renderer/speech",
+        "src/renderer/speechModels",
+        "src/renderer/dictation",
+        "src/renderer/readAloud",
+        "src/mms/providers/voice"
+      ],
+      "claimedAt": "2026-12-24T08:38:06.912Z",
+      "expiresAt": "2026-12-25T08:38:06.912Z"
+    },
+    {
       "task": "composer-tests-load-app-first",
       "session": "pc-d706ba-9ed56b",
       "machine": "pc-d706ba",
