@@ -5,7 +5,7 @@ description: Use when reviewing a PR, diff, or plan, requesting a review, before
 
 # Review
 
-One pass, then merge. A review catches a wrong intended case before it ships; it does not make a PR perfect. A loop that runs until the reviewer is satisfied, or until a score is reached, does not end: every full re-read finds new edge cases and every fix grows the PR.
+One pass, then re-check only the fix. A review catches a wrong intended case before it ships; it does not make a PR perfect. A loop that runs until the reviewer is satisfied, or until a score is reached, does not end: every full re-read finds new edge cases and every fix grows the PR.
 
 ## Who reviews
 
@@ -27,6 +27,8 @@ One reviewer, not a panel. More than one only as a [council](../council/SKILL.md
 
 Read only: no edits, commits, pushes, GitHub comments or subagents unless asked. For a PR or diff review, read the requested PR revision and check findings against the latest remote default branch (stating how far behind it is); for default-branch audits, read the latest remote default branch, as `AGENTS.md` says.
 
+Compare the PR with its claim. Follow the normal entry point under the promised settings. For `Closes`, check the whole issue. For `Refs`, check the promised increment and make sure the issue still tracks the rest.
+
 Look for: the intended case being wrong, a caller the change breaks, a broken rule from the plan, a claim in the PR the code does not keep, and a test that would still pass with the fix removed ([test-the-claim](../test-the-claim/SKILL.md)). Also flag code, tests and guards the goal does not need, including a new test of a kind [test-the-claim](../test-the-claim/SKILL.md) section 7 lists; the fix is deleting it. Skip style unless it hides a bug.
 
 Each finding has an id (R1, R2), a severity, `file:line`, one sentence, and proof.
@@ -34,17 +36,16 @@ Each finding has an id (R1, R2), a severity, `file:line`, one sentence, and proo
 | Severity | Means |
 |---|---|
 | blocker | The intended case is wrong, data is lost, or a permission check is skipped. |
-| should | A real bug a person hits in normal use of this change. |
 | note | Everything else: other paths, rare timing, small performance cost, more tests, compatibility, style. |
 
-Proof is a command you ran and what it printed (a failing test, a script, a reproduction), or the exact path through the code, line by line, that reaches the failure. A blocker or should without proof is a note. "This could race" is a note until an interleaving is shown.
+Proof is a command you ran and what it printed (a failing test, a script, a reproduction), or the exact path through the code, line by line, that reaches the failure. A blocker without proof is a note. "This could race" is a note until an interleaving is shown.
 
-End with `merge` or `fix first`. No score.
+Only a proven blocker requires `fix first` under [the shared policy](../../../docs/team-workflow.md#review-and-merge). Otherwise end with `merge`. This verdict covers the review alone. Use the requested verdict format for a council or breaker brief.
 
 ## Answering findings
 
 - Check each finding and its severity against the code yourself, and relabel it when the code says otherwise.
-- A real blocker or should gets the smallest fix. Prefer deleting or narrowing code over a new lock, cache, option or helper. Add one test that fails without the fix when the claim needs it.
+- A real blocker gets the smallest fix. Prefer deleting or narrowing code over a new lock, cache, option or helper. Add one test that fails without the fix when the claim needs it.
 - A wrong finding gets one or two lines of evidence.
 - A note is not fixed in this PR. List it under Notes in the PR, and open one follow-up issue for the notes worth doing.
 - If the fixes grew the diff more than the findings needed, cut before going on.
@@ -52,14 +53,14 @@ End with `merge` or `fix first`. No score.
 
 ## The re-check
 
-- No blocker or should was fixed: no re-check. Merge.
-- A blocker or should was fixed: one re-check of the fix only. Give it `git diff <commit the review saw>..HEAD` and the findings with what was done about each. It marks each `fixed` or `still open` and reports new breakage inside that diff. Anything else it notices is a note.
+- No fixes needed: no re-check.
+- A blocker was fixed: one re-check of the fix only. Give it `git diff <commit the review saw>..HEAD` and the findings with what was done about each. It marks each `fixed` or `still open` and reports new breakage inside that diff. Anything else it notices is a note.
 - The author does the re-check for a fix of a few lines that has a test failing without it.
-- Still open after the re-check: the author decides. Fix once more and merge on the tests, or record the disagreement under Notes with each side in two lines. No third pass. For the policy's sensitive changes, the human who authorizes the merge sees the open items.
+- After the re-check, resolve any remaining proven blocker and verify the fix directly. If it remains unresolved, hold the merge and explain the evidence. No third review pass.
 - Merging the default branch in, and changes to docs, comments or tests alone, need no re-check.
 
 Record it in the PR in one line: who reviewed, how many findings were fixed and how many declined.
 
 ## Reviewing a plan
 
-Same rules, one pass. Read the plan against the code on the default branch. A finding is a rule the plan breaks or leaves out, work that already exists, a slice that cannot merge on its own, or two slices that collide. Proof is the `file:line` or the PR that shows it.
+Read the plan once against the request and the default branch. Could every PR merge and still leave the request unmet? Trace each promised result to the change that delivers it and the check that proves it. Look for a missing caller, a rollout with no exit condition, existing work, unsafe intermediate states and overlapping edits. Cite the promise and the gap in the plan, or the file and line or PR that shows the problem.
