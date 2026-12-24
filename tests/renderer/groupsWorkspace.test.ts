@@ -4460,9 +4460,11 @@ it.each([
   'gets only some of the Groups'
 ])('shows a Group of another device also when it hears of it while it %s', async (when) => {
   const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
-  const real = api['groups.list'].bind(api)
+  // One Group, so the older list is one page: a second page would be read later, and be newer.
+  const all = api['groups.list'].bind(api)
+  const real = async () => ({ groups: (await all({})).groups.slice(0, 1) })
   const list = vi.spyOn(api, 'groups.list').mockImplementation(real)
-  const now = async () => ({ groups: [...(await real({})).groups, made as never] })
+  const now = async () => ({ groups: [...(await real()).groups, made as never] })
   vi.useFakeTimers()
   try {
     const slow = Promise.withResolvers<void>()
@@ -4481,7 +4483,7 @@ it.each([
       await openDesign()
       await act(async () => vi.advanceTimersByTimeAsync(20))
       if (when.startsWith('waits')) {
-        const before = await real({})
+        const before = await real()
         list.mockImplementationOnce(async () => (await slow.promise, before))
         await act(async () => void useGroupsStore.getState().refresh())
       } else if (when.startsWith('gets no')) list.mockRejectedValueOnce(coded('unavailable')).mockRejectedValueOnce(coded('busy'))
