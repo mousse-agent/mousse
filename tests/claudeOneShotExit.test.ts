@@ -141,20 +141,25 @@ it.each([
   f.service.stop()
 })
 
-it('a thread whose saved session is gone goes on in a new one with its transcript; one Claude Code failed otherwise is not sent twice', async () => {
+it.each([
+  { error: `No conversation found with session ID: ${SESSION}`, processes: 3 },
+  { error: 'Overloaded', processes: 2 }
+])('a thread whose resumed turn ends with "$error" is sent again, in a new session with its transcript, only when the session is gone', async ({ error, processes }) => {
   const f = fixture()
   await f.chat()
   f.service.commitConversation('thread', 'h1')
   f.cli.processes[0].end()
   f.cli.lingersAfterClose = false
-  let error = 'Overloaded'
   f.cli.reply = (message, process) => process.options.resume ? process.emit(resultFrame({ error })) : process.answer(String(message.uuid), 'Recovered.')
-  await expect(f.chat({ headEntryId: 'h1', history: 'The old transcript.', prompt: 'again' })).rejects.toThrow('Overloaded')
-  expect(f.cli.processes).toHaveLength(2)
-  error = `No conversation found with session ID: ${SESSION}`
-  await expect(f.chat({ headEntryId: 'h1', history: 'The old transcript.', prompt: 'again' })).resolves.toBe('Recovered.')
-  expect(f.cli.last.options.resume).toBeUndefined()
-  expect(f.cli.last.text(0)).toContain('The old transcript.')
+  const turn = f.chat({ headEntryId: 'h1', history: 'The old transcript.', prompt: 'again' })
+  if (processes === 3) await expect(turn).resolves.toBe('Recovered.')
+  else await expect(turn).rejects.toThrow(error)
+  expect(f.cli.processes).toHaveLength(processes)
+  expect(f.cli.processes[1].options.resume).toBe(SESSION)
+  if (processes === 3) {
+    expect(f.cli.last.options.resume).toBeUndefined()
+    expect(f.cli.last.text(0)).toContain('The old transcript.')
+  }
   f.service.stop()
 })
 
