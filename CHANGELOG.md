@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
+- A Group can now have any number of people, bots and devices, once its server is updated too. Before, a server stopped at 256 people, 256 bots and 8 devices getting messages live, and a hosted Group at 3 people.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
 - Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer does the work. When speech fails, the message now says why and where to change it.
 - On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.
