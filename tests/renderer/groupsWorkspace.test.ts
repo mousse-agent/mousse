@@ -126,7 +126,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const remove = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
   const listeners = new Set<(state: string) => void>()
   let pushed: ((event: GroupWatchEvent) => void) | undefined
-  let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
+  let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
   const accounts = new Set<(change: object) => void>()
   let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
@@ -167,10 +167,12 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
+    if (live === 'groups.hosted.sync' && options.hosted) return { synced: true, active: 0, pruned: 0 }
     if (live === 'agentDefinitions.list') return agents
     switch (method) {
       case 'groups.list': {
-        const { groups: all } = await api['groups.list']({})
+        const { groups: all, chatUnavailable } = await api['groups.list']({})
+        if (chatUnavailable) return { groups: all, chatUnavailable }
         // MMS marks the Groups hosted by Mousse Plus in a mixed profile.
         const groups = all
           .filter((g) => !gone.has(g.groupId))
@@ -256,6 +258,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       }),
     forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
     accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
+    relist: () => act(async () => changed?.({ profileId: useGroupsStore.getState().profile!, reason: 'list' })),
     disconnect: (profileId: string) =>
       act(async () => {
         changed?.({ profileId, reason: 'disconnect' })
@@ -4389,6 +4392,137 @@ it('shows the Group until the bot opened from it is ready, not the New bot scree
   await act(async () => { messages.resolve(); await opening })
   expect(openChannel()).toBeNull()
   expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+})
+
+it('looks for Groups made on other devices while the window is on screen and signed in, and only then', async () => {
+  let linked = true
+  const client = profileClient(undefined, [], { watch: true, hosted: () => ({ available: true, linked, recoveryScope: linked ? 'mina' : 'signed-out', displayName: 'Mina' }) })
+  const asked = () => client.request.mock.calls.filter(([method]) => (method as string) === 'groups.hosted.sync').length
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    const minute = () => act(async () => vi.advanceTimersByTimeAsync(60_000))
+    let before = asked()
+    await minute()
+    expect(asked()).toBeGreaterThan(before)
+    const shown = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    before = asked()
+    await minute()
+    expect(asked()).toBe(before)
+    shown.mockRestore()
+    linked = false
+    await client.accountChanged()
+    before = asked()
+    await minute()
+    expect(asked()).toBe(before)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('adds and removes Groups of another device without touching the open Group, its editor or the text being written', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  await typeMessage('Not sent yet')
+  await act(async () => useGroupsStore.setState({ panel: 'manage' }))
+  const before = useGroupsStore.getState()
+  const calls = client.request.mock.calls.length
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const real = api['groups.list'].bind(api)
+  const list = vi.spyOn(api, 'groups.list')
+  list.mockImplementation(async (input) => ({ groups: [...(await real(input)).groups, made as never] }))
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  // A list that fails takes nothing away.
+  list.mockRejectedValue(coded('unavailable'))
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  list.mockImplementation(real)
+  await client.relist()
+  await settle()
+  expect(host.textContent).not.toContain('Bororo')
+  const after = useGroupsStore.getState()
+  expect(after.view).toBe(before.view)
+  expect(after.panel).toBe('manage')
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+  // Only the list was read: the open Group's live updates were never dropped.
+  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
+})
+
+// MMS says once that the list changed, so the window has to get there by itself.
+it.each([
+  'is still connecting, with an older list',
+  'waits long for an older list',
+  'gets no answer',
+  'gets only some of the Groups'
+])('shows a Group of another device also when it hears of it while it %s', async (when) => {
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  // One Group, so the older list is one page: a second page would be read later, and be newer.
+  const all = api['groups.list'].bind(api)
+  const real = async () => ({ groups: (await all({})).groups.slice(0, 1) })
+  const list = vi.spyOn(api, 'groups.list').mockImplementation(real)
+  const now = async () => ({ groups: [...(await real()).groups, made as never] })
+  vi.useFakeTimers()
+  try {
+    const slow = Promise.withResolvers<void>()
+    const client = profileClient(undefined, [], {
+      watch: true,
+      hosted: () => (when.startsWith('is still') ? slow.promise : undefined) as never
+    })
+    if (when.startsWith('is still')) {
+      await mount('profile')
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      expect(useGroupsStore.getState().connected).toBe(false)
+      list.mockImplementation(now)
+      await client.relist()
+      slow.resolve()
+    } else {
+      await openDesign()
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      if (when.startsWith('waits')) {
+        const before = await real()
+        list.mockImplementationOnce(async () => (await slow.promise, before))
+        await act(async () => void useGroupsStore.getState().refresh())
+      } else if (when.startsWith('gets no')) list.mockRejectedValueOnce(coded('unavailable')).mockRejectedValueOnce(coded('busy'))
+      else list.mockImplementationOnce(async () => ({ groups: [], chatUnavailable: true }) as never)
+      if (!when.startsWith('waits')) list.mockImplementation(now)
+      await client.relist()
+      if (when.startsWith('waits')) {
+        await act(async () => vi.advanceTimersByTimeAsync(40_000))
+        list.mockImplementation(now)
+        slow.resolve()
+      }
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(35_000))
+    expect(host.textContent).toContain('Bororo')
+    // Told once, read once: it does not go on.
+    const reads = list.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(list.mock.calls.length).toBe(reads)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a Group of another device when an older list comes back after the one that showed it', async () => {
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const older = { groups: (await api['groups.list']({})).groups.slice(0, 1) }
+  const slow = Promise.withResolvers<typeof older>()
+  const list = vi.spyOn(api, 'groups.list').mockImplementationOnce(() => slow.promise)
+  await client.relist()
+  list.mockResolvedValue({ groups: [...older.groups, made as never] })
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  await act(async () => slow.resolve(older))
+  await settle()
+  expect(host.textContent).toContain('Bororo')
 })
 
 // The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never
