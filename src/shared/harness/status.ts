@@ -311,6 +311,8 @@ export interface ModelRefreshResult {
 export interface ProviderSnapshotsEvent {
   scope: ProviderScope
   snapshots: InstanceSnapshot[]
+  /** Differs whenever the voice models of the providers do; the snapshots don't list those. Pushed events only. */
+  voices?: string
 }
 
 export type StatusTone = 'ready' | 'neutral' | 'warning' | 'error' | 'disabled'

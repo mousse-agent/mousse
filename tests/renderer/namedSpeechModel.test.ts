@@ -291,6 +291,14 @@ describe('what a computer says about its models', () => {
     expect([missing.voice, missing.modelVoices]).toEqual([undefined, undefined])
   })
 
+  it('names no voices for a model an older computer cannot run: the ones it names are its own choice\'s', async () => {
+    await connect({ old: true })
+    expect((await fetchRemoteSpeechOptions(STUDIO, 'readAloud')).voice).toBe('af_heart')
+    const offer = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, TTS1.model)
+    expect(offer.selection).toMatchObject({ modelId: 'kokoro-82m' })
+    expect([offer.voice, offer.modelVoices]).toEqual([undefined, undefined])
+  })
+
   it('shows the voices that computer named, and none for a server only it can ask', () => {
     const server = { source: 'provider', providerId: 'local-studio', modelId: 'speaker' } as const
     // A server of this computer's own with the same name and model: its voices are not that computer's.

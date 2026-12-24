@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { dirname, join } from 'path'
 import type { ApiKeyCredential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
@@ -114,6 +115,7 @@ export class ProviderAuthService {
   private refreshInFlight: Promise<void> | null = null
   private refreshQueued: Promise<void> | null = null
   private refreshController: AbortController | null = null
+  private readonly voicesStop = new AbortController()
   private stopped = false
 
   constructor(authPath = join(getMousseHomeDir(), 'auth.json')) {
@@ -176,6 +178,7 @@ export class ProviderAuthService {
   stop(): void {
     this.stopped = true
     this.refreshController?.abort()
+    this.voicesStop.abort()
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer)
       this.refreshTimer = null
@@ -195,10 +198,12 @@ export class ProviderAuthService {
   /**
    * Network refresh of every provider with a dynamic model list, plus the
    * published pi-ai catalog overlay. A call made while a refresh is running
-   * queues one follow-up so new credentials are never skipped.
+   * queues one follow-up so new credentials are never skipped. The voice
+   * lists are read beside it: saving a key waits for the rest, never for them.
    */
   refreshDynamicModels(): Promise<void> {
     if (this.stopped) return Promise.resolve()
+    void this.refreshVoices().catch(() => undefined)
     if (this.refreshInFlight) {
       this.refreshQueued ??= this.refreshInFlight.catch(() => undefined).then(() => {
         this.refreshQueued = null
@@ -218,8 +223,7 @@ export class ProviderAuthService {
         // once at startup so late discovery cannot replace a newer provider.
         await Promise.all([
           this.models.refresh({ allowNetwork: true, signal }),
-          this.catalogOverlay.refresh({ signal }).catch(() => false),
-          this.refreshOpenRouterVoices(signal).catch(() => undefined)
+          this.catalogOverlay.refresh({ signal }).catch(() => false)
         ])
         if (!this.stopped) this.notifyIfCatalogChanged()
       } finally {
@@ -232,17 +236,23 @@ export class ProviderAuthService {
   }
 
   /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
-  private async refreshOpenRouterVoices(signal: AbortSignal): Promise<void> {
+  async refreshVoices(): Promise<void> {
+    await this.init()
     const baseUrl = this.openAiBaseUrl('openrouter')
-    if (baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, signal, () => this.localChanged())
+    if (!this.stopped && baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged())
   }
 
   private computeCatalogSignature(): string {
     return JSON.stringify([
       this.models.getProviders().map((provider) => ({ id: provider.id, models: this.models.getModels(provider.id) })),
-      this.openRouterVoices.models(),
-      this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])
+      this.voiceSignature()
     ])
+  }
+
+  /** Differs whenever the voice models do. The providers' snapshots don't have those, so the notice to the windows carries this. */
+  voiceSignature(): string {
+    const voices = [this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
+    return createHash('sha256').update(JSON.stringify(voices)).digest('hex').slice(0, 16)
   }
 
   /** A local connection was added, read again or changed, or one of OpenRouter's voice lists came in: listeners see it at once. */

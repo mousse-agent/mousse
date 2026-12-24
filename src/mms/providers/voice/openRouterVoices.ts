@@ -5,8 +5,10 @@ import { saidVoiceAbility } from './saidVoiceAbility'
 
 /** OpenRouter's two public lists of voice models; its ordinary list leaves these models out. */
 const LISTS = ['/audio/transcriptions/models', '/audio/speech/models'] as const
+type ListPath = (typeof LISTS)[number]
 /** Voice models change rarely, and the two lists are large. */
 const REFRESH_MS = 60 * 60_000
+const READ_TIMEOUT_MS = 20_000
 /** Models that take a whole file of requests and answer hours later. */
 const BATCH = /:batch$/
 
@@ -24,7 +26,7 @@ interface SavedList {
 
 interface CacheFile {
   version: 1
-  lists: Partial<Record<(typeof LISTS)[number], SavedList>>
+  lists: Partial<Record<ListPath, SavedList>>
 }
 
 function readRows(body: unknown): ListedVoiceModel[] {
@@ -54,6 +56,7 @@ function savedList(value: unknown): SavedList {
 export class OpenRouterVoices {
   private lists: CacheFile['lists'] | undefined
   private byId = new Map<string, ListedVoiceModel>()
+  private readonly reading = new Map<ListPath, Promise<void>>()
 
   constructor(private readonly path: string) {}
 
@@ -90,30 +93,36 @@ export class OpenRouterVoices {
 
   /**
    * Reads each list again when its saved one is old, and calls `changed` as soon as one is in: neither waits for the
-   * other, which may never answer. A list that cannot be read, or comes back empty, leaves its saved models as they are
-   * and is asked again at the next refresh.
+   * other, which may never answer. A list still being read is not asked for twice. One that cannot be read, or comes
+   * back empty, leaves its saved models as they are and is asked again at the next refresh.
    */
-  async refresh(baseUrl: string, signal: AbortSignal, changed: () => void): Promise<void> {
+  async refresh(baseUrl: string, stopped: AbortSignal, changed: () => void): Promise<void> {
     const saved = this.load()
     const now = Date.now()
-    const old = LISTS.filter((path) => {
-      const readAt = saved[path]?.readAt ?? 0
-      return now < readAt || now - readAt >= REFRESH_MS
-    })
     await Promise.all(
-      old.map(async (path) => {
-        try {
-          const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
-          const models = response.ok ? readRows(await response.json()) : []
-          if (signal.aborted || models.length === 0) return
-          this.lists = { ...this.lists, [path]: { readAt: now, models } }
-        } catch {
-          return
-        }
-        this.join()
-        atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
-        changed()
+      LISTS.map((path) => {
+        const readAt = saved[path]?.readAt ?? 0
+        if (!this.reading.has(path) && now >= readAt && now - readAt < REFRESH_MS) return undefined
+        const reading = this.reading.get(path) ?? this.read(baseUrl, path, stopped, changed).finally(() => this.reading.delete(path))
+        this.reading.set(path, reading)
+        return reading
       })
     )
+  }
+
+  private async read(baseUrl: string, path: ListPath, stopped: AbortSignal, changed: () => void): Promise<void> {
+    const signal = AbortSignal.any([stopped, AbortSignal.timeout(READ_TIMEOUT_MS)])
+    const readAt = Date.now()
+    try {
+      const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
+      const models = response.ok ? readRows(await response.json()) : []
+      if (signal.aborted || models.length === 0) return
+      this.lists = { ...this.lists, [path]: { readAt, models } }
+    } catch {
+      return
+    }
+    this.join()
+    atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
+    changed()
   }
 }
