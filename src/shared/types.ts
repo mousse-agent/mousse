@@ -651,6 +651,12 @@ export interface UserQuestion {
    * option says the step is done. Only a person answers it, and it ends with the tab.
    */
   browser?: { tabId: string }
+  /**
+   * A step of a workflow waits for the person: `allow` for a step that may not run yet (its two options are Allow and
+   * Refuse), `ask` for a step that asks. The run keeps the request; only a person answers it, and dismissing it refuses
+   * the step or stops the run.
+   */
+  workflow?: 'allow' | 'ask'
 }
 
 /**

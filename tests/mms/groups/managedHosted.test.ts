@@ -1843,6 +1843,108 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('told by another device of a Group, asks Plus until it shows, a few times at most, and not after an account switch', async () => {
+    let listed: string[] = []
+    let gen = 1
+    let asked = 0
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
+    dirs.push(dir)
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.hosted.sync') return { result: { active: listed.length, pruned: 0 } }
+      return { error: 'unsupported' }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => {
+        asked++
+        const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    try {
+      await managed.sync()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      asked = 0
+      // Plus hears of it a little later than the device that made it does.
+      managed.heard()
+      managed.heard()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(asked).toBe(1)
+      expect(changed).not.toHaveBeenCalledWith('list')
+      const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(told()).toBe(0)
+      // Two were made. Its host settles a new one every 15 seconds, so they can show one after the other.
+      listed = ['a'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(told()).toBe(1)
+      await vi.advanceTimersByTimeAsync(6_000)
+      listed = ['a'.repeat(32), 'b'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(told()).toBe(2)
+      // It is not asked for without end.
+      await vi.advanceTimersByTimeAsync(120_000)
+      const all = asked
+      expect(all).toBeLessThanOrEqual(6)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(all)
+      managed.heard()
+      gen++
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(all)
+    } finally {
+      vi.useRealTimers()
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
+  it('speaks to the other devices of a hosted Group it joins, leaves and joins again, and not of a private one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-moved-'))
+    dirs.push(dir)
+    const row = {
+      groupId: GROUP, name: 'Trip', revision: '1', myMemberId: '7'.repeat(32), role: 'member', membersCanAddChannels: true,
+      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const open = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
+    let inside = true
+    const child = new Child((req) => {
+      if (req.op === 'groups.list') return inside ? { events: [open], result: { groups: [row] } } : { result: { groups: [] } }
+      if (req.op === 'groups.pass.supply') return { result: { accepted: true } }
+      return { error: 'unsupported' }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child, () => true, () => true)
+    const moved = vi.fn()
+    const managed = new ManagedHosted(join(dir, 'managed.json'), helper().transport, groups, dir, undefined, moved)
+    const list = async () => {
+      // The pass is supplied after the first answer, and the Group is noted as this device's own at the next one.
+      for (let i = 0; i < 3; i++) await groups.call('groups.list', {})
+    }
+    try {
+      await list()
+      expect(moved).toHaveBeenCalledTimes(1)
+      managed.left('9'.repeat(32))
+      expect(moved).toHaveBeenCalledTimes(1)
+      inside = false
+      managed.left(GROUP)
+      expect(moved).toHaveBeenCalledTimes(2)
+      await list()
+      inside = true
+      await list()
+      expect(moved).toHaveBeenCalledTimes(3)
+    } finally {
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
   /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
   function accountWorld() {
     const row = (name: string) => ({

@@ -1,3 +1,4 @@
+import type { HeardPart } from '../../shared/heardReply'
 import type { VoiceConversation } from '../../shared/microphone'
 import type { SpeechAttachments } from '../readAloud/speechText'
 import type { ToolCueCategory } from './processingCues'
@@ -6,6 +7,8 @@ export interface VoiceSendOptions {
   spoken?: true
   /** The utterance's id: the same for every try to send it, so it is saved once. */
   requestId?: string
+  /** The words go once this settles. The replies written before them are held back at once all the same. */
+  after?: Promise<unknown>
 }
 
 /** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */
@@ -41,6 +44,11 @@ export interface VoiceTarget {
    * the conversation's composer. From here on, only what is written after the agent read the words is a reply.
    */
   send(text: string, options?: VoiceSendOptions): Promise<void>
+  /**
+   * What was not heard of the replies so far, for the agent to be told with its next turn; never in the transcript.
+   * Resolves once its computer has it. An older one does not know the method: the words are then sent without it.
+   */
+  noteHeard(parts: HeardPart[]): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void

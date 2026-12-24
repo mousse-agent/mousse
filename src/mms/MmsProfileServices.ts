@@ -19,7 +19,7 @@ import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
-import { clearInterruptedSpares, setSpareWorktrees } from './worktree/spareWorktree'
+import { setSpareWorktrees, startSpares, tidySpares } from './worktree/spareWorktree'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
@@ -169,6 +169,7 @@ import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -468,6 +469,11 @@ export class MmsProfileServices {
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
+  /** What the other devices of this Mousse ID hear when this computer's Groups change. */
+  readonly groupsMark = new GroupsMark(
+    () => this.netEngine.plus.linked(),
+    () => this.netEngine.peerRows()
+  )
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
   private browserHostInstance?: BrowserHostTransport
@@ -1261,6 +1267,8 @@ export class MmsProfileServices {
       offerAccess: this.botOfferAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
       devices: async () => this.botReach?.devices(),
+      noteHeard: (threadId, parts) => { this.orchestrator.heardReplies.note(threadId, parts) },
+      forgetHeard: (threadId) => { this.orchestrator.heardReplies.forget(threadId) },
       // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
       secretsHeld: (threadId) => {
         const vault = this.secretVault
@@ -2028,7 +2036,8 @@ export class MmsProfileServices {
       spacesTransport,
       this.groups,
       this.homeDir,
-      () => readIssuers(spacesTransport)
+      () => readIssuers(spacesTransport),
+      () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
@@ -2275,6 +2284,7 @@ export class MmsProfileServices {
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
       onSpaceChanged: () => this.storageUsage.rescanSoon(),
+      tidySpares: () => tidySpares(shared.installationHome),
       quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
       // A project's own folder names to trim (Settings → Storage), for the worktree's thread.
       extraTrimFolders: (record) => {
@@ -3124,7 +3134,6 @@ export class MmsProfileServices {
       },
       workflowApproval: (runId) => {
         const open = this.platform.workflowRuns.approvals.listOpen(this.profileId, runId)
-          .filter((record) => Date.parse(record.expiresAt) > Date.now())
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
         return open ? { kind: 'workflow_approval', runId, approvalId: open.approvalId, nodeId: open.nodeId, instanceKey: open.instanceKey, attempt: open.attempt } : undefined
       },
@@ -3507,9 +3516,9 @@ export class MmsProfileServices {
 
   /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
   private async checkWorktreeList(stopping: () => boolean): Promise<void> {
-    // What building or taking a spare worktree left when Mousse was stopped in the middle.
+    // Also deletes what building or taking a spare worktree left when Mousse was stopped in the middle.
     if (this.getInstallationHost()) {
-      const cleared = await clearInterruptedSpares(this.installationHome)
+      const cleared = await startSpares(this.installationHome)
       if (cleared) logInfo('startup', `spare worktrees: ${cleared} interrupted folders deleted`)
       if (stopping()) return
     }
@@ -4261,6 +4270,18 @@ export class MmsProfileServices {
     } catch {
       return false
     }
+  }
+
+  /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
+  groupsMovedOn(node: NodeId): boolean {
+    if (!this.groupsMark.shared(node)) return false
+    this.managedHosted?.heard()
+    return true
+  }
+
+  /** This profile deleted or left that Group. */
+  groupLeft(groupId: string): void {
+    this.managedHosted?.left(groupId)
   }
 
   /** What the bots keep from each chat Group, apart from their private memory. */

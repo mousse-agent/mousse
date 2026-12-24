@@ -26,6 +26,12 @@ export { CHECKOUTS_PER_DISK_DEFAULT, withCheckoutSlot } from './checkoutSlots'
  */
 export const SPARSE_CHECKOUT_SETTING = 'mousse.sparseCheckout'
 
+/**
+ * For one command only, on Windows: Git may check out files past the 260-character path limit. The person's own Git
+ * settings are never changed.
+ */
+export const LONG_PATHS: readonly string[] = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
+
 export interface WorktreeCheckoutPlan {
   /** Global `-c` options for the commands that write the worktree's files. */
   settings: readonly string[]

@@ -16,8 +16,8 @@
  * - A refusal while the offer could go ahead closes mid-turn delivery until the provider's turn ends (no loop).
  * - A batch the adapter never settled is uncertain at the turn's end; a bot turn's notes come from its own steer, woken by
  *   its `onChange`.
- * - What waits for the person's next message (`extras`) goes in front of their steer only, never an agent's note or a
- *   bot's, and is settled once by the batch's token: delivered when read, released when refused, held or uncertain.
+ * - What waits for the person's next message (`extras`) goes in front of their steer, or of a bot's own note (told that
+ *   nobody typed it in the thread), never an agent's note, and is settled once by the batch's token: delivered when read, released when refused, held or uncertain.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -108,13 +108,14 @@ const READ: SteerToolRef = { callId: 'call-r', name: 'Read', detail: 'src/a.ts',
 
 describe('what waits for the next message goes with a person\'s steer', () => {
   const native: Caps = { humanSteerMode: 'native', agentNoticeDelivery: 'native_background', interrupt: true }
-  const extrasWorld = (fail = false) => {
+  const extrasWorld = (fail = false, bot?: BotTurnSteer) => {
     const log: string[] = []
     const w = world(native, {
+      ...(bot ? { bot } : {}),
       extras: {
-        claim: () => {
+        claim: (_token, typed) => {
           if (fail) throw new Error('locked')
-          log.push('claim')
+          log.push(typed ? 'claim' : 'claim untyped')
           return 'ANSWER'
         },
         delivered: (token) => log.push(`delivered ${token === w.offers.at(-1)!.batch.token}`),
@@ -145,6 +146,20 @@ describe('what waits for the next message goes with a person\'s steer', () => {
     await w.steer('a note', AGENT)
     expect(w.offers.map((offer) => offer.batch.text)).toEqual(['a note'])
     expect(w.log).toEqual([])
+  })
+
+  it("a bot's own note takes it along, as one nobody typed here", async () => {
+    let waiting: string | undefined = 'owner: also the logs'
+    const w = extrasWorld(false, {
+      attached: () => {}, peek: () => waiting,
+      take: () => { const text = waiting; waiting = undefined; return text ? { text, token: 'bot-1' } : undefined },
+      accepted: () => {}, handedBack: () => {}, compacted: () => {}, onChange: () => () => {}
+    })
+    w.register()
+    await settle()
+    expect(w.offers[0]!.batch.text).toBe('ANSWER\n\nowner: also the logs')
+    w.controller.consumed(w.offers[0]!.batch.token)
+    expect(w.log).toEqual(['claim untyped', 'delivered true'])
   })
 
   it('a failed claim costs only what waits: the message still goes in', async () => {

@@ -16,6 +16,7 @@ import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
+import type { HeardPart } from '../../../shared/heardReply'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -654,6 +655,10 @@ export interface BotEngineHost {
   offerAccess?: Pick<BotOfferAccessStore, 'open'>
   /** The owner's other devices, for New bot's Devices step (`BotReachPort.devices`); undefined while Bridge is off. */
   devices?(): Promise<BotDeviceChoice[] | undefined>
+  /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */
+  noteHeard?(threadId: string, parts: HeardPart[]): void
+  /** Drops those notes: the owner removed the replies they are about. */
+  forgetHeard?(threadId: string): void
   /** The secrets a thread's agents may use (the bot's home thread: the bot's), by name and label, never a value. */
   secretsHeld?(threadId: string): Array<{ name: string; label?: string }>
   /**
@@ -13672,6 +13677,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     // Deleted once the turns stopped, so a turn ending meanwhile adds no row to the cleared chat.
     this.store.db.transaction(() => this.store.deleteMessages(botId))
+    this.forgetHeard(botId)
     this.dropWebPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
@@ -13749,6 +13755,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const instanceId of new Set(limited)) {
       try { this.host.models?.clearLimited?.(instanceId) } catch { /* the next limit marks it again */ }
     }
+    this.forgetHeard(botId)
     this.host.memory?.reset(botId)
     this.armDue()
     this.changed({ botId })
@@ -13764,6 +13771,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   ownerTyping(botId: string): void {
     this.entry(botId)
     this.typing.signal(botId)
+  }
+
+  /** `bots.chat.heard`: its chat's agent, on its home thread, is told what the owner did not hear of its replies. */
+  ownerHeard(botId: string, parts: HeardPart[]): void {
+    this.entry(botId)
+    const home = this.store.registry(botId)?.homeThreadId
+    if (home) this.host.noteHeard?.(home, parts)
+  }
+
+  /** The chat's replies are gone, so what was not heard of them is no longer told. A turn that only starts over keeps it. */
+  private forgetHeard(botId: string): void {
+    const home = this.store.registry(botId)?.homeThreadId
+    if (home) this.host.forgetHeard?.(home)
   }
 
   /** `bots.chat.markRead`: the unread count drops to what follows `seq`. */

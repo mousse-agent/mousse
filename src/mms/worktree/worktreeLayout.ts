@@ -327,13 +327,25 @@ export function spareWorktreeBase(worktreePath: string, input: { home: string; r
   return join(placed?.repositoryId === input.repositoryId ? placed.repositoryFolder : defaultWorktreeBase(input.home, input.repositoryId), SPARE_FOLDER)
 }
 
-/** Every place a repository's spare can be: in Mousse's own folder and in each connected chosen folder. */
-export async function spareWorktreeBases(home: string): Promise<Array<{ path: string; repositoryId: string }>> {
+/**
+ * Every place a repository's spare can be: in Mousse's own folder and in each connected chosen folder (`folder`).
+ * `current`: some profile's new worktrees go there now.
+ */
+export async function spareWorktreeBases(home: string): Promise<Array<{ path: string; repositoryId: string; folder?: string; current: boolean }>> {
   const names = await readdir(join(home, 'repositories')).catch(() => [])
-  const bases = names.filter((name) => REPOSITORY_ID.test(name)).map((repositoryId) => ({ path: join(defaultWorktreeBase(home, repositoryId), SPARE_FOLDER), repositoryId }))
   await refreshWorktreeFolders()
-  for (const [path, entry] of repositoryFolders) bases.push({ path: join(path, SPARE_FOLDER), repositoryId: entry.repositoryId })
-  return bases
+  const profiles = [...chosen.values()].map(({ current }) => current?.path)
+  // New worktrees go to Mousse's own folder too while the chosen one is not connected.
+  const own = !profiles.length || profiles.some((folder) => !folder || !trashOwnership.has(folder))
+  return [
+    ...names.filter((name) => REPOSITORY_ID.test(name)).map((repositoryId) => ({ path: join(defaultWorktreeBase(home, repositoryId), SPARE_FOLDER), repositoryId, current: own })),
+    ...[...repositoryFolders].map(([path, { repositoryId, folder }]) => ({ path: join(path, SPARE_FOLDER), repositoryId, folder, current: profiles.some((profile) => profile && same(profile, folder)) }))
+  ]
+}
+
+/** Whether no profile but the one at `profileHome` has its new worktrees go to `folder`. */
+export function worktreeFolderFreeFor(folder: string, profileHome: string): boolean {
+  return ![...chosen].some(([home, { current }]) => !same(home, profileHome) && current && same(current.path, folder))
 }
 
 /** Mousse's own folder for a repository's worktrees. */

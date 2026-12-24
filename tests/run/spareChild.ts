@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
+import { spareDrive } from '../../src/mms/worktree/spareLimits'
 import { setSpareWorktrees, spareProbe, SPARE_TIMING } from '../../src/mms/worktree/spareWorktree'
 
 /**
@@ -12,6 +13,7 @@ import { setSpareWorktrees, spareProbe, SPARE_TIMING } from '../../src/mms/workt
 async function main(): Promise<void> {
   const [step, threadId, directory, repo, ready] = process.argv.slice(2)
   Object.assign(SPARE_TIMING, { afterThreadMs: 0, afterMoveMs: 0 })
+  spareDrive.free = async () => Infinity
   spareProbe.step = (reached) => {
     if (reached === step) process.kill(process.pid, 'SIGKILL')
     // One of these folders has not moved yet and then cannot move whole.

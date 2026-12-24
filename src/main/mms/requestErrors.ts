@@ -39,7 +39,7 @@ function transportFailure(error: unknown): 'lost' | 'timeout' | undefined {
  * including a connection whose handshake the service never answered (`hello_timeout`): the request was never written.
  * The window may send it again once the service is back.
  */
-const BETWEEN_CONNECTIONS = new Set(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exited', 'service_unresponsive', HELLO_TIMEOUT_CODE])
+const BETWEEN_CONNECTIONS = new Set(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exited', HELLO_TIMEOUT_CODE])
 
 /**
  * Whether a request failed before it could reach the service: refused between connections, refused by the client

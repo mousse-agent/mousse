@@ -186,14 +186,15 @@ export const STORAGE_USAGE_KIND_LABELS: Record<StorageUsageKind, string> = {
 }
 
 /**
- * A named part of a kind, shown under it in the kind view: the browser's cache and its site data, and the parts of
- * Other. A reader that does not know a part counts the entry under its kind as before.
+ * A named part of a kind, shown under it in the kind view: the spare worktrees, the browser's cache and its site data,
+ * and the parts of Other. A reader that does not know a part counts the entry under its kind as before.
  */
-export type StorageUsagePart = 'cache' | 'site-data' | 'tools' | 'bot-files' | 'run-database' | 'search-index'
+export type StorageUsagePart = 'spare' | 'cache' | 'site-data' | 'tools' | 'bot-files' | 'run-database' | 'search-index'
 
-export const STORAGE_USAGE_PARTS: readonly StorageUsagePart[] = ['cache', 'site-data', 'tools', 'bot-files', 'run-database', 'search-index']
+export const STORAGE_USAGE_PARTS: readonly StorageUsagePart[] = ['spare', 'cache', 'site-data', 'tools', 'bot-files', 'run-database', 'search-index']
 
 export const STORAGE_USAGE_PART_LABELS: Record<StorageUsagePart, string> = {
+  spare: 'Spare worktrees',
   cache: 'Cache',
   'site-data': 'Sign-ins and site data',
   tools: "Agent tools' data",
@@ -314,14 +315,15 @@ export interface UsagePartRow {
 }
 
 const PART_ORDER: Record<string, readonly (StorageUsagePart | 'logs')[]> = {
+  worktrees: ['spare'],
   browser: ['cache', 'site-data'],
   other: ['tools', 'bot-files', 'run-database', 'search-index', 'logs']
 }
-const REST_LABEL: Record<string, string> = { browser: 'Other browser data', other: 'Everything else' }
+const REST_LABEL: Record<string, string> = { worktrees: 'Other worktrees', browser: 'Other browser data', other: 'Everything else' }
 
 /**
- * The parts of a kind in the kind view, biggest first, with the rest of the kind last: the browser's cache and its
- * site data; Other's agent tools' data, files bots saved, run history, search index, logs and everything else. Empty
+ * The parts of a kind in the kind view, biggest first, with the rest of the kind last: the spare worktrees; the browser's
+ * cache and its site data; Other's agent tools' data, files bots saved, run history, search index, logs and everything else. Empty
  * for a kind with no parts, or whose rows name none (a reply from an older version).
  */
 export function usageParts(rows: readonly MachineUsageEntry[], kind: StorageUsageKind): UsagePartRow[] {

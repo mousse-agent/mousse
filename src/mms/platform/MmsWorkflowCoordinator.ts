@@ -24,6 +24,9 @@ import { checkBundleRelativePath, isInsideRoot } from '../workflows/pathSafety'
 import type { WorkflowRegistry, WorkflowRecordSnapshot } from '../workflows/registry/WorkflowRegistry'
 import type { WorkflowRunAdmission, WorkflowRunDomainServices } from '../workflows/registerRunMethods'
 import { workflowJsonSchemaValidator } from '../workflows/schema/boundedJsonSchema'
+import { workflowStepAnswer, workflowStepAsks, type WorkflowStepAsk } from '../workflows/workflowAsks'
+import type { HeldAsk, SettleResult } from '../orchestrator/UserQuestionService'
+import type { UserQuestionAnswers } from '../../shared/types'
 import { WORKFLOW_EXECUTION_BINDINGS_MAX_BYTES, type WorkflowExecutionBindings } from '../../shared/workflows/executionBindings'
 
 interface AdmissionRecord {
@@ -63,6 +66,8 @@ export interface MmsWorkflowCoordinatorOptions {
   onError?: (runId: string, error: unknown) => void
   /** A run ended, however it did, child runs included. May tell of one more than once. */
   onEnded?: (runId: string) => void
+  /** The steps of the run that wait for a person now, told each time they may have changed; none once it ended. */
+  onAsks?: (runId: string, asks: HeldAsk[]) => void
 }
 
 const ADAPTER_FOR_NODE: Record<string, keyof WorkflowExecutionAdapters> = {
@@ -478,6 +483,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
     const previous = this.wakeTimers.get(runId)
     if (previous) clearTimeout(previous)
     this.wakeTimers.delete(runId)
+    if (!this.disposed) this.showAsks(snapshot)
     if (this.disposed || TERMINAL.has(state)) {
       this.subscriptions.get(runId)?.close()
       this.subscriptions.delete(runId)
@@ -491,7 +497,54 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       const child = this.latest.get(wait.childRunId)
       if (child) this.armWake(child, notBefore)
     }
+    // Decided while another step of the run held it (or as the service stopped): the run goes on from the decision now.
+    if (state.startsWith('waiting-') && snapshot.pendingWaits?.some((wait) => wait.approvalId && !wait.childRunId && this.approvals.get(wait.approvalId, this.profileId)?.consumedAt)) {
+      this.track(this.runtime.resume(runId, { profileId: this.profileId, deferExecution: true }).then(() => undefined, (error) => this.takeFailed(runId, error)))
+    }
     this.armWake(snapshot, notBefore)
+  }
+
+  /** A decision made while another step holds the run waits for that step (`scheduleWake`): not an error. */
+  private takeFailed(runId: string, error: unknown): void {
+    if (!(error instanceof Error && error.message.includes('is leased by pid'))) this.options.onError?.(runId, error)
+  }
+
+  private showAsks(snapshot: WorkflowRunSnapshot): void {
+    const { runId, threadId } = snapshot.manifest
+    this.options.onAsks?.(runId, workflowStepAsks(snapshot, (id) => this.approvals.get(id, this.profileId)).map((ask) => ({
+      requestId: ask.requestId,
+      threadId,
+      questions: [ask.question],
+      settle: (answers) => this.settleAsk(runId, ask, answers)
+    })))
+  }
+
+  /** What a person answered on the card, taken by the run as the CLI's answer is; `null` refuses the step, or stops a run that asks. */
+  private settleAsk(runId: string, ask: WorkflowStepAsk, answers: UserQuestionAnswers | null): SettleResult {
+    if (this.disposed) return { ok: false, reason: 'unknown' }
+    const owner = { profileId: this.profileId, deferExecution: true }
+    const answer = String(answers?.[ask.question.id] ?? '')
+    // A request the run could not take shows again.
+    const act = (work: Promise<unknown>): void => this.track(work.then(() => undefined, async (error) => {
+      this.takeFailed(runId, error)
+      this.scheduleWake(await this.runtime.get(runId, owner))
+    }).catch((error) => this.options.onError?.(runId, error)))
+    if (ask.approvalId) {
+      const { approvalId } = ask
+      if (answers && answer !== 'allow' && answer !== 'refuse') throw new DomainRpcError('invalid_input', 'Pick Allow or Refuse')
+      const approved = answer === 'allow'
+      const before = this.approvals.get(approvalId, this.profileId)
+      if (!before || before.revokedAt) return { ok: false, reason: 'cancelled' }
+      if (before.consumedAt) return { ok: false, reason: 'already_answered', decision: before.decision === 'approved' ? 'allow' : 'reject' }
+      act(this.runtime.approve(runId, owner, { approvalId, approved, actorId: 'person' }))
+      return { ok: true, decision: approved ? 'allow' : 'reject' }
+    }
+    if (!answers) {
+      act(this.runtime.cancel(runId, owner, 'stopped at a question'))
+      return { ok: true }
+    }
+    act(this.runtime.answer(runId, owner, { instanceKey: ask.instanceKey, data: workflowStepAnswer(ask.schema, answer) }))
+    return { ok: true }
   }
 
   private armWake(snapshot: WorkflowRunSnapshot, notBefore = 0): void {

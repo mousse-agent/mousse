@@ -9,6 +9,10 @@ import { getMmsStopRequestPath } from './mmsRuntime'
  * and the stop request is not even read. This thread reads the stop request itself and, once a stop
  * has gone on for `ms`, ends the process and the processes it started, as a crash would. What a stop
  * cuts off is recovered at the next start.
+ *
+ * It counts its own polls, never the clock: time in which the whole process was held (the computer slept, or was too
+ * short of memory to run it) is not time the main thread had. A poll that comes late starts the count again, so the
+ * main thread gets its full time after such a hold too. A stop request that is gone again was taken back.
  */
 export interface DaemonExitWatchdog {
   /** A stop began on the main thread (a signal, a protocol request, an Electron quit). */
@@ -20,7 +24,7 @@ export interface DaemonExitWatchdog {
 export interface DaemonExitWatchdogOptions {
   homeDir: string
   ownerToken: string
-  /** From the first sign of a stop to the end of the process. */
+  /** From the first sign of a stop to the end of the process, in polls of `pollMs`. */
   ms: number
   /** How often the stop request is read. */
   pollMs?: number
@@ -28,15 +32,14 @@ export interface DaemonExitWatchdogOptions {
   pid?: number
 }
 
-/**
- * The watchdog reads the fenced stop request and keeps its timer off the main thread.
- */
 const WATCHDOG_SOURCE = String.raw`
 const { workerData, parentPort } = require('node:worker_threads')
 const { readFileSync } = require('node:fs')
 const { spawnSync } = require('node:child_process')
 const { path, token, ms, pollMs, pid } = workerData
-let deadline = null
+let armed = false
+let asked = 0
+let last = Date.now()
 const end = () => {
   try { process.stderr.write('\nMMS did not exit within ' + Math.round(ms / 1000) + 's of the stop while its work held the main thread; ending it now\n') } catch {}
   if (process.platform === 'win32') {
@@ -45,10 +48,6 @@ const end = () => {
   }
   try { process.kill(pid, 'SIGKILL') } catch {}
 }
-const arm = () => {
-  if (deadline) return
-  deadline = setTimeout(end, ms)
-}
 const requested = () => {
   try {
     return JSON.parse(readFileSync(path, 'utf8')).token === token
@@ -56,10 +55,15 @@ const requested = () => {
     return false
   }
 }
-const poll = setInterval(() => { if (!deadline && requested()) { clearInterval(poll); arm() } }, pollMs)
+const poll = setInterval(() => {
+  const late = Date.now() - last > pollMs + 1000
+  last = Date.now()
+  asked = !late && (armed || requested()) ? asked + pollMs : 0
+  if (asked >= ms) { clearInterval(poll); end() }
+}, pollMs)
 parentPort.on('message', (message) => {
-  if (message === 'arm') { clearInterval(poll); arm() }
-  if (message === 'stop') { clearInterval(poll); if (deadline) clearTimeout(deadline); parentPort.close() }
+  if (message === 'arm') armed = true
+  if (message === 'stop') { clearInterval(poll); parentPort.close() }
 })
 `
 
@@ -90,8 +94,8 @@ export function startDaemonExitWatchdog(opts: DaemonExitWatchdogOptions): Daemon
 /**
  * Ends another service process the way the watchdog ends its own (`end` above): on Windows its whole tree with
  * `taskkill /T /F`, so the agents, terminals and helpers it started go too; elsewhere with `SIGKILL`. For a service
- * that was asked to stop and is still there after its watchdog's deadline, because its watchdog cannot run either (the
- * whole process is frozen) or it predates the watchdog. Never this process.
+ * that was asked to stop and is still there long after its watchdog's deadline, because its watchdog cannot run either
+ * (the whole process is held). Never this process.
  */
 export async function endDaemonProcess(pid: number): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return

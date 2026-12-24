@@ -6,6 +6,8 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ARCHIVE_KEEP_MS, ListsSource, type ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
+import { GroupsMark } from '../../../../src/mms/groups/groupsMark'
+import type { EnginePeerRow } from '../../../../src/mms/netEngine/store'
 import { threadRow } from '../../../../src/mms/bridge/routed/listRows'
 import { refreshProjectOrigin } from '../../../../src/mms/sourceControl/projectOrigin'
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
@@ -75,6 +77,41 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+})
+
+describe('the mark of changed Groups', () => {
+  it('goes to a device on the same Mousse ID and to no other, in the whole state and as a change', () => {
+    const [own, other] = [newId('node'), newId('node')]
+    const rows = [
+      { localId: own, computerBinding: 'b' },
+      { localId: other, source: 'ssh' }
+    ] as EnginePeerRow[]
+    let linked = true
+    const mark = new GroupsMark(() => linked, () => rows)
+    const first = mark.revision()
+    const p = profile([row(1)])
+    const readers = [own, other].map((node) => watchSource(new ListsSource(p.services, { groups: mark }), node))
+    const held = readers.map((reader) => reader.full() as ListsState)
+    expect(held.map((state) => state.groups)).toEqual([first, undefined])
+    expect(JSON.stringify(held[1])).not.toContain(first)
+    mark.moved()
+    vi.advanceTimersByTime(200)
+    expect(applyLists(held[0]!, readers[0]!.changes).groups).toBe(mark.revision())
+    expect(mark.revision()).not.toBe(first)
+    expect(JSON.stringify(readers[1]!.changes)).not.toContain(mark.revision())
+    // One that joins the Mousse ID after it first read the lists is told without a new change.
+    readers[1]!.changes.length = 0
+    rows[1]!.source = 'account'
+    vi.advanceTimersByTime(20_000)
+    expect(applyLists(held[1]!, readers[1]!.changes).groups).toBe(mark.revision())
+    // Signed out here, or no longer on the account there: nobody is told.
+    linked = false
+    expect((readers[0]!.full() as ListsState).groups).toBeUndefined()
+    linked = true
+    delete rows[0]!.computerBinding
+    expect((readers[0]!.full() as ListsState).groups).toBeUndefined()
+    for (const reader of readers) reader.stop()
+  })
 })
 
 describe('the threads another device lists', () => {

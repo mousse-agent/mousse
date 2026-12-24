@@ -1,4 +1,4 @@
-import { disconnectedWorktreeFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
+import { disconnectedWorktreeFolder, isReservedInRepositoryFolder, worktreeContainers, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { worktreeLastUsed, type WorktreeList, type WorktreeRecord } from '../worktree/WorktreeList'
 import { bringBackSavedAsync, dropSave, finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
 import { deleteFolder, dropThreadRefs, folderFacts, forgetTarget, overLimitFolders, removeTarget, unclaimedFolders, type UnclaimedFolder } from '../worktree/storagePage'
@@ -73,6 +73,8 @@ export interface StorageCleanupDeps {
   measure?: typeof measureTree
   /** The folder names the worktree's project adds to the ones trimmed (Settings → Storage → Extra folders to trim). */
   extraTrimFolders?(record: WorktreeRecord): readonly string[]
+  /** Deletes the spare worktrees that are over a limit (`tidySpares`), before any rule trims or removes a worktree. */
+  tidySpares?(): Promise<void>
   /** Told when an action on the Storage page freed space, so disk usage is measured again. */
   onSpaceChanged?(): void
 }
@@ -340,6 +342,7 @@ export class StorageCleanupService {
     let hasRule = true
     // A rule that removes something, as opposed to trimming: only these need the worktree, dispatch and orphan passes.
     let removes = true
+    await this.deps.tidySpares?.()
     try {
       snapshot = this.deps.policy.snapshot()
       removes = storagePolicyRemoves(snapshot.policy)
@@ -547,10 +550,14 @@ export class StorageCleanupService {
   /**
    * The low disk look, every ten minutes between cleanup runs (a run makes it too): one read of free space per drive that
    * holds this profile's worktrees, nothing more when there is room. A drive below the setting gets its worktrees trimmed
-   * (`lowDiskPhase`) and the report says why. Skipped while a run is under way, which does it.
+   * (`lowDiskPhase`) and the report says why. Skipped while a run is under way, which does it. Spare worktrees go first,
+   * whatever the setting.
    */
   async checkLowDisk(): Promise<StorageCleanupReport | undefined> {
-    if (this.stopping || this.current || this.queuedManual || !this.deps.worktreeList) return undefined
+    const busy = (): boolean => this.stopping || this.current !== undefined || this.queuedManual !== undefined
+    if (busy()) return undefined
+    await this.deps.tidySpares?.()
+    if (busy() || !this.deps.worktreeList) return undefined
     let snapshot: PolicySnapshot
     try { snapshot = this.deps.policy.snapshot() } catch { return undefined }
     if (snapshot.policy.worktrees.lowDiskFreeGb === null) return undefined
@@ -920,8 +927,8 @@ export class StorageCleanupService {
       if (!existsSync(folder)) continue
       for (const name of readdirSync(folder)) {
         if (this.stopping) return items
-        // A repository's folder in a chosen worktree folder holds its agents' folder beside the threads' worktrees.
-        if (kind === 'folder' && name === 'agents') continue
+        // A repository's folder in a chosen worktree folder holds its agents' folder and its spare beside the threads' worktrees.
+        if (kind === 'folder' && isReservedInRepositoryFolder(name)) continue
         const directory = join(folder, name)
         let stat
         try { stat = lstatSync(directory) } catch { continue }

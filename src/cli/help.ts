@@ -172,6 +172,8 @@ says why.
 export const ENGINE_HELP = `Usage:
   mousse-cli [--profile <id|slug>] engine fsck [--json]
   mousse-cli [--profile <id|slug>] engine prepare-downgrade [--json]
+  mousse-cli [--profile <id|slug>] engine compress-threads [--json]
+  mousse-cli [--profile <id|slug>] engine restore-threads [--json]
   mousse-cli engine mcp-stdio --url <http://127.0.0.1:port/mcp> [--token <token>]
 
 fsck reads the selected profile's run state from disk (no daemon connection) and
@@ -181,7 +183,18 @@ prepare-downgrade makes the selected profile's run database open in the version 
 Mousse from before compressed run events (schema 40). Quit Mousse and stop its service
 first: it refuses while a service runs. Nothing is lost, and stopping it halfway leaves
 the database as it was. Run it once per profile, then install the earlier version before
-starting Mousse again, or this version upgrades the database again.
+starting Mousse again, or this version upgrades the database again. It does not restore
+compressed threads: run restore-threads for those.
+
+compress-threads makes the selected profile's saved threads smaller on disk.
+Nothing is removed. Quit Mousse and stop its service first. Older versions of
+Mousse cannot open a compressed thread: run restore-threads before going back to
+one, in this version and for every profile, and go back only when it names no
+thread as failed. Restored threads take the space they took before compressing,
+which can be many times their size now. While a thread is converted, the disk
+also needs free space of about twice its larger size. Stopping either command
+halfway is safe: run it again to finish. The run database is separate: going back may
+need prepare-downgrade too.
 
 mcp-stdio relays a stdio MCP client to the daemon's Mousse MCP server. The bearer
 token is read from MOUSSE_MCP_TOKEN unless --token is given.

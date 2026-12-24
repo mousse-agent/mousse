@@ -15,6 +15,7 @@ import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTri
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { checkWorktreeFolder, forgetWorktreeFolders, placeThreadWorktree, refreshWorktreeFolders, setWorktreeFolders } from '../src/mms/worktree/worktreeLayout'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 import { acquireExecutionLease, isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
@@ -51,6 +52,7 @@ interface FixtureOptions {
   thread?: Record<string, unknown>
   measure?: typeof measureTree
   freeSpace?: (path: string) => Promise<number | undefined>
+  tidySpares?: () => Promise<void>
 }
 
 function fixture(options: FixtureOptions = {}) {
@@ -81,7 +83,7 @@ function fixture(options: FixtureOptions = {}) {
   const thread = { id: 'task', name: 'Task one', projectId: 'project-1', createdAt: OLD.toISOString(), ...options.thread }
   const service = new StorageCleanupService({
     store, threads: { getThread: (id) => id === 'task' && options.listed !== false ? thread as never : undefined }, policy,
-    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, freeSpace: options.freeSpace
+    idle: options.idle ?? (() => undefined), otherWork: options.otherWork, worktreeList: list, installationHome: options.installationHome ?? home, codeHost: options.codeHost, now, measure: options.measure, freeSpace: options.freeSpace, tidySpares: options.tidySpares
   })
   const f = { root, home, location, repo, repositoryId, worktree, branch, sha, store, coordinator, clockState, policy, service, thread, now, list, admin }
   age(f)
@@ -207,6 +209,21 @@ describe('deleted threads and orphans', () => {
     const report = await f.service.run('manual')
     expect(report.items.filter((entry) => entry.rule === 'worktree-orphan')).toEqual([expect.objectContaining({ outcome: 'kept', reason: 'No thread uses this worktree', label: 'threads/ghost', bytes: expect.any(Number) })])
     expect(readFileSync(join(ghost, 'file.txt'), 'utf8')).toBe('who owns this')
+  }, 60_000)
+
+  it('lists no spare worktree, in Mousse\'s own folder and in one the person chose', async () => {
+    const f = fixture(); setPolicy(f, unused())
+    const entry = await checkWorktreeFolder(join(f.root, 'chosen'), f.home)
+    setWorktreeFolders(f.home, { worktreeFolder: entry, previousWorktreeFolders: [] }); owned.push(() => forgetWorktreeFolders(f.home)); await refreshWorktreeFolders()
+    const placed = await placeThreadWorktree({ home: f.home, folder: entry.path, repositoryId: f.repositoryId, projectName: 'repo', threadId: 'x', conversationBranchId: 'main', branch: 'mousse/x' })
+    await refreshWorktreeFolders()
+    const own = join(f.home, 'repositories', f.repositoryId, 'worktrees'), chosen = dirname(placed.path)
+    // Not blind: the folders beside them that nothing names are listed.
+    for (const folder of [join(own, 'spare', 'ready', 'files'), join(chosen, 'spare', 'ready', 'files'), join(own, 'threads', 'ghost'), join(chosen, 'ghost')]) {
+      mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, 'file.txt'), 'x')
+    }
+    const report = await f.service.run('manual')
+    expect(report.items.filter((entry) => entry.rule === 'worktree-orphan').map(({ label }) => label).sort()).toEqual([`${basename(chosen)}/ghost`, 'threads/ghost'])
   }, 60_000)
 
   it('finds the folders it lists from the worktree list, reading no thread\'s records, whatever state the record is in', async () => {
@@ -414,16 +431,33 @@ describe('low disk', () => {
   }
   const modules = (worktree: string) => { mkdirSync(join(worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(worktree, 'node_modules', 'pkg', 'index.js'), 'x') }
   const trimmed = (worktree: string) => !existsSync(join(worktree, 'node_modules'))
-  function lowDisk(startGb: number) {
+  function lowDisk(startGb: number, spareGb = 0) {
     const worktrees: string[] = []
     const reads: string[] = []
-    const freeSpace = async (path: string) => { reads.push(path); return (startGb + 3 * worktrees.filter(trimmed).length) * GB }
-    const f = fixture({ freeSpace })
+    let spares = 0
+    const freeSpace = async (path: string) => { reads.push(path); return (startGb + (spares ? spareGb : 0) + 3 * worktrees.filter(trimmed).length) * GB }
+    const f = fixture({ freeSpace, tidySpares: async () => { spares++ } })
     appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
     modules(f.worktree); worktrees.push(f.worktree)
     setPolicy(f, { worktrees: { lowDiskFreeGb: 10 } })
-    return { f, worktrees, reads }
+    return { f, worktrees, reads, tidied: () => spares }
   }
+
+  it('deletes spare worktrees first: no thread\'s worktree is trimmed when that is enough', async () => {
+    const enough = lowDisk(8, 2), more = lowDisk(8, 1)
+    await enough.f.service.checkLowDisk(); await more.f.service.checkLowDisk()
+    expect([enough, more].map(({ f }) => trimmed(f.worktree))).toEqual([false, true])
+    const run = lowDisk(8, 2)
+    await run.f.service.run('manual')
+    expect([trimmed(run.f.worktree), run.tidied()]).toEqual([false, 1])
+  }, 60_000)
+
+  it('looks after the spare worktrees also when trimming on low disk space is off', async () => {
+    const { f, tidied } = lowDisk(1)
+    setPolicy(f)
+    expect(await f.service.checkLowDisk()).toBeUndefined()
+    expect([tidied(), trimmed(f.worktree)]).toEqual([1, false])
+  }, 60_000)
 
   it('trims the least recently used worktrees until the drive has the setting free, then stops', async () => {
     const { f, worktrees } = lowDisk(5)

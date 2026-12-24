@@ -19,7 +19,6 @@ export interface CreateApprovalInput {
   policySnapshotId: string
   requestDigest: string
   description: string
-  expiresAt: string
   createdAt: string
 }
 
@@ -86,11 +85,6 @@ export class ApprovalService {
         throw new WorkflowConcurrencyError(`Approval ${input.approvalId} already consumed`)
       }
       if (record.revokedAt) throw new Error(`Approval ${input.approvalId} was revoked`)
-      const expiresAt = Date.parse(record.expiresAt)
-      const decidedAt = Date.parse(input.now)
-      if (!Number.isFinite(expiresAt) || !Number.isFinite(decidedAt) || expiresAt <= decidedAt) {
-        throw new Error(`Approval ${input.approvalId} expired`)
-      }
       if (input.expectedDigest !== record.requestDigest) {
         throw new WorkflowConcurrencyError('Approval request digest mismatch')
       }

@@ -64,7 +64,7 @@ export interface DeliveryControllerOptions {
    * thread's data, then `finishConsumed`). Bot notes are accepted by the controller itself.
    */
   consume(items: QueuedMessage[], token: string): void
-  /** What a message a person typed takes along into the turn (a subagent's takeaway), claimed under the batch's token. */
+  /** What the person's message takes along into the turn (a subagent's takeaway, what they did not hear of a spoken reply), claimed under the batch's token. */
   extras?: DeliveryExtras
   /** What waits now, and why (undefined once nothing waits), and the messages the provider works on but has not answered yet. */
   publish(state: SteerWaitState | undefined, taken: string[]): void
@@ -74,8 +74,11 @@ export interface DeliveryControllerOptions {
 }
 
 export interface DeliveryExtras {
-  /** Claims what waits under `token` and returns the text that goes before the message; empty when nothing waits. */
-  claim(token: string): string
+  /**
+   * Claims what waits under `token` and returns the text that goes before the message; empty when nothing waits.
+   * `typed`: a message a person typed in the thread is in the batch, not only a bot's notes.
+   */
+  claim(token: string, typed: boolean): string
   /** The provider read the batch: what `token` claimed is delivered. Called before its messages are written. */
   delivered(token: string): void
   /** The batch was not read, or nobody knows: what `token` claimed waits for the person's next message again. */
@@ -511,9 +514,10 @@ export class DeliveryController implements TurnDeliveryPort {
   /** What a person's own message in `pending` takes along. A failure costs only that: the message goes without it. */
   private claimExtras(pending: Pending): string {
     const extras = this.options.extras
-    if (!extras || !pending.rows.some((item) => this.typedByPerson(item))) return ''
+    const typed = pending.rows.some((item) => this.typedByPerson(item))
+    if (!extras || (!typed && !pending.bot.length)) return ''
     try {
-      const text = extras.claim(pending.token)
+      const text = extras.claim(pending.token, typed)
       if (text) pending.extras = true
       return text
     } catch (error) {

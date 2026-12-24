@@ -31,6 +31,7 @@ import { UnconfiguredSandboxAdapter, isConfiguredSandbox, isSandboxUnavailable }
 import { withSerializedWorkspace } from '../../workspace/WorkflowWorkspace'
 import { workflowJsonSchemaValidator } from '../schema/boundedJsonSchema'
 import { WorkflowRegistry } from '../registry/WorkflowRegistry'
+import { describeWorkflowStep } from '../workflowAsks'
 import { loadWorkflowDirectory, writeWorkflowDirectory } from '../bundleIo'
 import { compileWorkflow } from '../compiler/compileWorkflow'
 import { sha256Utf8 } from '../hash'
@@ -332,7 +333,12 @@ export class WorkflowRunService implements WorkflowRuntimePort {
 
   private scheduleDrive(runId: string): void {
     const existing = this.activeDrivers.get(runId)
-    if (existing) return
+    if (existing) {
+      // It may be past its last step, telling a parent run: a run set going meanwhile is driven once it is through.
+      const again = () => { if (!this.shuttingDown && this.store.readManifest(runId).state === 'running') this.scheduleDrive(runId) }
+      void existing.then(again, again).catch(() => undefined)
+      return
+    }
     const promise = (async () => {
       const lease = await this.acquireAfterCancellation(runId)
       let snapshot: WorkflowRunSnapshot
@@ -410,6 +416,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         this.store.setState(manifest, 'interrupted', this.iso())
       }
       this.store.writeManifest(manifest, lease.token)
+      this.emit(runId)
       return this.snapshot(runId)
     } finally {
       this.store.release(runId, lease.token)
@@ -446,13 +453,16 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const compiled = this.loadCompiled(runId)
       const input = JSON.parse(readFileSync(join(this.store.runDir(runId), 'input.json'), 'utf8'))
       const policy = JSON.parse(readFileSync(join(this.store.runDir(runId), 'policy.json'), 'utf8')) as ExecutionPolicySnapshot
-      const hasReadyWork = this.allInstances(checkpoint).some((instance) => instance.status === 'ready' && (!instance.retryAt || Date.parse(instance.retryAt) <= this.nowFn().getTime()))
-      const wakeAt = this.nextWakeAt(checkpoint)
-      if (manifest.state === 'waiting-condition' && wakeAt && Date.parse(wakeAt) > this.nowFn().getTime() && !hasReadyWork) {
+      const waits = checkpoint.waits ?? {}
+      const hasReadyWork = this.allInstances(checkpoint).some((instance) => instance.status === 'ready' && !waits[instance.instanceKey] && (!instance.retryAt || Date.parse(instance.retryAt) <= this.nowFn().getTime()))
+      // Nothing it waits for is over: it rests as it is, so whoever shows its requests keeps them.
+      if (manifest.state.startsWith('waiting-') && !hasReadyWork && (this.nextWakeAt(checkpoint) || Object.keys(waits).length) && !Object.values(waits).some((wait) => this.waitOver(wait))) {
         return this.snapshot(runId)
       }
       this.store.setState(manifest, 'running', this.iso())
       this.store.writeManifest(manifest, lease.token)
+      // An answer is told before the step it let run ends: whoever shows the request takes it away now.
+      this.emit(runId)
       if (owner.deferExecution) {
         this.store.release(runId, lease.token)
         this.scheduleDrive(runId)
@@ -495,9 +505,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const lease = await this.acquireAfterCancellation(runId)
       try {
         const manifest = this.store.readManifest(runId)
-        for (const open of this.approvals.listOpen(this.profileId, runId)) {
-          this.approvals.revoke(open.approvalId, this.profileId, this.iso())
-        }
+        this.revokeApprovals(runId)
         this.end(manifest, lease.token, 'failed', 'approval denied')
         this.cancellation.restore(this.profileId, manifest.cancellationId)
         this.cancellation.abort(this.profileId, manifest.cancellationId, 'approval denied')
@@ -566,12 +574,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
             if (!nestedEntry.ready.includes(key)) nestedEntry.ready.push(key)
           }
         }
-        const parentKey = answer.instanceKey.split('/')[0]!.replace(/#\d+$/, '')
-        const parent = checkpoint.instances[parentKey]
-        if (parent) {
-          parent.status = 'ready'
-          this.enqueueReady(checkpoint, { instance: parent, instanceKey: parentKey })
-        }
       }
       this.store.writeCheckpoint(runId, checkpoint, lease.token)
     } finally {
@@ -592,9 +594,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const manifest = this.store.readManifest(runId)
       // The run may have finished while this cancel waited for the lease.
       if (isFinishedRunState(manifest.state)) return this.snapshot(runId)
-      for (const open of this.approvals.listOpen(this.profileId, runId)) {
-        this.approvals.revoke(open.approvalId, this.profileId, this.iso())
-      }
+      this.revokeApprovals(runId)
       this.end(manifest, lease.token, 'cancelled', reason)
       snapshot = this.snapshot(runId)
     } finally {
@@ -673,7 +673,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.store.setState(manifest, 'running', this.iso())
     this.append(manifest, { token } as RunLease, 'run-started', {})
     this.store.writeManifest(manifest, token)
-    this.requeueWaiting(checkpoint)
     const ctx = this.executionContext(manifest)
     if (manifest.parentCancellationId) {
       this.cancellation.restore(this.profileId, manifest.parentCancellationId)
@@ -683,6 +682,8 @@ export class WorkflowRunService implements WorkflowRuntimePort {
 
     while (manifest.state === 'running' && !signal.aborted) {
       if (!this.budget(manifest, started, elapsedAtStart, policy, compiled.limits.timeoutMs)) break
+      // Before each batch: a step allowed while the last one ran goes on now, before the run stops to ask for more.
+      this.requeueWaiting(checkpoint)
       const nowMs = this.nowFn().getTime()
       const ready = checkpoint.ready.filter((key) => {
         const candidate = checkpoint.instances[key]
@@ -878,6 +879,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         this.pauseRequested.has(runId) || this.shuttingDown ? 'paused' : 'cancelled'
       )
     }
+    if (isFinishedRunState(manifest.state)) this.revokeApprovals(runId)
     this.store.writeManifest(manifest, token)
     this.store.writeCheckpoint(runId, checkpoint, token)
     this.emit(runId)
@@ -1046,19 +1048,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
           revisionId: manifest.revisionId,
           policySnapshotId: policy.id,
           requestDigest,
-          description: `${node.type} ${node.id} (${effect})`,
-          createdAt: this.iso(),
-          expiresAt: new Date(this.nowFn().getTime() + 60 * 60 * 1000).toISOString()
+          description: describeWorkflowStep(node, inputs),
+          createdAt: this.iso()
         })
       const decided = this.approvals.get(record.approvalId, this.profileId)
       if (!decided?.consumedAt) {
-        await this.adapters.approvalHost?.notify?.({
-          approvalId: record.approvalId,
-          profileId: this.profileId,
-          runId,
-          description: record.description,
-          unattended: auth.unattended
-        })
         checkpoint.ready.unshift(inst.instanceKey)
         inst.status = 'ready'
         return {
@@ -1977,13 +1971,15 @@ export class WorkflowRunService implements WorkflowRuntimePort {
   ): Promise<GraphResult> {
     const nestedKey = path || graph.entryNodeId
     const saved = rootCheckpoint?.nested?.[nestedKey]
+    // The step around it was started again for another graph of its own: this one ran to its end and is not run twice.
+    const end = Object.values(saved?.instances ?? {}).find((instance) => instance.type === 'end' && instance.status === 'succeeded')
+    if (end) return { kind: 'ok', output: end.output }
     const local: RunCheckpoint = saved
       ? {
           seq: 0,
           ready: [...saved.ready],
           instances: { ...saved.instances },
           outputs: { ...(rootCheckpoint?.outputs ?? {}), ...saved.outputs },
-          result: saved.terminal,
           nested: rootCheckpoint?.nested,
           intents: rootCheckpoint?.intents,
           results: rootCheckpoint?.results
@@ -2019,6 +2015,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     }
     const nestedCompiled: CompiledWorkflow = { ...compiled, graph }
     let terminal: unknown
+    let ended = false
     let guard = 0
     local.ready = local.ready.filter((key) => {
       const candidate = local.instances[key]
@@ -2064,6 +2061,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         inst.port = durable.port ?? 'success'
         local.outputs[key] = durable.output
         if (inst.type === 'end' || inst.type === 'fail') {
+          ended = true
           terminal = durable.output
           if (inst.type === 'fail') return { kind: 'fail', error: String(durable.output) }
           break
@@ -2175,6 +2173,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         }
       }
       if (inst.type === 'end' || inst.type === 'fail') {
+        ended = true
         terminal = result.output
         if (inst.type === 'fail') return { kind: 'fail', error: String(result.output) }
         break
@@ -2192,6 +2191,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         await this.persistCheckpoint(runId, rootCheckpoint, token)
         this.faults?.afterNestedCheckpoint?.(key)
       }
+    }
+    if (!ended) {
+      // Nothing left to start: it failed before the step around it was started again.
+      const failed = Object.values(rootCheckpoint?.results ?? {}).find((result) => result.outcome === 'failed' && local.instances[result.instanceKey])
+      return { kind: 'fail', error: failed?.error ?? 'graph has no ready nodes and is not waiting' }
     }
     if (rootCheckpoint?.nested) {
       rootCheckpoint.nested[nestedKey] = {
@@ -2369,6 +2373,21 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     return compileFromRunBundle(this.store.runDir(runId))
   }
 
+  /**
+   * Whether what a step waits for has come: a decision, its time, or the end of the run it started. That run goes on by
+   * itself from a decision of its own, which the wait here only copies.
+   */
+  private waitOver(wait: WorkflowPendingWait): boolean {
+    if (wait.childRunId) {
+      if (wait.childState === 'unknown-effect') return true
+      try {
+        if (['succeeded', 'failed', 'cancelled', 'unknown-effect'].includes(this.store.readManifest(wait.childRunId).state)) return true
+      } catch { /* Its record is gone: only its own request or time can end the wait. */ }
+    }
+    if (wait.state === 'waiting-approval') return Boolean(!wait.childRunId && wait.approvalId && this.approvals.get(wait.approvalId, this.profileId)?.decision)
+    return wait.state === 'waiting-condition' && wait.wakeAt !== undefined && Date.parse(wait.wakeAt) <= this.nowFn().getTime()
+  }
+
   private requeueWaiting(checkpoint: RunCheckpoint): void {
     const waits = checkpoint.waits ?? {}
     for (const wait of Object.values(waits)) {
@@ -2377,28 +2396,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         delete waits[wait.instanceKey]
         continue
       }
-      const approval = wait.approvalId ? this.approvals.get(wait.approvalId, this.profileId) : undefined
-      const due = wait.wakeAt !== undefined && Date.parse(wait.wakeAt) <= this.nowFn().getTime()
-      let child: WorkflowRunManifest | undefined
-      if (wait.childRunId) {
-        try { child = this.store.readManifest(wait.childRunId) } catch { child = undefined }
-      }
-      const childSettled = child && ['succeeded', 'failed', 'cancelled', 'unknown-effect'].includes(child.state)
-      const resolved = childSettled || wait.state === 'waiting-approval'
-        ? approval?.decision === 'approved' || approval?.decision === 'denied'
-        : wait.state === 'waiting-condition' ? due : false
-      const linkedResolved = Boolean(childSettled) || (wait.childState === 'unknown-effect' && Boolean(wait.childRunId))
-      if (resolved || linkedResolved) {
+      if (this.waitOver(wait)) {
         delete waits[wait.instanceKey]
         if (wait.state === 'waiting-condition') location.instance.waitSatisfied = true
         location.instance.status = 'ready'
         this.enqueueReady(checkpoint, location)
-        const parentKey = wait.instanceKey.includes('/') ? wait.instanceKey.split('/')[0]!.replace(/#\d+$/, '') : undefined
-        const parent = parentKey ? checkpoint.instances[parentKey] : undefined
-        if (parent?.status === 'waiting') {
-          parent.status = 'ready'
-          this.enqueueReady(checkpoint, { instance: parent, instanceKey: parentKey! })
-        }
       } else {
         location.instance.status = 'waiting'
         this.removeReady(checkpoint, wait.instanceKey)
@@ -2409,16 +2411,23 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.repairReadyQueues(checkpoint)
   }
 
+  /** A step inside others (a branch, a loop, a try) goes on only when each step around it is started again. */
   private repairReadyQueues(checkpoint: RunCheckpoint): void {
-    const waits = Object.values(checkpoint.waits ?? {})
-    for (const instance of Object.values(checkpoint.instances)) {
-      const blocked = waits.some((wait) => wait.instanceKey === instance.instanceKey || wait.instanceKey.startsWith(`${instance.instanceKey}/`))
-      if (instance.status === 'ready' && !blocked && !checkpoint.ready.includes(instance.instanceKey)) checkpoint.ready.push(instance.instanceKey)
-    }
-    for (const nested of Object.values(checkpoint.nested ?? {})) {
-      for (const instance of Object.values(nested.instances)) {
-        const blocked = waits.some((wait) => wait.instanceKey === instance.instanceKey || wait.instanceKey.startsWith(`${instance.instanceKey}/`))
-        if (instance.status === 'ready' && !blocked && !nested.ready.includes(instance.instanceKey)) nested.ready.push(instance.instanceKey)
+    const waits = Object.keys(checkpoint.waits ?? {})
+    const blocked = (key: string): boolean => waits.some((wait) => wait === key || wait.startsWith(`${key}/`) || wait.startsWith(`${key}#`))
+    const now = this.nowFn().getTime()
+    for (const { instanceKey: key, status, retryAt } of this.allInstances(checkpoint)) {
+      if (status !== 'ready' || blocked(key)) continue
+      this.enqueueReady(checkpoint, this.findInstance(checkpoint, key))
+      if (retryAt && Date.parse(retryAt) > now) continue
+      for (let at = key.lastIndexOf('/'); at > 0; at = key.lastIndexOf('/', at - 1)) {
+        const around = this.findInstance(checkpoint, key.slice(0, at).replace(/#\d+$/, ''))
+        // The part before a branch's own name is no step.
+        if (!around) continue
+        // Another step inside it still waits, or it is over and left this one behind.
+        if (blocked(around.instanceKey) || !['ready', 'running', 'waiting'].includes(around.instance.status)) break
+        around.instance.status = 'ready'
+        this.enqueueReady(checkpoint, around)
       }
     }
   }
@@ -2773,6 +2782,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.store.setState(manifest, state, this.iso(), reason)
     this.store.writeManifest(manifest, token)
     this.emit(manifest.runId)
+  }
+
+  /** A run that ended asks for nothing more. */
+  private revokeApprovals(runId: string): void {
+    for (const open of this.approvals.listOpen(this.profileId, runId)) this.approvals.revoke(open.approvalId, this.profileId, this.iso())
   }
 
   private emit(runId: string): void {

@@ -15,7 +15,7 @@ import { movedFilesNotice, moveFilesToSnapshotAsync, snapshotOriginAsync, takeSn
 import { waitForFolderAccess } from '../files/folderAccess'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { runIsolatedCheckout } from './isolatedCheckout'
-import { addWorktree, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
+import { addWorktree, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, LONG_PATHS, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
 import { writeWorktreeFiles } from '../worktree/spareWorktree'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
 import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
@@ -72,12 +72,6 @@ async function git(cwd: string, args: string[], userRequested?: UserAction): Pro
   if (ran.error || ran.status !== 0) throw gitRunError(argv, ran)
   return ran.stdout.trim()
 }
-
-/**
- * For this one command only, on Windows: Git may check out files past the 260-character path limit. The person's own Git
- * settings are never changed.
- */
-const LONG_PATHS: readonly string[] = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
 
 /** `Thread.worktreeStartSha` from the thread folder's meta.json, when it holds a full commit id. */
 function threadFolderWorktreeStart(location: string): string | undefined {
@@ -632,6 +626,7 @@ export class ThreadWorkspaceManager {
         beforeWorktreeFiles: options.prepared ? async () => { effectiveCheckout = await checkoutInputsKey(worktreePath) } : undefined,
         // A pull request's files are never written with the settings a spare is made with.
         spare: options.untrusted ? undefined : {
+          home: getMousseHomeDir(),
           base: spareWorktreeBase(worktreePath, { home: getMousseHomeDir(), repositoryId: repository.repositoryId }),
           repositoryId: repository.repositoryId,
           commonDir: repository.gitCommonDirectory,

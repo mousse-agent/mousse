@@ -10,6 +10,7 @@ import { trustRepositoryPrograms } from '../src/mms/git/repoPrograms'
 import { writeRepoTrust } from '../src/mms/git/repoTrust'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import { spareDrive } from '../src/mms/worktree/spareLimits'
 import { clearInterruptedSpares, setSpareWorktrees, spareProbe, SPARE_TIMING, spelledTwice, type SpareStep } from '../src/mms/worktree/spareWorktree'
 import { withCheckoutSlot } from '../src/mms/worktree/worktreeCheckout'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders, worktreeContainers } from '../src/mms/worktree/worktreeLayout'
@@ -80,6 +81,7 @@ beforeEach(async () => {
   previousHome = process.env.MOUSSE_HOME; process.env.MOUSSE_HOME = home
   info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
   Object.assign(SPARE_TIMING, { afterThreadMs: 0, afterMoveMs: 0 })
+  vi.spyOn(spareDrive, 'free').mockResolvedValue(1000 * 1024 ** 3)
   await setSpareWorktrees(true)
 })
 afterEach(async () => {
