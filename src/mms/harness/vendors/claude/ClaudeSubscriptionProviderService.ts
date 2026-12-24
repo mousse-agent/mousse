@@ -87,7 +87,7 @@ import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
-import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort, TurnStatus } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort, TurnReplacement, TurnStatus } from '../../adapter'
 import type { ContinuationInfo, MovedCommandEvent, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
@@ -284,6 +284,8 @@ export type ClaudeSubscriptionChatInput = {
   headEntryId?: string | null
   /** Bounded prior turns; injected as a preamble only when starting a fresh session. */
   history?: string
+  /** `TurnBridge.replacement`: read when the turn starts a fresh session, in place of `turnPreamble` and `history`. */
+  replacement?(): TurnReplacement
   /** Latest durable attempt checkpoint for `(threadId, instanceId)` from `RunEngine.latestCheckpoint`. */
   priorCheckpoint?: {
     sessionId?: string
@@ -4305,9 +4307,11 @@ export class ClaudeSubscriptionProviderService {
       }
       /** The prompt, with the history in front when no session holds it: none resumed, cut or kept warm. */
       const contentFor = (reuse: boolean): SDKUserMessage['message']['content'] => {
-        const prompt = (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
-          (!resume && !branch && !reuse && input.history
-            ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`
+        const held = Boolean(resume || branch || reuse)
+        const { turnPreamble, history } = (held ? undefined : input.replacement?.()) ?? input
+        const prompt = (turnPreamble ? turnPreamble + '\n\nCurrent request:\n' : '') +
+          (!held && history
+            ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n`
             : '') + input.prompt
         for (const image of input.images ?? []) if (!claudeTakesImage(image)) throw new Error(`Unsupported Claude image: ${image.name}`)
         return [{ type: 'text', text: prompt || '(image attachment)' }, ...claudeImageBlocks(input.images ?? [])]

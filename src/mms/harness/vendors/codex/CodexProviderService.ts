@@ -114,7 +114,7 @@ import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
-import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort, TurnReplacement } from '../../adapter'
 import { ImageRequestError, ONE_SHOT_TASK_TEXT, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
@@ -687,6 +687,8 @@ export type CodexChatInput = {
   headEntryId?: string | null
   /** Bounded prior turns; injected as a preamble when no matching Codex thread is resumed. */
   history?: string
+  /** `TurnBridge.replacement`: read when no matching Codex thread is resumed, in place of `turnPreamble` and `history`. */
+  replacement?(): TurnReplacement
   images?: ChatImageAttachment[]
   signal?: AbortSignal
   /**
@@ -4719,14 +4721,16 @@ export class CodexProviderService {
       })
       aborted.catch(() => undefined)
 
+      const replacement = thread.continued ? undefined : input.replacement?.()
+      const { turnPreamble, history } = replacement ?? input
       const preamble =
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
         (thread.botSandbox?.commands === 'off' && thread.botSandbox.note ? `<mousse_note>${thread.botSandbox.note}</mousse_note>\n\n` : '') +
-        (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
-        (!thread.continued && input.history
-          ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`
+        (turnPreamble ? turnPreamble + '\n\nCurrent request:\n' : '') +
+        (!thread.continued && history
+          ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n`
           : '')
       let nextInput: UserInput[] = [textInput(preamble + (input.prompt || '(image attachment)')), ...images]
       let lastTurn: CodexTurn | undefined
@@ -4842,7 +4846,8 @@ export class CodexProviderService {
         turnId: lastTurn.id,
         model: thread.model ?? baseId,
         usage: current.usage(),
-        ...(thread.resumeLost ? { resumeLost: true as const } : {})
+        // A bot's chat given whole again (`replacement`) lost nothing: its next turn goes on from here.
+        ...(thread.resumeLost && !replacement ? { resumeLost: true as const } : {})
       }
     } catch (error) {
       // The run is over: what the hand-back and the closed calls below wake is refused, never carried into a turn that

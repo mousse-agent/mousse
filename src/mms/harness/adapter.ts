@@ -272,7 +272,7 @@ export interface ProviderMetrics {
   /**
    * The turn was to continue the runtime's saved conversation, and the runtime ran it in a new one instead (Claude Code
    * answered a resume with another session, Codex's resume gave another thread or failed). What the conversation held
-   * is not in the new one, unless the turn's prompt carried the history.
+   * is not in the new one, unless the turn's prompt carried the history. Not said of a turn given `TurnBridge.replacement`.
    */
   resumeLost?: true
 }
