@@ -166,11 +166,11 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
       return new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${computer}: it is too old for ${what} from an agent on this computer.`, computer)
     case 'agent_reach': {
       // That computer's person decided it, for this device: told with the level it keeps for this one and where that is
-      // changed, and never retried.
+      // changed. It holds until that person changes it, which nothing tells this computer, so a later turn may ask again.
       const { reach, level } = agentReachOf((error as { details?: unknown }).details, message)
       return new RemoteThreadRefusal(
         'outside_agent_reach',
-        `${what[0]!.toUpperCase()}${what.slice(1)} was refused: ${agentReachText(computer, reach, level)}. Nothing was changed. Do not try again; tell the user. ${agentReachChange(computer, 'All threads')}.`,
+        `${what[0]!.toUpperCase()}${what.slice(1)} was refused: ${agentReachText(computer, reach, level)}. Nothing was changed. Tell the user. ${agentReachChange(computer, 'All threads')}. They can change it at any time: try again when they say so, or once in a later turn.`,
         computer,
         { reach, ...(level ? { level } : {}) }
       )
