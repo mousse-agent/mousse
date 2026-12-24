@@ -301,7 +301,7 @@
 /* The one-time notice about Mousse's Include line, inside the Editors group. */
 .settings-group-rows .side-card-ssh-notice {
   margin: 0;
-  padding: var(--space-8) 16px 12px;
+  padding: var(--space-8) 0 var(--space-12);
 }
 
 /* A device's detail and the account's notes line up with the name, past the kind glyph (28px + 12px). */

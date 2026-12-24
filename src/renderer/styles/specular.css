@@ -33,7 +33,6 @@
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
@@ -74,7 +73,6 @@
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
@@ -125,7 +123,6 @@ html:not([data-theme='high-contrast']) :is(
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
@@ -139,7 +136,7 @@ html:not([data-theme='high-contrast']) :is(
   border-color: transparent;
 }
 
-/* The selected sidebar row (a thread, a bot or a chat): a soft horizontal band of light and a 1px edge with the
+/* The selected row of a list beside a pane (a thread, a bot, a chat, a Settings page, a provider): a soft horizontal band of light and a 1px edge with the
    same band, its lower half fading into the sidebar so the bottom edge is the dimmer one. The band sits still in the
    middle of the row. It used to drift left and right forever, which repainted the row and its masked edge 15 times a
    second for as long as the app was open, idle or not (on the CPU when Chromium composites in software). No border,
@@ -168,7 +165,12 @@ html[data-theme='light'] {
   }
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true']) {
+html:not([data-theme='high-contrast']) :is(
+  .app .threads-sidebar-thread.active,
+  .app .bot-row[aria-current='true'],
+  .settings-nav-item.active,
+  .prov-item.is-selected
+) {
   position: relative;
   border-color: transparent;
   outline-color: transparent;
@@ -178,7 +180,12 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
     50% 0 / 200% 100% no-repeat;
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true'])::after {
+html:not([data-theme='high-contrast']) :is(
+  .app .threads-sidebar-thread.active,
+  .app .bot-row[aria-current='true'],
+  .settings-nav-item.active,
+  .prov-item.is-selected
+)::after {
   content: '';
   position: absolute;
   inset: 0;
