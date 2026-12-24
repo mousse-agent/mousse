@@ -334,6 +334,7 @@ export const PROTOCOL_METHODS = [
   'threads.compact',
   'threads.stopCompaction',
   'threads.noteHeard',
+  'threads.voiceAnswer',
   'threads.setModel',
   'threads.setWorktreeEnabled',
   'threads.setPermissionMode',
@@ -709,7 +710,7 @@ export type ProtocolEventType =
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
   | 'meetings.activeChanged'
-  | 'voice.end'
+  | 'voice.ask'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'

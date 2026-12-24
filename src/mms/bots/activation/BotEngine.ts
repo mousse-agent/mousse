@@ -17,6 +17,7 @@ import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import type { HeardPart } from '../../../shared/heardReply'
+import type { VoiceValues } from '../../../shared/voiceAsk'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -167,6 +168,7 @@ import { isProviderTurnCap, type Enforceability, type HarnessError, type Provide
 import type { NeutralTool } from '../../../shared/harness/tools'
 import type { RunEngine } from '../../run/RunEngine'
 import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
+import { spokenOn, type SpokenOn } from '../../run/voiceAsk'
 import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
@@ -657,6 +659,8 @@ export interface BotEngineHost {
   devices?(): Promise<BotDeviceChoice[] | undefined>
   /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */
   noteHeard?(threadId: string, parts: HeardPart[]): void
+  /** Takes a device's answer to what a bot's voice tool asked it (`VoiceAsks`); false when it was not asked that. */
+  voiceAnswer?(botId: string, askId: string, values: VoiceValues, from: string | undefined): boolean
   /** Drops those notes: the owner removed the replies they are about. */
   forgetHeard?(threadId: string): void
   /** The secrets a thread's agents may use (the bot's home thread: the bot's), by name and label, never a value. */
@@ -4236,7 +4240,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lane: row.lane,
       ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
-      ...(spoken ? { spoken: true as const } : {}),
+      ...(spoken ? { spoken: chatSpokenOn(row) } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
       // A Group turn takes nothing in while it runs: a runtime that starts over for a steer would have no session to go on with.
       ...(inGroupTurn ? {} : { steer: this.steerFor(row, dispatch.n) })
@@ -4288,7 +4292,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           for (const id of next.ids) offered.add(id)
           this.offeredNotes.set(row.id, offered)
         }
-        return { text: next.text, token, ...(next.spoken ? { spoken: next.spoken } : {}) }
+        return { text: next.text, token, ...(next.spoken ? { spoken: chatSpokenOn(row) } : {}) }
       },
       accepted: (token, reply) => {
         const live = ownLive()
@@ -13780,6 +13784,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (home) this.host.noteHeard?.(home, parts)
   }
 
+  /** `bots.chat.voiceAnswer`: the device `from` (absent: this computer) says how its voice chat is set now. */
+  ownerVoiceAnswer(botId: string, askId: string, values: VoiceValues, from: string | undefined): boolean {
+    this.entry(botId)
+    return this.host.voiceAnswer?.(botId, askId, values, from) ?? false
+  }
+
   /** The chat's replies are gone, so what was not heard of them is no longer told. A turn that only starts over keeps it. */
   private forgetHeard(botId: string): void {
     const home = this.store.registry(botId)?.homeThreadId
@@ -17770,6 +17780,11 @@ function heldAlready(authority: Pick<BotAuthority, 'tools' | 'appTools' | 'skill
 export function askAgainLine(question: string): string {
   const line = question.replace(/\s+/g, ' ').trim()
   return `Your question "${line.length > 200 ? `${line.slice(0, 199)}…` : line}" was not shown to the owner, because you also asked for a permission. Ask it again with question_ask if you still need to know.`
+}
+
+/** The device a spoken chat turn was said on: words from another device never join a turn (`chatTurnToJoinInTx`). */
+function chatSpokenOn({ trigger }: Pick<BotActivationRow, 'trigger'>): SpokenOn {
+  return spokenOn(trigger.kind === 'manual' ? trigger.owner?.node : undefined)
 }
 
 /**

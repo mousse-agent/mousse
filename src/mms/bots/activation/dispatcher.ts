@@ -3,6 +3,7 @@ import type { BotLane } from '../../../shared/bots/personal/definition'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
 import type { ChatImageAttachment } from '../../../shared/types'
 import type { BotTurnPayload } from '../../run/types'
+import type { SpokenOn } from '../../run/voiceAsk'
 import type { ProviderMetrics } from '../../harness/adapter'
 import type { CounterScope } from '../../../shared/harness/counters'
 
@@ -98,8 +99,8 @@ export interface PreparedBotTurn {
   askedAt?: string
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
-  /** A chat turn the owner spoke (voice chat): its Mousse tools include the voice settings tools. */
-  spoken?: true
+  /** A chat turn the owner spoke (voice chat), and on which device: its Mousse tools include the voice settings tools. */
+  spoken?: SpokenOn
   /**
    * Whether the turn's conversation already holds this list of Mousse tools usable now (a later turn of a running chat
    * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.
@@ -131,7 +132,7 @@ export interface BotTurnSteer {
   /** What waits to go in now, without taking it. */
   peek(): string | undefined
   /** Takes what waits: its text, the token it is accepted or handed back by, and whether a voice chat's message is in it. */
-  take(): { text: string; token: string; spoken?: true } | undefined
+  take(): { text: string; token: string; spoken?: SpokenOn } | undefined
   /**
    * The model read what `token` names: delivered, once. `reply`: the reply it had written by then (the thread's row
    * `messageId`), which the owner sees as it stands.

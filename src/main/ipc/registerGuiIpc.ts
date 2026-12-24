@@ -378,7 +378,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'threads.noteHeard', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
+  'orchestrator.sendAccepted', 'threads.noteHeard', 'threads.voiceAnswer', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
   'threads.dismissArchiveKept',
   'ownerAddress.set', 'ownerAddress.shown'
 ])
@@ -1571,7 +1571,7 @@ export function registerGuiIpc(
           const pill = services.pill?.getWindow()
           if (pill?.window === win) pill.recordingStarted()
         }
-        if (replay && event.type === 'voice.end') return
+        if (replay && event.type === 'voice.ask') return
         forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
       }
       return
@@ -1663,7 +1663,7 @@ export function registerGuiIpc(
       !registryListOf(event.data, event.type === 'agents.updated' ? 'agents' : 'tasks')
     ) requestCatchUp(senderId, REGISTRY_OMITTED, REGISTRY_OMITTED_DELAY_MS)
     // routeWindowState already broadcast activity and turn state updates; bridging them again would duplicate every IPC.
-    if (!routedState && !(replay && event.type === 'voice.end')) {
+    if (!routedState && !(replay && event.type === 'voice.ask')) {
       bridgeProtocolEvent(
         event,
         target,

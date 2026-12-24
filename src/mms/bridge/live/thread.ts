@@ -7,6 +7,7 @@ import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegatio
 import { withHiddenBots } from '../remote/botReach'
 import { MmsRemoteBackend, remoteThreadEventData } from '../remote/MmsBackend'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
+import type { SentVoiceAsk } from '../../run/voiceAsk'
 
 type Emitter = { on: Function; off: Function }
 type Message = { id: string; content?: unknown; streaming?: boolean; images?: Array<{ data?: string }> }
@@ -184,6 +185,13 @@ export class ThreadSource implements LiveSource {
     on(s.threadRuntimes, 'tasks.updated', notice('tasks.updated'))
     on(s.pullRequestWatch, 'updated', notice('pullRequests.updated'))
     on(s.orchestrator, 'thread-title-generation-failed', notice('thread.title-generation-failed'))
+    // Only the device whose words the turn answers hears what its agent's voice tool asks.
+    on(
+      s.orchestrator,
+      'voice-ask',
+      ({ ask, to }: SentVoiceAsk) => sink.notice(`voice\n${ask.askId}`, 'voice.ask', new ForReader((reader) => (reader === to ? ask : undefined))),
+      ({ ask }: SentVoiceAsk) => 'threadId' in ask && ask.threadId === threadId
+    )
     on(s.orchestrator, 'background-work', () => {
       try {
         sink.notice('background', 'thread.backgroundWork', s.orchestrator.backgroundWork(threadId))

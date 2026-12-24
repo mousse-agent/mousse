@@ -46,6 +46,7 @@ export interface LiveSource {
 
 /** What a view needs of someone reading it. */
 export interface ViewReader {
+  readonly node: NodeId
   /** Something changed. `text`: only the text of a reply being written. */
   wake(text: boolean): void
   notice(key: string, change: LiveChange): void
@@ -96,7 +97,13 @@ export class LiveView {
     this.stop = source.watch({
       change: (key, type, data, options = {}) => this.change(key, type, data, options),
       notice: (key, type, data) => {
-        for (const reader of [...this.readers]) reader.notice(key, { type, data })
+        for (const reader of [...this.readers]) {
+          if (!(data instanceof ForReader)) reader.notice(key, { type, data })
+          else {
+            const own = data.of(reader.node)
+            if (own !== undefined) reader.notice(key, { type, data: own })
+          }
+        }
       },
       restart: () => this.restart(),
       fail: (error) => {

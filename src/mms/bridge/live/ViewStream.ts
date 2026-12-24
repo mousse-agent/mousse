@@ -42,6 +42,10 @@ export class ViewStream implements ViewReader {
     options.channel.onEnd((reason) => this.close(reason !== undefined))
   }
 
+  get node(): NodeId {
+    return this.options.reader
+  }
+
   start(): void {
     this.options.view.join(this)
     this.send()

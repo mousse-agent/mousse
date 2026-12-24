@@ -96,6 +96,7 @@ export const GIT_ACCESS = {
   'threads.compact': 'none',
   'threads.stopCompaction': 'none',
   'threads.noteHeard': 'none',
+  'threads.voiceAnswer': 'none',
   'threads.setModel': 'none',
   'threads.setWorktreeEnabled': 'owned',
   'threads.setPermissionMode': 'none',
