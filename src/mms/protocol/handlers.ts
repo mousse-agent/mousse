@@ -4,7 +4,7 @@ import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projec
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { keepAttachedFile } from '../threadFiles/keepCopy'
-import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -3717,7 +3717,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.handedFile': {
       // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id,
-      // never by a path the caller names, and read only while its path still leads to that file (`handedFiles/read.ts`).
+      // never by a path the caller names, and read where it was handed or from the thread's copy (`handedFiles/read.ts`).
       // The reply is read again once the piece is read, so a thread deleted or cleared meanwhile hands nothing over.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'fileId', 'offset', 'length'])
@@ -3733,21 +3733,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Another computer reads only through its guard, and only a record that kept where its path leads.
       const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
-      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), offset, length, guard))
+      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), ctx.mms.threads.getThreadDir(threadId), offset, length, guard))
       await handed()
       return piece
     }
     case 'thread.handedFileStates': {
-      // What each file a reply hands is now (as handed, changed since, or no longer there), for its chips: one call per
-      // reply, by the stored records only.
+      // Whether each file a reply hands can be opened, and for a window here where, for its chips: one call per reply, by
+      // the stored records only.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const files = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles)
-      // Another computer is told a file in a place it may never read is unavailable, not whether it is there or changed.
+      // Another computer is told a file in a place it may never read is unavailable, not whether it is there.
       const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
-      return { files: await Promise.all(files.map(async (file) => ({ id: file.id, state: await handedFileState(file, guard) }))) }
+      return { files: await Promise.all(files.map((file) => handedFileNow(file, ctx.mms.threads.getThreadDir(threadId), guard))) }
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}

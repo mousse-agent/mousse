@@ -1,13 +1,13 @@
 /**
- * A handed file opened in the Files panel can find it changed or gone since its reply's chips last asked. The panel
- * says so here, and the chips of that reply ask again what each of its files is now.
+ * A handed file opened in the Files panel can find it gone since its reply's chips last asked. The panel says so here,
+ * and the chips of that reply ask again what each of its files is now.
  */
 
 type Listener = (threadId: string, messageId: string) => void
 
 const listeners = new Set<Listener>()
 
-/** A read of a file the reply `messageId` handed over finished, and may have found it changed or gone. */
+/** A read of a file the reply `messageId` handed over finished, and may have found it gone. */
 export function announceHandedFileRead(threadId: string, messageId: string): void {
   for (const listener of [...listeners]) listener(threadId, messageId)
 }

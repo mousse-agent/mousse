@@ -4,31 +4,15 @@ import { basename, dirname, join } from 'node:path'
 import { dialog, type BrowserWindow } from 'electron'
 import type { FileAsset } from '../../shared/types'
 import { HANDED_FILE_LARGE_PIECE_BYTES } from '../../shared/handedFiles'
-import { readAssetInPieces, type AssetPiece } from './assetPieces'
+import type { AssetPiece } from './assetPieces'
 
 /**
  * A file a thread's reply hands the person (`files_attach`), as the window reads it from the thread's computer
- * (`thread.handedFile`): its bytes, joined from pieces, and whether it changed since it was handed.
+ * (`thread.handedFile`), and saved where the person picks.
  */
-
-/** One `thread.handedFile` reply. */
-export type HandedFilePieceReply = AssetPiece & { changed?: boolean }
-
-export type HandedFileAsset = FileAsset & { changed: boolean }
 
 /** One piece of a handed file Save as… asks for at a time: a large file is written a piece at a time, never held whole. */
 export const HANDED_FILE_SAVE_PIECE_BYTES = HANDED_FILE_LARGE_PIECE_BYTES
-
-/** Reads the whole file piece by piece, as `request` answers each `offset`. */
-export async function readHandedFileInPieces(request: (offset: number, length: number) => Promise<HandedFilePieceReply>): Promise<HandedFileAsset> {
-  let changed = false
-  const asset = await readAssetInPieces(async (offset, length) => {
-    const piece = await request(offset, length)
-    if (offset === 0) changed = piece.changed === true
-    return piece
-  })
-  return { ...asset, changed }
-}
 
 /** A file name the save dialog may start with: the record's name, without folders or characters a system refuses. */
 export function saveName(name: unknown): string {
@@ -106,7 +90,7 @@ async function removeLeftParts(target: string): Promise<void> {
  * nothing. `onProgress` hears the bytes written so far after each piece. The path saved to, or null when the dialog was
  * closed.
  */
-export async function saveHandedFileInPages(request: (offset: number, length: number) => Promise<HandedFilePieceReply>, name: unknown, window: BrowserWindow | null, folder: string, shown?: unknown, onProgress?: (saved: number, size: number) => void): Promise<string | null> {
+export async function saveHandedFileInPages(request: (offset: number, length: number) => Promise<AssetPiece>, name: unknown, window: BrowserWindow | null, folder: string, shown?: unknown, onProgress?: (saved: number, size: number) => void): Promise<string | null> {
   const first = await request(0, HANDED_FILE_SAVE_PIECE_BYTES)
   const { size, mtimeMs } = first
   if (!Number.isSafeInteger(size) || size < 0) throw new Error(`The other computer sent an unreadable ${saveName(name)}.`)

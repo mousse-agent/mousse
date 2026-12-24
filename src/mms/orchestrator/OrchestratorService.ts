@@ -19202,7 +19202,7 @@ export class OrchestratorService extends EventEmitter {
       let attaching: Promise<unknown> = Promise.resolve()
       const onAttachFiles = opts?.bot ? undefined : (args: Record<string, unknown>) => {
         const checked = attaching.then(async () => {
-          const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), held: stagedFiles })
+          const { files, answer } = await checkHandedFiles(args, { ...(session.projectCwd ? { folder: session.projectCwd } : {}), threadDir: this.resolveThreadDir(session.threadId) ?? undefined, held: stagedFiles })
           stagedFiles.push(...files)
           return answer
         })

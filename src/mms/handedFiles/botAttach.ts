@@ -8,6 +8,7 @@ import { MAX_HANDED_FILE_NAME_CHARS } from '../../shared/handedFiles'
 import { openReadChecked, type BotFileRefusal, type BotFileUnusable } from '../bots/files/BotFileAccess'
 import { keepToolFiles, toolFileWaiting, toolFilesRoom, MAX_FILES_PER_MESSAGE, type KeptImage } from '../bots/chat/toolImages'
 import { pathOf, refusalText, scopeOf } from '../run/mcp/appTools/botFiles'
+import { piecesOf } from '../threadFiles/keepCopy'
 import { wantedFiles, type HandedFilesAnswer } from './attach'
 
 /**
@@ -25,7 +26,6 @@ export const MAX_BOT_HANDED_FILE_BYTES = MAX_BOT_CHAT_ATTACHMENT_BYTES
 export const BOT_HANDED_FILES_SHOWN_TEXT = 'Your owner sees these under your next message. Refer to them by name; don\'t paste their paths.'
 
 const TOOL = 'files_attach'
-const COPY_CHUNK = 1024 * 1024
 
 const day = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 
@@ -80,14 +80,7 @@ async function copyInto(handle: FileHandle, size: number, ownFolder: string, par
       throw error
     }
     try {
-      const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK, Math.max(size, 1)))
-      // Read to the size it had when opened: a file still growing is copied as it was.
-      for (let at = 0; at < size;) {
-        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
-        if (!bytesRead) break
-        await writeAll(out, chunk.subarray(0, bytesRead))
-        at += bytesRead
-      }
+      for await (const piece of piecesOf(handle, size)) await writeAll(out, piece)
       await out.close()
       return path
     } catch (error) {
