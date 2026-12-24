@@ -267,8 +267,8 @@ let windowCountersProvider: (() => { mountedTurns?: number; mountedRows?: number
  * A composer file's path on this computer: where it is, or, for a pasted file (it has none), a temporary copy the
  * app writes for the bot or thread it is attached in.
  */
-async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thread'; threadId: string | null }): Promise<string> {
-  return webUtils.getPathForFile(file) || invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
+async function attachmentPath(file: File, composer: 'bot' | 'thread'): Promise<string> {
+  return webUtils.getPathForFile(file) || invoke('attachments:stage', composer, file.name, new Uint8Array(await file.arrayBuffer()))
 }
 
 /** What main reports about a mounted extension panel guest (`extensions:panel-runtime`). */
@@ -1149,7 +1149,7 @@ const api = {
       return () => ipcRenderer.removeListener('bots:usage', handler)
     },
     /** A composer file's path on this computer: where it is, or, for a pasted one, a temporary copy. */
-    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' })
+    attachmentPath: (file: File): Promise<string> => attachmentPath(file, 'bot')
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
@@ -1297,20 +1297,17 @@ const api = {
       ipcRenderer.on('threads:freshness', handler)
       return () => ipcRenderer.removeListener('threads:freshness', handler)
     },
-    /**
-     * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
-     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
-     * other devices can open; when no copy is kept it keeps its own path.
-     */
-    attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      const own = webUtils.getPathForFile(file)
-      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
-      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
-      return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
+    /** A file attached in a thread's composer as a path on this computer: its own, or a temporary copy of a pasted one. */
+    attachmentPath: async (file: File): Promise<string> => {
+      if (file.size > MAX_STAGED_FILE_BYTES && !webUtils.getPathForFile(file)) throw new Error(stagedFileTooLargeText(file.name))
+      return attachmentPath(file, 'thread')
     },
-    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
-    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    /**
+     * The path a message to a thread of this computer names for the file at `path`: a copy kept with the thread, so it
+     * lasts and the thread's other devices can open it; a file in the thread's folder, and one that isn't copied, keeps
+     * its own path (`thread.keepFile`). Refused (`file_not_found`) when the file is gone.
+     */
+    keepAttachment: (threadId: string, path: string): Promise<string> => invoke('attachments:keep', threadId, path),
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),

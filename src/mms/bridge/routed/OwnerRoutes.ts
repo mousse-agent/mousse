@@ -739,13 +739,13 @@ export class OwnerRoutes {
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
       if (method === 'pty.bot.create') slot = this.terminals.claim(node, botTerminalOwner(String(params.botId)), String(params.agentId))
       if ((method === 'pty.kill' || method === 'pty.bot.kill') && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
-      // Files sent with a message (`files`, staged or inline): checked, written to the thread's attachment folder, and
+      // Files sent with a message (`files`, staged or inline): checked, kept in the thread's own folder, and
       // named in the message's text by their paths, as the composer here names an attached file. The thread's agent
       // reads them as files; nothing opens or runs them. A refused message takes its files back off the disk.
       if ((method === 'orchestrator.send' || method === 'queue.enqueue') && params[ROUTED_FILES_KEY] !== undefined) {
         const { [ROUTED_FILES_KEY]: sentFiles, ...rest } = params
         if (typeof rest.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string.')
-        keptFiles = await keepThreadFiles(thread!, checkThreadFiles(sentFiles))
+        keptFiles = await keepThreadFiles(thread!, this.options.services.threads.getThreadDir(thread!), checkThreadFiles(sentFiles))
         params = { ...rest, content: withAttachedFiles(rest.content, keptFiles.entries) }
       }
       // Files sent raw with it (`sentFiles`): checked by their names and first bytes, kept in the thread's own folder

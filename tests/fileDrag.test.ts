@@ -107,15 +107,15 @@ describe('an attached file', () => {
     await expect(drag({ kind: 'attachment', path: join(outside, 'secret.txt') }, { threadId: 'thread-2' })).rejects.toThrow(/not a file of this thread/)
   })
 
-  it('drags a pasted file Mousse kept for the thread as a copy under the name the chip shows, with the same bytes', async () => {
-    const kept = write(join(temp, 'mousse-attachments', THREAD, '1a2b3c4d-notes.txt'), 'pasted text')
+  it('drags a file Mousse keeps with the thread as a copy under the name the chip shows, with the same bytes', async () => {
+    const kept = write(join(base, 'sent-files', 'mousse-attachments', THREAD, '1a2b3c4d-notes.txt'), 'pasted text')
     const path = await drag({ kind: 'attachment', path: kept, name: 'notes.txt' })
     expect(basename(path)).toBe('notes.txt')
     expect(path.startsWith(join(temp, DRAG_FOLDER))).toBe(true)
     expect(readFileSync(path, 'utf8')).toBe('pasted text')
     expect(readFileSync(kept, 'utf8')).toBe('pasted text')
-    // Another thread's pasted file is not this thread's.
-    const other = write(join(temp, 'mousse-attachments', 'thread-2', 'aaaa1111-x.txt'), 'x')
+    // Another thread's file is not this thread's.
+    const other = write(join(base, 'sent-files', 'mousse-attachments', 'thread-2', 'aaaa1111-x.txt'), 'x')
     await expect(drag({ kind: 'attachment', path: other, name: 'x.txt' })).rejects.toThrow(/not a file of this thread/)
   })
 })
