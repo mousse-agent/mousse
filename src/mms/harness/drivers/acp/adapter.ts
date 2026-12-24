@@ -122,6 +122,10 @@ export class AcpAdapter implements ProviderAdapter {
     const toolCalls = new Map<string, 'running' | 'completed' | 'failed'>()
     let reportedUsage: AcpTurnUsage | undefined
     let acceptingContext = true
+    // `agy` compacts its conversation inside a turn and names no event for it (seen on 1.6.4): its next `usage_update`
+    // is only much smaller (41,050 tokens, then 18,869). Otherwise a turn's conversation grows with every step.
+    let usedBefore = 0
+    let shrank = false
     let text: string
     try {
       text = await client.chat({
@@ -184,6 +188,12 @@ export class AcpAdapter implements ProviderAdapter {
             streams.thinking.break()
             streams.text.break()
           }
+          // Told once the turn goes on with a call: the size of a step that ended the turn leaves nothing to do in it.
+          if (shrank && event.phase === 'start') {
+            shrank = false
+            sink.compaction('start')
+            sink.compaction('complete')
+          }
           if (event.phase === 'start') toolCalls.set(event.callId, 'running')
           // A running call's progress: it still runs (and has not failed).
           else if (event.phase === 'update') toolCalls.set(event.callId, toolCalls.get(event.callId) ?? 'running')
@@ -196,7 +206,12 @@ export class AcpAdapter implements ProviderAdapter {
         ...(client.interrupt ? { onSession: (sessionId: string) => sink.providerRef({ ...providerRef, sessionId }) } : {}),
         ...(reportsContext && sink.contextWindow ? {
           onContextWindow: (sample: { used: number; size: number }) => {
-            if (acceptingContext && !input.signal.aborted) sink.contextWindow?.(sample)
+            if (!acceptingContext || input.signal.aborted) return
+            sink.contextWindow?.(sample)
+            // 0 is a session's size before its first request.
+            if (sample.used <= 0) return
+            if (sample.used < usedBefore / 2) shrank = true
+            usedBefore = sample.used
           }
         } : {}),
         onUsage: (usage) => {
