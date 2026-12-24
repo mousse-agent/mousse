@@ -144,9 +144,22 @@ describe('a chat with no messages yet', () => {
     await update([held])
     expect(state()).toEqual(['Not sent: the reply was stopped', 'Sends after the reply to your next message, or send it now'])
     // The conversation it was written for has changed: no reply sends it any more, and its buttons stay.
-    await update([waiting({ heldAfterStop: true, heldForPerson: true })])
+    await update([waiting({ heldAfterStop: true, heldForChangedHistory: true })])
     expect(state()).toEqual(['Not sent: the conversation changed', 'Sends only when you send it. You can also edit or remove it'])
     for (const label of ['Send the queued message now', 'Edit queued message', 'Remove queued message']) expect(button(label)).toBeDefined()
+  })
+
+  it('says it on every message held since the conversation changed, also with others below, and on those of agents', async () => {
+    const old = { heldAfterStop: true, heldForChangedHistory: true } as const
+    const agent = { source: 'mcp', origin: { kind: 'agent', threadId: 'other', runId: 'run-1' } as never }
+    const states = () => [...host.querySelectorAll('.an-message-list-wrap .queued-message-state')].map((label) => label.textContent)
+    await open({ startedAt: now })
+    await update([waiting({ id: 'a', order: 1, ...old }), waiting({ id: 'b', order: 2, ...old }), waiting({ id: 'c', order: 3 })])
+    expect(states()).toEqual(['Not sent: the conversation changed', 'Not sent: the conversation changed', 'Queued'])
+    await update([waiting({ id: 'a', order: 1, ...old, ...agent }), waiting({ id: 'c', order: 3 })])
+    expect(states()).toEqual(['Not sent: the conversation changed', 'Queued'])
+    await update([waiting({ id: 'a', order: 1, ...old, ...agent }), waiting({ id: 'b', order: 2, ...agent }), waiting({ id: 'c', order: 3 })])
+    expect(states()).toEqual(['1 not sent: the conversation changed', 'Queued'])
   })
 
   it('never shows the greeting while a waiting message is read, or as it is taken for its turn', async () => {

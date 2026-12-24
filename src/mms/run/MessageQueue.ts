@@ -532,7 +532,7 @@ export class MessageQueue {
       effects?.(item, action)
       if (action === 'dismiss') return { items: items.filter((entry) => entry.id !== messageId), result: { outcome: 'dismissed' as const, itemId: messageId } }
       // The run of the earlier attempt is not this one's: a fresh run is made when it drains.
-      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, heldAfterStop: _held, heldForPerson: _person, ...rest } = item
+      const { steerRunId: _run, inboxEffectId: _effect, runId: _attemptRun, heldAfterStop: _held, heldForChangedHistory: _person, ...rest } = item
       const resent: QueuedMessage = { ...rest, intent: 'normal', state: 'pending' }
       return { items: items.map((entry) => (entry.id === messageId ? resent : entry)), result: { outcome: 'resent' as const, itemId: messageId } }
     })
