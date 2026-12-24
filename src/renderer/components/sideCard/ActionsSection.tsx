@@ -12,6 +12,7 @@ import {
 } from '../../stores/quickActionsStore'
 import { ACTIONS_FOCUS_ANCHOR } from './actionsRunLogic'
 import { SideCardSection, type SideCardSectionContext } from './SideCardSection'
+import '../../styles/scroll-fade.css'
 import './actionsSection.css'
 
 export function QuickActionKindIcon({ kind }: { kind: QuickActionKind }) {
@@ -65,7 +66,7 @@ function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
     <SideCardSection title="Actions" threadId={threadId}>
       <div className="side-card-actions">
         {actions.length > 0 && (
-          <div className="side-card-action-list" role="list">
+          <div className="side-card-action-list scroll-fade" role="list">
             {actions.map((action) => {
               const own = feedback?.id === action.id ? feedback : null
               // A row blocked by another run stays focusable: aria-disabled, with clicks ignored.
