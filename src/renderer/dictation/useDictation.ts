@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DictationSelection } from '../../shared/dictation'
 import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
 import { claimMicrophone } from '../speech/microphoneClaim'
-import { speechRoute } from '../speech/speechRoute'
+import { speechRoute, type DictationRoute } from '../speech/speechRoute'
 import { useDictationStore } from './dictationStore'
 import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
 import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
@@ -13,7 +12,7 @@ import type { AudioLevels } from '../speech/audioLevels'
 import { listenLive, prepareToListen } from './listen'
 import type { LiveTranscription } from './liveTranscription'
 import type { LiveWords } from './liveWords'
-import { postProcessDictation, postProcessWords, transcribeRecording, transcribeThere } from './transcribe'
+import { postProcessDictation, postProcessWords, transcribeRecording } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
@@ -31,11 +30,11 @@ export interface UseDictationOptions {
  */
 export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  /** A local model's recording, transcribed while the user speaks; providers use the recorder. */
+  /** A recording transcribed while the user speaks, here or on another computer; a provider's model uses the recorder. */
   const liveRef = useRef<LiveTranscription | null>(null)
   /** The model the live recording runs on, so its text is cleaned up for that model even if the choice changes. */
-  const liveSelectionRef = useRef<DictationSelection | null>(null)
-  /** A local model's recording in its tail after the stop: Cancel or unmount drops it before it is finished. */
+  const liveSelectionRef = useRef<DictationRoute | null>(null)
+  /** Such a recording in its tail after the stop: Cancel or unmount drops it before it is finished. */
   const tailRef = useRef<(() => void) | null>(null)
   const recordingChunksRef = useRef<Blob[]>([])
   const recordingTimerRef = useRef<number | null>(null)
@@ -47,7 +46,6 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const capturePending = useRef(false)
   const captureMounted = useRef(true)
   const captureMicrophone = useRef<Microphone | null>(null)
-  const transcribeAbortRef = useRef<AbortController | null>(null)
   const onTranscriptRef = useRef(onTranscript)
   const startRef = useRef<() => void>(() => undefined)
   /** The first use is picking its model (and downloading it); Cancel drops that without opening the dialog. */
@@ -55,7 +53,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const choiceCancelled = useRef(false)
   onTranscriptRef.current = onTranscript
 
-  /** The words so far, while a local model listens and until its final text is in. */
+  /** The words so far, while the user speaks and until the final text is in. */
   const [words, setWords] = useState<LiveWords | null>(null)
   const wordsRef = useRef<LiveWords | null>(null)
   const showWords = (next: LiveWords | null) => {
@@ -90,8 +88,6 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       liveRef.current = null
       tailRef.current?.()
       tailRef.current = null
-      transcribeAbortRef.current?.abort()
-      transcribeAbortRef.current = null
       captureMicrophone.current?.stop()
     }
   }, [])
@@ -141,19 +137,9 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
   }
 
-  /** Turns a finished recorder file into text with the selected local/provider model or remote service computer. */
-  const transcribeBlob = async (blob: Blob, remoteNode: string | null): Promise<string> => {
+  /** Turns a finished recorder file into text with the selected model. */
+  const transcribeBlob = async (blob: Blob): Promise<string> => {
     if (blob.size === 0) return ''
-    if (remoteNode) {
-      transcribeAbortRef.current?.abort()
-      const controller = new AbortController()
-      transcribeAbortRef.current = controller
-      try {
-        return await transcribeThere(remoteNode, blob, { signal: controller.signal })
-      } finally {
-        if (transcribeAbortRef.current === controller) transcribeAbortRef.current = null
-      }
-    }
     const selection = useDictationStore.getState().selection
     if (!selection) throw new Error('No dictation model is selected. Choose one under Settings, Speech.')
     return transcribeRecording(blob, selection)
@@ -167,9 +153,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     setError(undefined)
     setNotice(null)
     const preferences = currentSpeechPreferences()
-    const remoteNode = preferences.dictationNode
-    // Load the model while the user speaks rather than after they stop (only when running locally).
-    const selection = remoteNode ? null : useDictationStore.getState().selection
+    const selection = speechRoute('dictation', preferences, useDictationStore.getState().selection)
     let microphone: Microphone | undefined
     let release: (() => void) | undefined
     const fail = (failure: unknown) => {
@@ -201,6 +185,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         release()
         return
       }
+      // Load the model while the user speaks rather than after they stop.
       if (selection) prepareToListen(selection)
       const { dictationIsolateVoice } = currentSpeechPreferences()
       const device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
@@ -257,7 +242,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         setIsRecording(false)
         setLevels(null)
         const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-        void transcribe(() => transcribeBlob(blob, remoteNode), ticket)
+        void transcribe(() => transcribeBlob(blob), ticket)
       }
       recorder.start()
       startTimer()

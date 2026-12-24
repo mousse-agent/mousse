@@ -4,11 +4,10 @@ import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
 import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
 import { dictationWasChosen } from '../dictation/selection'
-import { transcribeRecording } from '../dictation/transcribe'
 import { useComputersStore } from '../lib/computers'
 import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { remoteSpeechCall, sendRecording } from '../speech/remoteSpeechClient'
 import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
@@ -61,12 +60,8 @@ const windowDeps: PhoneSpeechDeps = {
   setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
-  transcribe: (...args) => {
-    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
-    currentSpeechPreferences()
-    return transcribeRecording(...args)
-  },
   listen: (...args) => {
+    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
     currentSpeechPreferences()
     return listenDictation(...args)
   },
@@ -77,7 +72,7 @@ const windowDeps: PhoneSpeechDeps = {
   // A phone uses the computer this window runs speech on ("Run on"), as this window does.
   route: {
     call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),
-    transcribe: (node, recording, options) => transcribeOnRemoteComputer(node, recording, options),
+    listen: (node, about, onWords) => sendRecording(node, about, onWords),
     name: (node) => useComputersStore.getState().byNode[node]?.name ?? 'the computer chosen to run speech'
   }
 }

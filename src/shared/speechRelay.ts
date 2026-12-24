@@ -1,5 +1,4 @@
 import type { LocalModelState } from './localModels'
-import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
 /** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
 export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] as const
@@ -21,7 +20,7 @@ export type PhoneSpeechChoice =
   | { source: 'local'; modelId: string }
 
 /**
- * The model a request names (`speech.speak`, `speech.warm`, and `speech.upload` with `speech.transcribe`), and for
+ * The model a request names (`speech.speak`, `speech.warm`, and `speech.listen`), and for
  * reading aloud one of its voices. It runs once with that model and changes no choice on the computer that runs it;
  * without a name the computer uses its own choice. A computer older than this refuses the extra fields as a bad
  * request, and the sender asks again without them only when its options lack `takesModel`.
@@ -39,17 +38,17 @@ export const PHONE_SPEECH_METHODS = {
   cancelDownload: 'speech.cancelDownload',
   deleteModel: 'speech.delete',
   configure: 'speech.configure',
+  listen: 'speech.listen',
   upload: 'speech.upload',
-  transcribe: 'speech.transcribe',
   speak: 'speech.speak',
   warm: 'speech.warm'
 } as const
 export type PhoneSpeechMethod = (typeof PHONE_SPEECH_METHODS)[keyof typeof PHONE_SPEECH_METHODS]
 
 /**
- * Work the daemon hands to a window. `listen` transcribes a recording while the phone sends it: it starts with the
- * recording's first piece, reads the pieces with `speech.host.audio` as they come, and answers with the text once the
- * phone asked for it (`speech.transcribe`) and the last piece is in.
+ * Work the daemon hands to a window. `listen` turns a recording into text while the other device sends it: the window
+ * reads the pieces with `speech.host.audio` as they come, sends the words so far as progress, and answers with the
+ * text once the last piece is in.
  */
 export type SpeechJobOp =
   | 'options'
@@ -58,7 +57,6 @@ export type SpeechJobOp =
   | 'cancelDownload'
   | 'delete'
   | 'configure'
-  | 'transcribe'
   | 'listen'
   | 'speak'
   | 'warm'
@@ -116,18 +114,17 @@ export interface SpeechConfigureParams {
 
 /** Base64 characters per uploaded piece of a recording; keeps each request inside one Net frame. */
 export const PHONE_SPEECH_UPLOAD_CHUNK_CHARS = 48 * 1024
-/** Largest recording, in bytes. Matches what a provider model accepts. */
-export const PHONE_SPEECH_MAX_RECORDING_BYTES = PROVIDER_STT_MAX_BYTES
-/** Recordings a phone may be uploading at once. */
+/** Recordings one device may be sending at once. */
 export const PHONE_SPEECH_MAX_UPLOADS = 4
-/** An upload nobody finished or transcribed is dropped after this long. */
-export const PHONE_SPEECH_UPLOAD_TTL_MS = 10 * 60_000
+/** Sound the window has not read yet, past which the next piece waits: a recording has no limit, what is held here has. */
+export const PHONE_SPEECH_MAX_UNREAD_BYTES = 2_000_000
 /**
- * A window stops transcribing a recording while it arrives when no piece came for this long and the phone did not
- * ask for the text (a recording thrown away on the phone sends nothing more). A phone that still asks then gets the
- * whole recording transcribed.
+ * A recording is let go when nothing of it came for this long: its device is gone for good, or it has the text by now.
+ * Longer than a device keeps trying after its link broke, so a recording outlives a lost link.
  */
-export const PHONE_SPEECH_STREAM_IDLE_MS = 60_000
+export const PHONE_SPEECH_IDLE_MS = 60_000
+/** The same once the whole recording is in and the window works on it: a slow model may take minutes between two words. */
+export const PHONE_SPEECH_WORK_MS = 10 * 60_000
 /** Longest message read aloud for a phone, in UTF-8 bytes of markdown; one request fits one Net frame. */
 export const PHONE_SPEECH_MAX_TEXT_BYTES = 40 * 1024
 /** Requests the computer works on for phones at once, per profile. */
@@ -143,7 +140,11 @@ export const SPEECH_HOST_FRESH_MS = 5_000
 /** A job no window picked up by then fails. */
 export const SPEECH_JOB_TAKE_TIMEOUT_MS = 10_000
 
-/** Recording types the computer can decode (MediaRecorder output on Android and desktop browsers). */
+/** Sound straight from a computer's microphone: mono, 16 bits, little endian, 16,000 samples a second. */
+export const PHONE_SPEECH_PCM = 'audio/pcm;rate=16000'
+export const PHONE_SPEECH_PCM_RATE = 16_000
+
+/** Recording types the computer can decode besides (MediaRecorder output on phones). */
 export const PHONE_SPEECH_AUDIO_MIME = /^audio\/(webm|ogg|mp4|mpeg|wav|x-wav|aac)(;\s*codecs="?[a-z0-9.]+"?)?$/i
 
 // ---------------------------------------------------------------------------------------------
@@ -232,10 +233,23 @@ export interface PhoneSpeechDownloadProgress {
   state: LocalModelState
 }
 
-/** Progress of `speech.transcribe`: the text of the pieces transcribed so far. */
-export interface PhoneSpeechPartial {
-  type: 'partial'
-  text: string
+/**
+ * Progress of `speech.listen`: all the words so far, `settled + open`, spaces included; `open` may still become other
+ * words. Each one replaces the one before, so a lost or late one does no harm.
+ */
+export interface PhoneSpeechWords {
+  type: 'words'
+  settled: string
+  open: string
+}
+
+/**
+ * Answer of `speech.upload`: the bytes of the recording the computer holds, from its start. Less than was sent means it
+ * lost some (its service restarted, say), and the sender goes on from there.
+ */
+export interface PhoneSpeechUploaded {
+  ok: true
+  bytes: number
 }
 
 /**
@@ -272,7 +286,7 @@ export interface SpeechJobCaller {
   computer: boolean
 }
 
-/** `speech.host.audio`: base64 pieces of a `listen` job's recording; `end` once the window has them all. */
+/** `speech.host.audio`: the next base64 pieces of a `listen` job's recording; `end` once the window has them all. */
 export interface SpeechAudioAnswer {
   pieces: string[]
   end: boolean
@@ -281,12 +295,10 @@ export interface SpeechAudioAnswer {
 /** A job as `speech.host.take` hands it over. */
 export interface SpeechJobInput extends SpeechJobNotice {
   /**
-   * `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. A request that
+   * `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `listen`: `{ mimeType }`. A request that
    * names its model (`NamedSpeechModel`) adds `model`, and `voice` to read aloud.
    */
   params: Record<string, unknown>
   /** The device that asked; absent from a daemon that predates it. */
   from?: SpeechJobCaller
-  /** `transcribe` only: the recording. */
-  audioBase64?: string
 }

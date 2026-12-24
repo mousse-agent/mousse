@@ -28,10 +28,16 @@ const ALLOWED_SPEECH_METHODS = new Set<string>(Object.values(PHONE_SPEECH_METHOD
 const DOWNLOAD_DEADLINE_MS = 15 * 60_000
 const MEDIA_DEADLINE_MS = 10 * 60_000
 const DEFAULT_DEADLINE_MS = 60_000
+/** Longer than anyone speaks: a recording has no limit, and one asked for again goes on where it was. */
+const LISTEN_DEADLINE_MS = 12 * 60 * 60_000
+/** A piece of a recording is small and is sent again: a link that went quiet shows soon. */
+const UPLOAD_DEADLINE_MS = 15_000
 
 function deadlineFor(method: PhoneSpeechMethod): number {
   if (method === PHONE_SPEECH_METHODS.download) return DOWNLOAD_DEADLINE_MS
-  if (method === PHONE_SPEECH_METHODS.speak || method === PHONE_SPEECH_METHODS.transcribe) return MEDIA_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.speak) return MEDIA_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.listen) return LISTEN_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.upload) return UPLOAD_DEADLINE_MS
   return DEFAULT_DEADLINE_MS
 }
 
@@ -47,7 +53,7 @@ type EmitProgress = (data: unknown) => Promise<void>
  * refuses the rest, so an event that is refused for that reason waits and is sent again.
  *
  * `lossless` keeps every event (read aloud audio, where a lost part loses the rest of the reading);
- * otherwise only the newest one waiting is kept (download status, dictation partials). `settled`
+ * otherwise only the newest one waiting is kept (download status, the words so far). `settled`
  * resolves once everything was sent, with the first error that lost an event, if any.
  */
 export function createProgressForwarder(emit: EmitProgress, signal: AbortSignal, lossless: boolean, retryMs = PROGRESS_RETRY_MS) {

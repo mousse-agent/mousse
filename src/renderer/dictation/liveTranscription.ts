@@ -1,10 +1,12 @@
 import { joinTranscriptParts } from './postProcess'
-import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
+import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
+import { encodeWav } from '../speechRelay/audioEncoding'
 import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
 import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChunker'
 import { agreedLength, type LiveWords } from './liveWords'
 import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
+import { transcribeWithProvider } from './providerEngine'
 import { errorText } from '../lib/errorText'
 
 /** Passes over the open piece start at least this far apart, and the first once it holds this much. */
@@ -14,8 +16,35 @@ const PAUSE_SECONDS = 0.2
 /** A pause this long is worth one more pass when the last one did not hear the words before it. */
 const LONG_PAUSE_SECONDS = 1
 
+/** An online model hears pieces at this rate and of at most this length: well under what one request may carry. */
+const ONLINE = { sampleRate: 16_000, maxSegmentSeconds: 28 }
+
+/** What hears the pieces. `ready` says whether passes over the open piece may run; an online model makes none, each would be paid for. */
+interface PieceModel {
+  label: string
+  sampleRate: number
+  maxSegmentSeconds: number
+  transcribe(samples: Float32Array): Promise<string>
+  ready(): boolean
+}
+
+function pieceModel(selection: DictationSelection): PieceModel {
+  if (selection.source === 'provider') {
+    const { providerId, modelId, label } = selection
+    return {
+      ...ONLINE,
+      label,
+      transcribe: (samples) => transcribeWithProvider(providerId, modelId, new Blob([encodeWav(samples, ONLINE.sampleRate)], { type: 'audio/wav' })),
+      ready: () => false
+    }
+  }
+  const model = findLocalSttModel(selection.modelId)
+  if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
+  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples), ready: () => localEngineState(model.id) === 'ready' }
+}
+
 /**
- * Local dictation that transcribes while the user speaks: the microphone's raw audio is cut into
+ * Dictation that transcribes while the user speaks: the microphone's raw audio is cut into
  * pieces at pauses (`liveChunker.ts`) and each piece goes to the model as soon as it ends, so
  * stopping only waits for the audio since the last pause. The piece still being spoken is heard
  * again and again meanwhile, so its words show early; its final pass replaces them.
@@ -43,8 +72,6 @@ export interface LiveTranscription {
 export interface LiveTranscriptionOptions {
   /** Receives all of the turn's words so far, null for none, and whether that turn is still being recorded. */
   onWords?: (words: LiveWords | null, current: boolean) => void
-  /** False reports words only as pieces end, for a listener that cannot show them sooner. */
-  listenAgain?: boolean
   /** Feeds the detector from the same capture that supplies the sample positions for flush. */
   onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
@@ -54,12 +81,11 @@ export interface LiveTranscriptionOptions {
 }
 
 export async function startLiveTranscription(
-  modelId: LocalSttModelId,
+  selection: DictationSelection,
   stream: MediaStream,
-  { onWords, listenAgain = true, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
+  { onWords, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
 ): Promise<LiveTranscription> {
-  const model = findLocalSttModel(modelId)
-  if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
+  const model = pieceModel(selection)
   const chunker = new LiveChunker({
     sampleRate: model.sampleRate,
     ...chunks,
@@ -77,7 +103,7 @@ export async function startLiveTranscription(
   let pieces = 0
   /** Finished pieces whose final pass is still to come or running. */
   let waiting = 0
-  let passes = listenAgain && onWords !== undefined
+  let passes = onWords !== undefined
   let passing = false
   /** How much of the open piece the last pass heard. */
   let passedSamples = 0
@@ -99,7 +125,7 @@ export async function startLiveTranscription(
     waiting++
     queue = queue.then(async () => {
       if (cancelled || turn.discarded) return
-      const text = await transcribeLocalSamples(model.id, piece).catch((error: unknown) => {
+      const text = await model.transcribe(piece).catch((error: unknown) => {
         turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
         return turn.heard
       })
@@ -120,13 +146,13 @@ export async function startLiveTranscription(
     const pause = pendingSamples - soundEnd
     if (!passes || passing || waiting > 0 || recordedSamples < nextPass || pendingSamples < PASS_SECONDS * model.sampleRate) return
     if (soundEnd <= passedSamples || (pause >= PAUSE_SECONDS * model.sampleRate && pause < LONG_PAUSE_SECONDS * model.sampleRate)) return
-    if (localEngineState(model.id) !== 'ready') return
+    if (!model.ready()) return
     const turn = current
     const started = recordedSamples
     passing = true
     passedSamples = pendingSamples
     try {
-      const text = await transcribeLocalSamples(model.id, chunker.peek())
+      const text = await model.transcribe(chunker.peek())
       if (cancelled || turn.discarded) return
       turn.agreed = agreedLength(turn.heard, text)
       turn.heard = text
