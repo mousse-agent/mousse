@@ -17,6 +17,19 @@
       "expiresAt": "2026-12-24T14:25:33.783Z"
     },
     {
+      "task": "speech-models-not-for-chat",
+      "session": "pc-aa00cb-8",
+      "machine": "pc-aa00cb",
+      "branch": "speech-models-not-for-chat",
+      "paths": [
+        "src/renderer/lib/providerSnapshots.ts",
+        "src/shared/voiceModels.ts",
+        "src/renderer/components/SettingsPage.tsx"
+      ],
+      "claimedAt": "2026-12-24T07:11:10.588Z",
+      "expiresAt": "2026-12-24T15:11:10.588Z"
+    },
+    {
       "task": "speech-names-its-model",
       "session": "pc-aa00cb-7",
       "machine": "pc-aa00cb",
