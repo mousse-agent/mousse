@@ -249,6 +249,30 @@ describe('a worktree made from a spare', () => {
     expect(state).toEqual(await fresh())
   })
 
+  // On Windows a file's new place is no change to Git, so it does not hold the lock there.
+  it.skipIf(process.platform === 'win32')('is finished by the next message when Stop ended Git while it wrote the index', async () => {
+    const hold = join(base, 'hold')
+    gitLfs(`while [ -e '${hold}' ]; do sleep 0.05; done`)
+    write('.gitattributes', 'windows.txt text eol=crlf\nroot.txt filter=lfs\n')
+    git(repo, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f'); git(repo, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f')
+    commit('lfs'); trustRepositoryPrograms(repo)
+    await withSpare()
+    spareProbe.step = (step) => { if (step === 'claim-moved') writeFileSync(hold, '') }
+    const { name, directory, manager } = newThread(), stop = new AbortController()
+    const first = manager.provision(name, 'main', repo, stop.signal).then(() => 'made', (error: Error) => error.name)
+    try {
+      await waitUntil(() => existsSync(hold), 'the spare\'s files')
+      const lock = join(git(manager.load()!.worktreePath, 'rev-parse', '--absolute-git-dir'), 'index.lock')
+      await waitUntil(() => existsSync(lock), 'Git to write the index')
+      stop.abort()
+      expect(await first).toBe('AbortError')
+    } finally { rmSync(hold, { force: true }) }
+    const lease = tryAcquireExecutionLease(directory, { source: 'the next message' })!
+    try { expect(await manager.resumeInterruptedProvision(repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
+    expect(manager.load()!.lifecycle).toBe('ready')
+    expect(stateOf(manager.load()!.worktreePath)).toEqual(await fresh())
+  })
+
   it('records a turn and undoes it, and leaves nothing in Git but the thread\'s own branch, worktree and ref', async () => {
     await withSpare()
     const thread = newThread()

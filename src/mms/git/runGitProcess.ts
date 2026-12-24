@@ -116,7 +116,7 @@ export const LISTING_MAX_BUFFER = 256 * 1024 * 1024
 export interface GitProcessObserver {
   beforeSpawn(): void
   spawned(pid: number, at: number): void
-  /** A checkout slot stopped Git, and Git and every process it started have exited. */
+  /** Git was stopped, by its checkout slot or its cancellation, and Git and every process it started have exited. */
   stopped?(): void
 }
 
@@ -218,6 +218,7 @@ export function runGitProcess(argv: string[], options: { cwd: string; env: NodeJ
         stoppingTree = true
         void stopWindowsGit(child).then(() => {
           cleanLock()
+          if (child.pid) options.observer?.stopped?.()
           for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy()
           finish(exitCode)
         })
@@ -241,14 +242,17 @@ export function runGitProcess(argv: string[], options: { cwd: string; env: NodeJ
             await watchSurvivors(stopped.tree, () => ({ command: argv.slice(0, 4).join(' '), cwd: options.cwd }))
           }
           cleanLock()
+          if (stopped) options.observer?.stopped?.()
         }
         if (!scope) {
           // Timeouts outside a cancellation scope have no deferred lease release. Wait here for the process tree.
           await waitForSurvivors()
         } else {
           const first = await Promise.race([stopping, atDeadline])
-          if (first !== 'deadline' && (!first || first.gone)) cleanLock()
-          else {
+          if (first !== 'deadline' && (!first || first.gone)) {
+            cleanLock()
+            if (first) options.observer?.stopped?.()
+          } else {
             // End the run now. A surviving process keeps the repository locked until the watch sees it gone.
             scope.survivors.push({
               pids: () => watched?.pids() ?? (child.pid ? [child.pid] : []),
