@@ -25,6 +25,9 @@ export const APPLET_EVENT_PREFIX = '__MOUSSE_APPLET_EVENT__'
  * report: such content is sized to the frame (`vh`, `height:100%`), and following it would grow the frame forever. A
  * page with no width (its pane collapsed) reports nothing: its height at no width means nothing.
  *
+ * Width: the root keeps its scrollbar (`APPLET_HOST_STYLES`), also where the source lets the page overflow (`visible`,
+ * `auto`), so a page that fits its content to its width never flips it on and off. A page that hides its overflow stays so.
+ *
  * Liveness: the host asks the page to run a no-op script and stops it when no answer comes, so a page whose timers
  * the browser throttles (covered, hidden) stays alive and a page stuck in a loop does not. The page runs no heartbeat.
  *
@@ -106,6 +109,8 @@ export function appletDocument(
   const decorate=root=>{if(!(root instanceof Element))return;const nodes=[...(root.matches('[data-mousse-icon]')?[root]:[]),...root.querySelectorAll('[data-mousse-icon]')].slice(0,256);for(const node of nodes){const name=node.getAttribute('data-mousse-icon'),key=JSON.stringify([name,node.getAttribute('data-icon-size'),node.getAttribute('data-icon-label')]);if(node.dataset.mousseIconRendered===key)continue;try{node.replaceChildren(makeIcon(name,{size:Number(node.getAttribute('data-icon-size'))||16,label:node.getAttribute('data-icon-label')||''}));node.dataset.mousseIconRendered=key}catch{}}};decorate(document.body);new MutationObserver(records=>{for(const record of records){if(record.type==='attributes')decorate(record.target);else for(const node of record.addedNodes)decorate(node)}}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-mousse-icon','data-icon-size','data-icon-label']});
   setTimeout(()=>{
   const savedScroll=${json(scrollPositions??[])};for(const position of savedScroll){let node=document.documentElement;for(const index of position.path)node=node?.children[index];if(node){node.scrollTop=position.top;node.scrollLeft=position.left}};send('ready',null)},0);
+  const overflowing=node=>/visible|auto/.test(getComputedStyle(node).overflowY),root=document.documentElement;
+  if(overflowing(root)&&(getComputedStyle(root).overflowY==='auto'||overflowing(document.body)))root.style.setProperty('overflow-y','scroll','important');
   let sizeTimer,sized,changed=true;
   const reportSize=()=>{sizeTimer=undefined;if(!innerWidth)return;const height=Math.ceil(document.documentElement.getBoundingClientRect().height),width=innerWidth,viewport=innerHeight;if(sized&&height===sized.height)return;if(sized&&!changed&&width===sized.width&&viewport!==sized.viewport)return;changed=false;sized={height,width,viewport};send('resize',height)};
   const ownMark=record=>record.type==='attributes'&&(record.attributeName==='data-mousse-icon-rendered'||record.attributeName==='class'&&String(record.oldValue??'').split(/\\s+/).filter(name=>name&&name!=='mousse-scrolling').join(' ')===[...record.target.classList].filter(name=>name!=='mousse-scrolling').join(' '));

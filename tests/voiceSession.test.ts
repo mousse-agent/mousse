@@ -629,38 +629,157 @@ describe('what was not heard of a reply', () => {
     expect(told()).toHaveLength(1)
   })
 
-  it('goes first, while no older answer starts to be read any more', async () => {
-    useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
+  describe('in a thread, as the thread itself tells what its agent read and wrote', () => {
     const said = (id: string, content: string, turnId: string): ChatMessage => ({ id, turnId, role: 'user', content, timestamp: AT })
     const answer = (id: string, content: string, turnId: string): ChatMessage => ({ id, turnId, role: 'assistant', content, timestamp: AT })
-    const running = (turnId: string) => useAppStore.setState({ turnStates: { thread: { turnId, phase: 'streaming' } } as never })
-    const send = vi.fn<VoiceTarget['send']>(async () => {})
-    const target = createThreadVoiceTarget('thread', send)
-    const noted = Promise.withResolvers<void>()
-    const noteHeard = vi.fn(() => noted.promise)
-    session = new VoiceSession({ target: { ...target, noteHeard }, onChange: vi.fn() })
-    await expect(session.start()).resolves.toBe(true)
+    const running = (turnId: string, phase = 'streaming') => useAppStore.setState({ turnStates: { thread: { turnId, phase } } as never })
+    const send = vi.fn<VoiceTarget['send']>()
+    const noteHeard = vi.fn<VoiceTarget['noteHeard']>()
+    const sent = () => send.mock.calls.map(([words]) => words)
 
-    say('Book the ferry.')
-    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
-    const first = said('u1', 'Book the ferry.', 't1')
-    running('t1')
-    useAppStore.setState({ messages: [first] })
-    // They change their mind in the same words as before: the old message is not taken for the new one.
-    say('Book the ferry.')
-    await vi.waitFor(() => expect(noteHeard).toHaveBeenCalledOnce())
-    useAppStore.setState({ messages: [first, answer('a1', 'The ferry is booked.', 't1')] })
-    await afterFlush()
-    expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledOnce()
+    /** `first` was said, and its turn `t1` runs. */
+    const opened = async (first: string) => {
+      useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
+      send.mockResolvedValue(undefined)
+      session = new VoiceSession({ target: { ...createThreadVoiceTarget('thread', send), noteHeard }, onChange: vi.fn() })
+      await expect(session.start()).resolves.toBe(true)
+      say(first)
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+      running('t1')
+      useAppStore.setState({ messages: [said('u1', first, 't1')] })
+      return session
+    }
+    const settled = async () => { for (let i = 0; i < 5; i++) await turned() }
 
-    noted.resolve()
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
-    expect(send.mock.lastCall![1]).toEqual({ spoken: true, requestId: expect.any(String) })
-    running('t2')
-    useAppStore.setState({ messages: [first, answer('a1', 'The ferry is booked.', 't1'), said('u2', 'Book the ferry.', 't2'), answer('a2', 'Once is enough.', 't2')] })
-    await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledWith('Once is enough.'))
-    expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+    it('goes first, while no older answer starts to be read any more', async () => {
+      const noted = Promise.withResolvers<void>()
+      noteHeard.mockReturnValue(noted.promise)
+      await opened('Book the ferry.')
+      const first = said('u1', 'Book the ferry.', 't1')
+      // They change their mind in the same words as before: the old message is not taken for the new one.
+      say('Book the ferry.')
+      await vi.waitFor(() => expect(noteHeard).toHaveBeenCalledOnce())
+      useAppStore.setState({ messages: [first, answer('a1', 'The ferry is booked.', 't1')] })
+      await afterFlush()
+      expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledOnce()
+
+      noted.resolve()
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+      expect(send.mock.lastCall![1]).toEqual({ spoken: true, requestId: expect.any(String) })
+      running('t2')
+      useAppStore.setState({ messages: [first, answer('a1', 'The ferry is booked.', 't1'), said('u2', 'Book the ferry.', 't2'), answer('a2', 'Once is enough.', 't2')] })
+      await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledWith('Once is enough.'))
+      expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      { what: 'an answer they held back is read out when they are refused', begun: false },
+      { what: 'an answer they were said over stays stopped when they are refused', begun: true }
+    ])('$what, though its turn ended meanwhile', async ({ begun }) => {
+      const noted = Promise.withResolvers<void>()
+      noteHeard.mockReturnValue(noted.promise)
+      const open = await opened('One.')
+      const first = said('u1', 'One.', 't1')
+      if (begun) {
+        useAppStore.setState({ messages: [first, answer('a1', 'The first', 't1')] })
+        audio.onPlaying?.()
+        await afterFlush()
+      }
+      say('Two.')
+      await vi.waitFor(() => expect(noteHeard).toHaveBeenCalledOnce())
+      useAppStore.setState({ messages: [first, answer('a1', 'The first answer.', 't1')] })
+      running('t1', 'completed')
+      await settled()
+      expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(begun ? 1 : 0)
+
+      send.mockRejectedValueOnce(new Error('The thread is busy'))
+      noted.resolve()
+      await vi.waitFor(() => expect(open.snapshot.error).toBe('The thread is busy'))
+      expect(sent()).toEqual(['One.', 'Two.'])
+      expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+      if (begun) return
+      expect(appendAudio.mock.calls).toEqual([['The first answer.']])
+      audio.onPlaying?.()
+      expect(open.snapshot).toMatchObject({ state: 'speaking', error: 'The thread is busy' })
+    })
+
+    describe('while a note gets no answer', () => {
+      beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
+      afterEach(() => { vi.useRealTimers() })
+
+      /** "Two.", "Three." and "Four." are said while the note made for "Two." is open. */
+      const three = async () => {
+        const noted = Promise.withResolvers<void>()
+        noteHeard.mockReturnValue(noted.promise)
+        const open = await opened('One.')
+        for (const words of ['Two.', 'Three.', 'Four.']) {
+          say(words)
+          await vi.advanceTimersByTimeAsync(100)
+        }
+        expect(sent()).toEqual(['One.'])
+        return { open, noted }
+      }
+
+      it.each([
+        { what: 'never', answered: undefined },
+        { what: 'before the wait is over', answered: 700 },
+        { what: 'after the wait is over', answered: 1_600 }
+      ])('all that is said goes after one wait, once and in order, and one note tells it: answered $what', async ({ answered }) => {
+        const { noted } = await three()
+        const until = Math.min(answered ?? 1_500, 1_500)
+        await vi.advanceTimersByTimeAsync(until - 300 - 1)
+        expect(sent()).toEqual(['One.'])
+        if (until === answered) noted.resolve()
+        await vi.advanceTimersByTimeAsync(1)
+        await settled()
+        expect(sent()).toEqual(['One.', 'Two.', 'Three.', 'Four.'])
+        noted.resolve()
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(sent()).toHaveLength(4)
+        expect(noteHeard.mock.calls).toEqual([[[{ more: true }]]])
+      })
+
+      it.each([
+        ['a tap', (open: VoiceSession) => open.interrupt()],
+        ['End', (open: VoiceSession) => open.end()]
+      ])('%s during the wait loses and repeats nothing', async (_how, act) => {
+        const { open } = await three()
+        act(open)
+        await vi.advanceTimersByTimeAsync(1_200)
+        await settled()
+        expect(sent()).toEqual(['One.', 'Two.', 'Three.', 'Four.'])
+        expect(noteHeard).toHaveBeenCalledOnce()
+      })
+
+      it('words refused after the wait leave the next ones to go at once, with the answer they let go not told of twice', async () => {
+        const { open } = await three()
+        // The answer they let go is stopped by the next words before any of it sounds.
+        heardAudio = [missed('The first answer.')]
+        useAppStore.setState({ messages: [said('u1', 'One.', 't1'), answer('a1', 'The first answer.', 't1')] })
+        running('t1', 'completed')
+        send.mockRejectedValueOnce(new Error('The thread is busy'))
+        await vi.advanceTimersByTimeAsync(1_200)
+        await settled()
+        expect(sent()).toEqual(['One.', 'Two.', 'Three.', 'Four.'])
+        expect(noteHeard).toHaveBeenCalledOnce()
+        audio.onPlaying?.()
+        expect(open.snapshot.state).toBe('thinking')
+      })
+
+      it('words said once the wait is over have a note of their own', async () => {
+        await three()
+        await vi.advanceTimersByTimeAsync(1_200)
+        await settled()
+        say('Five.')
+        await settled()
+        expect(noteHeard).toHaveBeenCalledTimes(2)
+        expect(sent()).toHaveLength(4)
+        await vi.advanceTimersByTimeAsync(1_500)
+        await settled()
+        expect(sent()).toEqual(['One.', 'Two.', 'Three.', 'Four.', 'Five.'])
+      })
+    })
   })
 
   it('is told once for each of two interruptions in a row', async () => {

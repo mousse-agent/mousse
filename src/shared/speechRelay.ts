@@ -74,8 +74,22 @@ export const SPEECH_HOST_METHODS = [
 export type SpeechHostMethod = (typeof SPEECH_HOST_METHODS)[number]
 
 /** Methods a desktop window uses to call another computer's speech API (local GUI connection only). */
-export const SPEECH_REMOTE_METHODS = ['speech.remote.call', 'speech.remote.cancel'] as const
+export const SPEECH_REMOTE_METHODS = ['speech.remote.call', 'speech.remote.cancel', 'speech.remote.where'] as const
 export type SpeechRemoteMethod = (typeof SPEECH_REMOTE_METHODS)[number]
+
+/** The most computers one `speech.remote.where` asks about. */
+export const SPEECH_WHERE_MAX = 64
+
+/** A computer chosen for speech, as a window saved it: its id then, and its stable id when that was known. */
+export interface SavedSpeechComputer {
+  node: string
+  device?: string
+}
+
+/** `speech.remote.where`: where a saved computer is now. `now`: its id now, null when it is no longer paired, absent while not known. */
+export interface SpeechComputerNow extends SavedSpeechComputer {
+  now?: string | null
+}
 
 /** Connection event carrying live progress of a `speech.remote.call` back to the calling window. */
 export const SPEECH_REMOTE_PROGRESS_EVENT = 'speech.remote.progress' as const

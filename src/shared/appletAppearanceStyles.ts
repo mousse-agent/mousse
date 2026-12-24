@@ -61,7 +61,8 @@ export const DEFAULT_APPLET_APPEARANCE: AppletAppearance = {
  * Host rules follow source CSS. Scrollbars are enforced for every nested scroller.
  * The root always keeps its (idle-transparent) scrollbar, so a page that fits its content to its width cannot flip it
  * on and off, and its width with it, as its height crosses the frame's. scrollbar-gutter on the root does not reserve
- * the space in Electron. It has no specificity, so source CSS that sets the root's overflow wins.
+ * the space in Electron. It has no specificity, so source CSS that hides the root's overflow wins; one that lets it
+ * overflow is put back to `scroll` when the page loads (`appletDocument`).
  * Every button takes the theme's colours, font and shape; only a bare one (no class) also takes the themed layout
  * (centred inline-flex, gap, padding). A button the author styles with a class lays out as in a plain browser, so a
  * `display:flex` row stays left-aligned. `.btn` and `.icon-btn` carry their own layout.
