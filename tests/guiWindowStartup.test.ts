@@ -230,6 +230,23 @@ it.each([false, true])('keeps the hidden browser host after the last window only
   }
 })
 
+it('starts the service before the first window loads, also when that window fails to load', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.failLoads = 1
+  try {
+    await startMain()
+    await vi.waitFor(() => expect(startup.failLoads).toBe(0))
+    expect(startup.windows).toHaveLength(1)
+    const { start } = startup.controller
+    expect(start).toHaveBeenCalled()
+    const load = startup.windows[0].loadURL.mock.invocationCallOrder[0] ?? startup.windows[0].loadFile.mock.invocationCallOrder[0]
+    expect(start.mock.invocationCallOrder[0]).toBeLessThan(load)
+  } finally {
+    startup.failLoads = 0
+  }
+})
+
 it('hands a service restart to the controller before any window, and one a second launch brings', async () => {
   vi.resetModules()
   startup.windows.length = 0
