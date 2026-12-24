@@ -927,21 +927,18 @@ describe('its applets', () => {
 })
 
 describe('what it keeps on its own computer, done from here', () => {
-  it('draws an automation it set up there, and Pause pauses it there, named as this computer names that computer’s', async () => {
+  it('draws an automation it set up there, and Pause pauses it there, by the bot’s qualified id', async () => {
     const cards: BotChatCard[] = [
       { type: 'automation', jobId: 'job-1', name: 'Inbox digest', label: 'every hour' },
       { type: 'facts', title: 'Inbox', rows: [{ label: 'Unread', value: '3' }] } as BotChatCard
     ]
-    const pause = vi.fn(async () => undefined)
-    const resume = vi.fn(async () => undefined)
-    installPreload(fake, { scheduled: { pause, resume } })
     const bot = remote()
     fake.details[bot.id] = { summary: bot, permissions: [], runs: [{ id: 's1', label: 'every hour', kind: 'schedule', jobId: 'job-1' }] }
     await open(bot, [message(1, { id: 'c1', text: `Set up.\n\n${plainCards(cards)}`, plainFrom: 'Set up.'.length, cards })])
-    expect(transcript().querySelector('[data-testid="bot-automation-card"]')?.textContent).toContain('Inbox digest')
+    expect(transcript().querySelector('[data-testid="bot-reminder-row"]')?.textContent).toContain('Inbox digest')
     expect(transcript().querySelector('dl')?.textContent).toContain('Unread')
     await click([...transcript().querySelectorAll('button')].find((element) => element.getAttribute('aria-label') === 'Pause Inbox digest'))
-    expect(pause).toHaveBeenCalledWith('n_laptop:job-1')
+    expect(fake.calls).toContainEqual(['setSchedulePaused', 'n_laptop:b_inbox', 's1', true])
   })
 
   it('takes the owner’s reaction on a reply, by its qualified id', async () => {

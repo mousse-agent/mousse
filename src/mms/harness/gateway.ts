@@ -2414,6 +2414,39 @@ export class Harness implements HarnessGateway {
     this.recordOrUndefined(request.instanceId)?.runtime.forgetConversation?.(request.threadId)
   }
 
+  /**
+   * The thread was deleted for good (issue #683): each instance its runs recorded (`refs`) forgets it and removes what its agent kept of the sessions they name
+   * (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not. One whose runtime cannot be built
+   * (removed since, or this build cannot run it) is skipped, and logged: nothing here can reach what it kept.
+   */
+  async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
+    const sessions = new Map<string, Set<string>>()
+    for (const ref of refs) {
+      if (!ref.instanceId) continue
+      const ids = sessions.get(ref.instanceId) ?? new Set<string>()
+      if (ref.sessionId) ids.add(ref.sessionId)
+      sessions.set(ref.instanceId, ids)
+    }
+    const left: string[] = []
+    let code: string | undefined
+    for (const [instanceId, ids] of sessions) {
+      const runtime = this.recordOrUndefined(instanceId)?.runtime
+      if (!runtime) {
+        console.warn('what a deleted thread left on a provider entry that cannot start was left', { instanceId, sessions: ids.size })
+        continue
+      }
+      try {
+        if (runtime.forgetThread) await runtime.forgetThread(threadId, [...ids])
+        else runtime.forgetConversation?.(threadId)
+      } catch (error) {
+        left.push(`${instanceId}: ${errorText(error)}`)
+        const failed = (error as { code?: unknown } | null)?.code
+        if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed
+      }
+    }
+    if (left.length) throw Object.assign(new Error(`The agents' sessions of a deleted thread could not all be removed yet (${left.join('; ')}).`), code ? { code } : {})
+  }
+
   warm(instanceId: string, threadId?: string): void {
     // A head start only: none while an update replaces the CLI in place (the turn waits for it).
     const path = this.probes.get(instanceId)?.lastGood?.binary?.path

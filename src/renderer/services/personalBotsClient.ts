@@ -142,8 +142,12 @@ export interface PersonalBotsClient {
    */
   modelChoices(node?: string): Promise<BotsPersonalV2Result<'bots.model.choices'>>
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
+  /** Pause and Resume on an automation's row, for a bot here or on another computer. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<BotDetail>
   /** Cancels a waiting reminder; it never fires. */
   cancelReminder(botId: string, reminderId: string): Promise<BotDetail>
+  /** Undo on a reminder's row: one cancelled a moment ago waits again. */
+  restoreReminder(botId: string, reminderId: string): Promise<BotDetail>
   exportMemory(botId: string, dir: string): Promise<{ files: string[] }>
   /** What the bot remembers: the entries every turn carries. */
   memory(botId: string): Promise<BotMemoryListing>
@@ -277,7 +281,9 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     saveFacePicture: (botId, key, png) => call('bots.facePicture.save', { botId, key, png }),
     modelChoices: (node) => call('bots.model.choices', node ? { node } : {}),
     removeSchedule: (botId, scheduleId) => call('bots.schedules.remove', { botId, scheduleId }),
+    setSchedulePaused: (botId, scheduleId, paused) => call('bots.schedules.setPaused', { botId, scheduleId, paused }),
     cancelReminder: (botId, reminderId) => call('bots.reminders.cancel', { botId, reminderId }),
+    restoreReminder: (botId, reminderId) => call('bots.reminders.restore', { botId, reminderId }),
     exportMemory: (botId, dir) => call('bots.memory.export', { botId, dir }),
     memory: (botId) => call('bots.memory.list', { botId }),
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },

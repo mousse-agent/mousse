@@ -77,7 +77,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'call'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -168,6 +168,8 @@ const DISCOVERY_MAX_PAGES = 32
 const SYNC_RETRY_BASE_MS = 30_000
 const SYNC_RETRY_MAX_MS = 600_000
 const SYNC_DEBOUNCE_MS = 10_000
+/** Windows ask every 30 seconds, each at its own time: one answer serves those that ask within this. */
+const SYNC_SHARED_MS = 25_000
 /** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
 const RECHECK_FIRST_MS = 65_000
 const RECHECK_MAX_MS = 3_600_000
@@ -247,6 +249,8 @@ export class ManagedHosted {
   private readonly spaces = new Map<string, string>()
   /** The Spaces left out of a list, until one shows them. */
   private readonly hidden = new Set<string>()
+  /** The Spaces the last discovery listed, and those made here since: the windows know of them. */
+  private told?: Set<string>
   private recheckTimer?: NodeJS.Timeout
   private recheckWait = RECHECK_FIRST_MS
 
@@ -261,7 +265,7 @@ export class ManagedHosted {
     let journal: Journal | undefined
     try {
       journal = this.load()
-      const own = groups.flatMap((group) => (group.discovered ? [] : (this.spaces.get(group.groupId) ?? [])))
+      const own = groups.flatMap((group) => (group.discovered || group.unreachable ? [] : (this.spaces.get(group.groupId) ?? [])))
       const joined = [...new Set([...(journal.joined ?? []), ...own])]
       if (joined.length > (journal.joined?.length ?? 0)) this.write((journal = { ...journal, joined }))
     } catch {
@@ -277,6 +281,19 @@ export class ManagedHosted {
       this.recheckLater()
       return false
     })
+  }
+
+  /**
+   * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
+   * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
+   */
+  private tell(active: string[], pruned: number, complete: boolean) {
+    // The first one after a start: the windows list this device's own Groups without it.
+    const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
+    const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
+    this.told = new Set(complete ? active : [...known, ...active])
+    for (const space of fresh) this.hidden.delete(space)
+    if (fresh.length || pruned) this.child.relist()
   }
 
   private recheckLater() {
@@ -328,6 +345,7 @@ export class ManagedHosted {
     this.clearing = true
     this.spaces.clear()
     this.hidden.clear()
+    this.told = undefined
     try {
       const { enrollment: _enrollment, joined: _joined, ...kept } = this.load()
       this.write({ ...kept, clearing: true })
@@ -396,6 +414,8 @@ export class ManagedHosted {
   private syncInFlight?: Promise<HostedSyncResult>
   private syncInFlightGen?: number
   private syncLastAttemptAt = 0
+  private syncLast?: Promise<HostedSyncResult>
+  private sharedTimer?: NodeJS.Timeout
   private disposed = false
   /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
   private backoff = 0
@@ -406,6 +426,7 @@ export class ManagedHosted {
     clearTimeout(this.syncTimer)
     this.syncTimer = undefined
     clearTimeout(this.recheckTimer)
+    clearTimeout(this.sharedTimer)
   }
 
   /**
@@ -554,6 +575,21 @@ export class ManagedHosted {
     void this.sync().catch(() => undefined)
   }
 
+  /**
+   * What a window on screen asks for again and again: the last discovery while it is recent, whoever asked for it. Plus
+   * is then asked once that is over, not only when the window asks next: what changed meanwhile would wait twice.
+   */
+  syncShared(): Promise<HostedSyncResult> {
+    const left = this.syncLastAttemptAt + SYNC_SHARED_MS - Date.now()
+    if (!this.syncLast || left <= 0) return this.sync()
+    clearTimeout(this.sharedTimer)
+    this.sharedTimer = setTimeout(() => {
+      if (this.syncLastAttemptAt + SYNC_SHARED_MS <= Date.now()) void this.sync()
+    }, left)
+    this.sharedTimer.unref?.()
+    return this.syncLast
+  }
+
   /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */
   async onLinkChanged(gen: number, linked: boolean, account?: string): Promise<void> {
     if (this.disposed || this.currentGen() !== gen) return
@@ -626,6 +662,7 @@ export class ManagedHosted {
         }
       })
     this.syncInFlight = run
+    this.syncLast = run
     this.syncInFlightGen = gen
     return run
   }
@@ -744,11 +781,13 @@ export class ManagedHosted {
         spaces: [...active.values()],
         complete
       })
+      const pruned = typeof result.pruned === 'number' ? result.pruned : 0
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
       return {
         result: {
           synced: true,
           active: typeof result.active === 'number' ? result.active : active.size,
-          pruned: typeof result.pruned === 'number' ? result.pruned : 0
+          pruned
         },
         retry: false
       }
@@ -937,7 +976,9 @@ export class ManagedHosted {
     ])
     if (creationOpId) request.set(5, bytes(creationOpId))
     if (inviteId) request.set(7, bytes(inviteId))
-    const reply = await this.transport.post('resolve', encodeCbor(request))
+    const reply = await this.transport.post('resolve', encodeCbor(request)).catch((error: unknown) => {
+      throw new SpacesTransportError(String((error as { code?: unknown })?.code ?? 'unavailable'), true)
+    })
     const body = map(reply)
     if (reply.status !== 200 || !body) {
       const rawCode = body?.get(1)
@@ -946,7 +987,7 @@ export class ManagedHosted {
         status: reply.status,
         code: logCode(rawCode)
       })
-      throw new SpacesTransportError(String(rawCode ?? 'unavailable'))
+      throw new SpacesTransportError(String(rawCode ?? 'unavailable'), reply.status === 401)
     }
     const origin = typeof body.get(1) === 'string' ? childOrigin(body.get(1) as string) : undefined
     const serverKey = hex(body.get(2), 65)
@@ -1014,6 +1055,11 @@ export class ManagedHosted {
 
   private async cancelOnce(opId: string): Promise<CancelCreation> {
     const creation = this.load().creations[opId]
+    if (!creation) {
+      // Noted, so a create that arrives after it makes nothing.
+      this.save(opId, { name: '', displayName: '', state: 'failed', errorCode: 'cancelled' })
+      return { state: 'cancelled' }
+    }
     if (creation.state === 'created') return { state: 'active' }
     if ('devicePublicKey' in creation) {
       const { name, displayName, devicePublicKey } = creation
@@ -1053,6 +1099,7 @@ export class ManagedHosted {
   }: GroupCreateRequest): Promise<CreationResult> {
     if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
     const prior = this.load().creations[opId]
+    if (prior?.state === 'failed' && prior.errorCode === 'cancelled') return this.status(opId)
     if (prior && prior.name !== name) return { state: 'failed', errorCode: 'id_conflict' }
     if (prior?.state === 'created' || prior?.state === 'failed') return this.status(opId)
     if (prior?.state === 'cancelling') {
@@ -1163,6 +1210,7 @@ export class ManagedHosted {
     )
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
+    this.told?.add(creation.spaceId)
     return { state: 'created', groupId, channelId }
   }
 

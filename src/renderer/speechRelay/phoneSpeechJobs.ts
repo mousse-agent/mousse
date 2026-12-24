@@ -33,7 +33,7 @@ import {
   type SpeechAudioAnswer,
   type SpeechJobInput
 } from '../../shared/speechRelay'
-import { voiceOf } from '../../shared/voiceModels'
+import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import { forOlderComputer } from '../speech/olderComputer'
 import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
@@ -209,6 +209,9 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   const speaker = kind === 'readAloud' && asked && !('ok' in asked) ? (asked as ReadAloudSelection) : null
   const voice = speaker ? deps.voiceFor(preferences, speaker) : undefined
   const voiceIds = speaker ? (voiceAbility(speaker).speak?.voices ?? []).map((entry) => entry.id) : []
+  const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
+  // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
+  const apart = kind === 'dictation' && !selection ? offered.filter((model) => listsItsVoiceModels(model.providerId)) : []
   return {
     ok: true,
     takesModel: true,
@@ -220,7 +223,8 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
       : { reduceNoise: false }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
-    providers: online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label })),
+    providers: offered.filter((model) => !apart.includes(model)),
+    ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
     local
   }
 }

@@ -257,6 +257,40 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.archived()).toBe(true)
   })
 
+  // The notice that Mousse stopped watching a thread after 24 hours: it waits in the queue and starts no turn by itself.
+  const holdNotice = (w: ReturnType<typeof world>) => {
+    const orch = w.d.orch as unknown as { queueSettleNotice(threadId: string, notice: object, held: boolean): void }
+    orch.queueSettleNotice(w.thread.id, { item: { watchId: 'watch-1', threadId: 'other', title: 'Other', event: 'expired' }, text: 'Mousse stopped watching thread Other.', hops: 0 }, true)
+    expect(w.d.engine.queue.list(w.thread.id)).toContainEqual(expect.objectContaining({ heldNotice: true, state: 'pending' }))
+  }
+
+  it('a held notice, which no queue shows, does not keep the thread from the person\'s Archive or its agent\'s', async () => {
+    const w = world()
+    // Arrives during the turn, before the call: the call and the check at the turn's end both read it.
+    w.adapter.beforeArchive = () => holdNotice(w)
+    await w.send('archive yourself when done')
+    await waitFor(() => w.archived(), 'archived after the turn')
+    expect(w.adapter.answers[0]!.isError).toBeFalsy()
+    await w.protocol('threads.archive', { threadId: w.thread.id, archived: false })
+    holdNotice(w)
+    await w.protocol('threads.archive', { threadId: w.thread.id, archived: true })
+    expect(w.archived()).toBe(true)
+  })
+
+  it('a message a Stop left waiting still refuses the person\'s Archive, and the held notice beside it is not counted', async () => {
+    const w = world()
+    const running = w.send('wait for me')
+    await waitFor(() => w.adapter.release !== undefined, 'the turn runs')
+    expect((await w.send('one more thing')).queued).toBe(true)
+    await w.d.orch.stopThread(w.thread.id)
+    await running.catch(() => undefined)
+    await w.idle()
+    holdNotice(w)
+    const refused = await w.protocol('threads.archive', { threadId: w.thread.id, archived: true }).then(() => undefined, (error: unknown) => error)
+    expect(refused).toMatchObject({ code: 'thread_busy', details: { blockers: [{ kind: 'queued', label: '1 queued message', count: 1 }] } })
+    expect(w.archived()).toBe(false)
+  })
+
   it('a thread it handed work to is not its work: the thread is archived, and the handed-off run goes on', async () => {
     const w = world()
     const launched = w.d.store.createThread('Launched', w.thread.projectId, undefined, { started: true, createdByThreadId: w.thread.id })

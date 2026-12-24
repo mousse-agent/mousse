@@ -96,8 +96,8 @@ export interface NativeTabEvents {
   changed?(id: string): void
   /** A download of the tab ended, saved or not. */
   downloaded?(id: string, record: BrowserHostDownloadRecord): void
-  /** The tab ended: closed here, or its page closed itself. `nextId`: its neighbour in the thread's order. */
-  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string }): void
+  /** The tab ended: closed here, or its page closed itself (`itself`). `nextId`: its neighbour in the thread's order. */
+  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string; itself?: true }): void
 }
 
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
@@ -813,7 +813,7 @@ export class NativeTabs {
         }
       }
     })
-    page.once('destroyed', () => this.forget(id))
+    page.once('destroyed', () => this.forget(id, true))
     this.host.contentView.addChildView(view)
     view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
     this.tabs.set(id, {
@@ -832,7 +832,7 @@ export class NativeTabs {
     return id
   }
 
-  private forget(id: string): void {
+  private forget(id: string, itself = false): void {
     const tab = this.tabs.get(id)
     if (!tab) return
     const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
@@ -847,7 +847,7 @@ export class NativeTabs {
       if (child.openerId === id && child.tied) this.close(childId)
     }
     const nextId = [...siblings.slice(at + 1), ...siblings.slice(0, at).reverse()].find((other) => this.tabs.has(other))
-    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}) })
+    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}), ...(itself ? { itself } : {}) })
   }
 
   private tab(id: string): Tab {

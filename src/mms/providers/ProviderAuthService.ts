@@ -652,9 +652,9 @@ export class ProviderAuthService {
     const label = this.getProviderDisplayName(providerId)
     if (providerId.startsWith('local-')) {
       // A server the person runs may have no key.
-      const requests = this.local.voiceRequests(providerId, fetchImpl)
-      if (!requests) throw new Error('The server of this model was removed. Add it again in Settings, or choose another model.')
-      return { label, ...requests, fetch: requests.fetch as typeof fetch }
+      const server = this.local.voiceAddress(providerId)
+      if (!server) throw new Error('The server of this model was removed. Add it again in Settings, or choose another model.')
+      return { label, ...server, fetch: fetchImpl }
     }
     const baseUrl = this.openAiBaseUrl(providerId, modelId)
     if (!baseUrl) throw new Error(`${label} has no known API address for ${use}`)
@@ -683,7 +683,10 @@ export class ProviderAuthService {
   /** Stored API key with env fallback (e.g. OPENCODE_API_KEY for OpenCode Go). */
   private getStoredApiKey(providerId: string): string | undefined {
     const credential = this.credentials.get(providerId) as unknown as Record<string, unknown> | undefined
-    const stored = credential && readString(credential, 'key', 'apiKey', 'api_key')
+    // OpenRouter's browser sign-in gives an ordinary key that never expires, kept as an OAuth credential. The token of
+    // any other sign-in expires and is no API key.
+    const signedInKey = credential?.type === 'oauth' && credential.expires === Number.MAX_SAFE_INTEGER ? readString(credential, 'access') : undefined
+    const stored = signedInKey ?? (credential && readString(credential, 'key', 'apiKey', 'api_key'))
     if (stored?.trim()) return stored.trim()
     try {
       const envKey = getEnvApiKey(providerId)

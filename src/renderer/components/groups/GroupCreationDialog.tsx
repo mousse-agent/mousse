@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check } from '../../lib/icons'
+import { Check, Hash, Server } from '../../lib/icons'
 import { useLocalProjects } from '../../hooks/useLocalProjects'
 import {
   type CreationSession,
@@ -7,26 +7,24 @@ import {
   useGroupsStore,
   validName
 } from '../../stores/groupsStore'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
-import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { RosterAvatar } from './GroupEditors'
+import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupCreation } from './useGroupCreation'
 import type { AgentDefinitionSummary } from '../../../shared/agents/types'
 import '../../styles/groups.css'
 
 const titles = {
-  draft: 'Create a new Group',
+  draft: undefined,
   link: 'Connect your server',
   review: 'Confirm your server',
-  signIn: 'Sign in to create your Group',
-  check: 'Creating your Group',
-  consent: 'Add agents to your Group?',
-  finished: 'Group not created'
+  signIn: 'Sign in to create your Group'
 }
 
 /** This computer's published agents, under the names they were published with, read once as the dialog opens. */
-function useSavedAgents(): { id: string; name: string; available: boolean }[] {
+export function useSavedAgents(): { id: string; name: string; available: boolean }[] {
   const [agents, setAgents] = useState<AgentDefinitionSummary[]>([])
   useEffect(() => {
     let current = true
@@ -41,27 +39,36 @@ function useSavedAgents(): { id: string; name: string; available: boolean }[] {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function GroupCreationDialog({
+/** The Create side of the Create or join dialog. */
+export function GroupCreationPane({
   session,
+  shown,
   close
 }: {
   session: CreationSession
+  /** On screen, not behind the Join side. */
+  shown: boolean
   close: () => void
 }) {
   const flow = useGroupCreation(session, close)
   const { step, busy, server, candidate, input, codeInput, error } = flow
   const agents = useSavedAgents()
   const projects = useLocalProjects()
-  const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
-  const join = useGroupsStore((s) => s.join)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
+  const refusals = useGroupCreations((s) => s.refusals)
   useEffect(() => {
     if (step !== 'draft' || server || !online) return
     let current = true
     void session.port.usage?.().then(value => { if (current) setUsage(value) }).catch(() => {})
     return () => { current = false }
-  }, [session, step, server, online])
+  }, [session, step, server, online, refusals])
+  const full = !server && !!usage && usage.used >= usage.limit
+  // The Group asked for here starts with whoever signs in next. Leaving for Join ends that, so signing in there makes
+  // no Group: this goes back to the form, which keeps its choices.
+  useEffect(() => {
+    if (!shown && step === 'signIn') flow.back()
+  }, [shown])
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -76,14 +83,13 @@ export function GroupCreationDialog({
     [input]
   )
   const valid = validName(name, false)
-  // Adding agents is not offered on your own server yet: its client has no consent step for them.
-  const localAgents = server ? [] : agents
+  // Only where they can be added afterwards: never on your own server, whose client has no consent step for them.
+  const localAgents = server || !session.port.addsAgents ? [] : agents
   const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
   const choicesValid =
     // Agents are not offered on your own server, so a choice made before picking it does not count there.
     (!projectId || projects.some((p) => p.id === projectId)) && (!!server || selected.every(available))
   const disabled = busy || !online
-  const canBack = step === 'link' || step === 'review' || step === 'signIn'
 
   useEffect(() => {
     if (previous.current !== step) {
@@ -102,8 +108,8 @@ export function GroupCreationDialog({
 
   function submit() {
     if (!valid) return nameField.current?.focus()
-    if (disabled || !choicesValid) return
-    void flow.create({
+    if (disabled || full || !choicesValid) return
+    flow.create({
       name: normalizeName(name),
       ...(projectId ? { projectId } : {}),
       ...(selected.length && !server ? { agentIds: selected } : {})
@@ -134,19 +140,29 @@ export function GroupCreationDialog({
       />
     </label>
   )
+  const about = {
+    draft: (
+      <>
+        {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
+        <GroupFact icon={Hash}>
+          Everyone in this Group joins <strong>#general</strong> automatically, including bots.
+        </GroupFact>
+        <GroupFact icon={Server}>
+          Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read them.
+        </GroupFact>
+      </>
+    ),
+    link: <p>Paste the setup link and code from your server.</p>,
+    review: undefined,
+    signIn: (
+      <p>Signing in links this device to your account so you can create and open Groups here.</p>
+    )
+  }
   return (
-    <Modal
-      open
-      className="group-dialog group-creation"
+    <GroupPane
       title={titles[step]}
-      onClose={flow.dismiss}
-      headerStart={
-        canBack && (
-          <button className="settings-icon-btn" title="Back" aria-label="Back" onClick={flow.back}>
-            <ArrowLeft size={16} />
-          </button>
-        )
-      }
+      onBack={flow.back}
+      about={about[step]}
       footer={
         <>
           {step === 'draft' && (
@@ -159,7 +175,7 @@ export function GroupCreationDialog({
               {action(
                 server ? 'Create on ' + server.host : 'Create Group',
                 submit,
-                disabled || !valid || !choicesValid
+                disabled || full || !valid || !choicesValid
               )}
             </>
           )}
@@ -177,29 +193,11 @@ export function GroupCreationDialog({
               {action('Continue in browser', () => flow.signIn(false))}
             </>
           )}
-          {step === 'check' && pending?.request.target === 'hosted' && (
-            <button className="settings-btn" disabled={disabled} onClick={flow.cancelCreation}>Cancel creation</button>
-          )}
-          {step === 'check' && action('Check status', flow.check)}
-          {step === 'consent' && (
-            <>
-              <button className="settings-btn" onClick={busy ? flow.dismiss : flow.finish}>
-                {busy ? 'Close' : 'Not now'}
-              </button>
-              {action(
-                'Add agents',
-                flow.addAgents,
-                disabled || !flow.draft?.agentIds?.every(available)
-              )}
-            </>
-          )}
-          {step === 'finished' && action('Done', flow.dismiss, false)}
         </>
       }
     >
       {step === 'draft' && (
         <>
-          {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
           <label>
             Group name
             <input
@@ -268,9 +266,6 @@ export function GroupCreationDialog({
               Clear unavailable choices
             </button>
           )}
-          <p>
-            Everyone in this Group joins <strong>#general</strong> automatically, including bots.
-          </p>
           {server && (
             <div className="group-destination">
               <Check size={16} />
@@ -280,31 +275,10 @@ export function GroupCreationDialog({
               </button>
             </div>
           )}
-          <p>
-            Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read
-            them.
-          </p>
-          {!server && join && (
-            <div className="group-join-option">
-              <span>Have an invite link?</span>
-              <button
-                type="button"
-                className="settings-btn"
-                disabled={busy}
-                onClick={() => {
-                  flow.dismiss()
-                  useGroupsStore.getState().openJoin()
-                }}
-              >
-                Join a Group
-              </button>
-            </div>
-          )}
         </>
       )}
       {step === 'link' && (
         <>
-          <p>Paste the setup link and code from your server.</p>
           {secret('Setup link', flow.discover)}
           <label>
             Setup code
@@ -328,38 +302,11 @@ export function GroupCreationDialog({
           <p>You can create Groups here. Server operators can read messages.</p>
         </>
       )}
-      {step === 'signIn' && (
-        <>
-          <p>
-            Signing in links this device to your account so you can create and open Groups here.
-          </p>
-          {secret('Paste code', () => flow.signIn(true))}
-        </>
-      )}
-      {step === 'check' && pending && (
-        <p>
-          {pending.request.name} · {pending.host ?? 'Mousse servers'}. You can close this window and
-          check again from Groups.
-        </p>
-      )}
-      {step === 'consent' && (
-        <>
-          <p>
-            Everyone in this Group can ask these agents to work. Agents can read messages in
-            #general.
-          </p>
-          <strong>
-            {flow.draft?.agentIds
-              ?.map((id) => localAgents.find((a) => a.id === id)?.name ?? 'Unavailable agent')
-              .join(', ')}
-          </strong>
-          <p>Your Group is ready even if you skip this step.</p>
-        </>
-      )}
+      {step === 'signIn' && secret('Paste code', () => flow.signIn(true))}
       {error && <p role="alert">{error}</p>}
       <div role="status" className="group-create-status">
         {busy ? 'Working…' : !online ? 'Reconnect to continue.' : ''}
       </div>
-    </Modal>
+    </GroupPane>
   )
 }

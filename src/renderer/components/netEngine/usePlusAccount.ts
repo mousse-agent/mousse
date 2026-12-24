@@ -26,7 +26,12 @@ export function usePlusAccount(): {
  * turns Plus off. Sign in shows then, as it does with networking on.
  */
 export function plusWhenOn(status: NetEngineStatus | undefined): boolean {
-  if (!status || status.on || status.plusOff || status.helper?.state === 'not_in_build') return false
+  return !!status && !status.on && plusAllowed(status)
+}
+
+/** Whether Mousse ID can come at all, now or once networking is on. */
+export function plusAllowed(status: NetEngineStatus): boolean {
+  if (status.plusOff || status.helper?.state === 'not_in_build') return false
   const off = (value: string | undefined) => value?.trim().toLowerCase() === 'off'
   return !off(status.plusAddress?.setting) && !off(status.plusAddress?.environment)
 }

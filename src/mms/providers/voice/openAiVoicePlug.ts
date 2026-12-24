@@ -1,4 +1,5 @@
 import { UNSAID_VOICE_ABILITY, type VoiceModel } from '../../../shared/voiceModels'
+import { pinnedFetch } from '../local/http'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
 const ERROR_SNIPPET_CHARS = 200
@@ -18,9 +19,14 @@ function recordingName(mimeType: string): string {
   return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
 }
 
-/** `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. */
+/**
+ * `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. A redirect is refused: it
+ * would take the person's text or recording to an address they did not choose.
+ */
 async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
-  const response = await connection.fetch(`${connection.baseUrl.replace(/\/+$/, '')}${path}`, {
+  const url = `${connection.baseUrl.replace(/\/+$/, '')}${path}`
+  const send = pinnedFetch({ origin: new URL(url).origin, keyless: false }, connection.fetch)
+  const response = await send(url, {
     method: 'POST',
     headers: { ...headers, ...connection.headers },
     body

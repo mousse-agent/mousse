@@ -39,7 +39,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     home = undefined
   })
 
-  /** The desktop app as the transport sees it: its tabs, opened and listed. */
+  /** The desktop app as the transport sees it: its tabs, opened and listed. Answers its host session. */
   const desktop = (transport: BrowserHostTransport, tabs: BrowserHostLiveTab[]) => {
     const { hostSessionId } = transport.attach({
       connectionId: 'main', profileId: 'p1', profileEpoch: 1, lifetime: never,
@@ -48,6 +48,12 @@ describe('a step a thread asks a person to do in its browser', () => {
         const ok = (result: unknown) => transport.respond('main', 'p1', 1, { hostSessionId, requestId: message.requestId, ok: true, result } as never)
         await Promise.resolve()
         if (message.op === 'listTabs') ok({ tabs: tabs.map((tab) => ({ ...tab })) })
+        if (message.op === 'closeTab') {
+          // As the desktop does: a tab's sign-in windows close with it.
+          const { tabId } = message.params
+          tabs.splice(0, tabs.length, ...tabs.filter((tab) => tab.id !== tabId && !(tab.tied && tab.openerId === tabId)))
+          ok({ closed: { tabId } })
+        }
         if (message.op === 'openTab') {
           const tab: BrowserHostLiveTab = { id: `tab-${tabs.length + 1}`, threadId: message.params.threadId, url: message.params.url ?? '', title: 'Private title', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'agent', pageCount: 1 }
           tabs.push(tab)
@@ -56,6 +62,7 @@ describe('a step a thread asks a person to do in its browser', () => {
         if (message.op === 'captureFrame') ok({ frame: { tabId: message.params.tabId, threadId: message.params.threadId, documentVersion: 1, mimeType: 'image/png', data: 'iVBORw0KGgo=', width: 200, height: 100, url: '', title: '', loading: false, text: 'Private text' } })
       }
     })
+    return hostSessionId
   }
 
   /** One service process over `home`. The agent browses and asks in a turn whose prompt says "sign in". */
@@ -80,17 +87,20 @@ describe('a step a thread asks a person to do in its browser', () => {
     const transport = new BrowserHostTransport({ profileId: 'p1', authorizeThread: (id) => ({ id }) })
     // Wired as the profile does (`MmsProfileServices.agentBrowser`).
     const asks = threadBrowserAsks({ questions: d.questions, browser: () => browser, hostAttached: () => transport.attached, answer: (record) => d.orch.answerBrowserStep(record), close: (threadId, reason, only) => d.orch.closeOpenQuestions(threadId, reason, only) })
-    browser = new AgentBrowser({ host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended })
+    browser = new AgentBrowser({
+      host: transport, parkHumanAsk: asks.park, onParkedAskEnded: asks.ended,
+      onPersonClosed: ({ threadId, runId }) => { d.engine.inbox.append({ threadId, runId, kind: 'reconcile_notice', payload: { text: 'A person closed the browser tab you were using.' } }) }
+    })
     d.orch.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
       if (event.type === 'run.status' && TERMINAL_RUN_STATUSES.has(run.status)) browser.runEnded(run.runId)
     })
-    desktop(transport, tabs)
+    const hostSessionId = desktop(transport, tabs)
     const runtimes = new ThreadRuntimeManager()
     runtimes.attach({ threadStore: d.store, orchestrator: d.orch, ptyManager: new PtyManager(), questions: d.questions })
     // In the app an inbox write runs this pass at once; here each test runs it where the app would.
     const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools, capabilitiesFor: (id) => d.orch.capabilitiesForThread(id) })
-    return { d, adapter, browser, transport, tabs, results, runtimes, held, deliver: () => reconciler.runOnce().wakes }
+    return { d, adapter, browser, transport, hostSessionId, tabs, results, runtimes, held, deliver: () => reconciler.runOnce().wakes }
   }
 
   const world = (onDelegate?: (host: DelegationToolHost) => Promise<void>) => {
@@ -228,7 +238,7 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(w.runtimes.get(w.thread.id)!.activity).toBe('awaiting_input')
     // The tab is not the agent's yet, and says how to change that.
     const later = { threadId: w.thread.id, runId: 'later' }
-    expect(await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })).toMatchObject({ actionable: false, note: expect.stringContaining(`question_withdraw (questionId ${id})`) })
+    expect(await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })).toMatchObject({ actionable: false, note: expect.stringContaining(`take the request back (questionId ${id})`) })
     await expect(w.browser.close(later, 'tab-1', never)).rejects.toMatchObject({ code: 'refused' })
     expect(w.d.orch.mcpToolHost().withdrawQuestion!(w.thread.id, id)).toBe(true)
     expect(w.control().current.kind).toBe('idle')
@@ -237,16 +247,52 @@ describe('a step a thread asks a person to do in its browser', () => {
     expect(await w.next()).toBeUndefined()
   })
 
-  it('closed with its tab: the card goes, the thread says why, and no turn starts', async () => {
+  it.each([
+    ['by itself', (w: ReturnType<typeof world>) => w.transport.desktopControl('main', 'p1', 1, { hostSessionId: w.hostSessionId, op: 'gone' })],
+    ['with the tab that opened it, by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-0')],
+    ['by a person', (w: ReturnType<typeof world>) => w.transport.notifyPersonClosed(w.thread.id, 'tab-1')]
+  ])('its tab closed %s: the card goes without a word to the person, and the agent is told once to look and go on', async (_how, close) => {
     const w = world()
     const id = await w.asked()
     w.tabs.splice(0)
-    w.transport.controls.reconcile([])
-    expect(w.cards()).toEqual([])
+    await close(w)
+    await waitFor(() => w.cards().length === 0, 'the card to go')
     expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'closed', closeReason: 'tab_closed' })
-    // A warning is a line people see; Mousse's other lines are kept for agents.
-    expect(w.notes()).toContainEqual({ kind: 'warning', content: `The request "${REASON}" was closed because its browser tab closed.` })
-    expect(await w.next()).toBeUndefined()
+    expect(w.notes().filter((note) => note.kind === 'warning')).toEqual([])
+    const told = await w.next()
+    expect(told).toContain('The step may be done')
+    expect(told).toContain('browser_tabs')
+    expect(told).not.toContain('A person closed the browser tab')
+    await expect(w.answer(id, 'done')).resolves.toMatchObject({ ok: false, reason: 'cancelled' })
+  })
+
+  it('a person closing the tab while the turn that asked still runs is told to the agent once', async () => {
+    const w = world()
+    let endTurn!: () => void
+    w.held.turn = new Promise((resolve) => { endTurn = resolve })
+    await w.send('please sign in')
+    await waitFor(() => w.results.length === 1, 'the request')
+    w.transport.notifyPersonClosed(w.thread.id, 'tab-1')
+    expect(w.d.engine.inbox.listForThread(w.thread.id)).toMatchObject([{ payload: { kind: 'question_answer', tabClosed: true } }])
+    endTurn()
+    await w.idle()
+  })
+
+  it('agents leave the page alone whose sign-in window waits for the person', async () => {
+    const w = world()
+    const id = await w.asked()
+    w.tabs[0] = { ...w.tabs[0]!, openerId: 'opener', tied: true }
+    w.tabs.unshift({ ...w.tabs[0]!, id: 'opener', openerId: undefined, tied: undefined })
+    const later = { threadId: w.thread.id, runId: 'later' }
+    await w.browser.observe(later, 'tab-1', { mayAct: true, signal: never })
+    await expect(w.browser.close(later, 'opener', never)).rejects.toMatchObject({ code: 'refused' })
+    w.browser.runEnded('later')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await w.transport.listTabs()
+    expect(w.tabs.map((tab) => tab.id)).toEqual(['opener', 'tab-1'])
+    expect(w.d.engine.openQuestions.get(id)).toMatchObject({ status: 'open' })
+    await w.answer(id, 'done')
+    await w.browser.close({ ...later, runId: 'last' }, 'opener', never)
   })
 
   it.each([

@@ -95,6 +95,7 @@ import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { SavedSessions } from './savedSessions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { removeClaudeSessions } from '../../sessionFiles'
 import { CLAUDE_SESSION_MARKERS } from '../../../terminals/programEnvironment'
 
 /**
@@ -1327,6 +1328,25 @@ export class ClaudeSubscriptionProviderService {
    */
   forgetConversation(threadId: string): void {
     if (this.sessions.get(threadId)) this.sessions.drop(threadId)
+  }
+  /**
+   * The thread was deleted for good (`DriverRuntime.forgetThread`): its Claude Code process ends, then the files Claude
+   * Code kept of each session it ran on (`sessionIds`, with the one saved here) go from this service's Claude home
+   * (`removeClaudeSessions`), and Mousse's own record of it. A session another thread still names (a fork's source)
+   * stays. A failure that can clear (a file in use) throws, so the delete tries again.
+   */
+  async forgetThread(threadId: string, sessionIds: readonly string[]): Promise<void> {
+    await this.stopThreadAndWait(threadId)
+    const ids = new Set(sessionIds)
+    const saved = this.sessions.get(threadId)
+    if (saved) ids.add(saved.sessionId)
+    // Reads every thread's session: nothing matches until the last one is seen.
+    if (ids.size) this.sessions.find((kept, other) => {
+      if (other !== threadId) for (const id of [kept.sessionId, kept.fork?.from]) if (id) ids.delete(id)
+      return ids.size === 0
+    })
+    await removeClaudeSessions(claudeHomeOf(this.environment()), [...ids])
+    this.forgetConversation(threadId)
   }
   /**
    * Native fork (issue #360): binds `threadId` to a branch of the session that ran the turn whose

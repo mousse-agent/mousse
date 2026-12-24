@@ -877,7 +877,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (_args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        const schedules = call.deps.host.schedules.list(call.botId).map(({ leftOff, ...schedule }) => {
+        // Listed in the chat, the reply shows them as live rows (`list`'s `from`).
+        const schedules = call.deps.host.schedules.list(call.botId, call.lane === 'chat' ? call.activationId : undefined).map(({ leftOff, ...schedule }) => {
           if (call.lane !== 'chat' || leftOff === undefined) return schedule
           const screened = guardPackText(leftOff, 'bot', MEMORY_SECRET_MARKER)
           return { ...schedule, leftOff: screened.ok ? screened.text : '[held back]' }
@@ -1141,9 +1142,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             ...(brief ? { work: { title: typeof work?.title === 'string' ? work.title : '', brief } } : {})
           })
           // The same reminder was set already: the one waiting is kept, and is said once.
-          const { already, ...set } = added
+          const { already, card, ...set } = added
           const result = { ...set, label: reminderLabel(new Date(added.dueAt)), ...(already ? { note: 'You already have this reminder, so nothing new was set. It is said once.' } : {}) }
-          call.deps.activity?.onAppResult(call.activity, 'remind', result)
+          // A row on the message shows it (`card`), so no chip repeats it.
+          call.deps.activity?.onAppResult(call.activity, 'remind', { ...result, ...(card ? { card: true } : {}) })
           return json(result)
         } catch (failure) {
           return error(failure instanceof Error ? failure.message : String(failure))
@@ -1341,7 +1343,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (_args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        return json(call.deps.host.reminders.list(call.botId).map((reminder) => ({ ...reminder, when: reminderLabel(new Date(reminder.dueAt)) })))
+        // Listed in the chat, the reply shows the reminders as live rows (`list`'s `from`).
+        return json(call.deps.host.reminders.list(call.botId, call.lane === 'chat' ? call.activationId : undefined).map((reminder) => ({ ...reminder, when: reminderLabel(new Date(reminder.dueAt)) })))
       }
     }),
     ownTool(byName.get('reminder_cancel')!, deps, {

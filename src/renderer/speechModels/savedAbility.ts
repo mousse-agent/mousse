@@ -1,4 +1,4 @@
-import { listsItsVoiceModels, onlineVoiceAbility, tellVoiceAbility, type VoiceAbility } from '../../shared/voiceModels'
+import { listsItsVoiceModels, onlineVoiceAbility, savedVoiceAbility, tellVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 
 /**
@@ -27,10 +27,10 @@ export function saveVoiceAbility(profileId: string, name: string, choice: Online
 /** Tells this window what was saved about the chosen model, unless it was saved for another one. */
 export function recallVoiceAbility(profileId: string, name: string, choice: OnlineChoice): void {
   try {
-    const saved = JSON.parse(localStorage.getItem(keyFor(profileId, name)) ?? 'null') as (OnlineChoice & { can?: VoiceAbility }) | null
-    if (saved?.providerId !== choice.providerId || saved.modelId !== choice.modelId || !saved.can) return
-    if (saved.can.speak && !Array.isArray(saved.can.speak.voices)) return
-    tellVoiceAbility(choice.providerId, choice.modelId, saved.can)
+    const saved = JSON.parse(localStorage.getItem(keyFor(profileId, name)) ?? 'null') as (OnlineChoice & { can?: unknown }) | null
+    if (saved?.providerId !== choice.providerId || saved.modelId !== choice.modelId) return
+    const can = savedVoiceAbility(saved.can)
+    if (can.listen || can.speak) tellVoiceAbility(choice.providerId, choice.modelId, can)
   } catch {
     /* nothing saved, or not readable: the model may do either */
   }

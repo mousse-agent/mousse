@@ -3,7 +3,9 @@ import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../l
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
-import { canApprove, canCreate, offers, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
+import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
+import { DelayedLoader } from '../ui/DelayedLoader'
 import { GroupDeparture } from './GroupDeparture'
 import '../../styles/groups.css'
 
@@ -43,7 +45,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 
 export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
   const {
-    groups,
+    groups: listed,
     expanded,
     toggle,
     target,
@@ -56,14 +58,20 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     approvals,
     loadRequests
   } = useGroupsStore()
+  const pending = useGroupCreations((s) => s.items)
+  const shownPending = useGroupCreations((s) => s.shown)
+  // A list can show the new Group before its receipt is here: it stays one row.
+  const groups = pending.length
+    ? listed.filter((group) => group.groupId === target?.groupId || !pending.some((item) => standsFor(item, group)))
+    : listed
   const listAlert = listError ?? (error && !target ? error : null)
   // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
   useEffect(() => {
     if (!approvals || !online) return
-    for (const group of groups)
-      if (canApprove(group) && !useGroupsStore.getState().requests.has(group.groupId))
+    for (const group of listed)
+      if (canApprove(group) && !group.unreachable && !useGroupsStore.getState().requests.has(group.groupId))
         void loadRequests(group.groupId)
-  }, [approvals, online, groups, loadRequests])
+  }, [approvals, online, listed, loadRequests])
   const open = useChatsStore((s) => s.openGroup)
   const words = queryWords(searchQuery)
   const filtering = words.length > 0
@@ -83,11 +91,13 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
       <GroupDeparture />
       {filteredGroups.map(({ group, channels }) => {
-        const { groupId, name, discovered } = group
-        const unfolded = !discovered && (filtering || expanded.has(groupId))
+        const { groupId, name, discovered, unreachable } = group
+        // Only offered, or never read here: nothing to unfold.
+        const bare = !group.channels.length
+        const unfolded = !bare && (filtering || expanded.has(groupId))
         const Toggle = unfolded ? ChevronDown : ChevronRight
-        const unread = discovered ? 0 : group.channels.reduce((sum, c) => sum + c.unread, 0)
-        const waiting = !discovered && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
+        const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        const waiting = !unreachable && canApprove(group) ? (requests.get(groupId)?.items.length ?? 0) : 0
         return (
           <section key={groupId} aria-label={name}>
             <div className="group-line">
@@ -98,6 +108,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     ? 'Open ' + name
                     : 'Group info for ' +
                       name +
+                      (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '') +
                       (waiting > 0 ? ', ' + waiting + (waiting === 1 ? ' join request' : ' join requests') : '')
                 }
                 onClick={() => void open(groupId, undefined, discovered ? undefined : 'group')}
@@ -106,7 +117,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   <Hash size={16} />
                 </span>
                 <span className="chat-list-name">{name}</span>
-                {!discovered && !unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
+                {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
                 {waiting > 0 && (
                   <small
                     className="group-requests-count"
@@ -118,7 +130,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                   </small>
                 )}
               </button>
-              {!discovered && (
+              {!bare && (
                 <button
                   className="settings-icon-btn"
                   title={unfolded ? 'Collapse' : 'Expand'}
@@ -166,7 +178,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     </div>
                   )
                 })}
-                {offers({ edits, groups }, 'groups.channels.create', groupId) && canCreate(group) && (
+                {offers({ edits, groups: listed }, 'groups.channels.create', groupId) && canCreate(group) && (
                   <button
                     className="group-link"
                     disabled={!online}
@@ -176,6 +188,49 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     Add channel
                   </button>
                 )}
+              </div>
+            )}
+          </section>
+        )
+      })}
+      {pending.map(({ request: { opId, name }, error: failed }) => {
+        if (!words.every((w) => foldText(name + ' general').includes(w))) return null
+        const selected = active && !target && shownPending === opId
+        const show = () => void openPendingGroup(opId)
+        return (
+          <section key={opId} aria-label={name}>
+            <div className="group-line" data-selected={(failed && selected) || undefined}>
+              <button
+                className="group-link"
+                aria-label={'Open ' + name + (failed ? ', not created' : ', being set up')}
+                aria-current={(failed && selected) || undefined}
+                onClick={show}
+              >
+                <span className="group-symbol">
+                  <Hash size={16} />
+                </span>
+                <span className="chat-list-name">{name}</span>
+                {failed ? (
+                  <span className="group-off">{failed === 'unopened' ? 'Not ready' : 'Not created'}</span>
+                ) : (
+                  <DelayedLoader size="small" label={'Setting up ' + name} className="group-pending" />
+                )}
+              </button>
+            </div>
+            {!failed && (
+              <div className="group-branches">
+                <div className="group-line" data-selected={selected || undefined}>
+                  <button
+                    data-channel=""
+                    className="group-link"
+                    aria-label={'Open #general in ' + name}
+                    aria-current={selected || undefined}
+                    onClick={show}
+                  >
+                    <Hash size={14} />
+                    <span>general</span>
+                  </button>
+                </div>
               </div>
             )}
           </section>

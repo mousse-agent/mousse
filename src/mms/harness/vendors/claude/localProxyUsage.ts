@@ -524,7 +524,8 @@ export function proxyClaudeAccount(account: ProxyAccount, index: number, upstrea
   if (account.state === 'api_key') return { ...group, windows: [], problem: 'API key · no plan limits' }
   if (account.failure) return { ...group, windows: [], problem: account.failure }
   if (!upstream) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : 'Not reachable' }
-  if (upstream.status === 401 || upstream.status === 403) return { ...group, windows: [], problem: 'Sign-in expired' }
+  // A 403 on a sign-in that hit its limit says only that its token may not read usage: it still serves.
+  if (upstream.status === 401 || (upstream.status === 403 && !account.limitReached)) return { ...group, windows: [], problem: 'Sign-in expired' }
   if (upstream.status === 429) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : 'Rate limited' }
   if (upstream.status !== 200) return { ...group, windows: [], problem: account.limitReached ? LIMIT_REACHED : "Couldn't read limits" }
   const body = isRecord(upstream.body) ? upstream.body : undefined
@@ -763,7 +764,8 @@ async function askAccountUsage(reading: ProxyReading, account: ProxyAccount): Pr
  * the read has none; weekly limits per model and resets come from the read. When a read fails,
  * the last limits known stand in: an older read for an hour at most, its windows past their reset
  * shown unused. A 401 says the sign-in expired whatever the listing says; a 403 only without
- * recent listed limits, since a token may serve requests and still not be allowed to read usage.
+ * recent listed limits, and never for a sign-in the proxy says hit its limit, since a token may
+ * serve requests and still not be allowed to read usage.
  */
 async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, index: number): Promise<UsageAccount> {
   const { now, vendor } = reading
@@ -793,7 +795,7 @@ async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, in
   }
   /** After a read that failed; `failed` is undefined when the proxy did not answer. */
   const afterFailure = (failed: UpstreamReply | undefined): UsageAccount => {
-    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh)) return group(failed)
+    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh && !account.limitReached)) return group(failed)
     return known(true) ?? group(failed)
   }
   const answer = (reply: UpstreamReply | undefined): UsageAccount => (reportsLimits(vendor, reply) ? known(false) ?? afterFailure(reply) : afterFailure(reply))

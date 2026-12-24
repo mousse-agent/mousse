@@ -1620,7 +1620,7 @@ export function registerGuiIpc(
     if (event.type === 'ui.notify') {
       const change = event.data as { kind?: unknown; reason?: unknown } | null
       // Opening history updates the read position. Never feed it back into another open.
-      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
+      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
       if (change?.kind === 'groups.forgotten') {
@@ -3325,12 +3325,18 @@ export function registerGuiIpc(
       withThreadId({ queueItemId, index }, threadId)
     )
   )
-  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces.
-  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string): Promise<FileAsset> =>
-    readAssetInPieces((offset, length) =>
+  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces. Given
+  // the size and write time of a copy read before (`ifDifferentFrom`), it first asks for one byte, and answers null
+  // while the file still matches.
+  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string, ifDifferentFrom?: Pick<FileAsset, 'size' | 'mtimeMs'>): Promise<FileAsset | null> => {
+    const request = (offset: number, length: number) =>
       guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
-    )
-  )
+    if (ifDifferentFrom) {
+      const stamp = await readAssetStamp(request)
+      if (stamp.size === ifDifferentFrom.size && stamp.mtimeMs === ifDifferentFrom.mtimeMs) return null
+    }
+    return readAssetInPieces(request)
+  })
   // What each file a reply hands the person (`files_attach`) is now. Reading and saving one: with the attachment copies below.
   registerHandler('threads:handedFileStates', async (_e, threadId: string, messageId: string) =>
     guiMms.request<{ files: Array<{ id: string; state: HandedFileState }> }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))

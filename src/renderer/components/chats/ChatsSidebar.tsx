@@ -1,6 +1,5 @@
-import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { BellOff, ChevronRight, EyeOff, Link2, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
+import { BellOff, ChevronRight, EyeOff, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
 import { botComputers, botFilterOn, effectiveBotFilter, hiddenBotCount, shownBots } from '../../lib/botList'
@@ -26,12 +25,12 @@ import { botSetupBlock, botWallTitle } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
-import { GroupJoinDialog } from '../groups/GroupJoinDialog'
 import { GroupsTree } from '../groups/GroupsTree'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
-import { createGroupTurningNetworkingOn, networkingNoLongerOff, useGroupsNetworking } from '../../stores/groupsNetworking'
+import { networkingNoLongerOff, useGroupsNetworking } from '../../stores/groupsNetworking'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
-import { plusWhenOn } from '../netEngine/usePlusAccount'
+import { plusAllowed, plusWhenOn } from '../netEngine/usePlusAccount'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -191,10 +190,6 @@ export function ChatsSidebar() {
   const speakingBotId = useSpeakingBotId()
   // The marks and the saved filter are read when the list shows, never at app open.
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
-  const join = useGroupsStore(s => s.join)
-  const joinOpen = useGroupsStore(s => s.joinOpen)
-  const openJoin = () => useGroupsStore.getState().openJoin()
-  const closeJoin = () => useGroupsStore.getState().closeJoin()
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -238,13 +233,17 @@ export function ChatsSidebar() {
   const [botsOpen, toggleBots] = useSectionOpen('bots')
   const groupSession = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
-  const pendingCreation = useGroupsStore((s) => s.pendingCreation)
+  const join = useGroupsStore((s) => s.join)
+  const pendingGroups = useGroupCreations((s) => s.items.length)
   const profileChat = useGroupsStore((s) => s.chat)
-  // Networking is off and would bring Group creation: Create a new Group turns it on first.
+  // Networking is off and would bring Group creation: Create or Join offers to turn it on.
   const { status: engine } = useEngineStatus()
   const networkingFirst = !creation && plusWhenOn(engine)
   const turningOn = useGroupsNetworking((s) => s.busy)
   const networkingError = useGroupsNetworking((s) => s.error)
+  // While it turns on, or did not bring creation in time, Create or Join still says so and can wait again.
+  const networkingOffered = !creation && !!engine && plusAllowed(engine) && (!engine.on || turningOn || !!networkingError)
+  const canAddGroup = !!creation || !!join || networkingOffered
   // Networking came on another way (Settings): what was said about turning it on goes. Only on that change, so a
   // timeout said after this window turned it on stays until creation comes.
   const wasNetworkingFirst = useRef(networkingFirst)
@@ -252,11 +251,7 @@ export function ChatsSidebar() {
     if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
     wasNetworkingFirst.current = networkingFirst
   }, [networkingFirst, turningOn])
-  const groupAction = pendingCreation ? 'Check Group creation' : 'Create a new Group'
-  const newGroup = () => {
-    if (networkingFirst) void createGroupTurningNetworkingOn()
-    else useChatsStore.setState({ newChatOpen: true })
-  }
+  const addGroup = () => useChatsStore.setState({ newChatOpen: true })
   const groupCount = useGroupsStore((s) => s.groups.length)
   const groupsRefreshing = useGroupsStore((s) => s.refreshing)
   const groupsError = useGroupsStore((s) => s.listError ?? (s.target ? null : s.error))
@@ -313,15 +308,13 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : null}{(creation || networkingFirst) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={showGroupsSection} itemCount={groupCount + (networkingError ? 1 : 0)}>
-        {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{canAddGroup && <button aria-label="Create or Join" title="Create or Join" aria-busy={turningOn || undefined} onClick={addGroup}><Plus size={15} /></button>}</span></SectionHeading>
+      <Collapse open={showGroupsSection} itemCount={groupCount + pendingGroups + (networkingOffered && networkingError ? 1 : 0)}>
+        {networkingOffered && networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={chatsWorkspace && !opening} searchQuery={searchQuery} />}
-        {!groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
+        {!groupCount && !groupsRefreshing && !groupsError && !pendingGroups && <p className="chat-empty-hint">{searching ? 'No matching groups' : canAddGroup ? 'No groups yet. Press + to create or join one.' : 'No groups yet'}</p>}
       </Collapse>
     </section>
-    {/* Portaled: the sidebar isolates its stacking, which would put the dialog under the workspace. */}
-    {joinOpen && join && createPortal(<GroupJoinDialog session={join} close={closeJoin} />, document.body)}
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}
   </div>

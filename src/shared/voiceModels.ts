@@ -78,6 +78,25 @@ export const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'max
 /** A model nothing is known about: it may do either, and names no voices. */
 export const UNSAID_VOICE_ABILITY: VoiceAbility = { ...LISTENS, ...speaks([]) }
 
+/** An ability read back from disk: what is damaged in it is left out, so a damaged file never stops a request. */
+export function savedVoiceAbility(value: unknown): VoiceAbility {
+  const { listen, speak } = (value ?? {}) as { listen?: unknown; speak?: Partial<Record<keyof NonNullable<VoiceAbility['speak']>, unknown>> | null }
+  if (!Array.isArray(speak?.voices)) return listen ? LISTENS : {}
+  const voices = (speak.voices as (Partial<Voice> | null)[]).flatMap((voice) =>
+    typeof voice?.id === 'string' ? [{ ...voice, id: voice.id, label: typeof voice.label === 'string' ? voice.label : voice.id }] : []
+  )
+  const defaultVoice = voices.find((voice) => voice.id === speak.defaultVoice)?.id ?? voices[0]?.id
+  return {
+    ...(listen ? LISTENS : {}),
+    speak: {
+      voices,
+      ...(defaultVoice ? { defaultVoice } : {}),
+      ...(typeof speak.maxChars === 'number' && speak.maxChars >= 1 ? { maxChars: speak.maxChars } : {}),
+      ...(speak.format === 'wav' || speak.format === 'mp3' ? { format: speak.format } : {})
+    }
+  }
+}
+
 const OPENAI_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
 const PLAYAI_VOICES = ['Fritz', 'Arista', 'Atlas', 'Basil', 'Briggs', 'Calum', 'Celeste', 'Cheyenne', 'Chip', 'Cillian', 'Deedee', 'Gail', 'Indigo', 'Mamaw', 'Mason', 'Mikail', 'Mitch', 'Quinn', 'Thunder']
 /** Groq's Orpheus takes 200 characters at a time and answers only in WAV. */

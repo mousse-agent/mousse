@@ -797,7 +797,7 @@ export class NativeBrowserHost {
   }
 
   /** A closed child returns the panel to its opener; any other closed tab to the one beside it. */
-  private closed(id: string, { owner, openerId, nextId }: { owner: BrowserOwner; openerId?: string; nextId?: string }): void {
+  private closed(id: string, { owner, openerId, nextId, itself }: Parameters<NonNullable<NativeTabEvents['closed']>>[1]): void {
     this.openedBy.delete(id)
     this.used.delete(id)
     this.controls.delete(id)
@@ -821,6 +821,8 @@ export class NativeBrowserHost {
       }
     }
     this.push(owner)
+    // Nobody else knows a page closed its own tab (a sign-in window that is done): MMS looks at the tabs again.
+    if (itself) void this.deps.control?.(owner.profileId, { op: 'gone' }).catch(() => {})
   }
 
   state(caller: NativeBrowserCaller, threadId: unknown): NativeBrowserState {

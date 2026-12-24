@@ -567,6 +567,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       await stopProcesses()
     },
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
+    forgetThread: (threadId, sessionIds) => codex.forgetThread(threadId, sessionIds),
     warm: () => codex.warm(),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.headEntryId, request.instanceId, request.signal),
     // On a route, as any Codex entry's; on the ChatGPT plan it lists none.

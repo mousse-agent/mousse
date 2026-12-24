@@ -596,8 +596,11 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
         throw new NetError('forbidden', 'Only a person at a Mousse window undoes this.', { details: { reason: 'person_only' } })
       break
     case 'bots.reminders.cancel':
+    case 'bots.reminders.restore':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
       break
+    case 'bots.schedules.setPaused':
+      ok(typeof p.paused === 'boolean')
     case 'bots.schedules.remove':
       ok(typeof p.scheduleId === 'string' && SCHEDULE_ID.test(p.scheduleId))
       break
@@ -2061,9 +2064,18 @@ export function remoteBotMethods(options: {
         if (!port.get(botId(p)).reminders?.some((item) => item.id === p.reminderId)) gone('This reminder')
       })
     ),
+    // Undo on its row: the reminder was cancelled a moment ago, so it is no longer among the waiting ones.
+    method('bots.reminders.restore', async (p, port) => remoteBotDetail(port.reminderRestore(botId(p), p.reminderId as string))),
     method(
       'bots.schedules.remove',
       async (p, port) => remoteBotDetail(port.removeSchedule(botId(p), p.scheduleId as string)),
+      first((p, port) => {
+        if (!port.get(botId(p)).runs.some((item) => item.id === p.scheduleId)) gone('This schedule')
+      })
+    ),
+    method(
+      'bots.schedules.setPaused',
+      async (p, port) => remoteBotDetail(port.setSchedulePaused(botId(p), p.scheduleId as string, p.paused as boolean)),
       first((p, port) => {
         if (!port.get(botId(p)).runs.some((item) => item.id === p.scheduleId)) gone('This schedule')
       })

@@ -667,7 +667,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     let references: ReturnType<typeof parseUserMessageContent>['references'] = []
     if (msg.role === 'user' && text.includes('[')) {
       try {
-        const parsed = parseUserMessageContent(text)
+        const parsed = parseUserMessageContent(text, Boolean(msg.images?.length))
         displayText = parsed.text
         const imageNames = msg.images?.map((i) => i.name).filter(Boolean) ?? []
         extraFiles = filterImageAttachmentNames(parsed.attachedFiles, imageNames)

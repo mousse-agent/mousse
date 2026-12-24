@@ -511,7 +511,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           addLabel={`Add a dictation model on ${computer.name}`}
           value={dictationSelection}
           onSelect={selectDictation}
-          providerModels={snapshot.dictation.providers}
+          providerModels={[...snapshot.dictation.providers, ...(snapshot.dictation.onlyWhenPicked ?? [])]}
           providerSelection={dictationProviderSelection}
           localModels={LOCAL_STT_MODELS}
           localSelection={dictationLocalSelection}

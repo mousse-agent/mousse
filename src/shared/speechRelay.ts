@@ -202,7 +202,13 @@ export interface PhoneSpeechOptions {
   takesModel?: true
   /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
   modelVoices?: string[]
+  /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
   providers: PhoneSpeechProviderModel[]
+  /**
+   * While no dictation model is chosen: the online models a recording goes to only once a person picked one
+   * (`dictation/firstModel.ts`). Kept out of `providers`, so that no phone uses one by itself.
+   */
+  onlyWhenPicked?: PhoneSpeechProviderModel[]
   local: PhoneSpeechLocalModel[]
 }
 

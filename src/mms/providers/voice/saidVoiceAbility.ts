@@ -1,4 +1,4 @@
-import { LISTENS, PROVIDER_TTS_MAX_CHARS, speaks, type VoiceAbility } from '../../../shared/voiceModels'
+import { LISTENS, PROVIDER_TTS_MAX_CHARS, speaks, voiceAbilityByName, type VoiceAbility } from '../../../shared/voiceModels'
 
 /** The most voices kept of one model, and the longest voice name. */
 const MAX_VOICES = 1000
@@ -39,8 +39,16 @@ function speaking(row: Row): VoiceAbility {
  */
 export function saidVoiceAbility(value: unknown): VoiceAbility | undefined {
   const row = record(value)
-  const outputs = [row.output_modalities, record(row.architecture).output_modalities].map(kinds).find((names) => names.length > 0)
-  if (outputs) return { ...(outputs.includes('transcription') ? LISTENS : {}), ...(outputs.includes('speech') ? speaking(row) : {}) }
+  const modalities = (side: 'input_modalities' | 'output_modalities'): string[] | undefined => [row[side], record(row.architecture)[side]].map(kinds).find((names) => names.length > 0)
+  const outputs = modalities('output_modalities')
+  if (outputs) {
+    const inputs = modalities('input_modalities') ?? []
+    // Sound in and text out, or the other way round, also describes a chat model, so there a well-known name decides.
+    const named = typeof row.id === 'string' ? voiceAbilityByName(row.id) : undefined
+    const listens = outputs.includes('transcription') || (named?.listen && inputs.includes('audio') && outputs.includes('text'))
+    const talks = outputs.includes('speech') || (named?.speak && inputs.includes('text') && outputs.includes('audio'))
+    return { ...(listens ? LISTENS : {}), ...(talks ? speaking(row) : {}) }
+  }
   for (const said of [row.task, row.type]) {
     if (typeof said !== 'string') continue
     const task = said.toLowerCase().replaceAll('_', '-')
