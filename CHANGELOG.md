@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
 - A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
