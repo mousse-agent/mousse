@@ -26,6 +26,9 @@ export interface StreamingSpeaker {
    * shows, and the words that point to it, are not among them.
    */
   heard: () => SpokenSentence[]
+  /** Its text so far ends a sentence, outside a code block, table or link still being written. */
+  whole: () => boolean
+  signal: AbortSignal
   done: Promise<void>
 }
 
@@ -33,6 +36,8 @@ export interface StreamingSpeaker {
 const WHOLE_SHARE = 0.98
 /** That share once the voice said everything it was given: only a sentence it skipped is then not heard. */
 const WHOLE_SHARE_WHEN_DONE = 0.5
+
+const SENTENCE_END_RE = /[.!?…:。！？]["'”’)\]*_`]*\s*$/
 
 const EARLY_CLAUSE_WORDS = 3
 const EARLY_RUNON_WORDS = 14
@@ -459,6 +464,11 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       text,
       heard: heard >= weight * (ended ? WHOLE_SHARE_WHEN_DONE : WHOLE_SHARE) ? 'whole' : heard > 0 ? 'cut' : 'none'
     })),
+    whole: () => {
+      const block = markdown.slice(blockStart)
+      return SENTENCE_END_RE.test(block) && safeStreamingSlice(block) === block
+    },
+    signal: session.signal,
     done: session.done
   }
 }
