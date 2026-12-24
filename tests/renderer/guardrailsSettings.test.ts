@@ -4,16 +4,17 @@
  * its relaxed default, and each choice is saved through the page and the daemon's patch check to a real settings store,
  * so it is read back from disk. The goal turn limit keeps its old key; General and Agents no longer show the moved rows.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { asSettingsPartial } from '../../src/mms/protocol/validators'
 import { THEME_OPTIONS, type MousseSettings, type SettingsOptions } from '../../src/shared/settings'
+import { act } from './testAct'
 
 vi.mock('../../src/renderer/components/bots/face/BotFace', () => ({ BotFace: () => null }))
 
@@ -55,6 +56,9 @@ const pick = async (label: string, option: string) => {
   if (!entry) throw new Error(`${label} has no option ${option}`)
   await act(async () => entry.click())
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/SettingsPage') }, 120_000)
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'mousse-guardrails-'))

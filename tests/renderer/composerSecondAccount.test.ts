@@ -6,14 +6,15 @@
  * instance tells them apart; on this computer the added account has an id of its own. Both are rows of each table.
  * Mounted over a stubbed bridge.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
 import { resetComputerModelsForTest } from '../../src/renderer/lib/computerModels'
 import { model, snapshot } from '../providerSnapshotFixture'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -202,6 +203,9 @@ async function send(text: string): Promise<void> {
   await until(() => calls.some((call) => call[0] === 'send'))
   await settle()
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

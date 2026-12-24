@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings, Speech is now one short page. Picking a model also picks where it runs: on this computer, on another of yours, or online. "Browse all models" lists every model with its languages, size or price, and one click downloads it or switches to it. Voice chat's settings moved here from Pill.
 - OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both and make saving a key take a minute.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
+- After a Stop, you can edit an earlier message, switch between its versions, or use Undo and Redo while a message still waits. The waiting message stays there until you send, edit or remove it. Before, Mousse told you to wait for a reply that never came.
 - When this computer is so busy that Mousse stops for a while, Mousse now waits for it and your running work goes on. Before, it was restarted just as it came back, and everything running was cut off.
 - The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.

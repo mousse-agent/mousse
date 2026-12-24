@@ -4,10 +4,11 @@
  * service as an ordinary message, the composer stays empty, and a refused message rejects so voice chat can say so, with
  * the words waiting in the composer. An open question or approval is answered on screen, never by what is said.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceSessionOptions } from '../../src/renderer/voice/VoiceSession'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -69,6 +70,9 @@ async function settle(rounds = 10): Promise<void> {
 
 const composer = () => host.querySelector<HTMLTextAreaElement>('.composer-input')!
 const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   fake.options = null

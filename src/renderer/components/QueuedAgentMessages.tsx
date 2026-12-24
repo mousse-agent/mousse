@@ -7,6 +7,10 @@ import { UserMessage } from '../chat/components/agent-elements/user-message'
 import { formatMessageTime } from '../chat/components/agent-elements/utils/message-time'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 
+/** A held message whose conversation changed since (an edited prompt, another version, Undo, /clear): no reply sends it. */
+export const HELD_FOR_CHANGED_HISTORY_LABEL = 'Not sent: the conversation changed'
+export const HELD_FOR_CHANGED_HISTORY_TITLE = 'Sends only when you send it. You can also edit or remove it'
+
 type AgentItem = QueuedMessage & { origin: AgentOrigin }
 
 /** Whether another thread's agent queued it: it waits as a small row, not as a bubble of the person's. */
@@ -62,10 +66,11 @@ export function QueuedAgentMessages({ items, queue, sendLabel, state }: {
   items: readonly AgentItem[]
   queue: Pick<ThreadQueue, 'busyIds' | 'steer' | 'remove'>
   sendLabel: (item: QueuedMessage) => string
-  /** "Queued", when none of the person's messages below says it. */
+  /** "Queued", when none of the person's messages below says it. Messages held since the conversation changed say that. */
   state?: ReactNode
 }) {
   if (items.length === 0) return null
+  const held = items.filter((item) => item.heldForChangedHistory).length
   const rows = items.map((item) => {
     const busy = Boolean(queue.busyIds[item.id])
     const queuedAt = formatMessageTime(item.enqueuedAt)
@@ -93,7 +98,9 @@ export function QueuedAgentMessages({ items, queue, sendLabel, state }: {
           <AgentMessageGroup messageIds={items.map((item) => `queued:${item.id}`)} origins={items.map((item) => item.origin)}>{rows}</AgentMessageGroup>
         )}
       </div>
-      {state}
+      {held > 0
+        ? <span className="queued-message-state" title={HELD_FOR_CHANGED_HISTORY_TITLE}>{held === items.length ? HELD_FOR_CHANGED_HISTORY_LABEL : `${held} not sent: the conversation changed`}</span>
+        : state}
     </div>
   )
 }

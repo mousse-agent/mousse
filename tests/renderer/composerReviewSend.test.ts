@@ -5,13 +5,14 @@
  * is not part of what the model is asked. A model on an agent Mousse cannot hold read-only (`childPolicy:
  * 'isolated_only'`) says so and starts isolated at once, never refused for read-only.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetComposerReviewTargetsForTest } from '../../src/renderer/lib/composerReview'
 import { resetReviewTargetsForTest } from '../../src/renderer/lib/modelReviewTargets'
 import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/subagents'
 import { model, snapshot } from '../providerSnapshotFixture'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -97,6 +98,9 @@ async function type(text: string): Promise<void> {
 async function press(key: string): Promise<void> {
   await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
