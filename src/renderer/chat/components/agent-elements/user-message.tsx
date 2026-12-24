@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { UIMessage } from "ai";
 import { useFoldLayout, useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
@@ -6,7 +6,7 @@ import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
 import { isRemoteAttachment } from "./remote-attachments";
 import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
-import { MessageFileTile } from "./message-file-tile";
+import { FileTileMark, MessageFileTile } from "./message-file-tile";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
@@ -17,12 +17,14 @@ import { sentChipName, type SentChip } from "../../../../shared/inlineAttachment
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
 import { openFileInPanel } from "../../../utils/chatLinks";
 import { viewKindForPath } from "../../../utils/fileEditor";
+import { FILE_REMOVED_LABEL, fileRemovedText, isSentFilePath } from "../../../../shared/bridge/threadFiles";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { Markdown } from "./markdown";
 import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
@@ -164,6 +166,19 @@ function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) 
   );
 }
 
+/** Which of `paths`, files of this computer kept with their thread, were removed to free space, and a call that looks at one again. */
+function useRemovedFiles(paths: string[]): [ReadonlySet<string>, (path: string) => Promise<boolean>] {
+  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  const look = useCallback(async (path: string) => {
+    const gone = await (window.mousse?.localFiles?.removed?.(path) ?? Promise.resolve(false)).catch(() => false);
+    if (gone) setRemoved((current) => (current.has(path) ? current : new Set(current).add(path)));
+    return gone;
+  }, []);
+  const key = paths.join("\n");
+  useEffect(() => { if (key) for (const path of key.split("\n")) void look(path); }, [key, look]);
+  return [removed, look];
+}
+
 export const UserMessage = memo(function UserMessage({
   message,
   className,
@@ -204,6 +219,8 @@ export const UserMessage = memo(function UserMessage({
     if (path && viewKindForPath(path) === "video") videos.set(path, { path, filename });
   }
   const otherFiles = files.filter(({ path }) => !path || !videos.has(path));
+  const local = !parseQualifiedId(threadId);
+  const [removed, lookAgain] = useRemovedFiles(local ? files.flatMap(({ path }) => (path && isSentFilePath(path) ? path : [])) : []);
   const selectedVideo = videoPath ? videos.get(videoPath) : undefined;
 
   if (!text && images.length === 0 && files.length === 0 && references.length === 0) return null;
@@ -215,7 +232,11 @@ export const UserMessage = memo(function UserMessage({
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
-  const openFile = (path: string) => {
+  const openFile = async (path: string) => {
+    if (local && isSentFilePath(path) && (await lookAgain(path))) {
+      showToast({ key: "file-removed", tone: "error", message: fileRemovedText(files.find((file) => file.path === path)?.filename ?? fileNameOf(path)) });
+      return;
+    }
     if (videos.has(path)) setVideoPath(path);
     // A file in the attachment folder of another computer's thread is outside its Files there: copied here and opened.
     else if (isRemoteAttachment(threadId, path)) setAttachedPath(path);
@@ -231,6 +252,11 @@ export const UserMessage = memo(function UserMessage({
     // A thread on another computer: the chip has nothing to drag.
     if (!started) event.preventDefault();
   };
+
+  /** A file's tile, which says so when the file was removed to free space. */
+  const marked = (key: string, path: string | undefined, name: string, tile: ReactNode) => (path && removed.has(path)
+    ? <div key={key} className="relative shrink-0">{tile}<FileTileMark label={FILE_REMOVED_LABEL} title={fileRemovedText(name)} /></div>
+    : <Fragment key={key}>{tile}</Fragment>);
 
   const content = (
     <>
@@ -284,30 +310,28 @@ export const UserMessage = memo(function UserMessage({
             const attached = files.some(({ path }) => path === video.path);
             const opened = selectedVideo?.path === video.path;
             const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
-            return (
+            return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
               <MessageVideoTile
-                key={JSON.stringify([threadId, video.path])}
                 video={video}
                 threadId={threadId}
                 thumbnailScope={thumbnailScope}
-                onOpen={() => setVideoPath(video.path)}
+                onOpen={() => void openFile(video.path)}
                 onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
               />
-            );
+            ));
           })}
           {otherFiles.map((file, i) => {
             const path = file.path;
-            return (
+            return marked(`${file.filename}-${i}`, path, file.filename, (
               <MessageFileTile
-                key={`${file.filename}-${i}`}
                 name={file.filename}
                 path={path}
                 // Only a thread of this computer names files here: another computer's paths are read there, never here.
-                local={Boolean(path) && !parseQualifiedId(threadId)}
+                local={Boolean(path) && local}
                 onOpen={path ? () => openFile(path) : undefined}
                 onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
               />
-            );
+            ));
           })}
         </div>
       )}

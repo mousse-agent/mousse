@@ -990,6 +990,8 @@ const api = {
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
     /** The file's size and write time. */
     stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** Whether a file a person sent, kept with its thread at this path, was removed to free space. */
+    removed: (path: string): Promise<boolean> => invoke('localFiles:removed', path),
     /**
      * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
      * when the file is no longer as `expected` (its size and write time) says.
@@ -1178,6 +1180,9 @@ const api = {
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
+    /** The files kept with archived threads that can be removed; and removing them for good, which answers what went. */
+    archivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:archivedFiles'),
+    removeArchivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:removeArchivedFiles'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),

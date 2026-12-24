@@ -558,6 +558,8 @@ export const PROTOCOL_METHODS = [
   'storage.worktrees.remove',
   'storage.usage',
   'storage.browserPartitions',
+  'storage.archivedFiles',
+  'storage.removeArchivedFiles',
   'files.list',
   'files.read',
   'files.save',

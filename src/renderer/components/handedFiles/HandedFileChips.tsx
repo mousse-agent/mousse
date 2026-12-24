@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { FILE_REMOVED_LABEL, fileRemovedText } from '../../../shared/bridge/threadFiles'
 import { handedFileGoneText, handedFilesOf, type HandedFile, type HandedFileNow } from '../../../shared/handedFiles'
 import { REPLY_IMAGE_MAX_BYTES } from '../../../shared/replyImages'
 import { formatBytes } from '../../../shared/storage'
@@ -6,7 +7,7 @@ import { isQualifiedId } from '../../../shared/threadRef'
 import { FileExtIcon } from '../../chat/components/agent-elements/icons/file-ext-icon'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import { ImageLightbox } from '../../chat/components/agent-elements/image-lightbox'
-import { MessageFileTile } from '../../chat/components/agent-elements/message-file-tile'
+import { FileTileMark, MessageFileTile } from '../../chat/components/agent-elements/message-file-tile'
 import { MessageVideoModal, MessageVideoTile } from '../../chat/components/agent-elements/message-video'
 import { TranscriptThread } from '../../chat/components/agent-elements/thread-images'
 import { useNearViewport } from '../../lib/nearViewport'
@@ -134,7 +135,9 @@ function HandedFileTile({ file, now, threadId, remote, onOpen, refresh }: {
 }) {
   const [playing, setPlaying] = useState(false)
   const state = now?.state
-  const mark = state && state !== 'ready' ? MARKS[state] : undefined
+  const mark = now?.removed ? { label: FILE_REMOVED_LABEL, title: fileRemovedText(file.name) }
+    : state === 'gone' ? { ...MARKS.gone, title: handedFileGoneText(MARKS.gone.title, file.size) }
+    : state && state !== 'ready' ? MARKS[state] : undefined
   const local = !remote && state !== 'gone'
   // Where it is read on this computer, once known.
   const read = remote ? undefined : now?.path
@@ -145,7 +148,7 @@ function HandedFileTile({ file, now, threadId, remote, onOpen, refresh }: {
     // Asked again: it may have changed, or gone, since the tile was drawn, or be back (a worktree restored).
     void refresh().then((states) => {
       const found = states ? states.get(file.id) : now
-      if (found?.state === 'gone') showToast({ key: 'handed-file-gone', tone: 'error', message: handedFileGoneText(`${file.name} is no longer there.`, file.size) })
+      if (found?.state === 'gone') showToast({ key: 'handed-file-gone', tone: 'error', message: found.removed ? fileRemovedText(file.name) : handedFileGoneText(`${file.name} is no longer there.`, file.size) })
       else show(found?.path ?? file.path)
     })
   }
@@ -159,9 +162,7 @@ function HandedFileTile({ file, now, threadId, remote, onOpen, refresh }: {
       {read && video ? <MessageVideoTile video={source} threadId={threadId} thumbnailScope="file" title={title} onOpen={() => openWith(() => setPlaying(true))} />
         : read && file.type === 'image' && file.size <= REPLY_IMAGE_MAX_BYTES ? <PictureTile file={file} path={read} title={title} onOpen={open} />
         : <MessageFileTile name={file.name} path={path} local={Boolean(read)} size={file.size} title={title} onOpen={open} />}
-      {mark && <span className="composer-attachment-status-overlay composer-video-status-overlay">
-        <span className="composer-attachment-status" data-tone="error" title={state === 'gone' ? handedFileGoneText(mark.title, file.size) : mark.title}>{mark.label}</span>
-      </span>}
+      {mark && <FileTileMark {...mark} />}
       {playing && <MessageVideoModal video={source} threadId={threadId} onClose={() => setPlaying(false)} />}
       {menu}
     </div>
