@@ -11,6 +11,26 @@
   margin: 0 -6px;
 }
 
+/* Five rows (26px, 1px apart) and then it scrolls, while a section below is open, so a long list does not push
+   that section off the card. With those collapsed the whole list shows. Both ways it moves with their Collapse. */
+.side-card-action-list {
+  interpolate-size: allow-keywords;
+  max-height: max-content;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  transition: max-height 180ms var(--ui-collapse-ease);
+}
+
+.side-card-section:has(~ .side-card-section[data-collapsed='false']) .side-card-action-list {
+  max-height: 134px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-card-action-list {
+    transition: none;
+  }
+}
+
 .side-card-action-row {
   display: flex;
   align-items: center;
