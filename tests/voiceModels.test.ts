@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -396,6 +396,21 @@ describe('OpenRouter and addresses the person added', () => {
     await service.refreshVoices()
     expect(requests.map((request) => request.url)).toContain(`${OR}/audio/transcriptions/models`)
     expect(price()).toEqual({ listen: expect.closeTo(0.36) })
+  })
+
+  it('offers a list that cannot be saved, says so at once, and logs why it was not saved', async () => {
+    await signInToOpenRouter()
+    rmSync(voiceFile())
+    // A folder where the file belongs: nothing can be written there.
+    mkdirSync(voiceFile())
+    restart()
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    onTestFinished(() => warned.mockRestore())
+    const told: number[][] = []
+    service.onCatalogChanged(() => told.push(offeredNow()))
+    await service.refreshVoices()
+    expect(told.at(-1)).toEqual([1, 3])
+    expect(warned).toHaveBeenCalledWith("OpenRouter's voice models could not be saved", { error: expect.any(String) })
   })
 
   it('gives up on a silent list before long, and asks for it again at the next refresh', async () => {

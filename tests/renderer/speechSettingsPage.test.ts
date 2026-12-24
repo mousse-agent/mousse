@@ -30,6 +30,8 @@ describe('Settings, Speech', () => {
       'Pause before sending', 'Leave out “um” and “uh”', 'Ignore other voices', 'Names to spell right',
       'Say when a reply is slow', 'Share this computer’s models with your devices'
     ])
+    // Every row sits in a card, those under Advanced too.
+    expect([...page.querySelectorAll('.settings-item-title')].filter((title) => !title.closest('.settings-group'))).toEqual([])
     expect(menu('Listening')!.textContent).toBe('Choose a model')
     expect(await openMenu('Listening')).toEqual(['  Browse all models'])
     expect(page.querySelector('.settings-item-desc')).toBeNull()

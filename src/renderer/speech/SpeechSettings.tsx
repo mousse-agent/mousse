@@ -200,18 +200,20 @@ function Talking({ settings, onUpdate }: SpeechSettingsProps) {
         <VocabularySetting vocabulary={preferences.vocabulary} onChange={setVocabulary} />
       </SettingsGroup>
       <SettingsAdvanced>
-        <SettingsRow
-          title={<span title="In voice chat: short spoken updates such as “Let me check that” while a reply takes a while to start. They are not added to the chat">Say when a reply is slow</span>}
-          anchor="speech-slow-reply"
-          htmlFor={slowId}
-          control={<Switch id={slowId} checked={voice.processingCues} onChange={(processingCues) => save({ processingCues })} />}
-        />
-        <SettingsRow
-          title={<span title="Your other computers and your phone can listen and speak with the models of this computer">Share this computer’s models with your devices</span>}
-          anchor="speech-serve-remote"
-          htmlFor={shareId}
-          control={<Switch id={shareId} checked={preferences.serveRemoteSpeech} onChange={setServeRemoteSpeech} />}
-        />
+        <SettingsGroup>
+          <SettingsRow
+            title={<span title="In voice chat: short spoken updates such as “Let me check that” while a reply takes a while to start. They are not added to the chat">Say when a reply is slow</span>}
+            anchor="speech-slow-reply"
+            htmlFor={slowId}
+            control={<Switch id={slowId} checked={voice.processingCues} onChange={(processingCues) => save({ processingCues })} />}
+          />
+          <SettingsRow
+            title={<span title="Your other computers and your phone can listen and speak with the models of this computer">Share this computer’s models with your devices</span>}
+            anchor="speech-serve-remote"
+            htmlFor={shareId}
+            control={<Switch id={shareId} checked={preferences.serveRemoteSpeech} onChange={setServeRemoteSpeech} />}
+          />
+        </SettingsGroup>
       </SettingsAdvanced>
     </>
   )

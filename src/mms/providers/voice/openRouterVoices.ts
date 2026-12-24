@@ -188,7 +188,12 @@ export class OpenRouterVoices {
       return
     }
     this.join()
-    atomicWriteJsonSync(this.path, { version: 1, lists: this.lists ?? {}, prices: this.prices } satisfies CacheFile)
+    // Told first: the list is offered from now on, also when it cannot be kept.
     changed()
+    try {
+      atomicWriteJsonSync(this.path, { version: 1, lists: this.lists ?? {}, prices: this.prices } satisfies CacheFile)
+    } catch (error) {
+      console.warn("OpenRouter's voice models could not be saved", { error: error instanceof Error ? error.message : String(error) })
+    }
   }
 }

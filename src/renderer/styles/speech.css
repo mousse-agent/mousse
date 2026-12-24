@@ -204,9 +204,21 @@
   color: var(--settings-page-hue);
 }
 
-/* Where the model runs, after its name. */
+/* The model in use, then where it runs. A long name gives way first; only a very long computer name is cut too. */
+.sp-chosen {
+  display: flex;
+  gap: 8px;
+}
+
+.sp-chosen > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sp-place {
-  margin-left: 8px;
+  flex-shrink: 0;
+  max-width: 65%;
   color: var(--text-secondary);
 }
 

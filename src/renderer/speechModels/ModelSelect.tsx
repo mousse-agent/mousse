@@ -39,7 +39,7 @@ export function ModelSelect({ kind, id, catalogue, onPicked }: { kind: PhoneSpee
         chooseModel(kind, row)
         onPicked?.()
       }}
-      {...(current ? { title: `${current.name}, ${current.placeName}`, renderValue: () => <>{current.name}<span className="sp-place">{current.placeName}</span></> } : {})}
+      {...(current ? { title: `${current.name}, ${current.placeName}`, renderValue: () => <span className="sp-chosen"><span>{current.name}</span><span className="sp-place">{current.placeName}</span></span> } : {})}
     />
   )
 }
