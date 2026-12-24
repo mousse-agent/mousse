@@ -66,6 +66,8 @@ export interface PiRpcDriverOptions {
   runtime(): PiRuntimePaths
   /** The instance provider's full Mousse catalogue and its revision. */
   catalog(providerId: string): PiEngineCatalog
+  /** Where a process finds its provider's key when none is stored (`PiLaunchInput.ambient`). */
+  keysFrom?: NodeJS.ProcessEnv
   /** The stored key of a provider, if it has one. */
   apiKey?(providerId: string): string | undefined
   /** Local servers: a model's facts for the turn policy, and a bounded read of the list at dispatch (`PiRpcEngineOptions.localModel`). */
@@ -126,6 +128,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     ...(options.local?.has(providerId)
       ? { localModel: (modelId: string) => options.local!.facts(providerId, modelId), refreshLocal: (signal: AbortSignal) => options.local!.refresh(providerId, { signal }) }
       : {}),
+    ...(options.keysFrom ? { ambient: options.keysFrom } : {}),
     ...(options.apiKey ? { apiKey: () => options.apiKey!(providerId) } : {}),
     ...(options.oauth ? { oauth: options.oauth } : {}),
     extraEnv: () => ({ ...(options.credentialEnv?.(providerId) ?? {}), ...(context.config.env ?? {}) }),

@@ -42,6 +42,17 @@ export interface Migration {
  */
 export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 13 }
 
+/** Opens a profile's database only to read it, before the profile itself does. */
+export function openReadOnly(path: string): DatabaseSync {
+  // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
+  // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
+  const url = pathToFileURL(path)
+  if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
+  const database = new DatabaseSync(url, { readOnly: true })
+  database.exec('PRAGMA busy_timeout=5000')
+  return database
+}
+
 /**
  * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
  * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
@@ -50,15 +61,10 @@ export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 
 function refuseOldDatabase(profileHome: string, name: string): void {
   const path = join(profileHome, name, `${name}.db`)
   if (!statSync(path, { throwIfNoEntry: false })) return
-  // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
-  // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
-  const url = pathToFileURL(path)
-  if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
-  const database = new DatabaseSync(url, { readOnly: true })
+  const database = openReadOnly(path)
   let version: number
   let tables: number
   try {
-    database.exec('PRAGMA busy_timeout=5000')
     version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
     tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
   } finally {

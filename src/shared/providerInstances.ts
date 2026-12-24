@@ -158,10 +158,9 @@ export function readProviderInstances(raw: unknown): ProviderInstanceMap {
 /** Marks a profile whose initial vendor entries have been added. */
 export const PROVIDER_INSTANCE_SEED_VERSION = 1
 
-/** Add vendor entries once and credentialed Pi providers as they appear. Preserve every stored entry. */
+/** Add vendor entries once. Preserve every stored entry; a model API has one only where a person added it. */
 export function seedProviderInstances(
   stored: unknown,
-  credentialedPiProviders: Iterable<string>,
   seedVersion?: unknown
 ): { instances: Record<string, unknown>; added: string[]; seedVersion: number } {
   const instances: Record<string, unknown> =
@@ -175,7 +174,6 @@ export function seedProviderInstances(
   const version = typeof seedVersion === 'number' && Number.isInteger(seedVersion) && seedVersion >= 0 ? seedVersion : 0
   if (version < 1)
     for (const [id, entry] of VENDOR_SEEDS) seed(id, { ...entry })
-  for (const providerId of credentialedPiProviders) if (providerId) seed(piInstanceId(providerId), { driver: 'pi', enabled: true })
   return { instances, added, seedVersion: Math.max(version, PROVIDER_INSTANCE_SEED_VERSION) }
 }
 

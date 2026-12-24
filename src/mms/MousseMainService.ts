@@ -7,12 +7,13 @@ import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsProfileServices } from './MmsProfileServices'
 import { removeProjectSpare } from './worktree/spareWorktree'
 import type { MmsOptions } from './MmsOptions'
-import { ProviderAuthService } from './providers/ProviderAuthService'
+import type { ProviderAuthService } from './providers/ProviderAuthService'
 import { DomainHandlerRegistry } from './protocol/domainRegistry'
 import { acquireMmsOwnerLease, canonicalizeHome, type MmsOwnerHandle } from './ownership/MmsOwnerLease'
 import { createInstallationPaths, createProfilePaths } from './profiles/paths'
 import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
+import { moveKeysToProfiles, profileProviders } from './profiles/profileKeys'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
@@ -47,7 +48,7 @@ import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
-/** One installation owner and shared provider catalog; profile services acquire no lease. */
+/** The installation's one owner, and its default profile. Profile services acquire no lease. */
 export class MousseMainService extends MmsProfileServices {
   private installationLease: MmsOwnerHandle | null
   private installationStopped = false
@@ -97,16 +98,17 @@ export class MousseMainService extends MmsProfileServices {
     let service: MousseMainService | undefined
     try {
       const installation = createInstallationPaths(home)
-      providers = new ProviderAuthService(installation.authJson)
-      await startupPhase('create.providers', () => providers!.init())
-
       const manager = ProfileManager.open(installation)
       if (!manager.isInitialized()) manager.initializeFresh()
 
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
-      const installationConfig = MousseConfigStore.loadInstallation(home)
       refuseOldProfile(defaultPaths.root)
+      startupPhase('create.profileKeys', () => moveKeysToProfiles(installation, manager.list().map((record) => record.id), defaultId))
+      const providersOf = profileProviders(installation)
+      providers = providersOf(defaultPaths, true)
+      await startupPhase('create.providers', () => providers!.init())
+      const installationConfig = MousseConfigStore.loadInstallation(home)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -123,7 +125,7 @@ export class MousseMainService extends MmsProfileServices {
         true
       ))
       const host = new ProfileHost({
-        providerAuth: providers,
+        providersOf,
         domains,
         // One installation store for every profile: the default profile already reads through it.
         installationConfig,
@@ -257,7 +259,6 @@ export class MousseMainService extends MmsProfileServices {
       for (const unsubscribe of this.domainCleanupSubscriptions.splice(0)) unsubscribe()
       this.integrationDomains?.dispose()
       this.integrationDomains = null
-      this.providerAuth.stop()
       this.installationLease?.release()
       this.installationLease = null
       this.installationStopped = true

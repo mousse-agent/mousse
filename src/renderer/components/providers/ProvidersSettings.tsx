@@ -77,11 +77,11 @@ function apiMethodOf(snapshot: InstanceSnapshot, option: ProviderAddOption | und
   return option?.methods[0]
 }
 
-/** What Remove does to the entry's credential, which pi-ai keeps for every profile on this device. */
+/** What Remove does to the entry's credential, which is this profile's own. */
 function apiRemoveHint(name: string, method: AddOptionMethod | undefined): string {
   if (method === 'ambient') return `Removes ${name}. Your cloud credentials stay as they are.`
-  if (method === 'oauth') return `Removes ${name} and signs it out. Other profiles on this device that use this sign-in lose it too.`
-  return `Removes ${name} and deletes its saved key. Other profiles on this device that use the key lose it too.`
+  if (method === 'oauth') return `Removes ${name} and signs it out.`
+  return `Removes ${name} and deletes its saved key.`
 }
 
 /**
@@ -434,7 +434,7 @@ function ProvidersPage({
         await startAgentSignIn(instanceId, name)
       }),
     // Add (idempotent: a retry after a failed sign-in finds the entry), then the pasted key or the
-    // sign-in. A credential saved on this device already (by another profile) needs neither. Cloud
+    // sign-in. A credential this profile saved already needs neither. Cloud
     // credentials are checked before the entry is added, so a failed check adds nothing.
     connectApi: async (option, method, apiKey) => {
       const { instances } = api

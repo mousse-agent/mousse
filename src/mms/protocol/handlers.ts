@@ -5565,7 +5565,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(p.allowCleartext === true ? { allowCleartext: true } : {}),
         ...(p.hosted === true ? { hosted: true } : {})
       })
-      if (result.ok) ctx.mms.providerAuth.localChanged()
+      if (result.ok) {
+        await harnessGateway(ctx).instances.addInstance({ driver: 'pi', config: { provider: result.providerId } })
+        ctx.mms.providerAuth.localChanged()
+      }
       return result
     }
     case 'providers.local.setModel': {

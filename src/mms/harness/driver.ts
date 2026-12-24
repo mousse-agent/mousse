@@ -373,6 +373,8 @@ export interface DriverRuntime {
   spendModel?(model: string): SpendModelFacts | undefined
   /** Signed in and installed, so its models can be the default. */
   configured(): boolean
+  /** Known to have no sign-in at all: nothing is started on it. Absent where only the agent itself can tell. */
+  notSignedIn?(): boolean
   /** The Settings listings of a vendor instance (`providers.listConfigured`, model pickers). */
   configuredProvider?(): ConfiguredProvider | undefined
   llmProvider?(): LlmProviderOption | undefined
