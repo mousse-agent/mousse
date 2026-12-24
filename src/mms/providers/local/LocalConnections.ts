@@ -14,7 +14,7 @@ import {
   type LocalRuntimeKind,
   type LocalServerRow
 } from '../../../shared/localServers'
-import { UNSAID_VOICE_ABILITY, savedVoiceAbility, speaks, voiceAbilityByName, type VoiceAbility } from '../../../shared/voiceModels'
+import { UNSAID_VOICE_ABILITY, savedVoiceAbility, speaks, voiceAbilityByName, type VoiceAbility, type VoiceName } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
 import { voiceNames } from '../voice/saidVoiceAbility'
@@ -55,7 +55,7 @@ export interface LocalConnectionRecord {
   hosted?: true
   models: LocalModelRead[]
   /** The voices the server offers, whichever of its models speaks. */
-  voices?: string[]
+  voices?: VoiceName[]
   /** The person's window per model (`Window unknown · Set`). */
   windows?: Record<string, number>
   /** Round-trip tool checks per model. */
@@ -266,7 +266,7 @@ export class LocalConnections {
     return { baseUrl: localApiBase(record), headers: key ? { Authorization: `Bearer ${key}` } : {} }
   }
 
-  private async readVoices(root: string, models: readonly LocalModelRead[], options: ReadOptions): Promise<{ voices?: string[] }> {
+  private async readVoices(root: string, models: readonly LocalModelRead[], options: ReadOptions): Promise<{ voices?: VoiceName[] }> {
     const voices = needsVoices(models) ? await readServerVoices(root, { ...options, timeoutMs: Math.min(options.timeoutMs, VOICES_TIMEOUT_MS) }) : undefined
     return voices ? { voices } : {}
   }

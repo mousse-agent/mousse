@@ -4,12 +4,13 @@
  * ends anyway and the repository's lease is kept until it is gone, or for good.
  */
 import { execFileSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GIT_STOP_TIMING, gitCancellationScope, gitStopProbe, gitWorkCancelled, runGitProcess, StoppedGitTree } from '../src/mms/git/runGitProcess'
-import type { ProcessEntry } from '../src/mms/git/stoppedGitTree'
+import { readProcessEntries, type ProcessEntry } from '../src/mms/git/stoppedGitTree'
+import { withCheckoutSlot } from '../src/mms/worktree/checkoutSlots'
 import { withGitMutationLocks } from '../src/mms/actions/GitOperationCoordinator'
 import { acquireRepositoryLease, RepositoryLeaseBusyError } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
@@ -57,6 +58,24 @@ describe('gitCancellationScope', () => {
     expect(gitWorkCancelled()).toBe(false)
     expect((await runGitProcess(['rev-parse', 'HEAD'], { cwd, env: process.env })).status).toBe(0)
   })
+
+  // Git that cannot end by itself is in earlyCheckoutPreparation.test.ts and spareWorktree.test.ts.
+  it.skipIf(process.platform === 'win32').each(['in a checkout slot', 'without one'])("takes no lock for a stopped Git's own while Git can end by itself, %s", async (where) => {
+    const cwd = repo(), lock = join(cwd, '.git', 'index.lock'), trace = join(cwd, 'trace')
+    // Git waits here for a reader of its trace, before it takes a lock.
+    execFileSync('mkfifo', [trace])
+    writeFileSync(lock, 'theirs')
+    const controller = new AbortController(), killing = vi.fn(), stopped = vi.fn()
+    let pid = 0
+    const observer = { locks: [lock], killing, stopped, beforeSpawn: () => undefined, spawned: (at: number) => { pid = at } }
+    const run = () => runGitProcess(['checkout', 'HEAD'], { cwd, env: { ...process.env, GIT_TRACE: trace }, observer })
+    const running = gitCancellationScope(controller.signal).run(() => where === 'without one' ? run() : withCheckoutSlot(cwd, run)).then((ran) => ran.error?.code, (error: Error) => error.name)
+    await vi.waitFor(async () => { expect((await readProcessEntries())!.some((entry) => pid && (where === 'without one' ? entry.pid : entry.ppid) === pid)).toBe(true) }, { timeout: 10_000 })
+    controller.abort()
+    expect(await running).toMatch(/^Abort|^ABORT/)
+    expect([stopped.mock.calls.length, killing.mock.calls.length]).toEqual([1, 0])
+    expect(readFileSync(lock, 'utf8')).toBe('theirs')
+  }, 30_000)
 
   it('stops a running command and what it started, and ends its run only once they exited', async () => {
     const cwd = repo()

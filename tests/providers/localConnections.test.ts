@@ -232,6 +232,35 @@ describe('local model servers', () => {
     expect(service.local.voiceAbility(connected.providerId, 'kokoro').speak?.voices).toHaveLength(1)
   })
 
+  it('offers no voice from a server that lists only chat models, nor from a model that is known to chat', async () => {
+    const ollama = await server({ ...ollamaRoutes(), '/api/show': (_r, res) => json(res, 200, { capabilities: ['completion'] }) })
+    const lmStudio = await server({ '/api/v1/models': (_r, res) => json(res, 200, { models: [{ key: 'qwen', type: 'llm' }] }) })
+    const { service } = await auth()
+    const voiceOf = async (root: string) => {
+      const connected = await service.local.connect({ address: root })
+      if (!connected.ok) throw new Error(connected.message)
+      return service.local.voiceAbility(connected.providerId, service.local.views(connected.providerId)[0]!.id)
+    }
+    expect(await voiceOf(ollama.root)).toEqual({})
+    expect(await voiceOf(lmStudio.root)).toEqual({})
+    // The same server says nothing of its model, then that it uses tools, then that it thinks.
+    const llama = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'mine', owned_by: 'llamacpp' }] }) })
+    expect(Object.keys(await voiceOf(llama.root))).toEqual(['listen', 'speak'])
+    for (const caps of [{ supports_tools: true }, { supports_reasoning_effort: true }]) {
+      llama.route('/props', (_r, res) => json(res, 200, { chat_template_caps: caps }))
+      expect(await voiceOf(llama.root), JSON.stringify(caps)).toEqual({})
+    }
+  })
+
+  it('connects a server that never says which voices it offers, after a short wait', async () => {
+    const speech = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'kokoro', object: 'model' }] }), '/v1/audio/voices': () => undefined })
+    const { service } = await auth()
+    const start = Date.now()
+    expect(await service.local.connect({ address: speech.root })).toMatchObject({ ok: true, count: 1 })
+    expect(speech.seen.some((request) => request.path === '/v1/audio/voices')).toBe(true)
+    expect(Date.now() - start).toBeLessThan(4_000)
+  })
+
   it('sends a model id with a colon as it is, never as a model at an effort', async () => {
     const ollama = await server(ollamaRoutes())
     const { service } = await auth()

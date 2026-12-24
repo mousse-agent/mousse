@@ -7,7 +7,8 @@ import { gitCancellationScope, type GitProcessObserver } from '../git/runGitProc
 import { anchoredTree, readProcessEntries } from '../git/stoppedGitTree'
 import type { WorktreeGit } from '../worktree/worktreeCheckout'
 
-type CheckoutWriter = { kind: 'starting' } | { kind: 'running'; pid: number; at: number } | { kind: 'stopped'; at: number }
+/** `locks`: the lock files Git held when it was killed ({@link lockIdentity}), so that they can also go after a restart. */
+type CheckoutWriter = { kind: 'starting' } | { kind: 'running'; pid: number; at: number; locks?: string[] } | { kind: 'stopped'; at: number }
 
 /** The operation, Git administration directory identity and most recent Git writer survive a daemon exit. */
 export interface CheckoutProcessRecord {
@@ -35,6 +36,8 @@ export async function readCheckoutProcess(directory: string, operationId: string
     const writer = record.writer
     if (writer && writer.kind !== 'starting' && !(Number.isFinite(writer.at) &&
       (writer.kind === 'stopped' || writer.kind === 'running' && Number.isSafeInteger(writer.pid) && writer.pid > 0))) return undefined
+    // A damaged list of locks says nothing about whose the locks there are.
+    if (writer?.kind === 'running' && writer.locks !== undefined && !(Array.isArray(writer.locks) && writer.locks.every((lock) => typeof lock === 'string'))) return undefined
     return record
   } catch { return undefined }
 }
@@ -60,6 +63,7 @@ export async function checkoutWriterGone(record: CheckoutProcessRecord): Promise
 
 export async function recoverCheckoutIndex(adminDir: string, record: CheckoutProcessRecord): Promise<boolean> {
   if (record.registration?.identity !== await checkoutRegistrationIdentity(adminDir) || !await checkoutWriterGone(record)) return false
+  if (record.writer?.kind === 'running') await removeKilledWriterLocks(adminDir, record.writer.locks)
   // Git owns this lock namespace. The current lock can belong to a different process, regardless of its age.
   return lstat(join(adminDir, 'index.lock')).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT')
 }
@@ -67,13 +71,23 @@ export async function recoverCheckoutIndex(adminDir: string, record: CheckoutPro
 /** The lock files a checkout writer takes in the worktree's own Git directory (`sparse-checkout set`, then `checkout`). */
 const WRITER_LOCKS = ['index.lock', join('info', 'sparse-checkout.lock'), 'config.worktree.lock']
 
+/** Tells a lock file from every other file, also a later one of the same name. The time it was made does not change. */
+function lockIdentity(adminDir: string, lock: string): string | undefined {
+  const file = lstatSync(join(adminDir, lock), { bigint: true, throwIfNoEntry: false })
+  return file && JSON.stringify([lock, String(file.dev), String(file.ino), String(file.birthtimeNs)])
+}
+
 /**
- * A stopped Git cannot remove its lock files. Called once the stopped writer and its descendants have exited: no lock
- * was there when it started (`beforeSpawn`), and the thread's lease and the disk slot kept every other Mousse writer out.
+ * A killed Git cannot remove its lock files. Removes those it held (`locks`), once it and its descendants have exited.
+ * Any other lock is another command's, which may be writing now.
  */
-async function removeStoppedWriterLocks(adminDir: string): Promise<void> {
+async function removeKilledWriterLocks(adminDir: string, locks: readonly string[] | undefined): Promise<void> {
   for (const lock of WRITER_LOCKS) {
-    await unlink(join(adminDir, lock)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+    const identity = lockIdentity(adminDir, lock)
+    if (!identity || !locks?.includes(identity)) continue
+    await unlink(join(adminDir, lock)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') console.warn('[worktree] a killed checkout left a Git lock file', { error: error.message })
+    })
   }
 }
 
@@ -136,9 +150,25 @@ export function trackCheckoutGit(directory: string, record: CheckoutProcessRecor
     // The checkout slot stopped this writer and saw it and its descendants exit. The slot process itself, the recorded
     // PID, is still alive until the slot is let go.
     let stopped = false
+    const adminDir = record.registration?.adminDir
+    // A checkout takes the first only.
+    const taken = args.includes('sparse-checkout') ? WRITER_LOCKS : WRITER_LOCKS.slice(0, 1)
     const observer: GitProcessObserver = {
+      // Without a registration this is `git worktree add`, which removes its worktree when it is asked to end.
+      ...(adminDir ? {
+        locks: taken.map((lock) => join(adminDir, lock)),
+        killing: () => {
+          const writer = record.writer
+          if (writer?.kind !== 'running') return
+          const locks = taken.flatMap((lock) => lockIdentity(adminDir, lock) ?? [])
+          // Kept here too when it cannot be saved: the kill goes on.
+          try { setWriter({ ...writer, locks }) } catch (error) {
+            record.writer = { ...writer, locks }
+            console.warn('[worktree] the locks of a stopped checkout could not be recorded', { error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+      } : {}),
       beforeSpawn: () => {
-        const adminDir = record.registration?.adminDir
         if (adminDir && WRITER_LOCKS.some((lock) => lstatSync(join(adminDir, lock), { throwIfNoEntry: false }))) {
           throw new Error('The worktree index is already locked.')
         }
@@ -159,12 +189,8 @@ export function trackCheckoutGit(directory: string, record: CheckoutProcessRecor
       const writer = record.writer
       if (succeeded && record.writer) setWriter(undefined)
       else if (writer?.kind === 'running' && (stopped || await checkoutWriterGone(record))) {
-        // A Git that failed by itself removed its own locks. One the slot stopped could not.
-        if (stopped && record.registration) {
-          await removeStoppedWriterLocks(record.registration.adminDir).catch((error: unknown) => {
-            console.warn('[worktree] a stopped checkout left a Git lock file', { error: error instanceof Error ? error.message : String(error) })
-          })
-        }
+        // A Git that ended by itself, also when it was asked to, removed its own locks.
+        if (adminDir) await removeKilledWriterLocks(adminDir, writer.locks)
         setWriter({ kind: 'stopped', at: writer.at })
       }
     }

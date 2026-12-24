@@ -996,6 +996,7 @@ export class MmsProfileServices {
       },
       cwd: () => this.worktrees.getRepoRoot(),
       piDisplayName: (providerId) => this.providerAuth.getProviderDisplayName(providerId),
+      voices: () => this.providerAuth.voiceSignature?.(),
       // Linux: each turn starts on the desktop's current display; Mousse's own environment follows it too.
       graphicalSession: syncProcessGraphicalSession,
       // A moved entry's device default follows it to the agent; its title model becomes Automatic.
@@ -2555,6 +2556,7 @@ export class MmsProfileServices {
       if (removed.result === 'refused') console.warn('a deleted thread\'s attached files were left: a link is on their way', { threadId: taskId, reason: removed.reason })
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
+    await remove('background commands', () => this.runEngine.movedCommands.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
     // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
     await remove('agent sessions', () => {

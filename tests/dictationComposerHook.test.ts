@@ -22,10 +22,11 @@ vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.o
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
-  postProcessDictation: mocks.postProcessDictation
+  postProcessDictation: mocks.postProcessDictation,
+  transcribeThere: vi.fn()
 }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true, gone: {} }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
@@ -66,6 +67,7 @@ let host: HTMLDivElement
 let root: Root
 
 beforeEach(async () => {
+  localStorage.clear()
   FakeRecorder.all = []
   transcripts.length = 0
   mocks.microphone.stop.mockReset()
@@ -231,6 +233,22 @@ describe('the first microphone click, with no model chosen yet', () => {
     const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }
     window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
     expect(await firstDictationModel(() => undefined)).toMatchObject(expected)
+  })
+
+  it.each(['openai', 'groq'])('after the chosen model was deleted, opens the model window instead of sending the voice to %s', async (providerId) => {
+    offer({ downloaded: true })
+    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }
+    window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
+    window.mousse.dictation.deleteLocalModel = (async (modelId: string) => ({ modelId, state: { status: 'not-downloaded' } })) as never
+    useDictationStore.getState().setSelection({ source: 'local', modelId: 'moonshine-tiny', label: 'Moonshine Tiny' })
+    await useDictationStore.getState().deleteLocalModel('moonshine-tiny')
+    // Also in a window opened later, which reads the choice from its storage.
+    useDictationStore.setState({ selectionProfileId: null })
+    await act(async () => dictation.start())
+    await settle()
+    expect(useDictationStore.getState()).toMatchObject({ selection: null, pickerOpen: true })
+    expect(mocks.openMicrophone).not.toHaveBeenCalled()
+    expect(mocks.transcribeRecording).not.toHaveBeenCalled()
   })
 
   it('Cancel download stops it: nothing records and no dialog opens', async () => {

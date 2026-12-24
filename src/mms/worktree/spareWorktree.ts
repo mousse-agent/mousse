@@ -633,16 +633,16 @@ async function claim(state: RepositoryState, signal: AbortSignal | undefined): P
 
 export interface WorktreeFilesInput {
   worktreePath: string
-  /** The commit the worktree was registered at. */
-  commit: string
   plan: WorktreeCheckoutPlan
   prefix?: readonly string[]
   run?: WorktreeGit
   signal?: AbortSignal
-  beforeCheckout: () => Promise<void>
+  beforeCheckout?: () => Promise<void>
   beforeWorktreeFiles?: () => Promise<void>
   /** Leave out for a worktree that must not use a spare. */
   spare?: SpareRepository & {
+    /** The commit the worktree was registered at. */
+    commit: string
     /** The worktree's own Git folder. */
     adminDir: string
     /** Clears what a stopped checkout left, so the checkout can start again (`clearUnindexedCheckoutFiles`). */
@@ -714,21 +714,21 @@ async function place(from: string, to: string, signal: AbortSignal | undefined, 
 
 /** Puts a claimed spare's files and index into the worktree. `placed` says whether files of the spare may be in it. */
 async function useSpare(folder: string, input: WorktreeFilesInput & { spare: NonNullable<WorktreeFilesInput['spare']> }, placed: { files: boolean }): Promise<void> {
-  const { worktreePath, commit, plan, spare, signal } = input
+  const { worktreePath, plan, spare, signal } = input
   const prefix = input.prefix ?? []
   const run = input.run ?? worktreeGit
   await spareProbe.step?.('claim-taken', folder)
   const made = (await readRecord(folder, spare.repositoryId))?.made
   if (!made || !madeThisBoot(made)) throw new Error('The spare worktree was not made since the computer started.')
   const files = join(folder, 'files')
-  await input.beforeCheckout()
+  await input.beforeCheckout?.()
   if (plan.sparse) await run(worktreePath, [...prefix, 'sparse-checkout', 'set', plan.sparse.cone ? '--cone' : '--no-cone', '--stdin'], plan.sparse.patterns)
   await input.beforeWorktreeFiles?.()
   const [wanted, own, trust] = await Promise.all([
     checkoutInputsKey(worktreePath, { anyWorktree: true }), checkoutInputsKey(files, { anyWorktree: true }), checkoutTrustKey(spare.commonDir)
   ])
   if (made.inputs !== wanted || made.inputs !== own || made.trust !== trust) throw new SpareRefused('Git\'s settings for the worktree differ from the spare\'s.')
-  await bringTo(folder, made, commit, plan, prefix)
+  await bringTo(folder, made, spare.commit, plan, prefix)
   await spareProbe.step?.('claim-written', folder)
   signal?.throwIfAborted()
   const index = join(spare.adminDir, 'index')
@@ -772,8 +772,9 @@ function noteUsed({ home, repositoryId, base, commonDir, checkout, top }: SpareR
 class SpareRefused extends Error {}
 
 /**
- * Writes the files of a thread's new, registered worktree: from the repository's spare when there is one that fits, and
- * with a checkout otherwise. Only a stop (`signal`) or a failed checkout is an error. The next spare is made afterwards.
+ * Writes the files of a registered worktree: from the repository's spare when `spare` is given and one is there that fits,
+ * and with a checkout otherwise. Spares make way for it. Only a stop (`signal`) or a failed checkout is an error. The next
+ * spare is made afterwards.
  */
 export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ from: 'spare' | 'checkout'; waitedMs: number }> {
   threadsWriting++
@@ -786,7 +787,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
   let unused: (() => void) | undefined
   try {
     if (enabled && spare) {
-      const { adminDir: _adminDir, clearStopped: _clearStopped, ...repository } = spare
+      const { commit: _commit, adminDir: _adminDir, clearStopped: _clearStopped, ...repository } = spare
       state = states.get(spare.base) ?? { repository, prefix: input.prefix ?? [], refused: 0, failed: 0 }
       state.repository = repository
       state.without = false
@@ -820,7 +821,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
     await populateWorktree({
       ...input,
       beforeCheckout: async () => {
-        await input.beforeCheckout()
+        await input.beforeCheckout?.()
         if (placed.files) await spare!.clearStopped()
       }
     })

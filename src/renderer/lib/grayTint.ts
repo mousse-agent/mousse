@@ -1,11 +1,14 @@
 import { parseHex } from '../../shared/accentPalette'
 
 /**
- * Mousse Dark's grays lean very slightly toward the accent: each dark neutral gray moves up by at most
- * `GRAY_TINT_MAX` units on the accent's strongest channel and proportionally less on the others (#111111 becomes
- * #121113 under the default purple accent). One fixed offset for every gray, so the steps between them stay as they are.
+ * Mousse Dark's grays lean very slightly toward the accent: #121212 and up move by at most `GRAY_TINT_MAX` units on the
+ * accent's strongest channel and proportionally less on the others (#121212 becomes #131214 under a purple
+ * accent). A darker gray moves in proportion, so every gray keeps the same mild lean and the black canvas stays black:
+ * the same step on black is all color, and next to neutral cards and panes the whole page reads as tinted.
  */
 export const GRAY_TINT_MAX = 2
+/** The darkest gray that takes the full lean. */
+const FULL_LEAN_GRAY = 0x12
 /** Grays brighter than this are text or light fills, not surfaces: they stay neutral. */
 const DARK_GRAY_LIMIT = 0x40
 /** A gray: its channels this close together. */
@@ -15,7 +18,7 @@ const MIN_ACCENT_SPREAD = 16
 
 export type GrayTint = readonly [r: number, g: number, b: number]
 
-/** The offset each gray takes from the accent, or null when the accent is not a color (or is a gray). */
+/** The full lean toward the accent, or null when the accent is not a color (or is a gray). */
 export function accentGrayTint(accent: string): GrayTint | null {
   const rgb = parseHex(accent.trim())
   if (!rgb) return null
@@ -31,7 +34,9 @@ function darkNeutral(channels: readonly number[]): boolean {
   return Math.max(...channels) <= DARK_GRAY_LIMIT && Math.max(...channels) - Math.min(...channels) <= NEUTRAL_SPREAD
 }
 
-const hex2 = (value: number) => Math.min(255, value).toString(16).padStart(2, '0')
+const lean = (channel: number, tint: number) => channel + Math.round(tint * Math.min(1, channel / FULL_LEAN_GRAY))
+
+const hex2 = (value: number) => value.toString(16).padStart(2, '0')
 
 /**
  * A dark neutral gray (#rrggbb, #rrggbbaa, or an "r, g, b" triple) moved by the tint; anything else (colors, light
@@ -43,13 +48,13 @@ export function tintGray(value: string, tint: GrayTint): string {
     if (hex[2]?.toLowerCase() === '00') return value
     const channels = [0, 2, 4].map((at) => parseInt(hex[1]!.slice(at, at + 2), 16))
     if (!darkNeutral(channels)) return value
-    return `#${channels.map((channel, i) => hex2(channel + tint[i]!)).join('')}${hex[2] ?? ''}`
+    return `#${channels.map((channel, i) => hex2(lean(channel, tint[i]!))).join('')}${hex[2] ?? ''}`
   }
   const triple = /^(\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})$/.exec(value.trim())
   if (triple) {
     const channels = triple.slice(1).map(Number)
     if (!darkNeutral(channels)) return value
-    return channels.map((channel, i) => Math.min(255, channel + tint[i]!)).join(', ')
+    return channels.map((channel, i) => lean(channel, tint[i]!)).join(', ')
   }
   return value
 }

@@ -6,6 +6,8 @@ import { claudeReportedMode } from './fullAccessAsk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
 import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
+import type { MovedCommandEvent, ProviderTaskEnd } from '../../driver'
+import { MovedCommandTracker } from './movedCommands'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -59,6 +61,19 @@ export const LATE_STEER_READ_MS = 2_000
  */
 export const LATE_STEER_STAND_IN_MS = 10 * 60_000
 
+/**
+ * How long after its start a command moved to the background keeps its reply open (`LiveRun.wait`): as long as a
+ * command may keep the agent waiting at most. After that the reply ends, and the command's end gets a turn of its own.
+ */
+export const COMMAND_WAIT_MS = 10 * 60_000
+
+/**
+ * How long a reply waits for the turn Claude Code starts for a command's end. It says that it asks the model (`requesting`)
+ * about 15 ms after the end or after its last turn (measured on 2.1.357), and then the reply waits for the model. When it
+ * says nothing, an earlier request held the end, or nothing will tell it: the reply ends, and Mousse owes the agent the end.
+ */
+export const END_TURN_MS = 3_000
+
 export interface LiveTimings {
   idleCloseMs: number
   /** How long an idle delegated child's process stays open with no background work (`DELEGATE_IDLE_CLOSE_MS`). */
@@ -82,6 +97,10 @@ export interface LiveTimings {
   lateSteerReadMs: number
   /** See `LATE_STEER_STAND_IN_MS`. */
   lateSteerStandInMs: number
+  /** See `COMMAND_WAIT_MS`. */
+  commandWaitMs: number
+  /** See `END_TURN_MS`. */
+  endTurnMs: number
 }
 
 export const DEFAULT_LIVE_TIMINGS: LiveTimings = {
@@ -96,7 +115,9 @@ export const DEFAULT_LIVE_TIMINGS: LiveTimings = {
   noticeDelayMs: 1_000,
   interruptTimeoutMs: 10_000,
   lateSteerReadMs: LATE_STEER_READ_MS,
-  lateSteerStandInMs: LATE_STEER_STAND_IN_MS
+  lateSteerStandInMs: LATE_STEER_STAND_IN_MS,
+  commandWaitMs: COMMAND_WAIT_MS,
+  endTurnMs: END_TURN_MS
 }
 
 /**
@@ -688,6 +709,17 @@ export class LiveRun {
   lateTimer: ReturnType<typeof setTimeout> | undefined
   /** Claude Code is being asked to drop the late steers (`LiveSession.askLateSteers`); `unreadFate` waits for its answer. */
   lateAsk: Promise<void> | undefined
+  /**
+   * Set while a command moved to the background keeps the run open after its last `result` (`LiveSession.settleOrWait`):
+   * the model is idle, and the run goes on with whatever Claude Code runs next, the turn that tells how the command ended
+   * or a steer. It takes frames and steers like any live run. Unset while a turn runs.
+   * `asked`: Claude Code asks the model something, most likely about an end.
+   */
+  wait: { result: SDKResultMessage; since: number; asked?: true; timer?: ReturnType<typeof setTimeout> } | undefined
+  /** The run has waited once, so a turn Claude Code starts by itself belongs to it. */
+  waited = false
+  /** Told the command the run starts to wait for, and undefined when it goes on. Must not throw. */
+  onWaiting: ((command: string | undefined) => void) | undefined
   /** Told, at once, the first time the model answers a pushed id of this run (`answered`). Must not throw. */
   onRead: ((id: string) => void) | undefined
   /** Told when Claude Code takes a pushed id for its next request (`awaitingAnswer`): not a read yet. Must not throw. */
@@ -783,7 +815,9 @@ export interface LiveSessionHooks {
    * A task Claude started from a tool call (a background agent or shell) reported its end. Sent for every
    * such report, also one whose call's turn has settled: the owner updates that call's row.
    */
-  taskEnded?(info: { toolUseId: string; taskId: string; status: string; summary?: string; durationMs?: number }): void
+  taskEnded?(info: ProviderTaskEnd): void
+  /** A command the agent waited for went on in the background, or its end was told or is left to Mousse. */
+  movedCommand?(event: MovedCommandEvent): void
   /** Something the thread's user should know about the process (a helper's result that may be lost). */
   notice?(text: string): void
   /** The process ended or was released. */
@@ -838,6 +872,15 @@ function mainTurnToolResult(message: SDKMessage): boolean {
   if (message.type !== 'user' || message.parent_tool_use_id != null) return false
   const content: unknown = message.message.content
   return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === 'tool_result')
+}
+
+/**
+ * The model starts to answer a request of the main turn. Only the start says so: Claude Code runs a call while the model
+ * still writes the message that made it, so later frames of that message can follow the call's result.
+ */
+function requestAnswered(message: SDKMessage): boolean {
+  if (message.type !== 'stream_event' || message.parent_tool_use_id != null) return false
+  return (message.event as { type?: unknown }).type === 'message_start'
 }
 
 export function echoedIds(message: SDKMessage): string[] {
@@ -947,13 +990,37 @@ export class LiveSession<Turn = unknown> {
   private readonly helperCommands = new Set<string>()
   /** The helper that started each task, as Claude Code last said it, until the task ends (`helperOwned`). */
   private readonly parents = new Map<string, string>()
+  /** The commands moved to the background while the agent waited for them, until it was told how each ended. */
+  private readonly moved: MovedCommandTracker
   lastUsed = Date.now()
 
   constructor(
     readonly threadId: string,
     private readonly hooks: LiveSessionHooks,
     private readonly timings: LiveTimings = DEFAULT_LIVE_TIMINGS
-  ) {}
+  ) {
+    this.moved = new MovedCommandTracker(
+      (event, taskId, run) => {
+        this.noteMoved(event, run as LiveRun | undefined)
+        // The turn that owes this end has read it: no late turn follows for it.
+        if (event.kind === 'told') for (const live of this.live()) this.obligations.read(live, new Set([taskId]))
+        if (event.kind !== 'moved') this.reviewWaits()
+      },
+      () => this.live().some((run) => !run.wait),
+      timings.wakeDeadlineMs
+    )
+  }
+
+  /** Tells the host, naming a run that is not the thread's running turn (`MovedCommandEvent`). */
+  private noteMoved(event: MovedCommandEvent, run?: LiveRun): void {
+    const named = (event.kind === 'moved' || event.kind === 'told') && run && (run.kind === 'continuation' || run.abandoned)
+    this.hooks.movedCommand?.(named ? { ...event, continuationId: run.id } : event)
+  }
+
+  /** The person allowed the call `callId` only now: how long its command may keep a reply open counts from here. */
+  callAllowed(callId: string): void {
+    this.moved.allowed(callId)
+  }
 
   /** Starts reading the query. Called once, right after it is created. */
   attach(query: Query): void {
@@ -972,9 +1039,14 @@ export class LiveSession<Turn = unknown> {
     return this.query ? claudeQueryProcess(this.query) : undefined
   }
 
-  /** A run is live: pushed and not yet ended (an abandoned one still owes its result). */
+  /** The live runs: pushed and not yet ended (an abandoned one still owes its result). */
+  private live(): LiveRun[] {
+    const runs = this.continuation && !this.runs.includes(this.continuation) ? [...this.runs, this.continuation] : this.runs
+    return runs.filter((run) => !run.abandoned)
+  }
+
   get busy(): boolean {
-    return this.runs.some((run) => !run.abandoned) || (this.continuation !== undefined && !this.continuation.abandoned)
+    return this.live().length > 0
   }
 
   /** Runs that are still waiting for their result (cancelled turns that owe one do not count). */
@@ -988,6 +1060,8 @@ export class LiveSession<Turn = unknown> {
   }
 
   beginRun(consumer: FrameConsumer): LiveRun {
+    // Another turn of the thread begins: none before it waits any longer.
+    for (const waiting of this.live()) this.endWait(waiting)
     const run = new LiveRun('prompt', consumer)
     run.discardedAtStart = this.obligations.discardedIds()
     this.runs.push(run)
@@ -1102,6 +1176,9 @@ export class LiveSession<Turn = unknown> {
       run.ids.delete(uuid)
       throw new Error('Claude Code ended before completing the turn')
     }
+    // A prompt brings the ends of stopped commands, which get no turn of their own.
+    if (run.kind === 'prompt' && run.ids.size === 1) this.moved.carry(run, 'stopped')
+    this.goOn(run)
     this.clearIdle()
     return uuid
   }
@@ -1263,10 +1340,14 @@ export class LiveSession<Turn = unknown> {
   abandon(run: LiveRun): void {
     if (run.settled || run.abandoned) return
     run.abandoned = true
+    this.moved.dropped(run)
     run.buffered.length = 0
     run.consumer = undefined
     // A run held at its result for a late steer is cancelled like any other: the steer, unread, is swept below.
     this.releaseHold(run)
+    // The same for one that waits for a command: its turn is over, and nothing it pushed is unanswered.
+    const over = (run.resultSeen || run.wait !== undefined) && run.owned.size === 0
+    this.stopWaiting(run)
     const unclaimed = this.unclaimed.indexOf(run)
     if (unclaimed >= 0) this.unclaimed.splice(unclaimed, 1)
     // What a turn had read stays queued in Claude, which starts a wake turn for it (CARRIED), unless the
@@ -1281,7 +1362,6 @@ export class LiveSession<Turn = unknown> {
     // interrupt of an idle query is harmless, and one that fails leaves the next turn to find out.
     // A turn whose result already arrived (held back for a steer) is over: an interrupt now would hit whatever
     // Claude runs next, such as the wake for a task that just finished.
-    const over = run.resultSeen && run.owned.size === 0
     if (query && !this.dead && !over && (run.ids.size > 0 || run.kind === 'continuation')) {
       // The interrupt is sent: a frame of the wake that arrives later must not send another.
       if (run.kind === 'continuation') run.interruptSent = true
@@ -1300,7 +1380,7 @@ export class LiveSession<Turn = unknown> {
       // cut-off prompt it owes that result): the frames it already wrote are dropped, and the wake Claude
       // may owe for a task it had not read opens only after this one is over (`routeResult`).
       // One whose result already arrived (held back for a steer) has nothing left to wait for.
-      if (run.kind === 'continuation' && run.started && !run.resultSeen && run === this.continuation) this.clearWake()
+      if (run.kind === 'continuation' && run.started && !over && run === this.continuation) this.clearWake()
       else this.finishCancelled(run)
     } else if (run === this.continuation) {
       this.continuation = undefined
@@ -1402,6 +1482,7 @@ export class LiveSession<Turn = unknown> {
       return
     }
     // The cancel was honored, so it swept the whole queue, task notifications included.
+    this.moved.noticesLost()
     if (this.obligations.loseCarried() > 0)
       this.noticeLater('A background helper finished while a message was being cancelled, and its result may not have been delivered. The thread stays waiting until the four-hour limit; Stop releases it now.')
     // Every cancelled id is reconciled against the run that owns it: the cancel swept the whole queue.
@@ -1778,6 +1859,8 @@ export class LiveSession<Turn = unknown> {
     if (message.type !== 'stream_event' && message.type !== 'assistant' && message.type !== 'user') return
     // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
     if (message.type === 'assistant') this.noteCalls(message)
+    // Whoever owns the frame: a command that goes on after its turn was cut off is owed all the same.
+    this.moved.observe(message, this.cursor)
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -1799,8 +1882,12 @@ export class LiveSession<Turn = unknown> {
     if (!target) return
     // Before the frame reaches its run too: a steer folded into this turn is answered by it, though it does not name it.
     this.answerTaken(target, message)
+    if (requestAnswered(message)) this.moved.answered(target)
     // The turn's next request carries the tasks' ends that came before this result.
-    if (mainTurnToolResult(message)) this.obligations.read(target)
+    if (mainTurnToolResult(message)) {
+      this.obligations.read(target)
+      if (!target.abandoned) this.moved.carry(target)
+    }
     // A turn Claude started on its own begins at its first root frame: a background agent's frames (they
     // name a parent tool call) and tool results say nothing about whether the wake began.
     const root = (message as { parent_tool_use_id?: unknown }).parent_tool_use_id == null && message.type !== 'user'
@@ -1812,6 +1899,7 @@ export class LiveSession<Turn = unknown> {
     // A frame that does not begin the turn (a background agent's) does not stop a wake that has not begun:
     // that would stop the agents with it.
     if (target.abandoned && target.kind === 'continuation' && target.started) this.interruptDiscarded(target)
+    if (root) this.goOn(target)
     observeRateLimit(message, target.rateLimits)
     target.deliver(message)
   }
@@ -1973,6 +2061,7 @@ export class LiveSession<Turn = unknown> {
         this.hooks.notice?.(`The model changed, but Claude Code could not stop a subagent. ${error instanceof Error ? error.message : String(error)}`)
       })
     }
+    if (frame.subtype === 'status' && frame.status === 'requesting') this.modelAsked()
     if (frame.subtype === 'init' && Array.isArray(frame.capabilities)) this.cancelQueuedSupported = frame.capabilities.includes('interrupt_cancel_queued_v1')
     if (frame.subtype === 'background_tasks_changed' && Array.isArray(frame.tasks)) {
       const tasks = (frame.tasks as unknown[]).filter(isRecord).filter((task) => typeof task.task_id === 'string') as unknown as Array<RosterTask & Record<string, unknown>>
@@ -1992,6 +2081,7 @@ export class LiveSession<Turn = unknown> {
         this.helpersToStop.delete(frame.tool_use_id)
         this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
       }
+      this.moved.ended(frame.task_id, typeof frame.status === 'string' ? frame.status : '', typeof frame.run_id === 'string' ? frame.run_id : undefined)
       this.obligations.ended(frame.task_id)
       const helpers = this.helperOwned(frame, frame.task_id)
       this.helperCommands.delete(frame.task_id)
@@ -2000,6 +2090,7 @@ export class LiveSession<Turn = unknown> {
         // Its helper is told, not the thread's own agent: nothing here waits for an answer to it.
         if (this.obligations.discard(frame.task_id)) this.backgroundChanged()
       } else this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
+      this.reviewWaits()
       this.reportTasks(this.currentTasks())
     }
     // A task's start and end name the call that spawned it: the run that owns the frames shows them on its row.
@@ -2046,7 +2137,8 @@ export class LiveSession<Turn = unknown> {
         taskId,
         status: typeof frame.status === 'string' ? frame.status : '',
         ...(summary ? { summary } : {}),
-        ...(durationMs !== undefined ? { durationMs } : {})
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(typeof frame.output_file === 'string' && frame.output_file ? { outputFile: frame.output_file } : {})
       })
     } catch (error) {
       console.warn('[claude-live] task end could not be reported', error instanceof Error ? error.message : String(error))
@@ -2137,6 +2229,7 @@ export class LiveSession<Turn = unknown> {
    */
   private routeResult(message: SDKResultMessage): void {
     const echoed = echoedIds(message)
+    this.moved.turnEnded(message, echoed.length ? this.ownerOf(echoed) : this.openContinuation())
     // A result ends the turn in flight. One that names nothing, of a turn no run owns, is that turn's too.
     const stray = this.strayTurn
     this.strayTurn = false
@@ -2162,7 +2255,8 @@ export class LiveSession<Turn = unknown> {
       // A wake with no model turn ends here too (num_turns is 0). With no continuation open and a run
       // live, the result is dropped: that run consumed the notification.
       // The same guards apply to it as to any turn, so a steered wake ignores an abort result too.
-      target = this.openContinuation()
+      // A run that waited for a command is the one that goes on with it.
+      target = this.openContinuation() ?? this.runs.find((run) => run.waited && takesFrames(run))
       if (!target) {
         if (this.continuation?.abandoned) this.finishCancelled(this.continuation)
         return
@@ -2180,6 +2274,8 @@ export class LiveSession<Turn = unknown> {
     // A live turn ended, so a wake that followed an unlisted task's notification has had its turn.
     // Not cleared above: a cut-off turn's aborted result says nothing about it.
     this.stray = undefined
+    // A run that goes on through Claude Code's own turns also answers for what a cut-off turn had left.
+    if (target.waited && isTaskOrigin(message)) this.adopt(target)
     // The turn a steer interrupted ends at the steer's own result, not at the abort.
     // Unless Send now's interrupt aborted the steer's own request (Claude Code had taken it): no result of its own will
     // come. The run ends here; the steer is read if the model answered it, and handed back once if not.
@@ -2188,7 +2284,10 @@ export class LiveSession<Turn = unknown> {
       // Only the first aborted result after the interrupt is the command's or the steer's request; a later one is a
       // later steer's cut, which the run waits past like any other.
       target.interruptedFor.clear()
-      if (!sendNowAbort) return void target.deliver(message)
+      if (!sendNowAbort) {
+        this.moved.cut(message, target)
+        return void target.deliver(message)
+      }
       target.sendNowAbort = message
     }
     // A steer that has not been echoed yet starts a turn this run owns.
@@ -2240,7 +2339,7 @@ export class LiveSession<Turn = unknown> {
     const late = [...run.steerIds].filter((id) => run.owned.has(id) && !run.read.has(id))
     const query = this.query
     const cancel = (query as { cancelAsyncMessage?: (uuid: string) => Promise<boolean> } | undefined)?.cancelAsyncMessage
-    if (late.length === 0 || !query || typeof cancel !== 'function' || this.dead) return this.settle(run, result, delivered)
+    if (late.length === 0 || !query || typeof cancel !== 'function' || this.dead) return this.settleOrWait(run, result, delivered)
     if (!delivered) run.deliver(result)
     run.atResult = result
     for (const id of late) run.lateSteers.add(id)
@@ -2372,7 +2471,84 @@ export class LiveSession<Turn = unknown> {
     const result = run.atResult
     if (!result || run.settled || run.abandoned) return
     this.releaseHold(run)
-    this.settle(run, result, true)
+    this.settleOrWait(run, result, true)
+  }
+
+  /**
+   * `run`'s turn is over. A command of the thread that was moved to the background, and whose end the agent has not been
+   * told, keeps the reply open: the run stays live with nothing to do (`LiveRun.wait`), so the turn Claude Code starts for
+   * the end, and a steer meanwhile, go on in the same reply. It ends once nothing is waited for any more
+   * (`MovedCommandTracker.awaited`). Never at a failed result, in a bot's process (it runs nothing between turns), or with
+   * another turn waiting for this one, a steer Claude Code did not read included: the turn's end hands it back, and it
+   * starts the next.
+   */
+  private settleOrWait(run: LiveRun, result: SDKResultMessage, delivered: boolean): void {
+    const failed = result.subtype !== 'success' || result.is_error || run.sendNowAbort === result
+    const unread = [...run.steerIds].some((id) => !run.read.has(id))
+    const over = failed || unread || this.dead || this.meta.bot || this.live().some((other) => other !== run)
+    if (over || !this.moved.awaited(this.timings.commandWaitMs)) return this.settle(run, result, delivered)
+    if (!delivered) run.deliver(result)
+    run.wait = { result, since: Date.now() }
+    run.waited = true
+    run.resultSeen = false
+    this.cursor = run
+    this.reviewWaits()
+  }
+
+  /** What the thread waits for changed, or its time is up: a run that waits for nothing now ends with the result it had. */
+  private reviewWaits(): void {
+    for (const run of this.live()) {
+      const { wait } = run
+      if (!wait) continue
+      if (wait.timer) clearTimeout(wait.timer)
+      const awaited = this.moved.awaited(this.timings.commandWaitMs)
+      if (!awaited) {
+        this.endWait(run)
+        continue
+      }
+      const until = awaited.until ?? Math.max(wait.since, awaited.endedAt) + (wait.asked ? this.timings.wakeDeadlineMs : this.timings.endTurnMs)
+      if (until <= Date.now()) {
+        // No turn came for it. Owed to the agent now (`left`), which reviews the waits again.
+        this.moved.untold()
+        continue
+      }
+      wait.timer = setTimeout(() => this.reviewWaits(), until - Date.now())
+      wait.timer.unref?.()
+      run.onWaiting?.(awaited.command)
+    }
+  }
+
+  /** Claude Code sends the model a request: a run that waits for the turn that tells an end gives the model time to answer. */
+  private modelAsked(): void {
+    const run = this.live().find((live) => live.wait)
+    if (!run?.wait) return
+    run.wait.asked = true
+    this.reviewWaits()
+  }
+
+  /**
+   * The thread has something else to do: `run` waits for its running command no longer, and ends with the result it had. The
+   * command runs on, and the next run waits for it in turn. Not once every command ended: that turn is about to begin.
+   */
+  releaseWait(run: LiveRun): void {
+    if (this.moved.awaited(this.timings.commandWaitMs)?.until !== undefined) this.endWait(run)
+  }
+
+  private stopWaiting(run: LiveRun): SDKResultMessage | undefined {
+    const { wait } = run
+    run.wait = undefined
+    if (wait?.timer) clearTimeout(wait.timer)
+    return wait?.result
+  }
+
+  private endWait(run: LiveRun): void {
+    const result = this.stopWaiting(run)
+    if (result) this.settle(run, result, true)
+  }
+
+  /** A turn begins on a run that waited: a steer was pushed, or Claude Code started one. */
+  private goOn(run: LiveRun): void {
+    if (this.stopWaiting(run)) run.onWaiting?.(undefined)
   }
 
   private releaseHold(run: LiveRun): void {
@@ -2382,11 +2558,15 @@ export class LiveSession<Turn = unknown> {
     run.lateTimer = undefined
   }
 
-  /** `target`'s result came from a wake turn: it read what that wake read, and the wake's own run is over. */
-  private foldWake(target: LiveRun): void {
-    // What a wake adopts is read by that wake, so a cut-off wake discards it.
+  /** What a cut-off turn had left is `target`'s now. What a wake adopts is read by that wake, so a cut-off wake discards it. */
+  private adopt(target: LiveRun): void {
     const adopted = this.obligations.adoptCarried(target)
     if (target.kind === 'continuation') for (const id of adopted) target.wakeTaskIds.add(id)
+  }
+
+  /** `target`'s result came from a wake turn: it read what that wake read, and the wake's own run is over. */
+  private foldWake(target: LiveRun): void {
+    this.adopt(target)
     const continuation = this.continuation
     if (!continuation || continuation === target) return
     if (continuation.abandoned) this.finishCancelled(continuation)
@@ -2610,7 +2790,8 @@ export class LiveSession<Turn = unknown> {
     for (const run of [...this.runs, ...(this.continuation ? [this.continuation] : [])]) {
       if (run.settled) continue
       // A run held at its result had its answer: it ends with it, and its late steer comes back (`unreadFate`).
-      const result = run.atResult
+      // So had one that waits for a command, which Mousse tells the agent of now.
+      const result = run.atResult ?? this.stopWaiting(run)
       this.releaseHold(run)
       if (result && !run.abandoned) run.resolve({ result })
       else run.reject(error)
@@ -2627,6 +2808,7 @@ export class LiveSession<Turn = unknown> {
       this.hooks.backgroundWork(false)
     }
     this.reportTasks([])
+    this.moved.processEnded(reason !== 'died')
     this.hooks.ended(reason)
   }
 

@@ -91,10 +91,30 @@ export function readProcessEntries(timeoutMs = PROCESS_LIST_TIMEOUT_MS): Promise
   ])
 }
 
+/** How long a stopped Git that may hold lock files has to end by itself. It takes a few milliseconds. */
+export const GIT_END_WAIT_MS = 1_000
+
+const hasExited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null
+
+/**
+ * Asks Git to end, which removes its lock files, and calls `killing` when it did not in `waitMs`. What Git started gets
+ * the kill in any case: its group's id is no other group's while a member lives.
+ */
+async function endAtStop(child: ChildProcess, { waitMs, killing }: GitEnd): Promise<void> {
+  if (!child.pid || hasExited(child)) return
+  const exited = new Promise<void>((done) => { child.once('exit', () => done()) })
+  try { process.kill(-child.pid, 'SIGTERM') } catch { killAtStop(child); return }
+  await Promise.race([exited, new Promise<void>((done) => { setTimeout(done, waitMs).unref() })])
+  if (!hasExited(child)) {
+    killing()
+    killAtStop(child)
+  } else try { process.kill(-child.pid, 'SIGKILL') } catch { /* Nothing it started is left. */ }
+}
+
 /** Kill the process group once, while Git still leads it. */
 function killAtStop(child: ChildProcess): void {
   const pid = child.pid
-  if (!pid || child.exitCode !== null || child.signalCode !== null) return
+  if (!pid || hasExited(child)) return
   if (gitStopProbe.kill) { gitStopProbe.kill(pid, true); return }
   try { process.kill(-pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
 }
@@ -139,6 +159,12 @@ export function anchoredTree(table: ProcessEntry[], root: number, spawnedAt: num
   return tree
 }
 
+/** Lets a stopped Git end by itself first; see `GitProcessObserver.locks`. */
+export interface GitEnd {
+  waitMs: number
+  killing: () => void
+}
+
 export class StoppedGitTree {
   /** The processes seen at the stop, by pid, with when each was created (undefined when that could not be read). */
   private readonly tracked = new Map<number, string | undefined>()
@@ -156,11 +182,13 @@ export class StoppedGitTree {
   }
 
   /**
-   * Kills the POSIX group once, then notes its surviving members. A failed list is tried again by the next look.
+   * Kills the POSIX group once, then notes its surviving members. A failed list is tried again by the next look. `end`
+   * gives Git a moment to end by itself first.
    */
-  static async stop(child: ChildProcess, spawnedAt: number): Promise<StoppedGitTree> {
+  static async stop(child: ChildProcess, spawnedAt: number, end?: GitEnd): Promise<StoppedGitTree> {
     const tree = new StoppedGitTree(child.pid!, spawnedAt)
-    killAtStop(child)
+    if (end) await endAtStop(child, end)
+    else killAtStop(child)
     const table = await readProcessEntries()
     if (table) tree.note(table)
     return tree

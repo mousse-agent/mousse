@@ -290,6 +290,11 @@ export class DeliveryController implements TurnDeliveryPort {
     return { ok: true }
   }
 
+  /** The provider takes no more steers in this turn: what is queued for it goes in only once the turn is over. */
+  get refusesSteers(): boolean {
+    return this.midTurnClosed
+  }
+
   /** Something the turn does changed (a tool, a question, output): what waits is decided again. */
   wake(): void {
     if (this.closed) return

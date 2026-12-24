@@ -3,10 +3,15 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
+import { firstDictationModel } from '../../src/renderer/dictation/firstModel'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { profilePreferenceKey } from '../../src/renderer/lib/profilePreferences'
+import { dictationModel } from '../../src/renderer/pill/pillDictationRuntime'
+import { missingSpeechModel } from '../../src/renderer/pill/pillVoiceRuntime'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { currentSpeechPreferences, useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
+import { speechRoute } from '../../src/renderer/speech/speechRoute'
 import { PhoneSpeechHost } from '../../src/renderer/speechRelay/PhoneSpeechHost'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
@@ -78,6 +83,65 @@ it('is this computer once the chosen one is gone, and the chosen one again under
 
   expect(await after(NEW)).toEqual({ dictationNode: NEW, readAloudNode: NEW, models: [NEW] })
   expect(asked).toContainEqual([{ node: OLD, device: STUDIO }])
+})
+
+it('keeps the online models picked on a computer in the menu when that computer is paired again', async () => {
+  useSpeechPreferences.getState().rememberOnline('readAloud', { providerId: 'openai', modelId: 'tts-1', node: OLD })
+  useSpeechPreferences.getState().rememberOnline('dictation', { providerId: 'openai', modelId: 'whisper-1' })
+  await after(NEW)
+  expect(currentSpeechPreferences().pickedOnline).toEqual({ readAloud: [{ providerId: 'openai', modelId: 'tts-1', node: NEW }], dictation: [{ providerId: 'openai', modelId: 'whisper-1' }] })
+})
+
+const ONLINE = { source: 'provider', providerId: 'openrouter', modelId: 'some/model', label: 'OpenRouter · Some model' } as const
+const LOCAL = { dictation: { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' }, readAloud: { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } } as const
+const routes = () => {
+  const preferences = currentSpeechPreferences()
+  return [speechRoute('dictation', preferences, useDictationStore.getState().selection), speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)]
+}
+
+it('never goes on with an online model from before that computer, until the person picks one', async () => {
+  useDictationStore.getState().setSelection(ONLINE)
+  useReadAloudStore.getState().setSelection(ONLINE)
+  await after(null)
+  expect(routes()).toEqual([null, null])
+  // The pill reads the same choice in its own window.
+  expect([dictationModel(), missingSpeechModel()]).toEqual([null, 'dictation'])
+  expect(await firstDictationModel(() => undefined)).toBeNull()
+  useReadAloudStore.setState({ pickerOpen: false })
+  useReadAloudStore.getState().toggle('message', 'Hello there')
+  expect(useReadAloudStore.getState()).toMatchObject({ pickerOpen: true, status: 'idle' })
+
+  useSpeechPreferences.getState().setDictationNode(null)
+  useSpeechPreferences.getState().setReadAloudNode(null)
+  expect(routes()).toEqual([ONLINE, ONLINE])
+  expect(missingSpeechModel()).toBeNull()
+})
+
+it('picks no online model by itself for someone who only ever chose that computer', async () => {
+  const listed = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: { live: false } } }]
+  await after(null)
+  ;(window as unknown as { mousse: unknown }).mousse = bridge({ 'settings.getOptions': async () => ({ voiceModels: listed }) })
+  expect(await firstDictationModel(() => undefined)).toBeNull()
+  // With nothing chosen before, the first recording takes it, as ever.
+  useSpeechPreferences.getState().setDictationNode(null)
+  expect(await firstDictationModel(() => undefined)).toMatchObject({ providerId: 'openai' })
+})
+
+it('goes on with a local model of this computer', async () => {
+  useDictationStore.getState().setSelection(LOCAL.dictation)
+  useReadAloudStore.getState().setSelection(LOCAL.readAloud)
+  await after(null)
+  expect(routes()).toEqual([LOCAL.dictation, LOCAL.readAloud])
+})
+
+it('remembers what a computer was called once it is not listed any more, also under its new id', async () => {
+  const listed = (node: string) => act(async () => useComputersStore.setState({ listed: [{ node, name: 'Studio Mac' }] as never }))
+  await listed(OLD)
+  await after(null)
+  expect(currentSpeechPreferences().names).toEqual({ [OLD]: 'Studio Mac' })
+  now = NEW
+  await listed(NEW)
+  expect(currentSpeechPreferences().names).toEqual({ [NEW]: 'Studio Mac' })
 })
 
 it('leaves alone what was picked while the computer was gone', async () => {

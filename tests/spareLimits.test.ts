@@ -436,7 +436,7 @@ describe('a spare no thread would take', () => {
     const repo = repository('repo'), away = join(base, 'unplugged')
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     let stopped: Promise<void> | undefined
-    spareProbe.step = (step) => { if (step === 'build-written') { renameSync(repo.place(), away); stopped = setSpareWorktrees(false) } }
+    spareProbe.step = (step, folder) => { if (step === 'build-written') { renameSync(dirname(folder), away); stopped = setSpareWorktrees(false) } }
     await repo.thread(); await waitUntil(() => stopped !== undefined, 'the stop'); await stopped
     renameSync(away, repo.place())
     expect(readdirSync(repo.place())).toEqual([expect.stringMatching(/^build-/)])

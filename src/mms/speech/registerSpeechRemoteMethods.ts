@@ -106,7 +106,7 @@ export interface SpeechRemotePeersPort {
   whereNow(node: NodeId, device?: string): { now?: NodeId | null; device?: string }
 }
 
-const CHANGE_IT = 'choose another computer in Settings, Speech'
+const CHANGE_IT = 'choose another model in Settings, Speech'
 /** Refusals about the access to threads there, which speech on that computer needs too. */
 const THREAD_ACCESS = new Set(['capability', 'setting_off', 'work_off', 'blocked', 'not_connected'])
 

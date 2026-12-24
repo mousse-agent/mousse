@@ -4,6 +4,7 @@
  * calls the delegation tools through the same host the pi loop and the Mousse MCP server use.
  */
 import { describe, expect, it } from 'vitest'
+import { HELD_BACK_ERROR, holdQueueAfterStop } from '../../src/mms/queue/ThreadMessageQueue'
 import { waitFor } from './phase6Fixture'
 import { useSubagentWorld, type Json } from './subagentWorld'
 
@@ -34,6 +35,30 @@ describe('continue_subagent and the title address (issue #142)', () => {
         .filter((row) => row.kind === 'child_result')
         .map((row) => (row.payload as { result: { text?: string } }).result.text)
       expect(notices.sort()).toEqual([...texts].sort())
+    })
+
+    it('a task whose message was held back because the subagent\'s conversation changed tells the parent so', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const { d, adapter, steps, out, say, start, settled } = world(async (input) => {
+        if (input.prompt.endsWith('Review adder')) await gate
+        return 'answer'
+      })
+      steps['go'] = async (tools) => { out.first = await start(tools, 'adder') }
+      steps['more'] = async (tools) => { out.task = await tools.continueSubagent({ subagent: 'adder', prompt: 'And the tests' }, { toolCallId: 'c1' }) as Json }
+      await say('go')
+      const child = out.first.childThreadId as string
+      await waitFor(() => adapter.turns.some((turn) => turn.threadId === child), 'the first task to start')
+      await say('more')
+      d.engine.queue.mutate(child, holdQueueAfterStop)
+      release()
+      await settled(out.first.childRunId)
+      await waitFor(() => !d.orch.isActiveTurnRunning(child), 'the first task to end')
+      expect(d.engine.delegations.get(out.task.delegationId)?.status).toBe('running')
+      d.orch.replaceConversationState(child, [])
+      const told = d.engine.delegations.get(out.task.delegationId)!
+      expect(told.status).not.toBe('running')
+      expect(told.result).toMatchObject({ runStatus: 'cancelled', error: HELD_BACK_ERROR })
     })
 
     it('follow-ups to a busy subagent run before what a person queued there, in the order sent; with queue they wait at the back', async () => {

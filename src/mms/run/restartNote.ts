@@ -48,7 +48,7 @@ const FLAG_SECRET = /(--?(?:api-?key|token|secret|password|passwd|auth)[ =])("[^
 const HEADER_SECRET = /((?:authorization|[a-z0-9_-]*(?:api[-_]?key|token|secret|password|passwd)[a-z0-9_-]*)["']?\s*:\s*)(?:(?:bearer|basic|token)\s+)?["']?[^\s"',;]+/gi
 
 /** A one-line label without credentials, whitespace runs or anything past the label limit. */
-function noteLabel(text: string): string {
+export function noteLabel(text: string): string {
   const redacted = redactSecrets(
     text.slice(0, RAW_LABEL_CHARS).replace(ENV_SECRET, '$1=[redacted]').replace(FLAG_SECRET, '$1[redacted]').replace(HEADER_SECRET, '$1[redacted]')
   )

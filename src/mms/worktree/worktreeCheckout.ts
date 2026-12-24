@@ -9,6 +9,7 @@ import { withGitDiskAdmission } from '../git/gitSpawn'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess, type GitProcessObserver } from '../git/runGitProcess'
 
 import { withCheckoutSlot } from './checkoutSlots'
+import { writeWorktreeFiles } from './spareWorktree'
 export { CHECKOUTS_PER_DISK_DEFAULT, withCheckoutSlot } from './checkoutSlots'
 
 /**
@@ -171,7 +172,9 @@ export async function worktreeCheckoutPlan(top: string, run: WorktreeGit = workt
 /**
  * Registers a worktree with `git worktree add --no-checkout <add...>` from `cwd`: its branch, its folder and Git's
  * record of it, but none of its files. It is quick, so it is the only step that needs the repository's lease.
- * `afterAdd` runs once it is registered, before any file is written.
+ * `afterAdd` runs once it is registered, before any file is written. `mark`: Git keeps the registration locked with this
+ * reason, which is the first thing it writes into it (`unfinishedRegistration.ts`). A Git too old for `--reason` refuses
+ * the option before it makes anything, and registers without it.
  */
 export async function registerWorktree(input: {
   cwd: string
@@ -180,16 +183,28 @@ export async function registerWorktree(input: {
   run?: WorktreeGit
   afterAdd?: () => void | Promise<void>
   observer?: GitProcessObserver
+  mark?: string
 }): Promise<void> {
   const run = input.run ?? worktreeGit
-  await run(input.cwd, [...(input.prefix ?? []), 'worktree', 'add', '--no-checkout', ...input.add], undefined, input.observer)
+  const add = (options: readonly string[]) => run(input.cwd, [...(input.prefix ?? []), 'worktree', 'add', '--no-checkout', ...options, ...input.add], undefined, input.observer)
+  if (input.mark === undefined) await add([])
+  else {
+    try {
+      await add(['--lock', '--reason', input.mark])
+    } catch (error) {
+      // 129: Git's exit status for an option it does not know.
+      if ((error as { status?: unknown }).status !== 129) throw error
+      await add([])
+    }
+  }
   await input.afterAdd?.()
 }
 
 /**
  * Writes the files of a worktree {@link registerWorktree} made, as `plan` says: the sparse-checkout patterns first when
  * the project names them, then the checkout of HEAD, in a slot of its physical disk ({@link withCheckoutSlot}). It needs no
- * repository lease: only this worktree's own index, settings and folder are written.
+ * repository lease: only this worktree's own index, settings and folder are written. `writeWorktreeFiles` calls it, after
+ * it has made the spares give up the slot.
  */
 export async function populateWorktree(input: {
   worktreePath: string
@@ -213,7 +228,11 @@ export async function populateWorktree(input: {
   }, input.signal)
 }
 
-/** Makes a worktree for callers that own both steps (agents, workflow agents and rebuilds). */
+/**
+ * Makes a worktree for callers that own both steps (agents, workflow agents and rebuilds). None of them takes a spare: it
+ * is kept for the next new thread, and these come seldom, many at once, or at an older commit, for which much of a spare
+ * would have to be written again.
+ */
 export async function addWorktree(input: {
   cwd: string
   worktreePath: string
@@ -230,5 +249,5 @@ export async function addWorktree(input: {
     return
   }
   await registerWorktree(input)
-  await populateWorktree(input)
+  await writeWorktreeFiles(input)
 }

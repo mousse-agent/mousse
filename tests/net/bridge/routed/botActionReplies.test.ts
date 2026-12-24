@@ -1,7 +1,7 @@
 import { botActionRefusal } from '../../../../src/shared/bots/personal/actionRefusal'
 /** Two real daemons with fresh homes; only the bot port is scripted in this transport regression. */
 import { EventEmitter } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
@@ -27,7 +27,7 @@ beforeAll(async () => {
     create.mockRestore()
   }
   expect(daemonHomes).toHaveLength(2)
-  for (const home of daemonHomes) expect(home.startsWith(join(tmpdir(), 'engine-check-'))).toBe(true)
+  for (const home of daemonHomes) expect(home.startsWith(join(realpathSync(tmpdir()), 'engine-check-'))).toBe(true)
   f = botFixture()
   realBot = (await createBot(f, { name: 'Mail', reply: 'Hello' })).botId
   cleanups.push(() => f.close())

@@ -28,6 +28,8 @@ export function settleNoticeOutcome(item: Pick<SettleNoticeItem, 'event' | 'stat
       return { verb: 'was cancelled', tone: 'stopped' }
     case 'removed':
       return { verb: 'never ran your message', tone: 'stopped' }
+    case 'held_back':
+      return { verb: 'holds your message until a person sends it', tone: 'waiting' }
     case 'deleted':
       return { verb: 'was deleted', tone: 'stopped' }
     case 'unreachable':
