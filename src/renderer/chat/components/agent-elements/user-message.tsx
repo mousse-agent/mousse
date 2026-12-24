@@ -238,7 +238,7 @@ export const UserMessage = memo(function UserMessage({
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
-  const openFile = async (path: string) => {
+  const openUnlessRemoved = async (path: string) => {
     if (local && isSentFilePath(path) && (await lookAgain(path))) {
       showToast({ key: "file-removed", message: fileRemovedText(files.find((file) => file.path === path)?.filename ?? fileNameOf(path)) });
       return;
@@ -248,6 +248,7 @@ export const UserMessage = memo(function UserMessage({
     else if (isRemoteAttachment(threadId, path)) setAttachedPath(path);
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
+  const openFile = (path: string) => void openUnlessRemoved(path);
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
   // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
   const showQuoteOf = transcriptThreadId
@@ -321,7 +322,7 @@ export const UserMessage = memo(function UserMessage({
                 video={video}
                 threadId={threadId}
                 thumbnailScope={thumbnailScope}
-                onOpen={() => void openFile(video.path)}
+                onOpen={() => openFile(video.path)}
                 onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
               />
             ));
