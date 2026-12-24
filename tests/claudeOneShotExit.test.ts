@@ -13,7 +13,7 @@ import type { ClaudeBotTurn } from '../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ClaudeSubscriptionMetrics } from '../src/mms/harness/vendors/claude/metrics'
-import { FakeClaudeCli, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
+import { FakeClaudeCli, resultFrame, SESSION, textDelta, toolStart, toolUse } from './run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
@@ -160,6 +160,62 @@ it.each([
     expect(f.cli.last.options.resume).toBeUndefined()
     expect(f.cli.last.text(0)).toContain('The old transcript.')
   }
+  f.service.stop()
+})
+
+// Claude Code took the resume and began another session. It names its session (`system/init`) before the model does
+// anything: a bot's turn starts over there with the whole pack. Once the model wrote or called a tool, or in an ordinary
+// thread (an older Claude Code can name a new session that still holds the chat), nothing is sent again.
+it.each([
+  { when: 'before the model did anything', bot: true, first: [], again: true },
+  { when: 'after the model wrote', bot: true, first: [textDelta('Working.')], again: false },
+  { when: 'after the model called a tool', bot: true, first: [toolStart('t1', 'Read'), toolUse('t1', 'Read')], again: false },
+  { when: 'in an ordinary thread', bot: false, first: [], again: false }
+])('another session than the one resumed, named $when: sent again: $again', async ({ bot, first, again }) => {
+  const f = fixture()
+  const locked = lockedTurn()
+  const on = bot ? { locked, cwd: locked.cwd } : {}
+  await f.chat(on)
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  const other = { session_id: 'another-session' }
+  f.cli.reply = (message, process) => {
+    if (!process.options.resume) return process.answer(String(message.uuid), 'With memory.')
+    process.emit(...first.map((frame) => ({ ...frame, ...other })), { type: 'system', subtype: 'init', ...other })
+    if (!again) process.emit({ ...textDelta('fresh', String(message.uuid)), ...other }, { ...resultFrame({ uuids: [String(message.uuid)], text: 'fresh' }), ...other })
+  }
+  const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+  const reply = await f.chat({ ...on, headEntryId: 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', prompt: 'again', ...(bot ? { replacement } : {}) })
+  expect(f.cli.processes).toHaveLength(again ? 3 : 2)
+  expect(replacement).toHaveBeenCalledTimes(again ? 1 : 0)
+  // Without a new start the turn says its session was lost, so the bot's next turn starts over.
+  expect(f.reports.at(-1)?.resumeLost).toBe(again ? undefined : true)
+  if (again) {
+    expect(reply).toBe('With memory.')
+    expect(f.cli.processes[1].closed).toBe(true)
+    expect(f.cli.last.options.resume).toBeUndefined()
+    expect(f.cli.last.text(0)).toContain('Whole pack.')
+    expect(f.cli.last.text(0)).not.toMatch(/Only what is new|The old transcript/)
+    expect(f.reports.some((report) => report.resumeLost)).toBe(false)
+  }
+  f.service.stop()
+})
+
+it('a turn stopped as Claude Code names another session is not started again', async () => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  const stop = new AbortController()
+  f.cli.reply = (_message, process) => {
+    process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' })
+    stop.abort(new Error('Stopped'))
+  }
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'again', signal: stop.signal, replacement: () => ({ turnPreamble: 'Whole pack.', history: '' }) })).rejects.toThrow()
+  expect(f.cli.processes).toHaveLength(2)
   f.service.stop()
 })
 

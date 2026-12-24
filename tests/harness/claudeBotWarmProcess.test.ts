@@ -185,6 +185,28 @@ describe("a bot's warm chat process", () => {
     expect(service.releaseBotProcess('bot-home')).toBe(false)
   })
 
+  // The process of the chat ended (idle), so a new warm one resumes its session and names another: it is closed there, its
+  // calls are refused, and the chat goes on in a warm process of a new session that starts from the whole pack.
+  it('a warm process that names another session than the one resumed is closed, and the turn starts over with the whole pack', async () => {
+    const { service, cli, lockedTurn, turn, root } = fixture()
+    await turn(lockedTurn())
+    service.releaseBotProcess('bot-home')
+    const reply = cli.reply!
+    cli.reply = (message, process) => process.options.resume ? process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' }) : reply(message, process)
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+    const next = (head: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'hi', locked: lockedTurn(), headEntryId: head, turnPreamble: 'Only what is new.', replacement, onText: vi.fn() })
+    await expect(next('h1')).resolves.toBe('reply to 1')
+    expect(cli.processes).toHaveLength(3)
+    expect(cli.processes[1]!.closed).toBe(true)
+    expect(await canUse(cli.processes[1]!.options)).toMatchObject({ behavior: 'deny' })
+    expect(cli.last.text(0)).toContain('Whole pack.')
+    service.commitConversation('bot-home', 'h2')
+    await next('h2')
+    expect(cli.processes).toHaveLength(3)
+    expect(cli.last.text(1)).toContain('Only what is new.')
+    expect(replacement).toHaveBeenCalledOnce()
+  })
+
   it('an older bot probe cannot use a process after status observes another account', async () => {
     const signedIn = JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
     let holdNext = false

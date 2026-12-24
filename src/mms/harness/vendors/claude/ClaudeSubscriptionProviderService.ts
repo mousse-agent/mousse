@@ -3726,7 +3726,7 @@ export class ClaudeSubscriptionProviderService {
     } catch (error) {
       if (error instanceof ClaudeTurnCredentialsChanged) return this.chatTurn(input, false, true)
       if (error instanceof SessionMissing) {
-        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: error.sessionId })
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: error.sessionId, ...(error.detail ? { detail: error.detail } : {}) })
         console.warn('[claude-subscription] the saved session is gone; the turn starts a new one', { threadId: input.threadId })
         this.forgetConversation(input.threadId)
         return this.chatTurn(input, false)
@@ -3894,6 +3894,9 @@ export class ClaudeSubscriptionProviderService {
     const headNow = input.headEntryId ?? null
     let saved: SavedSession | undefined
     let resume: string | undefined
+    /** Set once Claude Code named another session than `resume` (`observe`), and what ends the wait for its answer. */
+    let sessionLost: SessionMissing | undefined
+    let loseSession: (error: SessionMissing) => void = () => {}
     let branch: { from: string; at: string; id: string; turns: SessionTurn[]; fork: boolean } | undefined
     let credentialIdentity: SavedSession['credentialIdentity']
     const metrics = new ClaudeMetricsCollector()
@@ -4381,7 +4384,23 @@ export class ClaudeSubscriptionProviderService {
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
       let framed = false
+      const lost = new Promise<never>((_, reject) => { loseSession = reject })
+      lost.catch(() => undefined)
+      let sessionChecked = false
       const observe = (message: SDKMessage, measure = true): void => {
+        if (sessionLost) return
+        // A bot's chat turn carries only what is new to the session it resumes. Claude Code names the session it is in
+        // before the model writes or calls anything: another one than asked for holds none of the chat, so the turn ends
+        // there and starts over in a new one. Once the model has begun, it is never sent again (`resumeLost`).
+        if (!sessionChecked && resume && !branch && input.replacement) {
+          const init = message.type === 'system' && message.subtype === 'init'
+          sessionChecked = init || mainTurnModelOutput(message)
+          if (init && message.session_id !== resume) {
+            sessionLost = new SessionMissing(resume, 'substituted_session')
+            loseSession(sessionLost)
+            return
+          }
+        }
         if (!framed) { framed = true; turnBoundaryMark(input.threadId, 'firstFrame') }
         if (message.type === 'stream_event' && !message.parent_tool_use_id) {
           if (message.event.type === 'message_start') turnBoundaryMark(input.threadId, 'messageStart')
@@ -4584,8 +4603,9 @@ export class ClaudeSubscriptionProviderService {
         aborted.catch(() => undefined)
         let outcome: Awaited<typeof liveRun.done>
         try {
-          outcome = await Promise.race([liveRun.done, aborted])
+          outcome = await Promise.race([liveRun.done, aborted, lost])
         } catch (error) {
+          if (sessionLost) throw sessionLost
           // The interrupt that ended a held turn may end the query with an error instead of a result.
           if (liveRun.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(liveRun.rateLimits)
           throw error
@@ -4690,6 +4710,8 @@ export class ClaudeSubscriptionProviderService {
               const message = next.value
               metrics.observe(message)
               oneShotMode = claudeReportedMode(message) ?? oneShotMode
+              // Seen before an older Claude Code's unlabelled frames are held back: the turn is not sent again after it.
+              if (mainTurnModelOutput(message)) sessionChecked = true
               const routed = turnOutput.take(message)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
@@ -4700,6 +4722,7 @@ export class ClaudeSubscriptionProviderService {
                 frames.sessionId = message.session_id
               // Buffered older-CLI frames are released together with the result that identifies their turn.
               for (const frame of routed) observe(frame, false)
+              if (sessionLost) throw sessionLost
               if (message.type === 'result' && routed.includes(message)) {
                 if (
                   (message.subtype !== 'success' || message.is_error || frames.rateLimits.hold) &&
@@ -4727,7 +4750,7 @@ export class ClaudeSubscriptionProviderService {
             // The query may end with an error of its own after the interrupt that ended a held turn.
             if (frames.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(frames.rateLimits)
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
-            if (!(interruptRequested && steers.length) || controller.signal.aborted) throw error
+            if (sessionLost || !(interruptRequested && steers.length) || controller.signal.aborted) throw error
           } finally {
             if (carried && turnOutput.bufferedModelOutput) carriedRead()
           }
@@ -4802,6 +4825,17 @@ export class ClaudeSubscriptionProviderService {
       input.onSession?.({ sessionId, ...(promptId ? { promptId } : {}) })
       return frames.text
     } catch (error) {
+      // The process in the other session is ended now, not left to run what it was sent; its calls are denied from here.
+      if (sessionLost) {
+        controller.abort(sessionLost)
+        if (live) this.closeLiveSession(input.threadId, live)
+        else if (query) {
+          const target = claudeQueryProcess(query)
+          target?.terminate?.()
+          void this.reapClosed(input.threadId, target)
+        }
+        throw sessionLost
+      }
       if (readUsageLimit(error)) usageLimited = true
       // Claude Code could not open the cut (its file or entry is gone) and started nothing.
       if (resume && !branch && !input.continuation && !frames.text && cutRefused(error)) throw new SessionMissing(resume)
@@ -5043,9 +5077,9 @@ class CutRefused extends Error {
   }
 }
 
-/** Claude Code has no session with the id it was asked to resume, and started nothing. */
+/** Claude Code has no session with the id it was asked to resume, or began another one: the model did nothing yet. */
 class SessionMissing extends Error {
-  constructor(readonly sessionId: string) {
+  constructor(readonly sessionId: string, readonly detail?: string) {
     super(`No conversation found with session ID: ${sessionId}`)
   }
 }
