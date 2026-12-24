@@ -224,6 +224,7 @@ import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { removeThreadAttachments } from './bridge/routed/threadFiles'
 import { forgetThreadText } from './run/forgetThreadText'
+import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
@@ -246,6 +247,7 @@ import { threadPlacement } from './workspace/threadPlacement'
 import { onThreadBranchChanged, threadHead } from './workspace/threadHeads'
 import { FollowedFolders, type FollowedPlace } from './files/FollowedFolders'
 import { schedulePlaceSweep } from './harness/oneShot/sweep'
+import { scheduleConversationSettle } from './harness/acp/presets/antigravity/idleConversations'
 import { ANTIGRAVITY_LEFTOVER_RULES } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
 import { meterToolList } from './bots/activation/toolListMeter'
@@ -721,6 +723,8 @@ export class MmsProfileServices {
   private startupWorkStopped = false
   /** Cancels the post-ready sweep of single requests' places, while it waits. */
   private cancelPlaceSweep?: () => void
+  /** Cancels the passes that checkpoint Antigravity's idle conversations. */
+  private cancelConversationSettle?: () => void
   private readonly requests = new OwnedWorkBarrier()
   private stopOperation?: Promise<void>
   private readonly ownerHandle: MmsOwnerHandle | null
@@ -1177,6 +1181,7 @@ export class MmsProfileServices {
         get: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId),
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
+        setPaused: (botId, scheduleId, paused) => this.botSchedules?.setPaused(botId, scheduleId, paused) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
         exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
         importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) }
@@ -2519,8 +2524,9 @@ export class MmsProfileServices {
   /**
    * Removes the copies of a thread deleted for good that live outside its folder (issue #3164): the folder each agent
    * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the copies of files attached to it
-   * (`removeThreadAttachments`), and the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
-   * its subagents' results, notices and fork records (`forgetThreadText`).
+   * (`removeThreadAttachments`), the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
+   * its subagents' results, notices and fork records (`forgetThreadText`), and its agents' own session files
+   * (`Harness.forgetDeletedThread`).
    * Returns what could not be removed; each part is tried whatever the others did.
    */
   private async releaseDeletedThreadCopies(taskId: string): Promise<LeftBehind[]> {
@@ -2539,7 +2545,11 @@ export class MmsProfileServices {
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
-    // What each agent kept of the sessions it ran the thread in, in its own folders, goes here too (issue #683).
+    // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
+    await remove('agent sessions', () => {
+      if (!this.harnessImpl) throw new Error('Providers are not ready yet')
+      return this.harnessImpl.forgetDeletedThread(taskId, threadSessionRefs(this.runEngine.store, taskId))
+    })
     return left
   }
 
@@ -3324,6 +3334,7 @@ export class MmsProfileServices {
     // The start's deferred passes stop at their next step; what waits for the lifecycle pass goes on (and is refused).
     this.startupWorkStopped = true
     this.cancelPlaceSweep?.()
+    this.cancelConversationSettle?.()
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
@@ -3588,6 +3599,8 @@ export class MmsProfileServices {
       stopped: stopping,
       rules: ANTIGRAVITY_LEFTOVER_RULES
     })
+    // The write-ahead logs an ended `agy` left beside its saved conversations go back into them, two minutes after ready.
+    if (!stopping()) this.cancelConversationSettle = scheduleConversationSettle(this.homeDir)
     await startupBackgroundTimed('threadRuntimes', () => this.threadRuntimes.settleRestartedThreads(stopping), log)
   }
 

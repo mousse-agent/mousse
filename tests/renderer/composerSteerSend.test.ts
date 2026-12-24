@@ -901,12 +901,11 @@ describe('follow-ups while switching between starting threads', () => {
         await w.reply()
         await settle()
         expect(rows()).toHaveLength(1)
-        there = false
         await useStore((store) => store.addMessage({ ...saved, id: 'r-prompt', queueItemId: 'r-saved', steered: false }))
         const refuse = async () => { throw Object.assign(new Error('Queued message was not found or is no longer removable.'), { code: 'queue_item_not_found' }) }
         window.mousse.queue.remove = refuse
         window.mousse.queue.promoteToSteer = refuse
-        await act(async () => { host.querySelector<HTMLButtonElement>(action === 'Remove' ? '[aria-label="Remove queued message"]' : '.queued-message-send')!.click() })
+        await act(async () => { there = false; host.querySelector<HTMLButtonElement>(action === 'Remove' ? '[aria-label="Remove queued message"]' : '.queued-message-send')!.click() })
         await settle()
         expect(rows()).toHaveLength(0)
         expect(host.textContent).not.toContain('was not found')

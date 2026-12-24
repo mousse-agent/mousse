@@ -60,6 +60,7 @@ app.whenReady().then(async () => {
 
   let tabs!: NativeTabs
   const erased: string[] = []
+  const told: unknown[] = []
   const window = new BrowserWindow({ show: false })
   const known = new Set(['kept'])
   const host = new NativeBrowserHost({
@@ -67,6 +68,7 @@ app.whenReady().then(async () => {
     profileOf: () => PROFILE,
     thread: async (_sender, threadId) => (known.has(threadId) ? { id: threadId } : null),
     createTabs: (events) => (tabs = new NativeTabs(events)),
+    control: async (_profileId, request) => (told.push(request), {}),
     erasePartition: async (partition) => {
       erased.push(partition)
       return eraseBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, partition)
@@ -225,6 +227,19 @@ app.whenReady().then(async () => {
   assert.equal(tabs.ownerOf(gone.id), undefined)
   for (let tries = 0; tries < 100 && erased.length < 2; tries++) await delay(10)
   assert.deepEqual(erased.slice(1), [browserPartition(PROFILE, { kind: 'thread' }, 'gone-thread')])
+
+  // MMS hears of a tab whose own page closed it, once, and of none closed here.
+  assert.deepEqual(told, [])
+  const portal = open('sign-in')
+  const portalLoaded = once(tabs.contents(portal.id), 'did-finish-load')
+  void tabs.navigate(portal.id, url)
+  await portalLoaded
+  await tabs.contents(portal.id).executeJavaScript(`window.signIn = open('/'); setTimeout(() => signIn.close(), 300); undefined`, true)
+  assert.equal(tabs.list({ profileId: PROFILE, threadId: 'sign-in' }).length, 2)
+  for (let tries = 0; tries < 300 && told.length === 0; tries++) await delay(10)
+  assert.equal(tabs.list({ profileId: PROFILE, threadId: 'sign-in' }).length, 1)
+  assert.deepEqual(told, [{ op: 'gone' }])
+
   const kept = open('kept')
   host.threadArchived(PROFILE, 'kept')
   assert.equal(tabs.ownerOf(kept.id), undefined)

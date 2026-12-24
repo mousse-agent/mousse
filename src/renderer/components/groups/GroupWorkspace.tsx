@@ -18,6 +18,7 @@ import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupMemberBotApproval } from './GroupMemberBotApproval'
+import { GroupAgentsConsent } from './GroupAgentsConsent'
 import { GroupBots } from './GroupBots'
 import { buildGroupBotLooks, parseWireBotLook, useGroupBotBindings, useSyncGroupBotLooks } from './groupBotLooks'
 import { useBotsStore } from '../../stores/botsStore'
@@ -520,6 +521,7 @@ function GroupWorkspaceContent({
           </div>
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
+        <GroupAgentsConsent groupId={group.groupId} />
         {channelError ? (
           <ChannelErrorBar error={channelError} retrying={channelRetrying} onRetry={onRetry} />
         ) : (

@@ -82,6 +82,12 @@ export function guessMimeTypeFromFilename(name: string): string | undefined {
   }
 }
 
+/**
+ * What the agent reads for images sent with no words of their own. The person typed nothing, so nothing shows it:
+ * the images are the message.
+ */
+export const IMAGE_ONLY_TEXT = '[Image attachment]'
+
 const BROWSER_ELEMENT_BLOCK_RE =
   /\[Selected browser element\]\n([\s\S]*?)\n\[\/Selected browser element\]/g
 
@@ -192,7 +198,8 @@ export function composerPartsFromMarkers(markers: string): { text: string; brows
   return { text, browserElements, references: extracted.references, files }
 }
 
-export function parseUserMessageContent(content: string): ParsedUserMessageContent {
+/** @param hasImages The message has images, so the text that stands for them alone (`IMAGE_ONLY_TEXT`) is left out. */
+export function parseUserMessageContent(content: string, hasImages = false): ParsedUserMessageContent {
   const attachedFiles: AttachedFileEntry[] = []
   const browserElements: ParsedBrowserElement[] = []
   const extracted = extractChatReferences(content)
@@ -212,6 +219,7 @@ export function parseUserMessageContent(content: string): ParsedUserMessageConte
   })
 
   text = text.replace(/\n{3,}/g, '\n\n').trim()
+  if (hasImages && text === IMAGE_ONLY_TEXT) text = ''
 
   return { text, attachedFiles, browserElements, references: extracted.references }
 }

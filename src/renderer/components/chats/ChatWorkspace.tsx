@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useChatsStore } from '../../stores/chatsStore'
 import { GroupCreationDialog } from '../groups/GroupCreationDialog'
+import { PendingGroupWorkspace } from '../groups/PendingGroupWorkspace'
 import { GroupWorkspace } from '../groups/GroupWorkspace'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { useBotsPolling, useBotsStore } from '../../stores/botsStore'
@@ -16,12 +18,14 @@ const FIRST_BOT_LOOK: BotLook = { colour: 'coral', accessory: 'headphones' }
 
 export function ChatWorkspace() {
   const inGroup = useGroupsStore((s) => s.connected && !!s.target)
+  const pendingGroup = useGroupCreations((s) => s.items.find((item) => item.request.opId === s.shown))
   const activeBotId = useChatsStore((s) => s.activeBotId)
   const bots = useBotsStore((s) => s.bots)
   const bot = activeBotId ? bots.find((entry) => entry.id === activeBotId) : undefined
   useBotsPolling()
   const newBot = () => useBotsStore.getState().openNewBot()
   if (inGroup) return <GroupWorkspace />
+  if (pendingGroup) return <PendingGroupWorkspace item={pendingGroup} />
   if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   return <main className="chat-workspace" aria-label="Chats workspace">
     <section className="chat-conversation">

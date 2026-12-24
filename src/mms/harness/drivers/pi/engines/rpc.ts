@@ -181,6 +181,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     },
     credentialsChanged: () => credential.changed(),
     forgetConversation: (threadId) => engine.forgetConversation(threadId),
+    forgetThread: (threadId, sessionIds) => engine.forgetThread(threadId, sessionIds),
     terminate: (ref) => engine.terminate(ref),
     stop: () => engine.stop()
   }

@@ -117,7 +117,8 @@ export interface BotToolHost {
     remove(botId: string, scheduleId: string): boolean
     /** The calling thread ends only the schedule on its own activation. */
     done?(threadId: string, why: string): void
-    list(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; leftOff?: string }>
+    /** `from`: the chat turn that lists them; its next message shows each as a card, as `add` does. */
+    list(botId: string, from?: string): Array<{ scheduleId: string; label: string; nextAt?: string; leftOff?: string }>
   }
   /** `look`: the fields given replace the bot's own, the rest stay. */
   setProfile(botId: string, p: { name?: string; description?: string; look?: Partial<import('../../shared/bots/personal/look').BotLook> }): void
@@ -245,9 +246,13 @@ export interface BotToolHost {
   }
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {
-    add(botId: string, from: string, input: { dueAt: string; text: string; work?: { title: string; brief: string } }): { reminderId: string; dueAt: string; already?: true }
-    /** `wake`: it is a wake, and what it waits for ("when acme/app#12 merges", "at its time"). */
-    list(botId: string): Array<{ reminderId: string; dueAt: string; text: string; ownerSet?: boolean | null; work?: string; wake?: string }>
+    /** The turn's next message shows it as a card (`card`). */
+    add(botId: string, from: string, input: { dueAt: string; text: string; work?: { title: string; brief: string } }): { reminderId: string; dueAt: string; already?: true; card?: true }
+    /**
+     * `wake`: it is a wake, and what it waits for ("when acme/app#12 merges", "at its time"). `from`: the chat turn that
+     * lists them; its next message shows each reminder (not a wake) as a card.
+     */
+    list(botId: string, from?: string): Array<{ reminderId: string; dueAt: string; text: string; ownerSet?: boolean | null; work?: string; wake?: string }>
     cancel(botId: string, reminderId: string): boolean
   }
   /**

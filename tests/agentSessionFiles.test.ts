@@ -1,0 +1,169 @@
+/**
+ * What each agent CLI keeps of a thread's sessions outside Mousse's folders goes when the thread is deleted for good
+ * (issue #683).
+ *
+ * Inputs, as rows below:
+ * - which agent: Claude Code (its home's `projects/`, `session-env/`, `file-history/`), Codex (`thread/delete`, or its
+ *   `sessions/` and `archived_sessions/` files when Codex cannot be asked), Pi (its entry's `sessions/`);
+ * - which session: the thread's current one, an earlier one Mousse recorded for its runs, one another thread names
+ *   too (a fork's source), another thread's, an archived thread's that is not deleted;
+ * - the purge: a person's Delete takes the sessions Mousse recorded for the thread's runs.
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
+import type { ModelCatalog } from '../src/shared/modelCatalog'
+import { removeCodexRollouts } from '../src/mms/harness/sessionFiles'
+import { savedSessionFile } from '../src/mms/harness/vendors/claude/savedSessions'
+import { setup } from './harness/piRpcEngineFixture'
+import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
+import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+
+const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
+const scratch: string[] = []
+const folder = (prefix: string): string => {
+  const path = mkdtempSync(join(tmpdir(), prefix))
+  scratch.push(path)
+  return path
+}
+const write = (path: string, text = 'what the person wrote'): void => {
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, text)
+}
+let claudeHome: string
+beforeEach(() => {
+  claudeHome = folder('claude-home-')
+  vi.stubEnv('CLAUDE_CONFIG_DIR', claudeHome)
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
+
+/** Claude Code's files of one session, as it writes them: its transcript, the folder beside it, and its own folders. */
+function claudeSession(project: string, sessionId: string): string[] {
+  const files = [
+    join(claudeHome, 'projects', project, `${sessionId}.jsonl`),
+    join(claudeHome, 'projects', project, sessionId, 'subagents', 'agent-1.jsonl'),
+    join(claudeHome, 'session-env', sessionId, 'env'),
+    join(claudeHome, 'file-history', sessionId, 'notes.md@v1')
+  ]
+  for (const file of files) write(file)
+  return files
+}
+
+/** The profile's own Claude service, with a saved session per thread as `sessions` says. */
+function claudeService(sessions: Record<string, object>) {
+  const home = folder('claude-service-')
+  const directory = join(home, 'providers', 'claude-subscription')
+  write(join(directory, 'settings.json'), JSON.stringify({ loginPolicy: 'cli' }))
+  for (const [threadId, session] of Object.entries(sessions)) write(savedSessionFile(directory, threadId), JSON.stringify({ threadId, session }))
+  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), { modelCatalog: () => NO_CATALOG })
+  return { service, saved: (threadId: string) => existsSync(savedSessionFile(directory, threadId)) }
+}
+
+describe('Claude Code', () => {
+  const gone = '11111111-1111-4111-8111-111111111111'
+  const older = '22222222-2222-4222-8222-222222222222'
+  const other = '33333333-3333-4333-8333-333333333333'
+  const source = '44444444-4444-4444-8444-444444444444'
+
+  it('a deleted thread\'s sessions go from Claude Code\'s home, with Mousse\'s record of its prompts; no other session goes', async () => {
+    const goneFiles = [...claudeSession('-work-a', gone), ...claudeSession('-work-b', older)]
+    const kept = [...claudeSession('-work-a', other), ...claudeSession('-work-a', source)]
+    const { service, saved } = claudeService({
+      gone: { sessionId: gone, cwd: '/work/a', turns: [{ prompt: 'what the person wrote' }] },
+      other: { sessionId: other, cwd: '/work/a' },
+      // A fork made from a session the deleted thread recorded: that session is not only the deleted thread's.
+      fork: { sessionId: '55555555-5555-4555-8555-555555555555', cwd: '/work/a', fork: { from: source, at: 'entry-1' } }
+    })
+    await service.forgetThread('gone', [older, source])
+    for (const file of goneFiles) expect(existsSync(file), file).toBe(false)
+    for (const file of kept) expect(readFileSync(file, 'utf8'), file).toBe('what the person wrote')
+    // The project folders other sessions share stay.
+    expect(readdirSync(join(claudeHome, 'projects')).sort()).toEqual(['-work-a', '-work-b'])
+    expect(['gone', 'other', 'fork'].filter(saved)).toEqual(['other', 'fork'])
+  })
+})
+
+describe('Codex', () => {
+  const id = (n: number) => `0199aaaa-0000-7000-8000-00000000000${n}`
+  const rollout = (home: string, n: number, where = join('sessions', '2026', '12', '15')) => join(home, where, `rollout-2026-12-15T10-00-0${n}-${id(n)}.jsonl`)
+
+  it('without Codex to ask, a deleted thread\'s session files go from its sessions and archived sessions; another thread\'s stay', async () => {
+    const home = folder('codex-home-')
+    const goneFiles = [rollout(home, 1), rollout(home, 2, join('sessions', '2026', '11', '30')), rollout(home, 3, 'archived_sessions')]
+    const kept = [rollout(home, 4), rollout(home, 5, 'archived_sessions'), join(home, 'history.jsonl'), join(home, 'session_index.jsonl')]
+    for (const file of [...goneFiles, ...kept]) write(file)
+    await removeCodexRollouts(home, [id(1), id(2), id(3), '../../history'])
+    for (const file of goneFiles) expect(existsSync(file), file).toBe(false)
+    for (const file of kept) expect(readFileSync(file, 'utf8'), file).toBe('what the person wrote')
+  })
+})
+
+describe('Pi', () => {
+  const cleanups: Array<() => unknown> = []
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+  it('a deleted thread\'s sessions go from its entry\'s sessions folder, with its record; another thread\'s stay', async () => {
+    const { engine, stateDir } = await setup(cleanups)
+    const session = (name: string) => join(stateDir, 'sessions', `2026-12-15T10-00-00-000Z_${name}.jsonl`)
+    for (const name of ['gone-now', 'gone-before', 'kept-now', 'shared']) write(session(name))
+    write(join(stateDir, 'threads.json'), JSON.stringify({
+      gone: { sessionId: 'gone-now', historyFingerprint: 'x' },
+      kept: { sessionId: 'kept-now', historyFingerprint: 'y' },
+      // A session another thread names stays, whoever else recorded it.
+      fork: { sessionId: 'shared', historyFingerprint: 'z', pendingFork: true }
+    }))
+    await engine.forgetThread('gone', ['gone-before', 'shared'])
+    expect(existsSync(session('gone-now'))).toBe(false)
+    expect(existsSync(session('gone-before'))).toBe(false)
+    expect(existsSync(session('kept-now'))).toBe(true)
+    expect(existsSync(session('shared'))).toBe(true)
+    expect(Object.keys(JSON.parse(readFileSync(join(stateDir, 'threads.json'), 'utf8')) as object).sort()).toEqual(['fork', 'kept'])
+  })
+})
+
+describe('a deleted thread\'s agent sessions', () => {
+  const purgeDone = (services: MmsProfileServices): Promise<void> => services.deletesSettled()
+  /** A run of `threadId` on Claude Code, as the run engine records it, its attempt naming `sessionId`. */
+  const ranOn = (services: MmsProfileServices, threadId: string, sessionId: string): void => {
+    const store = services.runEngine.store
+    const run = store.createRun({ threadId, source: 'gui' })
+    const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
+    store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'completed', providerRef: { provider: 'claude-subscription', instanceId: 'claude', model: 'sonnet', sessionId } })
+    store.casRunStatus({ runId: run.runId, expectedEpoch: run.epoch, status: 'completed', patch: { completedAt: new Date().toISOString() } })
+  }
+
+  it('go with a person\'s Delete, by the sessions its runs recorded; another thread\'s and an archived thread\'s stay', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const thread = f.services.threads.createThread('No project')
+      const another = f.services.threads.createThread('Another thread')
+      const archived = f.services.threads.createThread('Archived, not deleted')
+      const ids = { thread: '66666666-6666-4666-8666-666666666666', earlier: '77777777-7777-4777-8777-777777777777', another: '88888888-8888-4888-8888-888888888888', archived: '99999999-9999-4999-8999-999999999999' }
+      ranOn(f.services, thread.id, ids.thread)
+      ranOn(f.services, thread.id, ids.earlier)
+      ranOn(f.services, another.id, ids.another)
+      ranOn(f.services, archived.id, ids.archived)
+      // A session the runs of another thread name too is not only the deleted thread's: it stays.
+      const shared = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      ranOn(f.services, thread.id, shared)
+      ranOn(f.services, another.id, shared)
+      const goneFiles = [...claudeSession('-work-a', ids.thread), ...claudeSession('-work-b', ids.earlier)]
+      const kept = [...claudeSession('-work-a', ids.another), ...claudeSession('-work-b', ids.archived), ...claudeSession('-work-a', shared)]
+      await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
+      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+
+      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await purgeDone(f.services)
+
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
+      for (const file of goneFiles) expect(existsSync(file), file).toBe(false)
+      for (const file of kept) expect(readFileSync(file, 'utf8'), file).toBe('what the person wrote')
+    } finally { await f.close() }
+  }, 60_000)
+})

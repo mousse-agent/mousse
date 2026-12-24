@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
@@ -540,6 +540,30 @@ describe('a long thread of another computer', () => {
       ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, messageId: 'message-4', src: 'C:%5Cshots%5Cpage.png', offset: 0 })],
       ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, offset: 5 })]
     ])
+  })
+
+  it('checks a picture read before with one byte, and reads it again only when the file changed', async () => {
+    const bytes = Buffer.from('nine byte')
+    let mtimeMs = 7
+    const before = request.getMockImplementation()!
+    onTestFinished(() => { request.mockImplementation(before) })
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { offset, length } = params as { offset: number; length: number }
+      return { mimeType: 'image/png', size: bytes.length, mtimeMs, data: bytes.subarray(offset, offset + length).toString('base64') }
+    })
+    const lengths = () => calls.splice(0).map((call) => (call.params as { length: number }).length)
+    const ask = (known?: { size: number; mtimeMs: number }) => invoke('threads:replyImage', REMOTE, 'message-4', 'C:%5Cshots%5Cpage.png', known)
+
+    expect(await ask({ size: bytes.length, mtimeMs: 7 })).toBeNull()
+    expect(lengths()).toEqual([1])
+    mtimeMs = 8
+    expect(Buffer.from(((await ask({ size: bytes.length, mtimeMs: 7 })) as { data: Uint8Array }).data)).toEqual(bytes)
+    expect(lengths()).toEqual([1, expect.any(Number)])
+    expect(await ask({ size: 3, mtimeMs: 8 })).not.toBeNull()
+    expect(lengths()).toEqual([1, expect.any(Number)])
+    expect(await ask()).not.toBeNull()
+    expect(lengths()).toEqual([expect.any(Number)])
   })
 
   describe('a file a reply of the thread hands over, copied for a window', () => {

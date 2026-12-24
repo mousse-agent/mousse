@@ -713,3 +713,48 @@ it('lists discovered-only hosted Groups, enrolls on open, and surfaces terminal 
   expect(state().view?.channel.channelId).toBe(genId)
   expect(state().channelError).toBeNull()
 })
+
+it('keeps a Group it cannot reach in the list with its channels, says why, and opens it once it answers', async () => {
+  const api = atlas()
+  const list = api['groups.list'],
+    info = api['groups.info']
+  state().activate('unreachable')
+  await state().connect('unreachable', api)
+  await state().open('atlas', 'design')
+  const row = { groupId: 'atlas', name: 'Atlas', unreachable: 'no_capacity', channels: [] } as never
+  api['groups.list'] = async () => ({ groups: [row, ...(await list({})).groups.slice(1)] })
+  api['groups.info'] = async (input) => {
+    if (input.groupId === 'atlas') throw { code: 'pass_required' }
+    return info(input)
+  }
+  await state().refresh()
+  expect(state().listError).toBeNull()
+  expect(state().groups.map((g) => [g.groupId, g.unreachable, g.channels.length])).toEqual([
+    ['atlas', 'no_capacity', 2],
+    ['second', undefined, 1]
+  ])
+  expect(state()).toMatchObject({ target: { channelId: 'design' }, view: null, channelError: { retryable: true } })
+  expect(state().channelError?.message).toContain('not ready')
+  await state().open('second')
+  expect(state().view?.group.groupId).toBe('second')
+
+  Object.assign(api, { 'groups.list': list, 'groups.info': info })
+  await state().open('atlas', 'design')
+  expect(state().view?.channel.name).toBe('design')
+  expect(state().groups[0].unreachable).toBeUndefined()
+})
+
+it('says why a Group cannot be opened when it was never read here, and opens it once it answers', async () => {
+  const api = atlas()
+  const list = api['groups.list']
+  const row = { groupId: 'atlas', name: 'Atlas', unreachable: 'not_plus', channels: [] } as never
+  api['groups.list'] = async () => ({ groups: [row, ...(await list({})).groups.slice(1)] })
+  state().activate('never-read')
+  await state().connect('never-read', api)
+  await state().open('atlas')
+  expect(state().channelError?.message).toContain('Mousse Plus plan')
+  expect(state().target?.groupId).toBe('atlas')
+  api['groups.list'] = list
+  await state().open('atlas')
+  expect(state().view?.channel.isGeneral).toBe(true)
+})
