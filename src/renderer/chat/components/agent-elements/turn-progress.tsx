@@ -341,7 +341,7 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   // The agent is done for now, and the reply stays open for a command that went on in the background.
   if (step?.kind === "command") {
     const command = shortCommand(step.command);
-    return { kind: "command", label: "Waiting for", detail: command || "a command", title: "The reply goes on when it ends. A message goes in at once." };
+    return { kind: "command", label: "Waiting for", detail: command || "a command", title: "The reply goes on when it ends. You can send a message now; the command keeps running." };
   }
 
   // Subagents still starting have no card yet: the line stands for them until each has a name and a task.

@@ -46,8 +46,12 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
   let longAnswer = 0
   /** That request gets no answer at all. */
   let silent = false
+  /** The second request runs another command, which moves too; the answer to the third goes on until both ended. */
+  let second = ''
   /** What each request of the thread's own agent held after its first prompt, newest last. */
   const requests: string[] = []
+  /** The newest of them, first prompt included. */
+  let whole = ''
   const open = new Set<ServerResponse>()
 
   beforeAll(async () => {
@@ -62,6 +66,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
         const prompt = texts.findIndex((text) => text.includes(`start ${label}`))
         const main = Boolean(body.tools?.length) && prompt !== -1
         if (main) requests.push(texts.slice(prompt + 1).join('\n'))
+        if (main) whole = texts.join('\n')
         open.add(res)
         res.on('close', () => open.delete(res))
         if (main && silent && requests.length === longAnswer) return
@@ -74,14 +79,16 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
           res.end()
         }
         send('message_start', { message: { id: `m${Date.now()}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } })
-        if (main && requests.length === 1) {
-          send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_${label}`, name: 'Bash', input: {} } })
-          send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command, description: 'Run the tests', timeout: 2_000 }) } })
+        const run = !main ? '' : requests.length === 1 ? command : requests.length === 2 ? second : ''
+        if (run) {
+          send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_${label}${requests.length === 2 ? '_2' : ''}`, name: 'Bash', input: {} } })
+          send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: run, description: 'Run the tests', timeout: 2_000 }) } })
           return end('tool_use')
         }
         send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
         send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: main ? `Reply ${requests.length}` : 'ok' } })
-        if (!main || requests.length !== longAnswer) return end('end_turn')
+        if (!main || requests.length !== (second ? 3 : longAnswer)) return end('end_turn')
+        if (second) setTimeout(() => { clearInterval(words); end('end_turn') }, 6_000)
         const words = setInterval(() => {
           if (res.destroyed) return clearInterval(words)
           send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '.' } })
@@ -105,7 +112,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
   })
 
   /** A thread whose command ran past its limit: Claude Code moved it, and its reply waits for it (or is still written). */
-  async function moved(name: string, options: { seconds: number; longAnswer?: number; silent?: boolean }) {
+  async function moved(name: string, options: { seconds: number; longAnswer?: number; silent?: boolean; two?: boolean }) {
     label = name
     longAnswer = options.longAnswer ?? 0
     silent = options.silent === true
@@ -116,6 +123,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     // Each start of the command writes a line: its own process and the Claude Code process that runs it.
     const started = join(home, 'started')
     command = `echo "$$ $PPID" >> '${started}'; echo first line; sleep ${options.seconds}; echo last line; (exit 3)`
+    second = options.two ? 'sleep 4; (exit 4)' : ''
     vi.stubEnv('MOUSSE_HOME', home)
     vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, 'claude-config'))
     const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-ant-api03-live-moved', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
@@ -147,15 +155,22 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     first.catch(() => undefined)
     await waitFor(() => d.engine.movedCommands.get(thread.id, `toolu_${name}`) !== undefined, 'the command to move', 60_000)
     const waits = () => d.orch.getTurnState(thread.id).step?.kind === 'command'
-    if (longAnswer !== 2) await waitFor(waits, 'the reply to wait for the command', 60_000)
+    if (longAnswer !== 2 && !second) await waitFor(waits, 'the reply to wait for the command', 60_000)
     const [pid, claude] = readFileSync(started, 'utf8').trim().split(' ').map(Number) as [number, number]
     const record = d.engine.movedCommands.get(thread.id, `toolu_${name}`)!
     return {
-      d, id: thread.id, next, waits, done: first, pid, claude, output: record.outputFile!,
+      d, id: thread.id, send, next, waits, done: first, pid, claude, output: record.outputFile!,
       starts: () => readFileSync(started, 'utf8').trim().split('\n').length,
-      records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands').get()!.n),
+      /** The commands the agent was not told of yet. */
+      records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands WHERE told_turn IS NULL').get()!.n),
       replies: () => d.orch.getMessages(thread.id).filter((message) => message.role === 'assistant').map((message) => message.content),
       steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { source: 'gui-steer' })).toMatchObject({ steered: true }),
+      /** Undo of the last turn, as `actions.undoLatest` does it. */
+      undo: () => {
+        const messages = d.orch.getMessagesForPersistence(thread.id).filter((message) => message.hiddenBeforeUndo === undefined)
+        const turn = messages.at(-1)!.turnId
+        d.orch.restoreConversationBoundary(thread.id, d.orch.getMessagesForPersistence(thread.id).findIndex((message) => message.turnId === turn), { headEntryId: null } as never)
+      },
       row: () => d.orch.getMessages(thread.id).find((message) => message.activity?.callId === `toolu_${name}`)!.activity as unknown as Record<string, unknown>
     }
   }
@@ -175,11 +190,51 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     // The report can come before the file has the exit code: the row waits for it, a second at most.
     await waitFor(() => w.row().status !== 'done', 'the row to have its end')
     expect(w.row()).toMatchObject({ status: 'failed', exitCode: 3, output: 'first line\nlast line\n' })
-    console.log('[msgs]', JSON.stringify(w.d.orch.getMessages(w.id)).slice(0, 3000))
     // One reply holds both.
     expect(w.replies()).toEqual(['Reply 2\n\nReply 3'])
     // Claude Code told it: Mousse says nothing more.
     expect(await w.next()).not.toContain('How commands of yours')
+  }, 120_000)
+
+  it('a queued message starts its own turn at once, and that reply takes the end; without that turn the next prompt tells it', async () => {
+    const w = await moved('queued', { seconds: 12 })
+    const at = Date.now()
+    expect(await w.send('also the README')).toMatchObject({ queued: true })
+    await waitFor(() => requests.length === 3, 'the message to reach the agent', 20_000)
+    expect(Date.now() - at).toBeLessThan(5_000)
+    expect(requests[2]).toContain('also the README')
+    await w.done
+    await waitFor(w.waits, 'the next reply to wait', 20_000)
+    expect(alive(w.pid)).toBe(true)
+    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.id), 'the next reply to end', 60_000)
+    expect(requests).toHaveLength(4)
+    expect(requests[3]).toMatch(/exit code 3/)
+    expect(w.replies()).toEqual(['Reply 2', 'Reply 3\n\nReply 4'])
+    expect(w.starts()).toBe(1)
+    expect(w.records()).toBe(0)
+    // Without the turn that told it, the agent does not know any more.
+    w.undo()
+    await w.next()
+    expect(whole).toContain(`finished with exit code 3. Output: ${w.output}`)
+    await w.next()
+    // Once in the conversation, not once per prompt.
+    expect(whole.split('How commands of yours')).toHaveLength(2)
+  }, 120_000)
+
+  it('two commands end while the agent writes: one more answer for both, and the reply ends within seconds', async () => {
+    const w = await moved('two', { seconds: 6, two: true })
+    await waitFor(() => requests.length === 4, 'the agent to be told', 60_000)
+    expect(requests[3]).toMatch(/exit code 3/)
+    expect(requests[3]).toMatch(/exit code 4/)
+    const at = Date.now()
+    await w.done
+    expect(Date.now() - at).toBeLessThan(10_000)
+    expect(requests).toHaveLength(4)
+    // Claude Code names one of them as told. Nothing proves the other, so the next prompt tells it once more.
+    expect(w.records()).toBe(1)
+    await w.next()
+    expect(whole).toContain('How commands of yours')
+    expect(w.records()).toBe(0)
   }, 120_000)
 
   it('a message goes in while the reply waits, and the command runs on to its end in the same reply', async () => {

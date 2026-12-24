@@ -182,7 +182,7 @@ describe('large run events are stored compressed', () => {
       expect(asBefore).toThrow(expect.objectContaining({ code: 'downgrade_unsupported' }))
 
       reopen()
-      db.database.prepare("INSERT INTO moved_commands VALUES('t', 'c1', 't1', 'npm test', NULL, NULL, 1)").run()
+      db.database.prepare("INSERT INTO moved_commands VALUES('t', 'c1', 't1', 'npm test', NULL, NULL, 1, NULL, NULL)").run()
       expect(restoreTextPayloads(db)).toBe(2)
       asBefore()
       expect(db.database.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'moved_commands'").get()!.n).toBe(0)

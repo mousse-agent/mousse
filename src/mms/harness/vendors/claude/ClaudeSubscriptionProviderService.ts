@@ -3576,7 +3576,10 @@ export class ClaudeSubscriptionProviderService {
         // While a person is asked about the call it does not run: a steer waits for their answer instead, and never gives it.
         const asking = <T>(ask: () => Promise<T>): Promise<T> => {
           input.onToolAwaiting?.(context.toolUseID, true)
-          return ask().finally(() => input.onToolAwaiting?.(context.toolUseID, false))
+          return ask().finally(() => {
+            this.live.get(input.threadId)?.callAllowed(context.toolUseID)
+            input.onToolAwaiting?.(context.toolUseID, false)
+          })
         }
         // Mousse's own tools are scoped by the run's credential (caller thread, read-only child);
         // the server refuses what the run may not do, so they need no extra prompt.
@@ -4145,7 +4148,7 @@ export class ClaudeSubscriptionProviderService {
     // Stop remains distinct, and the result that follows is read as the usage limit.
     const endHeldTurn = () => {
       const seen = liveRun ? liveRun.rateLimits : frames.rateLimits
-      if (seen.hold || controller.signal.aborted || (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen || liveRun.waitingAt))) return
+      if (seen.hold || controller.signal.aborted || (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen || liveRun.wait))) return
       if (!seen.held(Date.now(), this.dependencies.usageLimitHoldMs ?? USAGE_LIMIT_HOLD_MS)) return
       seen.hold = true
       if (live && liveRun) void live.interrupt().catch(() => undefined)
@@ -4555,7 +4558,8 @@ export class ClaudeSubscriptionProviderService {
       }
       if (live && liveRun) {
         liveRun.onRead = steerRead
-        liveRun.onWaiting = (command) => input.onStatus?.(command === undefined ? 'waiting' : { command })
+        const [session, waiting] = [live, liveRun]
+        liveRun.onWaiting = (command) => input.onStatus?.(command === undefined ? 'waiting' : { command, end: () => session.releaseWait(waiting) })
         liveRun.onTaken = (id) => {
           const entry = pushedSteers.get(id)
           if (entry && !entry.settled) input.delivery?.taken(entry.token)

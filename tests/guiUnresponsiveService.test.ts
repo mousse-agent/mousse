@@ -21,7 +21,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController, type GuiMmsControllerOptions } from '../src/main/mms/GuiMmsController'
 import { LocalMmsClient } from '../src/mms/protocol/client'
-import { readStopRequest } from '../src/cli/mmsRuntime'
+import { clearStopRequest, readStopRequest } from '../src/cli/mmsRuntime'
 import { readOwnerRecord } from '../src/mms/ownership/MmsOwnerLease'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -246,6 +246,60 @@ describe('a service that stops answering', () => {
 
     // The new service answers.
     await expect(a.gui.request('profiles.status', {})).resolves.toBeDefined()
+  })
+
+  /** Takes back every stop it may (`unresponsive`), as a service whose main thread runs does; says how many. */
+  const takesStopsBack = (home: string, service: Service, after: () => boolean = () => true) => {
+    const taken = { count: 0 }
+    const timer = setInterval(() => {
+      if (service.stopped) return clearInterval(timer)
+      if (readStopRequest(home, service.token)?.reason !== 'unresponsive' || !after()) return
+      clearStopRequest(home, service.token)
+      taken.count += 1
+    }, 20)
+    return taken
+  }
+
+  it('runs, takes its stop back and still answers nothing: the next stop stands, and it is replaced', async () => {
+    const home = newHome()
+    const stuck = await startService(home)
+    const a = app(home, { unresponsiveService: { stopGraceMs: 1_000 } })
+    a.endsProcessOf(stuck)
+    await a.gui.start()
+    const taken = takesStopsBack(home, stuck)
+    stuck.front.mode = 'stuck'
+    stuck.front.drop()
+
+    await vi.waitFor(() => expect(a.events()).toContain('service.restored'), { timeout: 20_000, interval: 50 })
+    expect(taken.count).toBe(1)
+    expect(a.events().filter((event) => event === 'service.unresponsive')).toHaveLength(2)
+    expect(a.spawn).toHaveBeenCalledTimes(1)
+    expect(readOwnerRecord(home)?.token).toBe(a.started[0]!.token)
+  })
+
+  it('is kept when the app itself was held past the limit: only the time the app ran counts', async () => {
+    const home = newHome()
+    const service = await startService(home)
+    const a = app(home, { unresponsiveService: { stopGraceMs: 3_000 } })
+    a.endsProcessOf(service)
+    await a.gui.start()
+    service.front.mode = 'stuck'
+    service.front.drop()
+    await vi.waitFor(() => expect(a.events()).toContain('service.unresponsive'), { timeout: 20_000, interval: 5 })
+
+    // The app wakes up an hour later by the clock, and the service a moment after it.
+    const now = Date.now
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 60 * 60_000)
+    const woke = now()
+    takesStopsBack(home, service, () => {
+      if (now() - woke < 500) return false
+      service.front.mode = 'pass'
+      return true
+    })
+    await vi.waitFor(() => expect(a.gui.connectionState).toBe('ready'), { timeout: 20_000, interval: 50 })
+    expect(a.events()).toContain('service.answers-again')
+    expect(a.ended).toEqual([])
+    expect(a.spawn).not.toHaveBeenCalled()
   })
 
   const probing = { unresponsiveService: { probeIdleMs: PROBE_IDLE_MS } }

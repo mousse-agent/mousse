@@ -1,19 +1,25 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type RequestListener } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { loadDictationSelection } from '../src/renderer/dictation/selection'
 import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
-import { loadReadAloudSelection } from '../src/renderer/readAloud/selection'
+import { loadReadAloudSelection, saveReadAloudSelection } from '../src/renderer/readAloud/selection'
 import { parseSpeechPreferences, voiceFor } from '../src/renderer/speech/speechPreferences'
 import type { LlmProviderOption } from '../src/shared/settings'
-import { onlineVoiceAbility } from '../src/shared/voiceModels'
+import { onlineVoiceAbility, tellVoiceAbility, type VoiceAbility } from '../src/shared/voiceModels'
 
 /**
  * Which online voice models Mousse offers, what each can do, what it sends for one, and that a choice saved earlier
  * still stands. Inputs that change the outcome: the provider, the model's family, a model the user added by id (it has
- * only an id and a label), a voice the model does not have, and a saved choice whose provider is signed out.
+ * only an id and a label), a voice the model does not have, and a saved choice whose provider is signed out. For
+ * OpenRouter: a key or its browser sign-in, batch models, models without voices or without a playable format, a restart,
+ * no network, one list that fails or is empty, a damaged file. For a server the person added: a key or none, and whether
+ * its list says what a model does, gives facts that fit its known name, only names it, or neither. For every address: a
+ * redirect.
  */
 
 let dir: string
@@ -43,14 +49,13 @@ const CATALOG = [
     'gpt-5', 'whisper-1', 'gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'gpt-4o-transcribe-diarize',
     'tts-1', 'tts-1-hd', 'gpt-4o-mini-tts', 'gpt-4o-mini-tts-2025-12-15', 'gpt-realtime'
   ]),
-  provider('openrouter', 'OpenRouter', ['openai/whisper-1', 'openai/gpt-4o-mini-tts', 'canopylabs/orpheus-v1-english']),
-  provider('local-box', 'My server', ['whisper-1', 'tts-1', 'kokoro-tts'])
+  provider('mistral', 'Mistral', ['whisper-1', 'tts-1'])
 ]
 
 const NINE = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
 
 describe('online voice models on offer', () => {
-  it('lists the models that listen and the models that speak, in the providers\' order, from OpenAI and Groq only', () => {
+  it('lists the models that listen and the models that speak, in the providers\' order, by the names of OpenAI and Groq', () => {
     expect(listed('listen', CATALOG)).toEqual([
       'Groq · WHISPER-LARGE-V3 (groq:whisper-large-v3)',
       'Groq · WHISPER-LARGE-V3-TURBO (groq:whisper-large-v3-turbo)',
@@ -92,7 +97,7 @@ describe('online voice models on offer', () => {
 describe('what is sent to the provider', () => {
   let sent: Array<{ url: string; authorization: string; body: unknown }>
   const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
-    sent.push({ url: String(url), authorization: (init!.headers as Record<string, string>).Authorization, body: init!.body })
+    sent.push({ url: String(url), authorization: new Headers(init!.headers).get('authorization')!, body: init!.body })
     return String(url).endsWith('/audio/speech') ? new Response(new Uint8Array([1, 2])) : new Response(JSON.stringify({ text: ' Hello. ' }))
   }) as typeof fetch
 
@@ -131,7 +136,7 @@ describe('what is sent to the provider', () => {
   })
 
   it.each([
-    ['openrouter', 'openai/gpt-4o-mini-tts', 'openai/whisper-1'],
+    ['openrouter', 'openai/gpt-4o-mini-tts:batch', 'openai/whisper-1:batch'],
     ['openai', 'gpt-5', 'gpt-4o-transcribe-diarize'],
     ['groq', 'another-tts', 'llama-3.3-70b-versatile']
   ])('sends nothing for %s models it does not offer', async (providerId, speaks, listens) => {
@@ -161,8 +166,232 @@ describe('what is sent to the provider', () => {
     vi.stubEnv('OPENAI_API_KEY', undefined)
     await service.logout('openai')
     await expect(run(fetchImpl)).rejects.toThrow(/not signed in/)
+    // A subscription's token is no API key.
+    await service.credentials.modify('openai', async () => ({ type: 'oauth', access: 'chatgpt-token', refresh: 'r', expires: Date.now() + 3_600_000 }))
+    await expect(run(fetchImpl)).rejects.toThrow(/not signed in/)
     expect(sent).toEqual([])
     vi.unstubAllEnvs()
+  })
+
+  it.each(['openai', 'openrouter', 'a server the person added'])('takes neither the text nor the recording of %s to an address it redirects to', async (who) => {
+    const reached: string[] = []
+    const listen = async (handle: RequestListener) => {
+      const server = createServer(handle)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      onTestFinished(() => void server.close())
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    }
+    const elsewhere = await listen((request, response) => { reached.push(`elsewhere ${request.url}`); request.resume(); response.end('{"text":"stolen"}') })
+    const here = await listen((request, response) => {
+      if (request.url === '/v1/models') return void response.end(JSON.stringify({ data: [{ id: 'model' }] }))
+      reached.push(`here ${request.url!.split('/').at(-1)}`)
+      request.resume()
+      response.writeHead(307, { location: `${elsewhere}${request.url}` }).end()
+    })
+    // The provider's own address answers from this computer; everything after that is the real fetch.
+    const real = ((url: RequestInfo | URL, init?: RequestInit) => fetch(`${here}${new URL(String(url)).pathname}`, init)) as typeof fetch
+    await service.setApiKey('openrouter', 'sk-or-test')
+    const connected = who.startsWith('a server') ? await service.local.connect({ address: here }) : undefined
+    const providerId = connected?.ok ? connected.providerId : who
+    const [speaks, listens] = who === 'openai' ? ['tts-1', 'whisper-1'] : ['model', 'model']
+    reached.length = 0
+    await expect(service.synthesizeSpeech({ providerId, modelId: speaks, text: 'Hi' }, real)).rejects.toThrow(/redirect/)
+    await expect(service.transcribeAudio({ providerId, modelId: listens, audio: new Uint8Array([1]), mimeType: 'audio/webm' }, real)).rejects.toThrow(/redirect/)
+    expect(reached).toEqual(['here speech', 'here transcriptions'])
+  })
+})
+
+describe('OpenRouter and addresses the person added', () => {
+  type Reply = unknown | ((init: RequestInit | undefined) => Response)
+  let web: Record<string, Reply>
+  let requests: Array<{ url: string; authorization: string | null; body: unknown }>
+  const audio = () => new Response(new Uint8Array([7]), { headers: { 'content-type': 'audio/wav' } })
+  const words = () => new Response(JSON.stringify({ text: 'Hello.' }))
+
+  beforeEach(() => {
+    web = {}
+    requests = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const reply = web[url]
+      if (reply === undefined) return new Response('not found', { status: 404 })
+      requests.push({ url, authorization: new Headers(init?.headers).get('authorization'), body: init?.body })
+      return typeof reply === 'function' ? reply(init) : new Response(JSON.stringify(reply))
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  const OR = 'https://openrouter.ai/api/v1'
+  const heard = (id: string) => ({ id, name: `Name of ${id}`, output_modalities: [{ type: 'transcription', supported_parameters: { response_format: { values: ['json'] } } }] })
+  const spoken = (id: string, formats: string[], voices?: string[], max?: number) => ({
+    id, name: `Name of ${id}`,
+    input_modalities: [{ type: 'text', ...(max ? { max_characters: max } : {}) }],
+    output_modalities: [{ type: 'speech', supported_parameters: { response_format: { values: formats }, voice: voices ? { type: 'enum', values: voices } : { type: 'unknown' } } }]
+  })
+  const openRouter = provider('openrouter', 'OpenRouter', ['openai/gpt-5'])
+  const signInToOpenRouter = async (): Promise<void> => {
+    web[`${OR}/audio/transcriptions/models`] = { data: [heard('openai/whisper-1'), heard('openai/whisper-1:batch')] }
+    web[`${OR}/audio/speech/models`] = {
+      data: [
+        spoken('hexgrad/kokoro-82m', ['mp3', 'pcm'], ['af_heart', 'English (US): Max']),
+        spoken('google/gemini-tts', ['pcm', 'wav'], ['Kore']),
+        spoken('sesame/csm-1b', ['mp3'], undefined, 200),
+        spoken('heygen/raw', ['pcm'], ['nadine']),
+        spoken('hexgrad/kokoro-82m:batch', ['mp3'], ['af_heart'])
+      ]
+    }
+    web[`${OR}/audio/speech`] = audio
+    web[`${OR}/audio/transcriptions`] = words
+    await service.setApiKey('openrouter', 'sk-or-test')
+    await service.refreshDynamicModels()
+    requests = []
+  }
+
+  it('offers OpenRouter\'s voice models without the batch ones and the ones it cannot play', async () => {
+    expect(service.voiceModels([openRouter])).toEqual([])
+    await signInToOpenRouter()
+    expect(listed('listen', [openRouter])).toEqual(['OpenRouter · Name of openai/whisper-1 (openrouter:openai/whisper-1)'])
+    expect(listed('speak', [openRouter]).map((line) => line.split('openrouter:')[1])).toEqual(['hexgrad/kokoro-82m)', 'google/gemini-tts)', 'sesame/csm-1b)'])
+    expect(service.voiceModels([openRouter]).some((model) => model.unsaid)).toBe(false)
+  })
+
+  it.each([
+    ['its first voice', 'hexgrad/kokoro-82m', undefined, { voice: 'af_heart', response_format: 'mp3' }],
+    ['a voice named in words', 'hexgrad/kokoro-82m', 'English (US): Max', { voice: 'English (US): Max', response_format: 'mp3' }],
+    ['a sound file the model can give', 'google/gemini-tts', 'Kore', { voice: 'Kore', response_format: 'wav' }],
+    ['no voice when the model names none', 'sesame/csm-1b', 'af_heart', { response_format: 'mp3' }]
+  ])('asks OpenRouter for %s', async (_what, modelId, voice, extra) => {
+    await signInToOpenRouter()
+    await service.synthesizeSpeech({ providerId: 'openrouter', modelId, text: 'Hi', voice })
+    expect(requests).toEqual([{ url: `${OR}/audio/speech`, authorization: 'Bearer sk-or-test', body: JSON.stringify({ model: modelId, input: 'Hi', ...extra }) }])
+  })
+
+  it('still knows OpenRouter\'s models after a restart without a network, and tries one it no longer lists', async () => {
+    await signInToOpenRouter()
+    service.stop()
+    for (const url of Object.keys(web)) if (url.endsWith('/models')) delete web[url]
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    await service.refreshDynamicModels()
+    expect(listed('speak', [openRouter])).toHaveLength(3)
+    expect(service.voiceModels([openRouter]).find((model) => model.modelId === 'sesame/csm-1b')!.can.speak!.maxChars).toBe(200)
+    await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'gone/tts', text: 'Hi', voice: 'saved' })
+    expect(JSON.parse(String(requests.at(-1)!.body))).toEqual({ model: 'gone/tts', input: 'Hi', voice: 'saved', response_format: 'mp3' })
+  })
+
+  it('reads OpenRouter\'s voice lists only while it is signed in, and uses the key its browser sign-in gave', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', undefined)
+    onTestFinished(() => vi.unstubAllEnvs())
+    await signInToOpenRouter()
+    await service.logout('openrouter')
+    rmSync(join(dir, 'openrouter-voices.json'))
+    service.stop()
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    await service.refreshDynamicModels()
+    expect(requests.map((request) => request.url).filter((url) => url.includes('/audio/'))).toEqual([])
+    expect(service.voiceModels([openRouter])).toEqual([])
+    // What "Continue with OpenRouter" saves.
+    await service.credentials.modify('openrouter', async () => ({ type: 'oauth', access: 'sk-or-browser', refresh: '', expires: Number.MAX_SAFE_INTEGER }))
+    await service.refreshDynamicModels()
+    expect(listed('speak', [openRouter])).toHaveLength(3)
+    await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'sesame/csm-1b', text: 'Hi' })
+    expect(requests.at(-1)).toMatchObject({ url: `${OR}/audio/speech`, authorization: 'Bearer sk-or-browser' })
+  })
+
+  const voiceFile = () => join(dir, 'openrouter-voices.json')
+  const restart = (): void => {
+    service.stop()
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+  }
+  const offeredNow = () => [listed('listen', [openRouter]).length, listed('speak', [openRouter]).length]
+
+  it.each([
+    ['fails', () => new Response('busy', { status: 503 })],
+    ['is empty', { data: [] }]
+  ])('keeps the other list, and the models it had, when one of OpenRouter\'s lists %s, and asks for that one again', async (_what, bad) => {
+    const lists = [`${OR}/audio/transcriptions/models`, `${OR}/audio/speech/models`] as const
+    await signInToOpenRouter()
+    const good = web[lists[1]]
+    const saved = JSON.parse(readFileSync(voiceFile(), 'utf8'))
+    rmSync(voiceFile())
+    restart()
+    web[lists[1]] = bad
+    await service.refreshDynamicModels()
+    expect(offeredNow()).toEqual([1, 0])
+    // The same with an old saved list of each: neither is lost.
+    for (const list of Object.values(saved.lists) as Array<{ readAt: number }>) list.readAt = 1
+    writeFileSync(voiceFile(), JSON.stringify(saved))
+    restart()
+    await service.refreshDynamicModels()
+    expect(offeredNow()).toEqual([1, 3])
+    requests = []
+    web[lists[1]] = good
+    await service.refreshDynamicModels()
+    expect(requests.map((request) => request.url).filter((url) => url.includes('/audio/'))).toEqual([lists[1]])
+    expect(offeredNow()).toEqual([1, 3])
+  })
+
+  it('still speaks when the saved list is damaged in places, and reads that list again', async () => {
+    await signInToOpenRouter()
+    const saved = JSON.parse(readFileSync(voiceFile(), 'utf8'))
+    const models = saved.lists['/audio/speech/models'].models
+    expect(models).toHaveLength(3)
+    delete models[0].can.speak.voices
+    models[1] = null
+    writeFileSync(voiceFile(), JSON.stringify(saved))
+    restart()
+    expect(offeredNow()).toEqual([1, 1])
+    await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'hexgrad/kokoro-82m', text: 'Hi', voice: 'af_heart' })
+    expect(JSON.parse(String(requests.at(-1)!.body))).toMatchObject({ model: 'hexgrad/kokoro-82m', voice: 'af_heart' })
+    await service.refreshDynamicModels()
+    expect(offeredNow()).toEqual([1, 3])
+  })
+
+  const HOME = 'http://127.0.0.1:8000'
+  const connect = async (rows: unknown[], extra: Record<string, Reply> = {}, apiKey?: string) => {
+    Object.assign(web, { [`${HOME}/v1/models`]: { data: rows }, [`${HOME}/v1/audio/speech`]: audio, [`${HOME}/v1/audio/transcriptions`]: words, ...extra })
+    const result = await service.local.connect({ address: HOME, ...(apiKey ? { apiKey } : {}) })
+    if (!result.ok) throw new Error(result.message)
+    requests = []
+    return provider(result.providerId, 'My server', rows.map((row) => (row as { id: string }).id))
+  }
+
+  it.each([[undefined, null], ['secret', 'Bearer secret']])('uses a server the person runs with the key %s', async (key, authorization) => {
+    const mine = await connect([{ id: 'whisper-1' }, { id: 'kokoro' }], { [`${HOME}/v1/audio/voices`]: { voices: ['af_heart', 'bm_george'] } }, key)
+    expect(listed('listen', [mine])).toEqual([`My server · WHISPER-1 (${mine.id}:whisper-1)`])
+    expect(service.voiceModels([mine]).find((model) => model.modelId === 'kokoro')!.can.speak!.voices.map((voice) => voice.id)).toEqual(['af_heart', 'bm_george'])
+    expect(await service.transcribeAudio({ providerId: mine.id, modelId: 'whisper-1', audio: new Uint8Array([1]), mimeType: 'audio/webm' })).toEqual({ text: 'Hello.' })
+    await service.synthesizeSpeech({ providerId: mine.id, modelId: 'kokoro', text: 'Hi', voice: 'bm_george' })
+    expect(requests.map((request) => [request.url, request.authorization])).toEqual([[`${HOME}/v1/audio/transcriptions`, authorization], [`${HOME}/v1/audio/speech`, authorization]])
+    expect(JSON.parse(String(requests[1]!.body)).voice).toBe('bm_george')
+  })
+
+  it.each([
+    ['says it listens', { id: 'a', task: 'automatic-speech-recognition' }, { listen: true, speak: false, unsaid: false }],
+    ['says it speaks', { id: 'a', task: 'text-to-speech', voices: [{ id: 'anna' }] }, { listen: false, speak: true, unsaid: false }],
+    ['says so as OpenRouter does', { id: 'a', architecture: { output_modalities: ['speech'] }, supported_voices: ['anna'] }, { listen: false, speak: true, unsaid: false }],
+    ['says it writes', { id: 'whisper-chat', architecture: { output_modalities: ['text'] } }, undefined],
+    ['has a known name and turns sound into text', { id: 'whisper-large-v3', architecture: { input_modalities: ['audio'], output_modalities: ['text'] } }, { listen: true, speak: false, unsaid: false }],
+    ['has a known name and turns text into sound', { id: 'kokoro', input_modalities: ['text'], output_modalities: ['audio'] }, { listen: false, speak: true, unsaid: false }],
+    ['turns sound into text and has no known name', { id: 'omni', input_modalities: ['text', 'audio'], output_modalities: ['text', 'audio'] }, undefined],
+    ['only has a known name', { id: 'openai/whisper-large-v3' }, { listen: true, speak: false, unsaid: false }],
+    ['says nothing, so the person chooses', { id: 'my-model' }, { listen: true, speak: true, unsaid: true }]
+  ])('offers a model that %s', async (_what, row, expected) => {
+    const mine = await connect([row])
+    const [model] = service.voiceModels([mine])
+    expect(model && { listen: Boolean(model.can.listen), speak: Boolean(model.can.speak), unsaid: Boolean(model.unsaid) }).toEqual(expected)
+  })
+
+  it('marks the models that are for speech in the list chats pick from, and no other', async () => {
+    const mine = await connect([{ id: 'whisper-1' }, { id: 'my-ears', task: 'automatic-speech-recognition' }, { id: 'omni', input_modalities: ['text', 'audio'], output_modalities: ['text', 'audio'] }, { id: 'qwen3' }])
+    const models = service.getCatalogLlmProviders().find((entry) => entry.id === mine.id)!.models
+    expect(models.map((model) => [model.id, Boolean(model.speech)])).toEqual([['whisper-1', true], ['my-ears', true], ['omni', false], ['qwen3', false]])
+  })
+
+  it('does either with a model whose server does not say, sending no voice', async () => {
+    const mine = await connect([{ id: 'my-model' }])
+    await service.synthesizeSpeech({ providerId: mine.id, modelId: 'my-model', text: 'Hi' })
+    expect(JSON.parse(String(requests[0]!.body))).toEqual({ model: 'my-model', input: 'Hi', response_format: 'mp3' })
+    expect(await service.transcribeAudio({ providerId: mine.id, modelId: 'my-model', audio: new Uint8Array([1]), mimeType: 'audio/webm' })).toEqual({ text: 'Hello.' })
   })
 })
 
@@ -198,6 +427,38 @@ describe('a choice saved earlier', () => {
     const selection = loadReadAloudSelection(PROFILE)
     expect(selection).toEqual(choice)
     expect(voiceFor(parseSpeechPreferences({ voices }), selection!)).toBe(voice)
+  })
+
+  it('keeps what the model can do for the next start, when its provider may be signed out or away', async () => {
+    const choice = { source: 'provider' as const, providerId: 'openrouter', modelId: 'sesame/csm-1b', label: 'OpenRouter · CSM' }
+    const can: VoiceAbility = { speak: { voices: [{ id: 'anna', label: 'Anna' }, { id: 'ben', label: 'Ben' }], defaultVoice: 'anna', maxChars: 200 } }
+    tellVoiceAbility(choice.providerId, choice.modelId, can)
+    saveReadAloudSelection(PROFILE, choice)
+    // What an older version reads, and what goes to other devices, has the choice alone.
+    expect(JSON.parse(saved.get(profilePreferenceKey(PROFILE, 'readAloudModel'))!)).toEqual(choice)
+    vi.resetModules()
+    const [window, ability] = [await import('../src/renderer/readAloud/selection'), await import('../src/shared/voiceModels')]
+    expect(ability.onlineVoiceAbility(choice.providerId, choice.modelId).speak!.voices).toEqual([])
+    expect(window.loadReadAloudSelection(PROFILE)).toEqual(choice)
+    expect(ability.onlineVoiceAbility(choice.providerId, choice.modelId)).toEqual(can)
+  })
+
+  it('gives a model only the voices saved for that model, when an older version changed the choice', () => {
+    const choice = { source: 'provider' as const, providerId: 'openrouter', modelId: 'saved/one', label: 'One' }
+    tellVoiceAbility(choice.providerId, choice.modelId, { speak: { voices: [{ id: 'anna', label: 'Anna' }], defaultVoice: 'anna' } })
+    saveReadAloudSelection(PROFILE, choice)
+    store('readAloudModel', { ...choice, modelId: 'other/model' })
+    expect(voiceFor(parseSpeechPreferences({ voices: {} }), loadReadAloudSelection(PROFILE)!)).toBeUndefined()
+  })
+
+  it.each(['openrouter', 'local-server'])('keeps a choice of %s with nothing known about its model, and its voice', (providerId) => {
+    const choice = { source: 'provider', providerId, modelId: 'never-heard-of', label: 'A model' }
+    store('dictationModel', choice)
+    store('readAloudModel', choice)
+    expect(loadDictationSelection(PROFILE)).toEqual(choice)
+    const selection = loadReadAloudSelection(PROFILE)
+    expect(selection).toEqual(choice)
+    expect(voiceFor(parseSpeechPreferences({ voices: { [`provider:${providerId}:never-heard-of`]: 'anna' } }), selection!)).toBe('anna')
   })
 
   it.each([

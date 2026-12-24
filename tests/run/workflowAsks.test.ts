@@ -28,6 +28,23 @@ type Edge = [from: string, port: string, to: string]
 /** A step the scripted browser never holds up (`held.step`). */
 const quick = (id: string): WorkflowNode => ({ ...OPEN, id, config: { url: 'https://quick.example/' } })
 
+/** `step` in a graph of its own, as the steps that hold others take it. */
+const body = (step: WorkflowNode, port = 'success') => ({
+  entryNodeId: step.id,
+  nodes: [step, { id: `${step.id}-end`, type: 'end', version: 1, config: {}, inputs: { result: { ref: 'node', nodeId: step.id, pointer: '' } } }],
+  edges: (step.type === 'approval' ? ['approved', 'denied'] : [port]).map((port) => ({ from: step.id, port, to: `${step.id}-end` }))
+})
+const TWICE = { maxIterations: 2, maxDurationMs: 60_000 }
+const FAILS = { entryNodeId: 'stop', nodes: [{ id: 'stop', type: 'fail', version: 1, config: { message: 'No invoices' } }], edges: [] }
+/** Every kind of step that holds others: the port it goes on from, and its config around a graph. */
+const HOLDERS = {
+  parallel: ['success', (graph: unknown) => ({ branches: [{ id: 'one', subgraph: graph }] })],
+  'for-each': ['completed', (graph: unknown) => ({ ...TWICE, items: { literal: ['May', 'June'] }, subgraph: graph })],
+  'bounded-repeat': ['completed', (graph: unknown) => ({ ...TWICE, subgraph: graph })],
+  'try-catch': ['success', (graph: unknown) => ({ try: graph, catch: body(quick('caught')) })],
+  finally: ['next', (graph: unknown) => ({ body: graph })]
+} as const
+
 describe('a workflow step that waits for a person', () => {
   let home: string | undefined
   const previousHome = process.env.MOUSSE_HOME
@@ -321,6 +338,68 @@ describe('a workflow step that waits for a person', () => {
     await w.ends(runId, 'succeeded')
     expect(w.cards()).toEqual([])
     expect(w.errors).toEqual([])
+  })
+
+  // `asked`: each of a loop's two rounds asks. The last three rows hold a step two deep.
+  it.each<{ holders: Array<keyof typeof HOLDERS>; waits: 'workflow' | 'approval' | 'question'; asked: number }>([
+    { holders: ['parallel'], waits: 'workflow', asked: 2 },
+    { holders: ['for-each'], waits: 'workflow', asked: 4 },
+    { holders: ['bounded-repeat'], waits: 'workflow', asked: 4 },
+    { holders: ['try-catch'], waits: 'workflow', asked: 2 },
+    { holders: ['finally'], waits: 'workflow', asked: 2 },
+    { holders: ['try-catch', 'for-each'], waits: 'workflow', asked: 4 },
+    { holders: ['try-catch', 'for-each'], waits: 'approval', asked: 2 },
+    { holders: ['try-catch', 'for-each'], waits: 'question', asked: 2 }
+  ])('goes on to its end after a $waits inside $holders waited', async ({ holders, waits, asked }) => {
+    const w = world()
+    const child = w.publish([APPROVE], 'Send invoices')
+    let step: WorkflowNode = waits === 'approval' ? APPROVE : waits === 'question' ? ask()
+      : { id: 'child', type: 'subworkflow', version: 1, config: { workflow: { id: child.definitionId, revision: child.head!.revisionId } } }
+    let port = 'success'
+    for (const type of [...holders].reverse()) {
+      const [next, config] = HOLDERS[type]
+      step = { id: `in-${type}`, type, version: 1, config: config(body(step, port)) }
+      port = next
+    }
+    const { runId } = await w.run([step], { edges: [['start', 'next', step.id], [step.id, port, 'end']] })
+    const seen = new Set<string>()
+    for (let count = 1; count <= asked; count += 1) {
+      await waitFor(() => w.cards().some((card) => !seen.has(card.requestId)), `request ${count}`)
+      const card = w.cards().find((card) => !seen.has(card.requestId))!
+      seen.add(card.requestId)
+      await w.answer(card.requestId, waits === 'question' ? 'June' : 'allow')
+    }
+    await w.ends(runId, 'succeeded')
+    expect(w.cards()).toEqual([])
+    expect(w.errors).toEqual([])
+  })
+
+  it('a loop keeps the answers of its earlier rounds', async () => {
+    const w = world()
+    const loop: WorkflowNode = { id: 'months', type: 'for-each', version: 1, config: HOLDERS['for-each'][1](body(ask())) }
+    const { runId } = await w.run([loop], { edges: [['start', 'next', 'months'], ['months', 'completed', 'end']] })
+    const first = await w.card()
+    await w.answer(first.requestId, 'one')
+    await waitFor(() => w.cards().some((card) => card.requestId !== first.requestId), 'the second round')
+    await w.answer(w.cards()[0]!.requestId, 'two')
+    await w.ends(runId, 'succeeded')
+    expect((await w.get(runId)).outputs.months).toEqual({ results: ['one', 'two'] })
+  })
+
+  it('a try that failed goes on after its catch waited', async () => {
+    const w = world()
+    const { runId } = await w.run([{ id: 'try', type: 'try-catch', version: 1, config: { try: FAILS, catch: body(ask()) } } as unknown as WorkflowNode], { edges: [['start', 'next', 'try'], ['try', 'success', 'end']] })
+    await w.answer((await w.card()).requestId, 'June')
+    await w.ends(runId, 'succeeded')
+    expect((await w.get(runId)).outputs.try).toEqual('June')
+  })
+
+  it('a branch that failed still fails its parallel step after another branch waited', async () => {
+    const w = world()
+    const both = { id: 'both', type: 'parallel', version: 1, config: { branches: [{ id: 'one', subgraph: FAILS }, { id: 'two', subgraph: body(ask()) }] } } as unknown as WorkflowNode
+    const { runId } = await w.run([both], { edges: [['start', 'next', 'both'], ['both', 'success', 'end']] })
+    await w.answer((await w.card()).requestId, 'June')
+    await w.ends(runId, 'failed')
   })
 
   it('a workflow another one runs goes on after each Allow, though a step of the other holds that one', async () => {

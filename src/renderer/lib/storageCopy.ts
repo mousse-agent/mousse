@@ -64,6 +64,15 @@ export const CLEANUP_COPY = {
   removeTitle: 'Remove this folder?'
 }
 
+/** Settings → Storage → Spare worktrees. */
+export const SPARE_COPY = {
+  title: 'Spare worktrees',
+  switch: 'Keep a spare worktree for each project',
+  line: "A new thread's worktree is ready sooner. Turning this off deletes every spare worktree.",
+  tooltip: 'Only for projects that got a new worktree in the last 7 days. A spare worktree takes at most 1 GB, and all of them on one drive at most 2 GB. None is made unless 20 GB stay free, and all on a drive are deleted when it has less than 10 GB free.',
+  tooLarge: 'Too large for a spare'
+}
+
 /** Settings → Storage → Extra folders to trim. */
 export const EXTRA_TRIM_COPY = {
   title: 'Extra folders to trim',

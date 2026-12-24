@@ -115,11 +115,13 @@ export interface StoragePolicyRowsProps {
   onPolicy: (next: StoragePolicy) => void
   /** The Worktree folder row, first in the Worktrees group. */
   worktreeFolder?: ReactNode
-  /** The Branches group, right after the Worktrees group. */
+  /** The Spare worktrees group, right after the Worktrees group. */
+  spares?: ReactNode
+  /** The Branches group, last. */
   branches?: ReactNode
 }
 
-/** The Worktrees group, then the Branches group. Every change saves at once. */
+/** The Worktrees group, then Spare worktrees and Branches. Every change saves at once. */
 export function StoragePolicyRows(props: StoragePolicyRowsProps) {
   const { policy, busy } = props
   const setWorktrees = (change: Partial<StoragePolicy['worktrees']>) => { if (policy) props.onPolicy({ ...policy, worktrees: { ...policy.worktrees, ...change } }) }
@@ -204,6 +206,7 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
       <ExtraTrimFoldersRow disabled={busy} />
     </SettingsGroup>
 
+    {props.spares}
     {props.branches}
   </>
 }

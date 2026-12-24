@@ -35,8 +35,7 @@ function renderEmptyProviders(showLocal: () => void) {
     <>
       <p>No configured provider lists a text-to-speech model.</p>
       <p>
-        OpenAI&apos;s <code>tts-1</code> and <code>gpt-4o-mini-tts</code> appear after you sign in to OpenAI and refresh its models under
-        Providers.
+        Sign in to OpenAI, Groq or OpenRouter under Providers, or add your own server there.
       </p>
       <p>
         You can also{' '}

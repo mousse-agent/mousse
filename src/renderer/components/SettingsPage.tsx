@@ -15,6 +15,7 @@ import type {
   MousseSettingsUpdate,
   SettingsOptions
 } from '../../shared/settings'
+import { firstChatModel } from '../../shared/voiceModels'
 import { listingServes, selectionFromListing } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useLocalProjects } from '../hooks/useLocalProjects'
@@ -298,8 +299,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
       if (selectedProvider && modelExists) return nextSettings
 
-      const first = providers.find((provider) => Boolean(provider.instanceId && provider.models.length))
-      const provider = first && selectionFromListing(first, first.models[0]!.id)
+      const first = providers.find((provider) => Boolean(provider.instanceId && firstChatModel(provider.models)))
+      const provider = first && selectionFromListing(first, firstChatModel(first.models)!.id)
       if (!provider && !current.instanceId && !current.model) return nextSettings
       return { ...nextSettings, provider: provider ?? { instanceId: '', llmProvider: '', model: '' } }
     },

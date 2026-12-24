@@ -23,6 +23,13 @@ export const OWNER_BUSY_EXIT_CODE = 75
 /** A stop request for a daemon that does not hold the home, this old, is left over: no daemon will read it. */
 export const STALE_STOP_REQUEST_MS = 24 * 60 * 60_000
 
+/**
+ * The reason of a stop asked for because the service answers nothing (`GuiMmsController.endUnresponsiveService`). It
+ * holds only while the service's main thread is stuck: a main thread that reads it runs, so it takes the request back
+ * and goes on. The request's file is the whole truth: whoever would end the service looks first that it is still there.
+ */
+export const UNRESPONSIVE_STOP_REASON = 'unresponsive'
+
 export interface MmsStopRequest {
   token: string
   requestedAt: string
@@ -73,6 +80,12 @@ function parseStopRequestFile(path: string): MmsStopRequest | null {
 export function readStopRequest(homeDir: string, token: string): MmsStopRequest | null {
   const request = parseStopRequestFile(getMmsStopRequestPath(homeDir, token))
   return request?.token === token ? request : null
+}
+
+/** Whether the service with `token` was asked to stop for good: a stop it may take back does not count. */
+export function askedToLeave(homeDir: string, token: string): boolean {
+  const request = readStopRequest(homeDir, token)
+  return request !== null && request.reason !== UNRESPONSIVE_STOP_REASON
 }
 
 export function clearStopRequest(homeDir: string, token: string): void {

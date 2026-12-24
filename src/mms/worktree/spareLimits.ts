@@ -34,7 +34,9 @@ export interface SpareUse {
   checkout: string
   top: string
   lastUsedAt: number
-  /** The space its files take, when that is too much for a spare. */
+  /** The space its files took when that was counted last. */
+  bytes?: number
+  /** The same, when that is too much for a spare. */
   tooLargeBytes?: number
 }
 export type SpareUses = Record<string, SpareUse>

@@ -195,10 +195,13 @@ export interface LiveProcessHost {
  * - `told`: the agent answered with the command's end in front of it.
  * - `left`: the runtime will not tell the agent any more, so Mousse must. `stopped`: it still ran, and was stopped.
  * - `survived`: the runtime's process could not be ended, so nothing `stopped` said is certain.
+ *
+ * `continuationId`: it happened in a turn the runtime started on its own (`ContinuationInfo.id`), or in one that was cut
+ * off, which no turn of the thread names; without it, in the thread's running turn.
  */
 export type MovedCommandEvent =
-  | { kind: 'moved'; taskId: string; callId: string; command: string; outputFile?: string }
-  | { kind: 'told'; callId: string }
+  | { kind: 'moved'; taskId: string; callId: string; command: string; outputFile?: string; continuationId?: string }
+  | { kind: 'told'; callId: string; continuationId?: string }
   | { kind: 'left'; callId: string; stopped?: true }
   | { kind: 'survived' }
 

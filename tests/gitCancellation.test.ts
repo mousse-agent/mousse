@@ -105,17 +105,21 @@ describe('gitCancellationScope', () => {
     GIT_STOP_TIMING.exitWaitMs = 200
     let lingering = true
     gitStopProbe.alive = () => lingering
-    const controller = new AbortController()
-    const running = withGitMutationLocks(threadDirectory, cwd, 'test', () => runGitProcess(SIGNAL_READY, { cwd, env: process.env }), undefined, undefined, controller.signal)
+    const controller = new AbortController(), stopped = vi.fn()
+    const observer = { beforeSpawn: () => undefined, spawned: () => undefined, stopped }
+    const running = withGitMutationLocks(threadDirectory, cwd, 'test', () => runGitProcess(SIGNAL_READY, { cwd, env: process.env, observer }), undefined, undefined, controller.signal)
     await vi.waitFor(() => expect(existsSync(join(cwd, 'git-ready'))).toBe(true), { timeout: 10_000 })
     controller.abort()
     const ran = await running
     // The operation ended, so a stopped turn ends; the repository stays locked.
     expect(ran.error?.code).toBe('ABORT_ERR')
     await expect(acquireRepositoryLease(identity, { maxWaitMs: 300 })).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
+    // Nor is the command said to have ended before all of it has.
+    expect(stopped).not.toHaveBeenCalled()
     lingering = false
     const lease = await acquireRepositoryLease(identity, { maxWaitMs: 5_000 })
     lease.release()
+    expect(stopped).toHaveBeenCalledOnce()
   }, 30_000)
 
   it.skipIf(process.platform === 'win32')("keeps watching a stopped POSIX command's process past the limit, says so, and lets the repository go once it ends", async () => {

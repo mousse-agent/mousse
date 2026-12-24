@@ -9,6 +9,8 @@ export type MmsLogLevel = 'debug' | 'info' | 'warn' | 'error'
 export interface MmsConfigSection {
   autostart: boolean
   logLevel: MmsLogLevel
+  /** Settings → Storage → Spare worktrees, for the whole computer. On unless it is false. */
+  spareWorktrees?: boolean
 }
 
 export interface MousseProvidersConfig {

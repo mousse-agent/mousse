@@ -12,12 +12,14 @@ import { GIT_ACCESS } from '../src/mms/protocol/gitAccess'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { changeSpareUses, checkoutBytes, readSpareUses, SPARE_LIMITS, spareDrive } from '../src/mms/worktree/spareLimits'
-import { removeProjectSpare, setSpareWorktrees, spareProbe, SPARE_TIMING, startSpares, tidySpares } from '../src/mms/worktree/spareWorktree'
+import { removeProjectSpare, removeSpare, setSpareWorktrees, spareProbe, SPARE_TIMING, startSpares, tidySpares } from '../src/mms/worktree/spareWorktree'
 import { worktreeGit, type WorktreeGit } from '../src/mms/worktree/worktreeCheckout'
 import { chooseWorktreeFolder } from '../src/mms/worktree/worktreeFolderSetting'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from '../src/mms/worktree/worktreeLayout'
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
+// The computer's own Git settings stay out of it: `git lfs install` alone changes what a checkout takes.
+process.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_SYSTEM = '/dev/null'
 
 /**
  * What spare worktrees may take of a computer (#765), and when they go.
@@ -26,10 +28,11 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
  * - the size of a repository's files: whole, sparse (cone and patterns), Git LFS, objects that are not on this computer;
  *   at, over and back under the limit; grown since the spare was made; more than Git knows of (a filter)
  * - free space on the drive before a build and while spares are there
- * - several repositories on one drive and on two, used in any order
+ * - several repositories on one drive and on two, used in any order; more than fit, while one's spare is taken, and all
+ *   built again after the computer started; the one used last can have no spare
  * - when a repository was last used; its project removed, with and without another project in it, with its folder gone
  * - where new worktrees go: another folder now, shared with another profile, not connected
- * - a stop in the middle of a build and a start; what is remembered damaged
+ * - a stop or Remove in the middle of a build, and a start; a delete that fails; what is remembered damaged
  * - a folder in a spare's place that Mousse did not make: never deleted
  */
 const KB = 1024
@@ -239,15 +242,20 @@ describe('the space on a drive', () => {
     const ready = () => repos.map((repo) => repo.ready())
     // Two of these fit.
     SPARE_LIMITS.driveBytes = 50 * KB
+    const together: number[] = []
+    spareProbe.step = (step, folder) => { if (step === 'build-written') { built.push(folder); together.push(ready().filter(Boolean).length + 1) } }
     for (const repo of repos) await repo.withSpare()
     expect(ready()).toEqual([false, true, true])
+    // The first made room before the third was written.
+    expect(together).toEqual([1, 2, 2])
     // The first is used again, so the second was used longest ago.
     await one.withSpare()
     expect(ready()).toEqual([true, false, true])
     // A project that moves is no use of it: its spare does not push out one that was used later.
+    const builds = built.length
     two.write('small.txt', 'moved\n'); two.commit('moved')
     await quiet(); await tidySpares(home)
-    expect(ready()).toEqual([true, false, true])
+    expect([ready(), built.length]).toEqual([[true, false, true], builds])
     spareDrive.device = async (path) => path === two.place() ? 'another' : 'first'
     await two.withSpare(); await tidySpares(home)
     expect(ready()).toEqual([true, true, true])
@@ -255,6 +263,57 @@ describe('the space on a drive', () => {
     await tidySpares(home)
     expect(ready()).toEqual([true, true, false])
     expect(three.place()).not.toBe('')
+  })
+})
+
+describe('more repositories than fit a drive\'s share', () => {
+  it('have no spare built that would be deleted again: one build for each thread, and after the computer started one for each that fits', async () => {
+    const repos = ['one', 'two', 'three', 'four'].map((name) => repository(name))
+    // Two of these fit.
+    SPARE_LIMITS.driveBytes = 50 * KB
+    for (const repo of repos) await repo.withSpare()
+    built = []
+    for (const [n, repo] of [repos[3]!, repos[2]!, repos[3]!].entries()) {
+      expect(await repo.thread()).toBe('spare')
+      await waitUntil(repo.ready, 'the next spare'); await quiet()
+      expect(built).toHaveLength(n + 1)
+    }
+    await setSpareWorktrees(false)
+    for (const repo of repos.slice(2)) {
+      const path = join(repo.place(), 'ready', 'spare.json'), record = JSON.parse(readFileSync(path, 'utf8'))
+      record.made.at = 1_000; writeFileSync(path, JSON.stringify(record))
+    }
+    built = []
+    // The two used last take longest, so the others must know of them from before.
+    spareProbe.step = async (step, folder) => {
+      if (step === 'build-written') built.push(folder)
+      if (step === 'build-made' && repos.slice(2).some((repo) => folder.startsWith(repo.place()))) await quiet()
+    }
+    await setSpareWorktrees(true); await startSpares(home)
+    await waitUntil(() => built.length >= 2 && repos.slice(2).every((repo) => repo.ready()), 'both again'); await quiet()
+    expect([repos.map((repo) => repo.ready()), built.length]).toEqual([[false, false, true, true], 2])
+  })
+
+  const unable: Array<{ name: string; change: (repo: ReturnType<typeof repository>) => void }> = [
+    { name: 'whose folder is gone', change: (repo) => rmSync(repo.path, { recursive: true }) },
+    { name: 'that is no repository any more', change: (repo) => rmSync(join(repo.path, '.git'), { recursive: true }) },
+    { name: 'that is too large now', change: (repo) => { SPARE_LIMITS.spareBytes = 100 * KB; repo.write('data/more.bin', 100 * KB); repo.commit('more') } },
+    { name: 'with too little free for it', change: (repo) => { spareDrive.free = async (path) => path === repo.place() ? 0 : 1000 * 1024 ** 3 } },
+    { name: 'whose build fails', change: (repo) => { repo.write('.gitattributes', 'small.txt text\n'); repo.commit('text'); repo.write('small.txt', 'small\r\n'); git(repo.path, '-c', 'core.safecrlf=false', 'update-index', '--add', '--cacheinfo', `100644,${git(repo.path, 'hash-object', '-w', '--no-filters', 'small.txt')},small.txt`); git(repo.path, 'commit', '-qm', 'crlf') } },
+    { name: 'with someone\'s folder in the place of its spare', change: (repo) => mkdirSync(join(repo.place(), 'ready')) }
+  ]
+  it.each(unable)('give their place to the next when the last one used is one $name', async ({ change }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const [next, last] = [repository('next'), repository('last')]
+    // One of these fits.
+    SPARE_LIMITS.driveBytes = 30 * KB
+    await next.withSpare(); await last.withSpare()
+    expect([next.ready(), last.ready()]).toEqual([false, true])
+    await setSpareWorktrees(false)
+    rmSync(join(last.place(), 'ready'), { recursive: true })
+    change(last)
+    await setSpareWorktrees(true); await startSpares(home)
+    await next.spareAt(git(next.path, 'rev-parse', 'HEAD'))
   })
 })
 
@@ -356,8 +415,33 @@ describe('a spare no thread would take', () => {
     await chooseWorktreeFolder(new SettingsStore(MousseConfigStore.loadProfile(home)), home, home, join(base, 'first'), async () => [])
     await refreshWorktreeFolders(); await tidySpares(home)
     expect(existsSync(join(own, 'ready'))).toBe(true)
-    await repo.withSpare()
-    expect([repo.place() === own, repo.ready(), existsSync(own)]).toEqual([false, true, false])
+    await repo.thread()
+    await waitUntil(() => repo.ready() && !existsSync(own), 'the spare to be in the new folder only')
+    expect(repo.place()).not.toBe(own)
+  })
+
+  it('is gone once Remove answers, also while it is written', async () => {
+    const repo = repository('repo')
+    let go = (): void => undefined, reached = false, removed = false
+    spareProbe.step = (step) => { if (step !== 'build-written') return; reached = true; return new Promise<void>((resolve) => { go = resolve }) }
+    await repo.thread(); await waitUntil(() => reached, 'the build')
+    const removing = removeSpare(home, await repo.id()).then(() => { removed = true })
+    await quiet()
+    expect([removed, readdirSync(repo.place()).length]).toEqual([false, 1])
+    go(); await removing
+    expect(existsSync(repo.place())).toBe(false)
+  })
+
+  it('goes with a later clean-up when it could not be deleted, as on a drive that was pulled out while it was written', async () => {
+    const repo = repository('repo'), away = join(base, 'unplugged')
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let stopped: Promise<void> | undefined
+    spareProbe.step = (step) => { if (step === 'build-written') { renameSync(repo.place(), away); stopped = setSpareWorktrees(false) } }
+    await repo.thread(); await waitUntil(() => stopped !== undefined, 'the stop'); await stopped
+    renameSync(away, repo.place())
+    expect(readdirSync(repo.place())).toEqual([expect.stringMatching(/^build-/)])
+    await tidySpares(home)
+    expect([readdirSync(repo.place()), warned.mock.calls.length]).toEqual([[], 1])
   })
 
   it('is one of Mousse\'s own: a folder in its place that Mousse did not make always stays', async () => {

@@ -23,10 +23,10 @@ import {
 } from '../readAloud/ReadAloudModelPicker'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { LocalModelApi } from '../speechModels/SpeechModelPicker'
-import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
-import { voiceAbility } from '../speechModels/voiceAbility'
+import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSetting'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { ipcErrorMessage } from '../utils/voiceErrors'
+import { voicesThere } from './RemoteModelSelect'
 import {
   RemoteSpeechError,
   cancelRemoteSpeechDownload,
@@ -39,9 +39,8 @@ import {
 import {
   DEFAULT_SPEECH_PREFERENCES,
   SPEECH_SPEEDS,
-  useSpeechPreferences,
-  voiceFor,
-  type SpeechPreferences
+  readAloudVoiceKey,
+  useSpeechPreferences
 } from './speechPreferences'
 
 const READ_ALOUD_COMPARISON = readAloudComparison(RECOMMENDED_TTS_MODEL_ID)
@@ -300,35 +299,32 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
   const remoteVoices = snapshot.readAloud.voices ?? {}
   const remoteServe = snapshot.readAloud.serveRemoteSpeech ?? snapshot.dictation.serveRemoteSpeech ?? true
 
-  const remotePreferences: SpeechPreferences = {
-    ...DEFAULT_SPEECH_PREFERENCES,
-    speed: remoteSpeed,
-    voices: remoteVoices,
-    serveRemoteSpeech: remoteServe
-  }
-
-  const voices = (readAloudSelection && voiceAbility(readAloudSelection).speak?.voices) ?? []
-  const voice = readAloudSelection ? (voiceFor(remotePreferences, readAloudSelection) ?? snapshot.readAloud.voice) : undefined
+  const voices = readAloudSelection ? voicesThere(toChoice(readAloudSelection), snapshot.readAloud.modelVoices) : []
+  const savedVoice = readAloudSelection && remoteVoices[readAloudVoiceKey(readAloudSelection)]
+  const voice = [savedVoice, snapshot.readAloud.voice].find((id) => voices.some((option) => option.id === id)) ?? voices[0]?.id
   const dictationModelDescription = `Turns speech into text using ${computer.name}.`
 
-  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node, speed: remoteSpeed })
+  const playSample = (): void => togglePreview(previewKey, PREVIEW_TEXT, { inThread: false, node: computer.node, ownChoice: true, speed: remoteSpeed })
 
   const selectReadAloud = (next: ReadAloudSelection): void => {
     setActionError(null)
     const previous = snapshot.readAloud.selection
     setSnapshot((current) =>
-      current ? { ...current, readAloud: { ...current.readAloud, selection: next } } : current
+      current ? { ...current, readAloud: { ...current.readAloud, selection: next, voice: undefined, modelVoices: undefined } } : current
     )
     void chooseRemoteSpeechModel(computer.node, 'readAloud', toChoice(next))
-      .then((saved) => {
+      .then(async (saved) => {
         setSnapshot((current) =>
           current ? { ...current, readAloud: { ...current.readAloud, selection: saved } } : current
         )
+        // Its voices, which only that computer may know.
+        const readAloud = await fetchRemoteSpeechOptions(computer.node, 'readAloud').catch(() => null)
+        if (readAloud) setSnapshot((current) => (current ? { ...current, readAloud } : current))
       })
       .catch((error) => {
         setActionError(ipcErrorMessage(error) || `Could not change read aloud model on ${computer.name}.`)
         setSnapshot((current) =>
-          current ? { ...current, readAloud: { ...current.readAloud, selection: previous } } : current
+          current ? { ...current, readAloud: { ...snapshot.readAloud, selection: previous } } : current
         )
       })
   }
@@ -336,10 +332,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
   const chooseVoice = (voiceId: string): void => {
     if (!readAloudSelection) return
     setActionError(null)
-    const key =
-      readAloudSelection.source === 'local'
-        ? `local:${readAloudSelection.modelId}`
-        : `provider:${readAloudSelection.providerId}:${readAloudSelection.modelId}`
+    const key = readAloudVoiceKey(readAloudSelection)
     const previousVoices = remoteVoices
     setSnapshot((current) =>
       current
@@ -461,6 +454,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
                   id={voiceSelectId}
                   value={voice ?? ''}
                   onChange={chooseVoice}
+                  filterAfter={FILTER_AFTER}
                   options={voices.map((option) => ({ value: option.id, label: option.label }))}
                 />
                 <button
@@ -517,7 +511,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           addLabel={`Add a dictation model on ${computer.name}`}
           value={dictationSelection}
           onSelect={selectDictation}
-          providerModels={snapshot.dictation.providers}
+          providerModels={[...snapshot.dictation.providers, ...(snapshot.dictation.onlyWhenPicked ?? [])]}
           providerSelection={dictationProviderSelection}
           localModels={LOCAL_STT_MODELS}
           localSelection={dictationLocalSelection}

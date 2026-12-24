@@ -3,7 +3,9 @@ import type { NodeDelegation, NodeId, Roster } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
+import type { ComputerId } from '../../shared/ref'
 import type { NetService } from '../net/NetService'
+import type { EngineComputers } from '../netEngine/computers'
 import type { BridgeClient } from '../netEngine/session/client'
 import type { EngineStream } from '../netEngine/session/transport'
 import { accountDevices } from './remote/botReach'
@@ -56,6 +58,8 @@ export interface EngineDirectoryPort {
   /** Every pairing that serves, as stored: with the engine off too. Undefined when that can't be read. Absent: `rows`. */
   paired?(): NodeId[] | undefined
   alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
+  /** The join of pairings and the ids their computers proved (`EngineComputers`), the same id on every pairing with one. */
+  computers?(): Pick<EngineComputers, 'computerOf' | 'pairingOf'> | undefined
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
   serving(node: NodeId): boolean
@@ -175,6 +179,19 @@ export class PeerDirectory {
     // Read after v1's, which opens the storage both are kept in.
     const paired = !engine ? [] : engine.paired ? engine.paired() : engine.rows().map((row) => row.node)
     return { devices: [...(v1 ?? []), ...(paired ?? [])], complete: engine?.settled() !== false && v1 !== undefined && paired !== undefined }
+  }
+
+  /**
+   * Where the computer saved as `node` is now. Pairing again gives a computer a new id here, so one that is not a device
+   * any more is looked up by the id it proved: `device` as it was saved, else as its old pairing still tells. `now` is
+   * null when it is surely gone, and absent while that can't be known (`membership`).
+   */
+  whereNow(node: NodeId, device?: string): { now?: NodeId | null; device?: string } {
+    const { devices, complete } = this.membership()
+    const computers = this.options.engine()?.computers?.()
+    const known = computers?.computerOf(node) ?? device
+    const now = devices.includes(node) ? node : (known && computers?.pairingOf(known as ComputerId)) || (complete ? null : undefined)
+    return { ...(now === undefined ? {} : { now }), ...(known ? { device: known } : {}) }
   }
 
   /** Whether `node` is connected here: v1's connection table, or an open, ready engine client. */

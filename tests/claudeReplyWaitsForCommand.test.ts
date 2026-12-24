@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MovedCommandEvent } from '../src/mms/harness/driver'
-import { COMMAND_WAIT_MS, DEFAULT_LIVE_TIMINGS, LiveSession, type LiveRun } from '../src/mms/harness/vendors/claude/liveSession'
+import { COMMAND_WAIT_MS, DEFAULT_LIVE_TIMINGS, END_TURN_MS, LiveSession, type LiveRun } from '../src/mms/harness/vendors/claude/liveSession'
 import { FakeClaudeCli, messageStart, notification, resultFrame, roster, taskStarted, textDelta, toolResult, toolUse, type Frame } from './run/fakeClaudeCli'
 
 const MINUTE = 60_000
@@ -19,6 +19,8 @@ const move = (command = 'npm test', callId = 'c1', taskId = 't1', others: string
 ]
 const ended = (taskId = 't1', status = 'completed'): Frame => ({ ...notification(taskId, status), run_id: `run-${taskId}` })
 const ownResult = (taskId = 't1', extra: Frame = {}): Frame => ({ ...resultFrame(), origin: { kind: 'task-notification', producer: 'session-task', runId: `run-${taskId}` }, ...extra })
+/** Claude Code sends the model a request. */
+const asks: Frame = { type: 'system', subtype: 'status', status: 'requesting' }
 /** Claude Code's own turn for an end. */
 const tells = (text: string, taskId = 't1'): Frame[] => [messageStart(), textDelta(text), ownResult(taskId)]
 
@@ -184,14 +186,111 @@ describe('a reply whose command went on in the background', () => {
     expect(w.background.at(-1)).toBe(false)
   })
 
-  it('an end no turn comes for is left to Mousse, and it ends', async () => {
+  it('an end no turn comes for is left to Mousse, and it ends within seconds', async () => {
+    const w = await waiting()
+    await w.pass(MINUTE)
+    await w.say(roster(), ended())
+    await w.pass(END_TURN_MS - 1)
+    expect(w.reply.over).toBeUndefined()
+    await w.pass(1)
+    expect(w.reply.over).toBe('ended')
+    expect(w.events).toEqual(['moved', 'left'])
+  })
+
+  // Measured on the real Claude Code: the end's request goes out 15 ms after it, however long the model then takes.
+  it('it gives a slow model time to answer the turn that tells the end, two minutes at most', async () => {
+    const w = await waiting()
+    await w.say(roster(), ended(), asks)
+    await w.pass(MINUTE)
+    expect(w.reply.over).toBeUndefined()
+    await w.say(...tells('All pass.'))
+    expect(w.replies).toHaveLength(1)
+    expect(w.reply).toMatchObject({ text: 'Started. All pass.', over: 'ended' })
+    expect(w.events).toEqual(['moved', 'told'])
+    const silent = await waiting()
+    await silent.say(roster(), ended(), asks)
+    await silent.pass(DEFAULT_LIVE_TIMINGS.wakeDeadlineMs)
+    expect(silent.reply.over).toBe('ended')
+    expect(silent.events).toEqual(['moved', 'left'])
+  })
+
+  // The frames of the real Claude Code: an empty turn for the first end, then one request that holds both.
+  it('two commands end while the agent writes: one answer for both, and it ends within seconds', async () => {
+    const w = await open()
+    await w.say(messageStart(w.id), ...move(), messageStart(), ...move('npm run build', 'c2', 't2', ['t1']), messageStart(), textDelta('Started. '))
+    await w.say(roster({ id: 't2' }), ended(), roster(), ended('t2'), resultFrame({ uuids: [w.id] }))
+    await w.say(ownResult('t1', { num_turns: 0 }), asks)
+    await w.pass(10_000)
+    expect(w.reply.over).toBeUndefined()
+    await w.say(...tells('Both pass.', 't2'))
+    await w.pass(END_TURN_MS)
+    expect(w.replies).toHaveLength(1)
+    expect(w.reply).toMatchObject({ text: 'Started. Both pass.', over: 'ended' })
+    // Nothing proves that the request held the first one.
+    expect(w.events).toEqual(['moved', 'moved', 'told', 'left'])
+  })
+
+  it('an end that came between the last tool result and the request that held it keeps it open for seconds only', async () => {
+    const w = await open()
+    await w.say(messageStart(w.id), ...move(), messageStart(), toolUse('c2', 'Read', {}), toolResult('c2'), roster(), ended(), messageStart(), textDelta('All pass.'), resultFrame({ uuids: [w.id] }))
+    await w.pass(END_TURN_MS)
+    expect(w.reply.over).toBe('ended')
+    expect(w.events).toEqual(['moved', 'left'])
+  })
+
+  it('something else to do ends the wait, and the next reply waits for the same command, no longer than the first would have', async () => {
+    const w = await waiting()
+    await w.pass(4 * MINUTE)
+    w.session.releaseWait(w.run)
+    expect(w.reply.over).toBeUndefined()
+    await settle()
+    expect(w.reply).toMatchObject({ text: 'Started. ', over: 'ended' })
+    expect(w.events).toEqual(['moved'])
+    const next = w.prompt()
+    await w.say(messageStart(next.id), textDelta('README done. '), resultFrame({ uuids: [next.id] }))
+    expect(w.replies[1]!.over).toBeUndefined()
+    expect(w.replies[1]!.waits).toEqual(['npm test'])
+    await w.pass(COMMAND_WAIT_MS - 4 * MINUTE - 1_000)
+    expect(w.replies[1]!.over).toBeUndefined()
+    await w.say(roster(), ended(), ...tells('All pass.'))
+    expect(w.replies).toHaveLength(2)
+    expect(w.replies[1]).toMatchObject({ text: 'README done. All pass.', over: 'ended' })
+    expect(w.events).toEqual(['moved', 'told'])
+    expect(w.cli.last.closed).toBe(false)
+  })
+
+  it('something else to do does not take the turn away that is about to tell the end', async () => {
     const w = await waiting()
     await w.say(roster(), ended())
-    await w.pass(DEFAULT_LIVE_TIMINGS.wakeDeadlineMs - 1_000)
+    w.session.releaseWait(w.run)
+    await settle()
+    expect(w.reply.over).toBeUndefined()
+    await w.say(...tells('All pass.'))
+    expect(w.replies).toHaveLength(1)
+    expect(w.reply).toMatchObject({ text: 'Started. All pass.', over: 'ended' })
+  })
+
+  it('a message Claude Code had not read when the turn ended comes back at once, not after the wait', async () => {
+    const w = await open()
+    await w.say(messageStart(w.id), ...move(), messageStart(), textDelta('Started. '))
+    const id = await w.session.steer(w.run, 'also the README') as string
+    await w.say(resultFrame({ uuids: [w.id] }))
+    expect(w.cli.last.cancelAsyncCalls).toEqual([id])
+    expect(w.reply).toMatchObject({ over: 'ended', waits: [] })
+    expect(await w.session.unreadFate(w.run, id, true)).toBe('dropped')
+  })
+
+  it('the ten minutes start once the person allowed the command', async () => {
+    const w = await open()
+    const [asked, ...ran] = move()
+    await w.say(messageStart(w.id), asked!)
+    await w.pass(5 * MINUTE)
+    w.session.callAllowed('c1')
+    await w.say(...ran, messageStart(), resultFrame({ uuids: [w.id] }))
+    await w.pass(COMMAND_WAIT_MS - 1_000)
     expect(w.reply.over).toBeUndefined()
     await w.pass(1_000)
     expect(w.reply.over).toBe('ended')
-    expect(w.events).toEqual(['moved', 'left'])
   })
 
   it.each<[string, (w: Awaited<ReturnType<typeof open>>) => void]>([

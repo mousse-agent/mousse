@@ -1557,6 +1557,8 @@ export class OrchestratorService extends EventEmitter {
     // Aborting a provider can dismiss its approval requests. Hold them for the next boot first.
     this.holdApprovals()
     this.lifecycle.beginShutdown()
+    // Shown with what is known, and saved with the shutdown: no later start would do it.
+    for (const settle of [...this.commandEndWaits]) settle()
     // No workflow run is followed past this point, and no new watch starts.
     this.agentWorkflows.close()
     this.residency.stop()
@@ -3181,6 +3183,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly pendingContinuations = new Map<string, { threadId: string; reserved: boolean; done: Promise<{ runId: string | null }>; settle: (runId: string | null) => void }>()
   /** Removes the listeners that route a subagent's questions to its parent (`routeSubagentQuestions`). */
   private questionRouterOff: (() => void) | null = null
+  /** Stops watching the threads' queues for replies that wait for a command (`letQueueGoOn`). */
+  private queueWatchOff: (() => void) | null = null
   /** The settle notice (`notify`): the watches of messages agents sent, followed on this computer (SPEC §15.1). */
   private settleNotices: SettleNotices | undefined
   /** The first wait of a settle watch on another computer after a round that did not reach it (tests shorten it). */
@@ -3966,6 +3970,8 @@ export class OrchestratorService extends EventEmitter {
     this.runEngine.store.setUnreadSteers(null)
     this.questionRouterOff?.()
     this.questionRouterOff = null
+    this.queueWatchOff?.()
+    this.queueWatchOff = null
     this.settleNotices?.stop()
     this.settleNotices = undefined
     this.unbindApprovals()
@@ -4081,6 +4087,7 @@ export class OrchestratorService extends EventEmitter {
     // Input (5): steers a live turn has not read yet become a follow-up turn only after its terminal write.
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
     this.questionRouterOff = this.routeSubagentQuestions(engine)
+    this.queueWatchOff = engine.queue.onChange((threadId) => this.letQueueGoOn(threadId))
     this.settleNotices = this.startSettleNotices(engine)
     // The cards of chains held before a restart, and the watches of held messages Continue sent before it.
     for (const root of engine.chains.heldRoots()) this.showChainHold(root)
@@ -4373,12 +4380,20 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** Keeps the record of a command that went on in the background until its agent is told how it ended (SPEC §12.9). */
+  /**
+   * Keeps the record of a command that went on in the background, and of the turn its agent was told in how it ended
+   * (SPEC §12.9). A turn the runtime started on its own (`continuationId`) can tell it before Mousse has a turn for that:
+   * its own id stands in until then (`nameToldTurn`).
+   */
   private noteMovedCommand(threadId: string, event: MovedCommandEvent): void {
     try {
       const commands = this.runEngine.movedCommands
-      if (event.kind === 'moved') return commands.record(threadId, event)
-      if (event.kind === 'told') return commands.told(threadId, event.callId)
+      if (event.kind === 'moved' || event.kind === 'told') {
+        const active = this.loadedSession(threadId)?.activeTurn
+        const early = event.continuationId !== undefined && event.continuationId !== active?.continuationId
+        const turn = early ? undefined : active?.runId
+        return event.kind === 'moved' ? commands.record(threadId, { ...event, turn }) : commands.told(threadId, event.callId, turn ?? event.continuationId ?? '')
+      }
       if (event.kind === 'survived') return commands.stopFailed(threadId)
       commands.owe(threadId, event.callId)
       const command = commands.get(threadId, event.callId)
@@ -4392,21 +4407,39 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  private nameToldTurn(threadId: string, continuationId: string, runId: string): void {
+    try {
+      this.runEngine.movedCommands.toldIn(threadId, continuationId, runId)
+    } catch (error) {
+      console.warn('the turn an end was told in could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   /**
    * A task ended. The report can come just before the command's output file has its last lines and exit code (seen on
-   * Claude Code): the row and the record wait for them, `COMMAND_END_WAIT_MS` at most.
+   * Claude Code): the row and the record wait for them, `COMMAND_END_WAIT_MS` at most and no longer than Mousse runs.
    */
   private providerTaskEnded(threadId: string, info: ProviderTaskEnd, until = Date.now() + COMMAND_END_WAIT_MS): void {
     const finished = info.status === 'completed' || info.status === 'failed'
     const row = finished && info.outputFile ? this.loadedSession(threadId)?.messages.find((message) => message.activity?.callId === info.toolUseId) : undefined
     const written = row?.activity?.kind === 'command' ? readCommandOutput(info.outputFile) : undefined
     if (written && !written.end && Date.now() < until && !this.lifecycle.stopping) {
-      setTimeout(() => this.providerTaskEnded(threadId, info, until), 50).unref?.()
+      const again = (): void => {
+        clearTimeout(timer)
+        this.commandEndWaits.delete(again)
+        this.providerTaskEnded(threadId, info, until)
+      }
+      const timer = setTimeout(again, 50)
+      timer.unref?.()
+      this.commandEndWaits.add(again)
       return
     }
     this.recordMovedCommandEnd(threadId, info)
     this.noteProviderTaskEnded(threadId, info)
   }
+
+  /** Ends that wait for their output file (`providerTaskEnded`): each looks once more when called. */
+  private readonly commandEndWaits = new Set<() => void>()
 
   private recordMovedCommandEnd(threadId: string, info: ProviderTaskEnd): void {
     try {
@@ -4421,12 +4454,19 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The ends the provider could not tell the agent (it closed, crashed or restarted, or its notice was dropped), for the
-   * turn's prompt. Each is read from the command's output file again: a command that outlived its provider may have ended
-   * since. The rows learn it too. The records go once the model answers (`callIds`).
+   * turn's prompt, and those it was told in a turn that is undone or edited away. Each is read from the command's output
+   * file again: a command that outlived its provider may have ended since. The rows learn it too. Told once the model
+   * answers (`callIds`).
    */
-  private movedCommandNote(threadId: string): { text: string; callIds: string[] } | undefined {
+  private movedCommandNote(session: ThreadSession): { text: string; callIds: string[] } | undefined {
+    const { threadId } = session
     try {
-      const commands = this.runEngine.movedCommands.owed(threadId).map((command) => {
+      let turns: Set<string | undefined> | undefined
+      const inConversation = (turn: string): boolean => {
+        turns ??= new Set(session.messages.filter((message) => message.hiddenBeforeUndo === undefined).map((message) => message.turnId))
+        return turns.has(turn)
+      }
+      const commands = this.runEngine.movedCommands.toTell(threadId, inConversation).map((command) => {
         const end = readCommandOutput(command.outputFile)?.end ?? command.end
         // Kept at once: the file may be gone by the time another prompt has to tell it.
         if (end) this.runEngine.movedCommands.ended(threadId, command.callId, end)
@@ -4937,6 +4977,7 @@ export class OrchestratorService extends EventEmitter {
    * that turn's end drains them.
    */
   private drainAfterAnswer(threadId: string): void {
+    this.letQueueGoOn(threadId)
     try {
       const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
       if (!session || session.deleted || session.isTurnRunning() || !listPendingQueue(session.queue).length) return
@@ -4944,6 +4985,27 @@ export class OrchestratorService extends EventEmitter {
       this.scheduleQueueDrain(session)
     } catch (error) {
       console.warn('the messages waiting behind an answered request could not be drained', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * A reply that is over but for a command it waits for holds back nothing that waits in the thread's queue: once the queue
+   * has something that would start now, or a steer the turn refused, the reply ends and that starts its own turn. The command
+   * runs on, and the new turn's reply waits for it in turn.
+   */
+  private letQueueGoOn(threadId: string): void {
+    const session = this.loadedSession(threadId)
+    const turn = session?.activeTurn
+    if (!session || !turn?.endWait) return
+    try {
+      if (this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) return
+      // A steer the turn takes goes into the reply, and the wait with it.
+      turn.delivery?.wake()
+      const refused = turn.delivery?.refusesSteers === true && turn.runId !== undefined && this.runEngine.queue.steersOf(threadId, turn.runId).some((row) => row.state === 'queued')
+      const items = this.pendingQueueOf(threadId)
+      if (refused || (listTurnMessages(items).length > 0 && !this.queueIsHeld(session, items))) turn.endWait?.()
+    } catch (error) {
+      console.warn('a reply that waits for a command could not make way for the queue', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -18535,7 +18597,7 @@ export class OrchestratorService extends EventEmitter {
       }, turnStartSha, turnStartCheck)
     }
     turnBoundaryMark(session.threadId, 'beginTurn')
-    const turn: ActiveTurnControl = { abort: turnAbort, runId: engineRunId }
+    const turn: ActiveTurnControl = { abort: turnAbort, runId: engineRunId, ...(opts?.continuationId ? { continuationId: opts.continuationId } : {}) }
     // A turn has no limit on its total time; one whose runtime says nothing for `TURN_STALL_MS` is hung and ends as failed.
     let stallWatch: TurnProgressWatch | undefined
     const turnAuthority = session.executionLease ? new TaskWriterAuthority(session.executionLease) : undefined
@@ -18560,6 +18622,7 @@ export class OrchestratorService extends EventEmitter {
     this.markRun(engineRunId, (engine, id) => engine.markRunning(id))
     // The run is active: Mousse tool calls Claude made while it was being started act as it.
     if (opts?.continuationId) this.endContinuationHold(opts.continuationId, false, engineRunId)
+    if (opts?.continuationId && engineRunId) this.nameToldTurn(session.threadId, opts.continuationId, engineRunId)
     /** The action the turn's checkpoint recorded in its worktree, for the next turn's hand-off (`recordTurnHandoff`). */
     let endAction: ThreadAction | undefined
     const checkpointTurn = async (state: 'completed' | 'stopped' | 'failed', signal?: AbortSignal, how?: { endOnly?: boolean }): Promise<void> => {
@@ -18836,7 +18899,7 @@ export class OrchestratorService extends EventEmitter {
       // Approval decisions made while the agent could not be asked (SPEC §17.4) go in with the message that delivers
       // them: the hidden transcript row alone never reaches a runtime, whether it resumes its session or starts cold.
       // Commands that ended while the provider could not tell the agent. A turn the provider started itself gets no prompt.
-      let movedNote = opts?.source === 'provider-continuation' ? undefined : this.movedCommandNote(session.threadId)
+      let movedNote = opts?.source === 'provider-continuation' ? undefined : this.movedCommandNote(session)
       const prompted = [modelNote, goalText, workspaceNote, restartNote, movedNote?.text, approvalNote, userContent].filter(Boolean).join('\n\n')
       const priorMessages = session.messages.slice(0, turnPresentationStart)
       const turnStartHeadEntryId = latestModelHeadEntryId(priorMessages)
@@ -18984,6 +19047,7 @@ export class OrchestratorService extends EventEmitter {
         },
         progress: () => {
           providerProgress = true
+          turn.endWait = undefined
           // The model answers a prompt that held them: now the agent knows.
           for (const callId of movedNote?.callIds ?? []) this.noteMovedCommand(session.threadId, { kind: 'told', callId })
           movedNote = undefined
@@ -18993,7 +19057,11 @@ export class OrchestratorService extends EventEmitter {
           endRetries('recovered')
         },
         status: (status) => {
-          if (typeof status === 'object') return this.setTurnStep(session.threadId, { kind: 'command', command: status.command })
+          turn.endWait = typeof status === 'object' ? status.end : undefined
+          if (typeof status === 'object') {
+            this.setTurnStep(session.threadId, { kind: 'command', command: status.command })
+            return this.letQueueGoOn(session.threadId)
+          }
           // A runtime may name its session again once it writes; waiting is only before output, or once a command the
           // reply waited for is over.
           const state = this.turnStates.get(session.threadId)
@@ -20918,7 +20986,10 @@ export class OrchestratorService extends EventEmitter {
 
   /** Whether a thread has a turn admitted or running. */
   private scheduledThreadBusy(threadId: string): boolean {
-    return this.sessions.get(threadId)?.isTurnRunning() ?? false
+    const session = this.sessions.get(threadId)
+    // A reply that only waits for a command makes way: the scheduler asks again soon.
+    session?.activeTurn?.endWait?.()
+    return session?.isTurnRunning() ?? false
   }
 
   /**

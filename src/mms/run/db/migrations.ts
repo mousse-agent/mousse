@@ -755,12 +755,14 @@ ALTER TABLE thread_events ADD COLUMN packed BLOB;
 `
   },
   {
-    // Commands that went on in the background while the agent waited for them (SPEC §12.9, `MovedCommands.ts`), until the
-    // agent was told how each ended.
+    // Commands that went on in the background while the agent waited for them (SPEC §12.9, `MovedCommands.ts`), and
+    // whether the agent was told how each ended.
     // - `call_id`: the tool call that ran it, which its row in the thread has too. An agent may use a `task_id` again.
     // - `output_file`: where its whole output goes, for an agent that writes one.
     // - `ended`: the exit code, or `killed`; NULL while the command has no recorded end.
-    // - `owed`: 0 while the provider will tell the agent, 1 once Mousse must (its next prompt does).
+    // - `owed`: 0 while the provider will tell the agent; 1 once it was told, or once Mousse must (its next prompt does).
+    // - `turn_id`, `told_turn`: the turns the command ran in and its end was told in. An undone turn is one the agent does
+    //   not know, so what it was told there is owed again.
     // `restoreTextPayloads` takes the table out again.
     version: 42,
     sql: `
@@ -772,6 +774,8 @@ CREATE TABLE moved_commands(
   output_file  TEXT,
   ended        TEXT,
   owed         INTEGER NOT NULL CHECK(owed IN (0, 1)),
+  turn_id      TEXT,
+  told_turn    TEXT,
   PRIMARY KEY(thread_id, call_id)
 ) STRICT;
 `
