@@ -98,18 +98,6 @@
       "expiresAt": "2026-12-24T12:44:07.698Z"
     },
     {
-      "task": "stop-while-registering",
-      "session": "pc-d706ba-2f0de3",
-      "machine": "pc-d706ba",
-      "branch": "stop-while-registering",
-      "paths": [
-        "src/mms/workspace/unfinishedRegistration.ts",
-        "tests/run/stoppedRegistration.test.ts"
-      ],
-      "claimedAt": "2026-12-24T10:45:58.004Z",
-      "expiresAt": "2026-12-24T14:45:58.004Z"
-    },
-    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
