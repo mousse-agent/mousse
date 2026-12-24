@@ -196,6 +196,14 @@ export class MessageQueue {
       .map((row) => row.thread_id)
   }
 
+  /** The messages device `node` sent that no turn has taken, in every thread (images by file). */
+  waitingFrom(node: string): QueuedMessage[] {
+    const rows = this.db
+      .statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('queued', 'held') AND json_extract(payload, '$.sentFrom.node') = ?`)
+      .all(node) as unknown as Row[]
+    return rows.flatMap((row) => this.toItem(row, false) ?? [])
+  }
+
   /** The ids of the thread's rows, consumed ones included (what the image orphan sweep keeps). */
   liveMessageIds(threadId: string): Set<string> {
     return new Set((this.db.statement('SELECT message_id FROM queue_messages WHERE thread_id = ?').all(threadId) as Array<{ message_id: string }>).map((row) => row.message_id))
