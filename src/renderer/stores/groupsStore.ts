@@ -156,7 +156,6 @@ const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
   'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
-const RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 24000]
 const MAX_RETRY_DELAY_MS = 60_000
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
@@ -169,12 +168,6 @@ function retryAfterMsOf(error: unknown): number | undefined {
   if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0)
     return Math.min(Math.ceil(secs * 1000), MAX_RETRY_DELAY_MS)
   return undefined
-}
-
-function retryDelayMs(attempt: number, serverDelayMs?: number): number {
-  const base = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]
-  const jittered = Math.round(base * (0.75 + Math.random() * 0.5))
-  return Math.min(Math.max(jittered, serverDelayMs ?? 0), MAX_RETRY_DELAY_MS)
 }
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
@@ -523,6 +516,8 @@ export interface GroupsState {
   bumpTransferSignal(): void
   /** Counts how often MMS said that this profile's Groups changed. */
   words: number
+  /** Counts what of that can lift a refusal: the list of Groups changed, or the live connection is back. */
+  openings: number
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -586,6 +581,11 @@ export interface GroupsState {
    * False when it could not be read now: whoever asked asks again.
    */
   relist(): Promise<boolean>
+  /**
+   * Does a read that failed once more, if one did. `answer`: a request of this profile worked; `list`: the list of Groups
+   * changed; `back`: the connection or the person is back.
+   */
+  resumeOwed(word: 'answer' | 'list' | 'back'): boolean
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   show(panel: Panel): void
@@ -609,6 +609,7 @@ const initial = {
   transfer: null,
   transferSignal: 0,
   words: 0,
+  openings: 0,
   creation: null,
   chat: null,
   edits: null,
@@ -703,9 +704,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
   let listing: number | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let retryAttempt = 0
-  let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
+  // A read that failed is owed: it is done once when something says that it may work now, never by time.
+  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number } | null = null
+  // The read before this one failed too, also after such a word.
+  let failedBefore = false
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
   let relists = 0
@@ -719,66 +721,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     visibilityListener = undefined
   }
   function clearRetry() {
-    if (retryTimer !== undefined) clearTimeout(retryTimer)
-    retryTimer = undefined
-    pendingRetry = null
+    owedRead = null
     removeVisibilityListener()
   }
   function resetRetry() {
     clearRetry()
-    retryAttempt = 0
+    failedBefore = false
   }
-  function scheduleRetry(target: Target, list: boolean, retryAfterMs?: number) {
+  function owe(target: Target, list: boolean, refused = false) {
     clearRetry()
-    if (retryAttempt >= RETRY_DELAYS_MS.length || !api?.online()) {
-      set({ channelRetrying: false })
-      return
-    }
-    const owner = session
-    const nav = navigation
-    if (pageHidden()) {
-      pendingRetry = { target, list, retryAfterMs }
-      set({ channelRetrying: false })
-      if (typeof document !== 'undefined') {
-        visibilityListener = () => {
-          if (pageHidden()) return
-          const waiting = pendingRetry
-          removeVisibilityListener()
-          pendingRetry = null
-          if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
-          scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
-        }
-        document.addEventListener('visibilitychange', visibilityListener)
-      }
-      return
-    }
-    const delay = retryDelayMs(retryAttempt++, retryAfterMs)
-    set({ channelRetrying: true })
-    retryTimer = setTimeout(() => {
-      retryTimer = undefined
-      if (owner !== session || nav !== navigation || !api) return
-      if (!api.online()) {
-        set({ channelRetrying: false })
-        return
-      }
-      if (pageHidden()) {
-        pendingRetry = { target, list }
-        set({ channelRetrying: false })
-        if (typeof document !== 'undefined') {
-          visibilityListener = () => {
-            if (pageHidden()) return
-            const waiting = pendingRetry
-            removeVisibilityListener()
-            pendingRetry = null
-            if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
-            scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
-          }
-          document.addEventListener('visibilitychange', visibilityListener)
-        }
-        return
-      }
-      void load(target, list, true, true)
-    }, delay)
+    owedRead = { target, list, refused, owner: session, nav: navigation }
+    if (typeof document === 'undefined') return
+    visibilityListener = () => void get().resumeOwed('back')
+    document.addEventListener('visibilitychange', visibilityListener)
   }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
@@ -920,7 +875,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     function failedRead(error: unknown, listFailed = true, close = false) {
       const code = codeOf(error)
       const refused = lostAccess(code)
-      const last = retryAttempt >= RETRY_DELAYS_MS.length
+      const last = failedBefore
       const kept = close || !current() ? null : target
       if (kept && refused) get().chat?.forgetGroupHistory(kept.groupId)
       if (kept && last && refused && get().chat?.switched()) return redirect(null, get().groups)
@@ -945,7 +900,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelRetrying: false,
         ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
-      if (kept && failure.retryable) scheduleRetry(kept, true, retryAfterMs)
+      if (kept && failure.retryable) owe(kept, true, refused)
     }
     let groups = get().groups
     let unanswered: { error: unknown; row: GroupSummary } | undefined
@@ -1118,7 +1073,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelRetrying: false,
         error: failure.message
       })
-      if (failure.retryable) scheduleRetry(target, false, retryAfterMs)
+      if (failure.retryable) owe(target, false)
     }
   }
   return {
@@ -1586,6 +1541,17 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
       })
       await load(target, true)
+    },
+    resumeOwed(word) {
+      const owed = owedRead
+      if (!owed || pageHidden() || !api?.online()) return false
+      if (owed.owner !== session || owed.nav !== navigation) return clearRetry(), false
+      // Another request that worked says nothing about access.
+      if (owed.refused && word === 'answer') return false
+      clearRetry()
+      failedBefore = true
+      void load(owed.target, owed.list, true, true)
+      return true
     },
     async relist() {
       const port = api

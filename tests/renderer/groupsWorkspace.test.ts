@@ -584,21 +584,28 @@ it('asks nothing for two hours while an open Group is live', async () => {
   }
 })
 
-it('recovers from a failed read by itself, keeping the messages on screen', async () => {
+it('does a failed read once more when the service says it may work, or when asked, never by time, keeping the messages on screen', async () => {
   vi.useFakeTimers()
   try {
-    const { open } = profileClient()
+    const { open, relist } = profileClient()
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
-    open.mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' })
+    open.mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' }).mockRejectedValueOnce({ code: 'unavailable' })
     await refreshMessages()
-    expect(host.textContent).toContain('Trying again…')
+    const failed = open.mock.calls.length
+    expect(host.querySelector('.group-history-actions [role="alert"]')).toBeTruthy()
     expect(host.textContent).toContain('Notes for design')
-    expect(host.querySelector('.group-history-actions button')).toBeNull()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000)
-    })
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(open).toHaveBeenCalledTimes(failed)
+    await relist()
+    expect(open).toHaveBeenCalledTimes(failed + 1)
+    // It failed again: owed again, and asked only at the next word.
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(open).toHaveBeenCalledTimes(failed + 1)
+    await click('Retry')
+    expect(open).toHaveBeenCalledTimes(failed + 2)
+    await relist()
     expect(host.querySelector('.group-history-actions')).toBeNull()
     expect(host.textContent).toContain('Notes for design')
   } finally {
@@ -5072,7 +5079,7 @@ it.each([
   vi.useFakeTimers()
   try {
     let hosted = { available: true, linked: true, recoveryScope: what.includes('named') ? 'linked' : 'mina', displayName: 'Mina' }
-    const client = profileClient(undefined, [], { hosted: () => hosted })
+    const client = profileClient(undefined, [], { watch: true, hosted: () => hosted })
     await openDesign()
     expect(host.textContent).toContain('Notes for design')
     const screen = newBotScreen()
@@ -5109,8 +5116,15 @@ it.each([
       list.mockRejectedValueOnce(coded(what === 'the server is busy' ? 'busy' : 'pass_required'))
       await refresh()
     }
-    // It comes back by itself: nobody presses anything.
+    // It comes back by itself: nobody presses anything. Nothing is asked by time either.
     await act(async () => vi.advanceTimersByTimeAsync(3000))
+    const asked = client.request.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(client.request.mock.calls.length).toBe(asked)
+    // What MMS says after a request failed and something changed (`GroupService.mayWorkNow`).
+    if (/pass|busy|nothing answers/.test(what)) await client.relist()
+    else if (what.startsWith('the Group changes')) await client.push({ groupId: 'atlas', reason: 'revision', revision: '9007199254740999' })
+    await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(screen.ever()).toBe(false)
     expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
     expect(host.textContent).toContain('Notes for design')
@@ -5348,7 +5362,15 @@ it.each([
       expect(host.textContent).not.toContain('Notes for design')
     }
     expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
-    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    // Plus answered, or the sign-in was read: MMS says so. Each word is one try, and nothing is asked in between.
+    for (let words = 0; words < 3; words++) {
+      await act(async () => vi.advanceTimersByTimeAsync(100))
+      const asked = client.request.mock.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(600_000))
+      expect(client.request.mock.calls.slice(asked)).toEqual([])
+      await client.relist()
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(screen.ever()).toBe(false)
     expect(openChannel()).toEqual({ groupId: 'atlas', channelId: 'design' })
     expect(host.textContent).toContain('Notes for design')
@@ -5403,7 +5425,9 @@ it('closes the Group when another account is not in it', async () => {
     account = 'jo'
     await client.accountChanged()
     expect(host.querySelector('.chat-workspace')?.textContent).not.toMatch(/Notes for design|Atlas|#design/)
-    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    // MMS says that the clear of the earlier account ended.
+    await client.relist()
+    await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(openChannel()).toBeNull()
   } finally {
     vi.useRealTimers()
@@ -5459,7 +5483,7 @@ it.each(['is not in the Group', 'cannot get a pass for the Group', 'is in the Gr
 })
 
 it.each(['its answer was lost', 'it was still on its way', 'its answer was lost and the Group is still listed'])('delivers a message once when access is refused for a moment while %s', async (when) => {
-  const { send, disconnect } = profileClient(undefined, [], { watch: true })
+  const { send, disconnect, relist } = profileClient(undefined, [], { watch: true })
   vi.useFakeTimers()
   try {
     await openDesign()
@@ -5477,6 +5501,9 @@ it.each(['its answer was lost', 'it was still on its way', 'its answer was lost 
     await act(async () => vi.advanceTimersByTimeAsync(1100))
     // Nothing goes to a Group that refuses this device.
     expect(send).toHaveBeenCalledTimes(before)
+    // Refused at the first word, admitted at the second.
+    await relist()
+    await relist()
     await act(async () => vi.advanceTimersByTimeAsync(20_000))
     // The server takes one message per ID, so asking again under the same one cannot post it twice.
     expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(1)
@@ -5490,7 +5517,7 @@ it.each(['its answer was lost', 'it was still on its way', 'its answer was lost 
 })
 
 it('does not keep asking for a Group whose messages alone are refused', async () => {
-  const { open, request, forget, send } = profileClient(undefined, [], { watch: true })
+  const { open, request, forget, send, relist } = profileClient(undefined, [], { watch: true })
   vi.useFakeTimers()
   try {
     await openDesign()
@@ -5509,7 +5536,8 @@ it('does not keep asking for a Group whose messages alone are refused', async ()
     }
     expect(onScreen()).not.toContain('Notes for design')
     expect(watchCalls(request, 'groups.info').length).toBeLessThan(6)
-    expect(open.mock.calls.length).toBeLessThan(60)
+    // Once by the change, and once after the Group's own details were read.
+    expect(open.mock.calls.length).toBeLessThan(6)
     // Nothing can be written to it meanwhile.
     expect(find('Send message')?.disabled ?? true).toBe(true)
     expect(document.body.querySelector('textarea')?.disabled).toBe(true)
@@ -5522,6 +5550,7 @@ it('does not keep asking for a Group whose messages alone are refused', async ()
     })
     expect(send).not.toHaveBeenCalled()
     open.mockImplementation(answers)
+    await relist()
     await act(async () => vi.advanceTimersByTimeAsync(40_000))
     expect(onScreen()).toContain('Notes for design')
     expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
@@ -5699,7 +5728,7 @@ it('loses no text when more is written while the first is held, through a second
 it.each(['answers', 'fails first'])('returns no text on a late answer for the earlier account, when the next one %s', async (next) => {
   const asked: PromiseWithResolvers<HostedGroupsState>[] = []
   let slow = false
-  const { accountChanged, connection } = profileClient(undefined, [], {
+  const { accountChanged, connection, relist } = profileClient(undefined, [], {
     hosted: () => {
       if (!slow) return accountIs('mina')
       asked.push(Promise.withResolvers())
@@ -5722,7 +5751,9 @@ it.each(['answers', 'fails first'])('returns no text on a late answer for the ea
       await act(async () => asked[1]!.reject(coded('unavailable')))
       await act(async () => useGroupsStore.getState().refresh())
       expect(onScreen()).not.toContain('Private draft')
-      await act(async () => vi.advanceTimersByTimeAsync(5000))
+      await act(async () => vi.advanceTimersByTimeAsync(600_000))
+      expect(asked).toHaveLength(2)
+      await relist()
       expect(asked).toHaveLength(3)
     }
     await act(async () => asked.at(-1)!.resolve(accountIs('kim')))
@@ -5735,15 +5766,19 @@ it.each(['answers', 'fails first'])('returns no text on a late answer for the ea
 
 it('leaves what is being written alone while MMS keeps saying it cannot tell whose Groups these are', async () => {
   let asked = 0
-  profileClient(undefined, [], { hosted: () => (asked++, accountIs(null, 'reading')) })
+  const { relist } = profileClient(undefined, [], { hosted: () => (asked++, accountIs(null, 'reading')) })
   vi.useFakeTimers()
   try {
     await openDesign()
     await typeMessage('Being written')
     await act(async () => vi.advanceTimersByTimeAsync(600_000))
     expect(document.body.querySelector('textarea')?.value).toBe('Being written')
-    expect(asked).toBeGreaterThan(3)
-    expect(asked).toBeLessThan(30)
+    expect(asked).toBeLessThan(4)
+    // Once at each word.
+    const before = asked
+    await relist()
+    expect(asked).toBe(before + 1)
+    expect(document.body.querySelector('textarea')?.value).toBe('Being written')
   } finally {
     vi.useRealTimers()
   }
@@ -5755,13 +5790,14 @@ it.each([
 ])('takes no late answer for an earlier account while the Groups are first being found, with the next one %s', async (_what, second) => {
   const first = Promise.withResolvers<HostedGroupsState>()
   const answers = [first.promise as never, second]
-  const { accountChanged } = profileClient(undefined, [], { hosted: () => answers.shift() ?? accountIs('kim') })
+  const { accountChanged, relist } = profileClient(undefined, [], { hosted: () => answers.shift() ?? accountIs('kim') })
   vi.useFakeTimers()
   try {
     await mount('profile')
     await accountChanged()
     await act(async () => first.resolve(accountIs('mina')))
-    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    // The clear ended.
+    await relist()
     await click('Expand Atlas')
     await click('Open #design')
     await typeMessage('Kim writes')
@@ -5774,7 +5810,7 @@ it.each([
 
 it('keeps text out of reach through a reconnect when it was never told whose Groups these are, then gives it to nobody', async () => {
   let hosted: () => HostedGroupsState = () => { throw coded('unavailable') }
-  const { connection } = profileClient(undefined, [], { hosted: () => hosted() })
+  const { connection, relist } = profileClient(undefined, [], { hosted: () => hosted() })
   vi.useFakeTimers()
   try {
     await openDesign()
@@ -5784,9 +5820,9 @@ it('keeps text out of reach through a reconnect when it was never told whose Gro
     await act(async () => useGroupsStore.getState().refresh())
     expect(onScreen()).not.toContain('Whose is this')
     hosted = () => accountIs('kim')
-    await act(async () => vi.advanceTimersByTimeAsync(30_000))
+    await relist()
     expect(document.body.querySelector('textarea')?.value).toBe('')
-    // Known now, without another signal: the next text is Kim's.
+    // Known now: the next text is Kim's.
     await typeMessage('Kim writes')
     await connection('disconnected')
     await connection('ready')

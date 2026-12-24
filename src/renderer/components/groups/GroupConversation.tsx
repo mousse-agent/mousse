@@ -484,7 +484,6 @@ function GroupChatComposer({
 const NONE: readonly Outgoing[] = []
 /** The channels whose last read was refused, so their details are read once and not for every refusal. */
 const refused = new Set<string>()
-const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
 const AT_END_PX = 24
 
@@ -715,30 +714,23 @@ export function GroupConversation({
   const composerArea = useRef<HTMLDivElement>(null)
   /** The channel refuses to be read although the Group answered: nothing is written to it either. */
   const [closed, setClosed] = useState(false)
+  const retry = useRef(() => {})
 
   useEffect(() => {
     let live = true
     let reading = false
     let again = false
-    let failures = 0
+    // A read failed: it is done once more when something says that it may work now, never by time. A refusal waits for
+    // the list or the live connection, as another request that worked says nothing about it.
+    let owed: 'words' | 'openings' | undefined
     // More is new than can be joined to what is shown: the next read starts over at the latest messages.
     let latest = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    // A failed read waited for the window to show again.
-    let due = false
-    const later = (ms: number) => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (document.visibilityState === 'hidden') due = true
-        else read()
-      }, ms)
-    }
     const read = () => {
       if (reading) {
         again = true
         return
       }
-      clearTimeout(timer)
+      owed = undefined
       reading = true
       const startOver = latest
       latest = false
@@ -750,7 +742,6 @@ export function GroupConversation({
           chat.outbox.admit(id)
           if (!live) return
           setClosed(false)
-          failures = 0
           setStatus('ready')
         },
         (error) => {
@@ -775,7 +766,7 @@ export function GroupConversation({
           if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) chat.forgetHistory(view)
           setErrorMessage(openErrorMessage(error?.code))
           setStatus('error')
-          later(READ_RETRY_MS[Math.min(failures++, READ_RETRY_MS.length - 1)]!)
+          owed = error?.code === 'access_denied' ? 'openings' : 'words'
         }
       ).finally(() => {
         reading = false
@@ -786,8 +777,7 @@ export function GroupConversation({
     }
     const visible = () => {
       // Without live updates, coming back to the window is what brings new messages.
-      if (document.visibilityState === 'hidden' || (!due && chat.store.getState().live === 'on')) return
-      due = false
+      if (document.visibilityState === 'hidden' || (!owed && chat.store.getState().live === 'on')) return
       read()
     }
     read()
@@ -796,9 +786,13 @@ export function GroupConversation({
       // A refused channel is read again only after its wait: MMS drops what it kept on a refusal, and says so here.
       if (now.revision !== before.revision && !refused.has(id)) read()
     })
+    const stopWords = useGroupsStore.subscribe((now, before) => {
+      if (owed && (now[owed] !== before[owed] || now.openings !== before.openings)) read()
+    })
+    retry.current = read
     return () => {
       live = false
-      clearTimeout(timer)
+      stopWords()
       document.removeEventListener('visibilitychange', visible)
       stop()
     }
@@ -836,7 +830,12 @@ export function GroupConversation({
       />
       {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
         <div className="group-history-actions">
-          {status === 'error' && <span role="alert">{errorMessage} Trying again…</span>}
+          {status === 'error' && <span role="alert">{errorMessage}</span>}
+          {status === 'error' && (
+            <button className="settings-btn" onClick={() => retry.current()}>
+              Retry
+            </button>
+          )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
           {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
           {live === 'full' && status === 'ready' && (
