@@ -165,6 +165,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 }
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
+/** How long one create waits for Plus to prepare the Group before it answers `pending`. */
+const SETUP_WAIT_MS = 10_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -286,6 +288,7 @@ export class ManagedHosted {
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
     this.told = new Set(complete ? active : [...known, ...active])
+    for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
     if (fresh.length || pruned) this.child.relist()
   }
@@ -403,6 +406,7 @@ export class ManagedHosted {
   private backoff = 0
   dispose() {
     this.disposed = true
+    for (const wake of [...this.waiting]) wake()
     clearTimeout(this.timer)
     this.timer = undefined
   }
@@ -540,8 +544,44 @@ export class ManagedHosted {
     if (this.disposed) return
     this.live = live
     if (seq !== undefined) this.heardSeq = seq
-    if (live) this.words++
-    if (live) void this.catchUp()
+    for (const wake of [...this.waiting]) wake()
+    if (!live) return
+    this.words++
+    // One that is being made here may be able to go on now, or to open, also when no Group is new.
+    const making = this.unfinished()
+    void this.catchUp().then(() => {
+      if (making && !this.disposed) this.child.relist()
+    })
+  }
+
+  private readonly waiting = new Set<() => void>()
+
+  /** Whether Plus gave the account's Groups another number than `seq`, waiting for it until then at most. */
+  private async wordAfter(seq: number | undefined, until: number): Promise<boolean> {
+    const left = until - Date.now()
+    if (this.live && !this.disposed && this.heardSeq === seq && left > 0) {
+      let wake = () => undefined as void
+      const word = new Promise<void>((resolve) => (wake = resolve))
+      const limit = setTimeout(wake, left)
+      this.waiting.add(wake)
+      await word
+      clearTimeout(limit)
+      this.waiting.delete(wake)
+    }
+    return this.live && !this.disposed && this.heardSeq !== seq
+  }
+
+  /** The Spaces made here that Plus did not list yet: they can't be opened before. */
+  private readonly made = new Set<string>()
+
+  /** A creation of this computer that is not known to be done or over, or whose Group Plus does not list yet. */
+  private unfinished(): boolean {
+    if (this.made.size) return true
+    try {
+      return Object.values(this.load().creations).some(({ state }) => state !== 'created' && state !== 'failed')
+    } catch {
+      return false
+    }
   }
 
   private behind(): boolean {
@@ -625,6 +665,8 @@ export class ManagedHosted {
     this.live = false
     this.heardSeq = this.listedSeq = this.syncLast = undefined
     this.owed = true
+    this.made.clear()
+    for (const wake of [...this.waiting]) wake()
     if (!linked) {
       this.account = undefined
       await this.leaveAccount().catch(() => undefined)
@@ -1191,8 +1233,10 @@ export class ManagedHosted {
       return { state: 'pending' }
     }
     this.save(opId, { ...draft, state: 'reserved', devicePublicKey, spaceId })
-    for (const delay of [0, 250, 750, 1500]) {
-      if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+    // Plus can sign the pass once its host prepared the Group, and then says that something changed.
+    const until = Date.now() + SETUP_WAIT_MS
+    for (;;) {
+      const heard = this.heardSeq
       try {
         await this.supply({
           purpose: state === 'active' ? 'open' : 'initialize',
@@ -1203,12 +1247,11 @@ export class ManagedHosted {
         if (result) return result
       } catch (error) {
         const code = (error as { code?: string })?.code
-        if (state === 'reserved' && (code === 'conflict' || code === 'pass_required'))
-          continue
-        throw error
+        if (state !== 'reserved' || (code !== 'conflict' && code !== 'pass_required')) throw error
       }
+      // Not said in time, or by a Plus that can't say: the window goes on with it at the next word.
+      if (!(await this.wordAfter(heard, until))) return { state: 'pending' }
     }
-    return { state: 'pending' }
   }
 
   private lookup(opId: string) {
@@ -1228,6 +1271,7 @@ export class ManagedHosted {
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
     this.told?.add(creation.spaceId)
+    this.made.add(creation.spaceId)
     this.moved?.()
     return { state: 'created', groupId, channelId }
   }
