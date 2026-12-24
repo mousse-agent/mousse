@@ -56,6 +56,7 @@ import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
 import { FileLockBusyError, withFileLock } from '../scheduled/fileLock'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import { forkThreadFiles } from '../threadFiles/keepCopy'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
@@ -1279,6 +1280,16 @@ export class ThreadDataStore extends EventEmitter {
     // GUI/CLI protocol calls, remote sends, and scheduled jobs.
     this.emit('created', meta)
     return meta
+  }
+
+  /** Gives a staged fork its own copies of the files its messages carry from `sourceThreadId` (`forkThreadFiles`). */
+  async keepForkFiles(id: string, sourceThreadId: string): Promise<void> {
+    const record = this.lifecycleStore.get(id)
+    if (!record?.pendingFork) return
+    const threadDir = record.location
+    const { messages } = this.threadDb().loadLazy(threadDir)
+    const renamed = await forkThreadFiles({ threadId: sourceThreadId, threadDir: this.getThreadDir(sourceThreadId) }, { threadId: id, threadDir }, messages)
+    if (renamed) this.threadDb().save(threadDir, { messages: renamed })
   }
 
   /** Make the staged fork visible only after its lineage, transfer and receipt commit. */

@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
 - Files an agent attaches to its reply now stay too, as they were when it attached them. Before, they were gone once the agent changed or deleted them, or its worktree was removed.
+- A fork and a side chat now have their own copies of the files in the chat. Before, they were gone from the fork once you deleted the first chat.
 - A click on a web link in a chat now opens it in that chat's browser in the side panel. Ctrl or Cmd and a click opens it in your own browser, also for a pull request link.
 - A bot's questions now stay open when you answer a different one or write about something else, and the bot no longer asks them again.
 - Settings now opens in the same raised pane as your chats, in the same place, and its rows light up under your pointer instead of sitting in flat boxes.

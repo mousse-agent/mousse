@@ -143,7 +143,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 2. The tool step in the transcript draws the chips from the tool's answer at once, so the person sees them while the turn runs.
 3. When the turn ends, the orchestrator writes the staged records to the final assistant row. A turn that ends with no reply row (a Stop before any text) gets a row of its own with no text and the files, so rule 3 holds.
 4. A subagent's result notice lists its handed files by name and path, so a parent can hand them on with `files_attach`.
-5. Forks and handoffs copy the field with the message. The copies are in the thread's own folder (`shown-files/<hash>/<name>`, named by the record's `kept`), so they go wherever it goes. A fork has none of its own yet.
+5. Forks and handoffs copy the field with the message. The copies are in the thread's own folder (`shown-files/<hash>/<name>`, named by the record's `kept`), so they go wherever it goes. A fork gets its own, as [the plan](binary-attachments.md) says.
 
 ### Bot pipeline
 
