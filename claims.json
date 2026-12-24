@@ -53,21 +53,6 @@
       "expiresAt": "2026-12-24T09:53:10.628Z"
     },
     {
-      "task": "stop-while-registering",
-      "session": "pc-d706ba-3471f9",
-      "machine": "pc-d706ba",
-      "branch": "stop-while-registering",
-      "paths": [
-        "src/mms/workspace/ThreadWorkspaceManager.ts",
-        "src/mms/workspace/checkoutProcess.ts",
-        "src/mms/worktree/worktreeCheckout.ts",
-        "src/mms/workspace/WorkspaceResolver.ts",
-        "tests/run"
-      ],
-      "claimedAt": "2026-12-24T06:39:22.066Z",
-      "expiresAt": "2026-12-24T11:08:21.210Z"
-    },
-    {
       "task": "voice-heard-leftovers",
       "session": "pc-d706ba-cf0b40",
       "machine": "pc-d706ba",
