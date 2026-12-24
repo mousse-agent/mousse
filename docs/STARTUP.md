@@ -44,6 +44,10 @@ the CLI passes these automatically. The unit (Linux) or LaunchAgent (macOS) is w
 your own home directory, where `systemctl --user` and `launchctl` look, while `MOUSSE_HOME`
 in it names Mousse's data directory.
 
+Run from an AppImage, the Linux unit names `$MOUSSE_HOME/bin/mousse-cli`, a small script that starts the
+AppImage file. The AppImage's own mount is gone once the command ends, so the unit never names a path in it.
+An update that renames the file points the script at the new one.
+
 `mousse-cli service install --headless` adds `Environment=ELECTRON_DISABLE_SANDBOX=1` to the
 Linux unit. An unpacked headless build has no setuid Chromium sandbox helper and, on recent
 Linux, user namespaces are restricted for unprivileged users, so it would not start without
@@ -139,6 +143,14 @@ WantedBy=default.target
 ```
 
 Exit code 75 means that another Mousse service already runs the home folder: systemd does not try again then.
+
+From an AppImage the unit also has `KillMode=process`, and the desktop app adds that line to an older unit when it starts
+the service. systemd then stops only the service, which ends its agents and commands itself. Without it systemd also stops
+the program that serves the AppImage's files, and the service crashes or a dead mount stays in `/tmp`. A `KillMode=` of
+your own, in the unit or in a drop-in, is kept.
+
+If the service dies hard (killed, out of memory), the next one first ends the agents and background commands it left. It
+knows them by the id systemd gave that run. What you started in a terminal is not ended for this.
 
 Install then runs:
 

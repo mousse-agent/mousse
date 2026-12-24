@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { OWNER_BUSY_EXIT_CODE } from '../../cli/mmsRuntime'
+import { atomicWriteFileSync } from '../data/AtomicFs'
 import { StartupCommandError, formatManualCommand, runCommand } from './run'
 
 export const SYSTEMD_SERVICE_NAME = 'mousse-mms'
@@ -57,14 +58,23 @@ export function parseExecStart(value: string): { prefix: string; program: string
 }
 
 /**
+ * For a service that runs from an AppImage: systemd stops only the service, which ends its agents and commands itself.
+ * By default it stops the program that serves the AppImage's mount too, and the service crashes as its own files go, or
+ * the mount stays behind dead. That program ends by itself. What a service that dies hard leaves, the next one ends
+ * (`endLeftBehind`).
+ */
+const KILL_MODE = 'KillMode=process\n'
+
+/**
  * Started again after a crash, but not when another service runs the home. `environment` adds
- * `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs.
+ * `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs. `appImage`: see `KILL_MODE`.
  */
 export function buildSystemdUnitContent(
   cliPath: string,
   homeDir: string,
   environment: Record<string, string> = {},
-  execArguments: readonly string[] = []
+  execArguments: readonly string[] = [],
+  appImage = false
 ): string {
   const extra = Object.entries(environment)
     .map(([key, value]) => `Environment=${systemdWord(`${key}=${value}`)}
@@ -78,7 +88,7 @@ After=network.target
 ExecStart=${systemdWord(cliPath)} service run${execArguments.map((arg) => ` ${systemdWord(arg)}`).join('')}
 Restart=on-failure
 RestartPreventExitStatus=${OWNER_BUSY_EXIT_CODE}
-Environment=${systemdWord(`MOUSSE_HOME=${homeDir}`)}
+${appImage ? KILL_MODE : ''}Environment=${systemdWord(`MOUSSE_HOME=${homeDir}`)}
 ${extra}
 [Install]
 WantedBy=default.target
@@ -136,7 +146,7 @@ export async function installLinuxSystemdStartup(
   const unitPath = getSystemdUnitPath(userHome)
   const unitDir = path.posix.dirname(unitPath)
   await fs.mkdir(unitDir, { recursive: true })
-  await fs.writeFile(unitPath, buildSystemdUnitContent(cliPath, homeDir, environment, execArguments), 'utf8')
+  await fs.writeFile(unitPath, buildSystemdUnitContent(cliPath, homeDir, environment, execArguments, Boolean(process.env.APPIMAGE)), 'utf8')
 
   const reloadArgs = buildSystemctlDaemonReloadArgs()
   const reloadResult = await runCommand('systemctl', reloadArgs)
@@ -185,6 +195,22 @@ function unquoteSystemdWord(value: string): string | undefined {
 }
 
 /**
+ * Adds `KILL_MODE` to a unit from before it was written there. A `KillMode=` of the person's own stands, in the unit or
+ * in a drop-in, which systemd reads after it.
+ */
+export function addKillMode(userHome: string = os.homedir()): void {
+  try {
+    const unitPath = realpathSync(getSystemdUnitPath(userHome))
+    const text = readFileSync(unitPath, 'utf8')
+    if (/^\s*KillMode\s*=/mu.test(text)) return
+    const added = text.replace(/^\[Service\]\s*?\n/mu, `$&${KILL_MODE}`)
+    if (added !== text) atomicWriteFileSync(unitPath, added)
+  } catch {
+    // Kept somewhere Mousse can't write: the unit runs as it is.
+  }
+}
+
+/**
  * Starts the user unit, as the desktop app does when no service runs and the unit runs its home: the service then
  * starts the way it always does (the unit's environment, its restarts), and never as a second copy of the app's own
  * beside the unit's. The unit is read again first, and one that stopped after failing too often is let start again. False when `systemctl`
@@ -193,6 +219,7 @@ function unquoteSystemdWord(value: string): string | undefined {
 export async function startLinuxSystemdService(
   run: typeof runCommand = runCommand
 ): Promise<{ ok: boolean; detail?: string }> {
+  if (process.env.APPIMAGE) addKillMode()
   try {
     // An update may have pointed the unit at another program: systemd starts what it last loaded until a reload.
     await run('systemctl', buildSystemctlDaemonReloadArgs()).catch(() => undefined)

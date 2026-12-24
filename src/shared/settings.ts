@@ -596,6 +596,8 @@ export interface LlmModelOption {
   resolvedId?: string
   /** The model takes images, when its catalogue says so. */
   images?: true
+  /** The model listens or speaks, as its server or its well-known name says: a chat never starts on it by itself. */
+  speech?: true
   /** Context window in tokens, when its catalogue says so. */
   contextWindow?: number
   /**

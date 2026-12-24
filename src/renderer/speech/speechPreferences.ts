@@ -4,7 +4,14 @@ import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/
 import type { ReadAloudSelection } from '../../shared/readAloud'
 import { voiceOf } from '../../shared/voiceModels'
 import { isSpeechSpeed } from '../../shared/settings'
-import { SPEECH_SPEEDS } from '../../shared/speechRelay'
+import {
+  PHONE_SPEECH_KINDS,
+  SPEECH_SPEEDS,
+  type NamedSpeechModel,
+  type PhoneSpeechKind,
+  type SavedSpeechComputer,
+  type SpeechComputerNow
+} from '../../shared/speechRelay'
 import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
 import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
@@ -12,6 +19,11 @@ import { voiceAbility } from '../speechModels/voiceAbility'
 import { useAppStore } from '../stores/appStore'
 
 export { SPEECH_SPEEDS }
+
+/** A model of another computer that this one asks for by name, with the label to show. */
+export interface RemoteSpeechModel extends NamedSpeechModel {
+  label: string
+}
 
 /** How read aloud sounds, how dictation records, and remote speech routing, per profile (Settings, Speech). */
 export interface SpeechPreferences {
@@ -37,6 +49,12 @@ export interface SpeechPreferences {
   readAloudNode: string | null
   /** Node id of another computer to run Dictation (STT) on, or null to run on this computer. */
   dictationNode: string | null
+  /** The model asked for on each other computer, by its node id; without one that computer uses its own choice. */
+  remoteModels: Record<string, Partial<Record<PhoneSpeechKind, RemoteSpeechModel>>>
+  /** The stable id of each computer named above, by its node id: how one that is paired again is known. */
+  devices: Record<string, string>
+  /** The computer that was chosen to run each kind and is no longer paired: chosen again once it is, unless something else was picked. */
+  gone: Partial<Record<PhoneSpeechKind, string>>
 }
 
 export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
@@ -50,8 +68,13 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   dictationCleanUp: true,
   serveRemoteSpeech: true,
   readAloudNode: null,
-  dictationNode: null
+  dictationNode: null,
+  remoteModels: {},
+  devices: {},
+  gone: {}
 }
+
+const NODE_OF = { readAloud: 'readAloudNode', dictation: 'dictationNode' } as const satisfies Record<PhoneSpeechKind, keyof SpeechPreferences>
 
 const PREFERENCE_NAME = 'speech'
 
@@ -104,6 +127,63 @@ function parseNodeId(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
+function parseRemoteModel(value: unknown): RemoteSpeechModel | null {
+  const { model, label, voice } = (value ?? {}) as { model?: Record<string, unknown>; label?: unknown; voice?: unknown }
+  if (typeof model?.modelId !== 'string' || !model.modelId || typeof label !== 'string') return null
+  const rest = { label, ...(typeof voice === 'string' && voice ? { voice } : {}) }
+  if (model.source === 'local') return { model: { source: 'local', modelId: model.modelId }, ...rest }
+  if (model.source !== 'provider' || typeof model.providerId !== 'string' || !model.providerId) return null
+  return { model: { source: 'provider', providerId: model.providerId, modelId: model.modelId }, ...rest }
+}
+
+function parseRemoteModels(value: unknown): SpeechPreferences['remoteModels'] {
+  const byNode: SpeechPreferences['remoteModels'] = {}
+  if (!value || typeof value !== 'object') return byNode
+  for (const [node, kinds] of Object.entries(value as Record<string, Record<string, unknown> | null>)) {
+    for (const kind of PHONE_SPEECH_KINDS) {
+      const model = parseRemoteModel(kinds?.[kind])
+      if (model) byNode[node] = { ...byNode[node], [kind]: model }
+    }
+  }
+  return byNode
+}
+
+function parseNames(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object') return {}
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1])))
+}
+
+/** Every other computer `preferences` name, with its stable id where that is known. */
+export function savedSpeechComputers(preferences: SpeechPreferences): SavedSpeechComputer[] {
+  const { readAloudNode, dictationNode, gone, remoteModels, devices } = preferences
+  const nodes = new Set([readAloudNode, dictationNode, ...Object.values(gone), ...Object.keys(remoteModels)])
+  return [...nodes].flatMap((node) => (node ? [{ node, ...(devices[node] ? { device: devices[node] } : {}) }] : []))
+}
+
+/**
+ * `preferences` with each saved computer as it is now: one paired again under a new id is followed there, and one that is
+ * no longer paired runs nothing, as if none was picked, until it is paired again. One whose place is not known stays.
+ */
+export function followSpeechComputers(preferences: SpeechPreferences, computers: readonly SpeechComputerNow[]): SpeechPreferences {
+  const next = { ...preferences, remoteModels: { ...preferences.remoteModels }, devices: { ...preferences.devices }, gone: { ...preferences.gone } }
+  for (const { node, now, device } of computers) {
+    if (now && now !== node) {
+      const models = next.remoteModels[node]
+      if (models) next.remoteModels[now] = { ...models, ...next.remoteModels[now] }
+      delete next.remoteModels[node]
+      delete next.devices[node]
+    }
+    if (device) next.devices[now ?? node] = device
+    for (const kind of PHONE_SPEECH_KINDS) {
+      if (now === undefined || (next[NODE_OF[kind]] ?? next.gone[kind]) !== node) continue
+      next[NODE_OF[kind]] = now
+      if (now) delete next.gone[kind]
+      else next.gone[kind] = node
+    }
+  }
+  return JSON.stringify(next) === JSON.stringify(preferences) ? preferences : next
+}
+
 /** Fills in defaults and drops values Mousse cannot use. */
 export function parseSpeechPreferences(value: unknown): SpeechPreferences {
   const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -133,7 +213,10 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     dictationCleanUp: typeof record.dictationCleanUp === 'boolean' ? record.dictationCleanUp : DEFAULT_SPEECH_PREFERENCES.dictationCleanUp,
     serveRemoteSpeech,
     readAloudNode: parseNodeId(record.readAloudNode),
-    dictationNode: parseNodeId(record.dictationNode)
+    dictationNode: parseNodeId(record.dictationNode),
+    remoteModels: parseRemoteModels(record.remoteModels),
+    devices: parseNames(record.devices),
+    gone: parseNames(record.gone)
   }
 }
 
@@ -179,6 +262,9 @@ interface SpeechPreferencesState {
   setServeRemoteSpeech: (serveRemoteSpeech: boolean) => void
   setReadAloudNode: (node: string | null) => void
   setDictationNode: (node: string | null) => void
+  setRemoteModel: (node: string, kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => void
+  /** Takes in where the saved computers are now (`followSpeechComputers`). */
+  followComputers: (computers: readonly SpeechComputerNow[]) => void
 }
 
 export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) => {
@@ -190,6 +276,10 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     set({ preferences })
     syncLocalEngine(preferences)
   }
+
+  /** A computer, or this one, picked by the person: the one that went is not waited for any more. */
+  const choose = (kind: PhoneSpeechKind, node: string | null): void =>
+    update({ [NODE_OF[kind]]: parseNodeId(node), gone: { ...get().preferences.gone, [kind]: undefined } })
 
   return {
     profileId: null,
@@ -226,8 +316,17 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setDictationLanguage: (dictationLanguage) => update({ dictationLanguage: parseDictationLanguage(dictationLanguage) }),
     setDictationCleanUp: (dictationCleanUp) => update({ dictationCleanUp }),
     setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
-    setReadAloudNode: (readAloudNode) => update({ readAloudNode: parseNodeId(readAloudNode) }),
-    setDictationNode: (dictationNode) => update({ dictationNode: parseNodeId(dictationNode) })
+    setReadAloudNode: (node) => choose('readAloud', node),
+    setDictationNode: (node) => choose('dictation', node),
+    followComputers: (computers) => {
+      const { preferences } = get()
+      const next = followSpeechComputers(preferences, computers)
+      if (next !== preferences) update(next)
+    },
+    setRemoteModel: (node, kind, model) => {
+      const { remoteModels } = get().preferences
+      update({ remoteModels: { ...remoteModels, [node]: { ...remoteModels[node], [kind]: model ?? undefined } } })
+    }
   }
 })
 

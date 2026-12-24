@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { runningAppImage, shLauncherText, writeLauncher } from '../mms/netEngine/ssh/launcherShims'
 import { HEADLESS_DISPLAY_SWITCHES } from '../shared/headlessSwitches'
 import { resolveCliPathForInstall } from './cliLaunch'
 import { installMmsStartup } from './serviceLocator'
@@ -13,7 +16,7 @@ export async function installServiceEntry(opts: {
   scriptPath?: string
 }): Promise<{ reloadStarted?: true }> {
   return installMmsStartup({
-    cliPath: resolveCliPathForInstall(opts.scriptPath ?? process.argv[1]),
+    cliPath: appImageLauncher(opts.homeDir) ?? resolveCliPathForInstall(opts.scriptPath ?? process.argv[1]),
     homeDir: opts.homeDir,
     // The service shows no windows, so Chromium's sandbox protects nothing it uses; an unpacked
     // headless build has no setuid helper and would not start without the opt-out.
@@ -25,4 +28,25 @@ export async function installServiceEntry(opts: {
         }
       : {})
   })
+}
+
+/**
+ * For a program running from its AppImage file, the launcher `$MOUSSE_HOME/bin/mousse-cli`: the CLI beside the binary
+ * is in the AppImage's mount, gone once this run exits. The service writes the same launcher when it starts, and an
+ * update points it at the new file. Undefined for every other install.
+ */
+function appImageLauncher(homeDir: string): string | undefined {
+  const file = runningAppImage(process.env, process.execPath, process.platform, () => true)
+  if (!file) return undefined
+  if (!existsSync(file)) {
+    throw new Error(
+      `Mousse can't start at login from ${file}: that file is gone. Start Mousse from the AppImage file you keep, then try again.`
+    )
+  }
+  const bin = join(homeDir, 'bin')
+  // The home may not exist yet; only this account reads it.
+  mkdirSync(bin, { recursive: true, mode: 0o700 })
+  const launcher = join(bin, 'mousse-cli')
+  writeLauncher(launcher, shLauncherText(homeDir, [file, '--cli']))
+  return launcher
 }

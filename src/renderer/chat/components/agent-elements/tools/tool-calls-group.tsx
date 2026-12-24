@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ToolRowBase } from "./tool-row-base";
 import { dropLiveRunFocus, passRunFocus, takeLiveRunFocus, useToolOpen, useToolOpenOf } from "./tool-open-state";
 import { countRender } from "../render-counts";
+import "../../../../styles/scroll-fade.css";
 import "./tool-calls-group.css";
 
 export type ToolCallsGroupProps = {
@@ -30,7 +31,7 @@ export type ToolCallsGroupProps = {
  * One still line for consecutive tool calls, titled with what they did, closed until clicked. A running turn's
  * current run is its live row (turn-progress.tsx), which opens the same way under the same key; the run takes this
  * line when it ends. Open, the rows sit in a box capped at about 18rem that scrolls on its own, with soft edges where
- * more rows are (tool-calls-group.css).
+ * more rows are (scroll-fade.css).
  */
 export const ToolCallsGroup = memo(function ToolCallsGroup({
   count,
@@ -97,7 +98,7 @@ export const ToolCallsGroup = memo(function ToolCallsGroup({
     >
       <div
         ref={scrollRef}
-        className="an-tool-group-scroll"
+        className="an-tool-group-scroll scroll-fade"
         data-tool-group-scroll
         onScroll={(event) => {
           const box = event.currentTarget;

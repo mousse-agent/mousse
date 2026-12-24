@@ -67,6 +67,8 @@ interface Upload {
  */
 interface Stream {
   job: string
+  /** The model the recording's first piece named (`modelKey`); the window's own choice when it named none. */
+  model: string
   /** The window's answer, or a refusal once the job ended without one. */
   answer: Promise<unknown>
   settled: boolean
@@ -259,14 +261,15 @@ export class SpeechRelay {
   /**
    * Adds piece `index` of a recording. A piece sent again is accepted again without change. The first piece also
    * hands the recording to a window as a `listen` job, which transcribes it while the rest arrives; `from` is the
-   * device that sends it.
+   * device that sends it, `model` the model it names.
    */
   appendUpload(
     node: string,
     upload: string,
     index: number,
     data: Buffer,
-    from?: SpeechJobCaller
+    from?: SpeechJobCaller,
+    model?: unknown
   ): { ok: true; bytes: number } | PhoneSpeechRefusal {
     const key = uploadKey(node, upload)
     let entry = this.uploads.get(key)
@@ -288,7 +291,7 @@ export class SpeechRelay {
     entry.parts.push(data)
     entry.bytes += data.byteLength
     this.touchUpload(key, entry)
-    if (index === 0) this.listen(entry, from)
+    if (index === 0) this.listen(entry, from, model)
     else if (entry.stream) this.heard(entry.stream)
     return { ok: true, bytes: entry.bytes }
   }
@@ -329,17 +332,21 @@ export class SpeechRelay {
   /**
    * The text of a recording a window transcribed while it arrived, once the phone asks for it with `parts` pieces:
    * the window gets the last pieces and finishes. Null when no window did (none was open, the model takes whole
-   * recordings, or that job failed or was stopped): the caller transcribes the whole recording then. A cancelled
-   * request answers as cancelled.
+   * recordings, that job failed or was stopped, or it listens with another model than the request names): the caller
+   * transcribes the whole recording then. A cancelled request answers as cancelled.
    */
   async listened(
     node: string,
     upload: string,
     parts: number,
-    options: { signal: AbortSignal; progress(data: unknown): void | Promise<void> }
+    options: { signal: AbortSignal; progress(data: unknown): void | Promise<void>; model?: unknown }
   ): Promise<unknown> {
     const stream = this.uploads.get(uploadKey(node, upload))?.stream
     if (!stream || stream.settled) return null
+    if (stream.model !== modelKey(options.model)) {
+      stream.cancel()
+      return null
+    }
     stream.parts = parts
     stream.sink = options.progress
     stream.idle.cancel()
@@ -357,13 +364,13 @@ export class SpeechRelay {
   }
 
   /** Starts a window's `listen` job on a recording whose first piece just came. */
-  private listen(entry: Upload, from: SpeechJobCaller | undefined): void {
+  private listen(entry: Upload, from: SpeechJobCaller | undefined, model: unknown): void {
     const controller = new AbortController()
     let stream: Stream | undefined
     const started = this.start(
       'listen',
       'dictation',
-      {},
+      model === undefined ? {} : { model },
       {
         signal: controller.signal,
         // Partial text goes to the phone only once it asked for the text.
@@ -375,6 +382,7 @@ export class SpeechRelay {
     if (!started.id) return
     const current: Stream = {
       job: started.id,
+      model: modelKey(model),
       answer: started.answer,
       settled: false,
       readers: new Set(),
@@ -474,6 +482,13 @@ export class SpeechRelay {
   private wakeAll(): void {
     for (const [connection, waiter] of [...this.waiters]) waiter.resolve(this.collect(connection))
   }
+}
+
+/** Tells two named models apart, whatever order their fields came in; empty for none named. */
+function modelKey(model: unknown): string {
+  if (!model || typeof model !== 'object') return ''
+  const { source, providerId, modelId } = model as Record<string, unknown>
+  return JSON.stringify([source, providerId ?? null, modelId])
 }
 
 function uploadKey(node: string, upload: string): string {

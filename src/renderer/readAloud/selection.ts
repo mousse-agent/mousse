@@ -1,6 +1,7 @@
 import { findLocalTtsModel, type ReadAloudSelection } from '../../shared/readAloud'
 import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
+import { recallVoiceAbility, saveVoiceAbility } from '../speechModels/savedAbility'
 
 const PREFERENCE_NAME = 'readAloudModel'
 
@@ -25,7 +26,9 @@ export function parseReadAloudSelection(value: unknown): ReadAloudSelection | nu
 export function loadReadAloudSelection(profileId: string): ReadAloudSelection | null {
   try {
     const raw = localStorage.getItem(profilePreferenceKey(profileId, PREFERENCE_NAME))
-    return raw ? parseReadAloudSelection(JSON.parse(raw)) : null
+    const selection = raw ? parseReadAloudSelection(JSON.parse(raw)) : null
+    if (selection?.source === 'provider') recallVoiceAbility(profileId, PREFERENCE_NAME, selection)
+    return selection
   } catch {
     return null
   }
@@ -36,6 +39,7 @@ export function saveReadAloudSelection(profileId: string, selection: ReadAloudSe
     const key = profilePreferenceKey(profileId, PREFERENCE_NAME)
     if (selection) localStorage.setItem(key, JSON.stringify(selection))
     else localStorage.removeItem(key)
+    saveVoiceAbility(profileId, PREFERENCE_NAME, selection?.source === 'provider' ? selection : null)
   } catch {
     /* ignore quota / private mode */
   }

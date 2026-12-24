@@ -186,7 +186,7 @@ function ProvidersPage({
   useEffect(() => {
     if (localRefreshed.current || !snapshots) return
     localRefreshed.current = true
-    refreshLocalModels(snapshots, node)
+    void refreshLocalModels(snapshots, node)
   }, [snapshots, node])
   /** A snapshot a call returned, into the chosen computer's list. */
   const apply = (snapshot: InstanceSnapshot) => applySnapshot(snapshot, undefined, node)

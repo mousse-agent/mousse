@@ -14,11 +14,13 @@ import {
   type LocalRuntimeKind,
   type LocalServerRow
 } from '../../../shared/localServers'
+import { UNSAID_VOICE_ABILITY, savedVoiceAbility, speaks, voiceAbilityByName, type VoiceAbility } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
+import { voiceNames } from '../voice/saidVoiceAbility'
 import { detectLocalServers, type DetectOptions } from './detect'
 import { isLoopbackHost, pinnedFetch, type LocalFetch, type LocalPin } from './http'
-import { identifyServer, readResidency, readServer, type IdentifyOutcome, type LocalModelRead } from './servers'
+import { identifyServer, readResidency, readServer, readServerVoices, type IdentifyOutcome, type LocalModelRead, type ReadOptions } from './servers'
 
 /**
  * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside `auth.json` so every
@@ -52,6 +54,8 @@ export interface LocalConnectionRecord {
   /** A hosted API (Add provider → OpenAI-compatible API): named after its host, always ready, nothing to load. */
   hosted?: true
   models: LocalModelRead[]
+  /** The voices the server offers, whichever of its models speaks. */
+  voices?: string[]
   /** The person's window per model (`Window unknown · Set`). */
   windows?: Record<string, number>
   /** Round-trip tool checks per model. */
@@ -70,6 +74,8 @@ interface FileShape {
 const REFRESH_TIMEOUT_MS = 4_000
 /** How long a connect's reads may take. */
 const CONNECT_TIMEOUT_MS = 6_000
+/** How long the voices a server offers may take: the models are listed without them. */
+const VOICES_TIMEOUT_MS = 2_000
 /** How long the tool check's two requests may take together. */
 const TOOL_CHECK_TIMEOUT_MS = 60_000
 /** Each tool-check reply's room: a model that thinks first spends a few hundred tokens before each step; one that answers stops there. */
@@ -144,6 +150,10 @@ export function localThinks(kind: LocalRuntimeKind, facts: Pick<LocalModelFacts,
   return kind === 'llamacpp' && facts.thinking === true
 }
 
+/** Whether the server's own list of voices is worth asking for: a model speaks and its row names no voices. */
+const needsVoices = (models: readonly LocalModelRead[]): boolean =>
+  models.some((model) => (model.voice ? model.voice.speak?.voices.length === 0 : Boolean(voiceAbilityByName(model.id)?.speak)))
+
 export class LocalConnections {
   private records = new Map<string, LocalConnectionRecord>()
   private retired = new Set<string>()
@@ -169,7 +179,8 @@ export class LocalConnections {
     for (const id of Array.isArray(parsed?.retired) ? parsed.retired : []) if (typeof id === 'string') this.retired.add(id)
     for (const record of Array.isArray(parsed?.connections) ? parsed.connections : []) {
       if (!record || typeof record.id !== 'string' || !record.id.startsWith('local-') || typeof record.root !== 'string' || !normalizeLocalAddress(record.root)) continue
-      this.records.set(record.id, { ...record, models: Array.isArray(record.models) ? record.models : [] })
+      const models = (Array.isArray(record.models) ? record.models : []).map((model) => (model.voice ? { ...model, voice: savedVoiceAbility(model.voice) } : model))
+      this.records.set(record.id, { ...record, models, ...(record.voices ? { voices: voiceNames(record.voices) } : {}) })
       this.register(record.id)
     }
   }
@@ -230,6 +241,36 @@ export class LocalConnections {
     return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}) }
   }
 
+  /** What a model does with voice: as the server's list says, else by a well-known name, else anything it is asked. */
+  voiceAbility(providerId: string, modelId: string): VoiceAbility {
+    const record = this.get(providerId)
+    // Ollama's and LM Studio's lists give only the models that chat.
+    if (record?.kind === 'ollama' || record?.kind === 'lmstudio') return {}
+    const model = record?.models.find((entry) => entry.id === modelId)
+    const named = voiceAbilityByName(modelId)
+    const can = model?.voice ?? named
+    if (can?.speak && !model?.voice?.speak?.voices.length) {
+      const voices = record?.voices?.length ? record.voices : (named?.speak?.voices.map((voice) => voice.id) ?? [])
+      return { ...can, ...speaks(voices, { maxChars: can.speak.maxChars, format: can.speak.format }) }
+    }
+    if (can) return can
+    const facts = this.facts(providerId, modelId)
+    return facts?.tools === 'reported' || facts?.tools === 'passed' || facts?.thinking ? {} : UNSAID_VOICE_ABILITY
+  }
+
+  /** Where the connection's voice endpoints are, with its key when it has one. */
+  voiceAddress(providerId: string): { baseUrl: string; headers: Record<string, string> } | undefined {
+    const record = this.get(providerId)
+    if (!record) return undefined
+    const key = this.savedKey(providerId)
+    return { baseUrl: localApiBase(record), headers: key ? { Authorization: `Bearer ${key}` } : {} }
+  }
+
+  private async readVoices(root: string, models: readonly LocalModelRead[], options: ReadOptions): Promise<{ voices?: string[] }> {
+    const voices = needsVoices(models) ? await readServerVoices(root, { ...options, timeoutMs: Math.min(options.timeoutMs, VOICES_TIMEOUT_MS) }) : undefined
+    return voices ? { voices } : {}
+  }
+
   views(providerId: string): LocalModelView[] {
     const record = this.get(providerId)
     return (record?.models ?? []).map((model) => ({ id: model.id, label: model.label, ...this.facts(providerId, model.id)! }))
@@ -279,6 +320,7 @@ export class LocalConnections {
       const message = asHosted ? `${root}/models is not a model list. Check the base URL; most end in /v1.` : `${root} lists no models Mousse can use.`
       return { ok: false, problem: 'not_a_model_server', message, kind: identified.kind }
     }
+    const voices = await this.readVoices(root, listed.models, asHosted ? { ...read, listPath: '/models' } : read)
     // Read again after the awaits: a connect to the same address that finished meanwhile is this one's record. The id is
     // taken and the record saved with no await in between, so two connects at once never share an id.
     const current = [...this.records.values()].find((record) => localApiBase(record) === base)
@@ -296,6 +338,7 @@ export class LocalConnections {
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
       ...(isHosted ? { hosted: true as const } : {}),
       models: keepThinking(listed.models, current?.models ?? []),
+      ...voices,
       refreshedAt: Date.now()
     }
     this.records.set(id, record)
@@ -305,18 +348,22 @@ export class LocalConnections {
     return { ok: true, providerId: id, label, kind: identified.kind, count: listed.models.length }
   }
 
-  /** Reads the connection's models again (Providers page or picker opened, a turn dispatched). False when it did not answer. */
-  async refresh(providerId: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean> {
+  /**
+   * Reads the connection's models again (Providers page or picker opened, a turn dispatched), and with `voices` also
+   * the voices it offers, which a turn does not wait for. False when it did not answer.
+   */
+  async refresh(providerId: string, options: { signal?: AbortSignal; timeoutMs?: number; voices?: boolean } = {}): Promise<boolean> {
     const record = this.get(providerId)
     if (!record) return false
     const apiKey = this.savedKey(providerId)
-    const listed = await readServer(record.root, record.kind, {
+    const read: ReadOptions = {
       timeoutMs: options.timeoutMs ?? REFRESH_TIMEOUT_MS,
       ...(record.hosted ? { listPath: '/models' } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(apiKey ? { apiKey } : {}),
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {})
-    }).catch(() => undefined)
+    }
+    const listed = await readServer(record.root, record.kind, read).catch(() => undefined)
     // A read stopped part-way left some models' facts unread: the saved ones stay.
     if (!listed?.ok || options.signal?.aborted) return false
     const current = this.records.get(providerId)
@@ -324,6 +371,13 @@ export class LocalConnections {
     this.records.set(providerId, { ...current, models: keepThinking(listed.models, current.models), refreshedAt: Date.now() })
     this.save()
     this.register(providerId)
+    // Asked once the models are saved: a server that never answers this keeps nothing else from being known.
+    const { voices } = options.voices ? await this.readVoices(record.root, listed.models, read) : {}
+    const latest = this.records.get(providerId)
+    if (voices && latest) {
+      this.records.set(providerId, { ...latest, voices })
+      this.save()
+    }
     return true
   }
 
