@@ -217,6 +217,9 @@ export const BOT_METHODS = {
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']), refs: BY_BOT },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']), refs: BY_BOT },
+  // What the owner did not hear of its replies in voice chat (`HeardPart`); the bot is told with its next turn. Kept only
+  // in memory, and a send waits for it, so it is not kept in the request ledger.
+  'bots.chat.heard': { level: 'use', local: chat(['botId', 'parts']), remote: { capability: 'chat', mutating: false, required: ['botId', 'parts'] }, refs: BY_BOT },
   // The owner's Undo on Mousse's line about settings the bot changed: a person's at a Mousse window, here or on another
   // device, as for `bots.chainHold.answer`.
   'bots.settings.undo': {

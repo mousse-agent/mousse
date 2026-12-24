@@ -1,10 +1,13 @@
 import type { SpeechAttachments } from '../readAloud/speechText'
-import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
+import { noteHeard } from './noteHeard'
+import type { VoiceReply, VoiceSendOptions, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 
-/** What was said, from the moment it is sent until the agent reads it. */
+/** What was said, from the moment it is decided until the agent reads it. */
 export interface SentWords {
   id: string
   text: string
+  /** It still waits for something else to go first (`VoiceSendOptions.after`): nobody can have read it. */
+  held?: boolean
 }
 
 /** Where the agent read the words: the rows before `at` were written without them. */
@@ -45,11 +48,11 @@ const ANY_TURN = Symbol('any turn')
 /**
  * Follows one conversation while voice chat is open, ignoring the transcript already on screen.
  *
- * One turn, one answer: from the moment words are sent, nothing is handed on until the agent has read them. What was
+ * One turn, one answer: from the moment words are handed over, nothing is handed on until the agent has read them. What was
  * written before that is never handed on, even when it still grows. What the same turn writes after it is an answer of
  * its own (`VoiceReply.turnId`); words a turn never read are answered by the turn that does.
  */
-export function observeVoiceTarget(send: (text: string, options: Parameters<VoiceTarget['send']>[1] & { requestId: string }) => Promise<void>,
+export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendOptions, 'after'> & { requestId: string }) => Promise<void>,
   { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
   const endListeners = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
@@ -57,6 +60,8 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   /** What was said and not read yet, in order. The answer is the one written after the last of them. */
   let unread: SentWords[] = []
   let sending = 0
+  /** The conversation it talked in last: voice chat may end because that one is no longer shown. */
+  let talkedIn = conversation()
   /** The turn that read the last words and has not ended yet. */
   let answering: string | typeof ANY_TURN | null = null
   let status: VoiceTargetStatus = { card: false, awaiting: false }
@@ -68,6 +73,7 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   let idleTimer: ReturnType<typeof setTimeout> | undefined
 
   const setStatus = (next: ReplySnapshot): void => {
+    talkedIn = conversation() ?? talkedIn
     const stalled = next.stalled === 'queued' && !queuedLong ? undefined : next.stalled
     const awaiting = unread.length > 0 || answering !== null || next.activeTurnId !== null
     status = { card: Boolean(next.card), awaiting, ...(stalled && awaiting && !next.card ? { stalled } : {}) }
@@ -132,7 +138,7 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
       const next = read()
       const words = unread.at(-1)
       if (words) for (const { rowId } of next.rows) shownUnread.add(rowId)
-      let found = words ? next.readWords(words, late) : null
+      let found = words && !words.held ? next.readWords(words, late) : null
       if (late && !found) {
         // Nothing answers, and nothing will: what was written meanwhile was for earlier words.
         unread = []
@@ -233,12 +239,18 @@ export function observeVoiceTarget(send: (text: string, options: Parameters<Voic
   }
 
   return {
-    send: async (text, options) => {
-      const words: SentWords = { id: options?.requestId ?? crypto.randomUUID(), text }
+    noteHeard: async (parts) => {
+      const now = conversation() ?? talkedIn
+      if (now) await noteHeard(now, parts)
+    },
+    send: async (text, { after, ...options } = {}) => {
+      const words: SentWords = { id: options.requestId ?? crypto.randomUUID(), text, held: after !== undefined }
       unread.push(words)
       sending++
       refresh?.()
       try {
+        if (after) await after
+        words.held = false
         await send(text, { ...options, requestId: words.id })
       } catch (error) {
         unread = unread.filter((entry) => entry !== words)

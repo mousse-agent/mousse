@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a workflow step waits for your permission or an answer, a card now shows in the thread, on your phone too, and the app on your computer notifies you. Press Allow or Refuse, or answer it there. It no longer runs out after an hour. Before, you could only answer from the command line.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
+- When you talk over a spoken reply in voice chat, the agent or bot now knows which part you heard. It no longer refers to something you never heard, or repeats what you did.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
 - A picture sent without words from your phone now shows as just the picture. Before, the words "[Image attachment]" stood under it.
 - A thread can be deleted right after you cancel or refuse a workflow that was waiting in it. Before, you had to restart Mousse first.

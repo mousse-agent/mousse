@@ -65,6 +65,44 @@ export interface SpeakOptions {
   onLevels: (levels: AudioLevels) => void
   /** Receives the active sentence cue while audio plays, or null to clear the highlight. */
   onActiveCue?: (cue: SpeechHighlightCue | null) => void
+  /**
+   * How much of a sentence's weight came out of the speakers, told as each clip ends or is stopped. It follows the
+   * audio's own clock, so it counts in a hidden window and at any speed; what was only sent to be spoken never counts.
+   */
+  onHeard?: (spanId: number, weight: number) => void
+}
+
+/** A sentence stopped this close to its end was heard whole, and one stopped this close to its start not at all. */
+const HEARD_TOLERANCE_SECONDS = 0.25
+
+/** Tells `onHeard` what a clip played of its sentences: the first `played` of its `duration` seconds. */
+export function creditHeard(
+  spans: readonly SpeechHighlightSpan[] | undefined,
+  played: number,
+  duration: number,
+  onHeard: SpeakOptions['onHeard']
+): void {
+  if (!onHeard || !spans || !(played > 0)) return
+  const total = spans.reduce((sum, span) => sum + Math.max(0, span.weight), 0)
+  if (total <= 0) return
+  // A clip whose length is unknown was begun, and no more is known.
+  const length = Number.isFinite(duration) && duration > 0 ? duration : Infinity
+  let start = 0
+  for (const span of spans) {
+    const weight = Math.max(0, span.weight)
+    if (weight <= 0) continue
+    if (length === Infinity) {
+      if (played >= HEARD_TOLERANCE_SECONDS) onHeard(span.id, weight / 100)
+      return
+    }
+    const seconds = (length * weight) / total
+    const heard = Math.min(seconds, played - start)
+    if (heard <= 0) return
+    const tolerance = Math.min(HEARD_TOLERANCE_SECONDS, seconds / 2)
+    if (seconds - heard <= tolerance) onHeard(span.id, weight)
+    else if (heard >= tolerance) onHeard(span.id, (weight * heard) / seconds)
+    start += seconds
+  }
 }
 
 export interface StreamOutput {
@@ -226,7 +264,8 @@ export function trackAudioElementCues(
 export class AudioQueuePlayer {
   private readonly context: AudioContext
   private readonly destination: AudioNode
-  private readonly sources = new Set<AudioBufferSourceNode>()
+  /** The clips scheduled and not over, with where each is on the context's clock. */
+  private readonly sources = new Map<AudioBufferSourceNode, { startAt: number; duration: number; spans?: readonly SpeechHighlightSpan[] }>()
   private readonly timeline: Array<{ startAt: number; endAt: number; cue: SpeechHighlightCue | null }> = []
   private readonly unsubscribePause: () => void
   private nextStart = 0
@@ -319,9 +358,10 @@ export class AudioQueuePlayer {
         }
       }
     }
-    this.sources.add(source)
+    this.sources.set(source, { startAt, duration: buffer.duration, ...(spans ? { spans } : {}) })
     source.onended = () => {
       this.sources.delete(source)
+      creditHeard(spans, buffer.duration, buffer.duration, this.options.onHeard)
       if (this.sources.size === 0) {
         this.stopRaf()
         this.timeline.length = 0
@@ -343,7 +383,10 @@ export class AudioQueuePlayer {
     this.stopRaf()
     this.timeline.length = 0
     this.unsubscribePause()
-    for (const source of this.sources) {
+    // What is still on its way to the speakers was not heard.
+    const now = this.context.currentTime - (this.context.outputLatency || 0)
+    for (const [source, { startAt, duration, spans }] of this.sources) {
+      creditHeard(spans, Math.min(duration, now - startAt), duration, this.options.onHeard)
       source.onended = null
       try {
         source.stop()

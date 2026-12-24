@@ -132,6 +132,29 @@ it('emits bot turn attachments on turn end without double-counting extracted loc
   stopReply()
 })
 
+it.each([
+  ['a thread', () => {
+    useAppStore.setState({ activeThreadId: 'node_pc:thread' })
+    return createThreadVoiceTarget('node_pc:thread', async () => {})
+  }, 'threads.noteHeard', { threadId: 'node_pc:thread' }],
+  ['a bot', () => createBotVoiceTarget('bot'), 'bots.chat.heard', { botId: 'bot' }]
+] as const)('tells the computer %s is on what was not heard, also once it is no longer shown', async (_where, open, method, conversation) => {
+  const request = vi.fn(async () => ({}))
+  vi.stubGlobal('window', { mousse: { platformRequest: { request, onEvent: () => () => {} }, queue: { onUpdated: () => () => {} } } })
+  useAppStore.setState({ profileId: 'profile', messages: [], turnStates: {}, threadActivity: {} })
+  const bot = summary('bot', { work: [] })
+  setBotsClient(fakeBots({ bots: [bot] }).client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const target = open()
+  const replies = read(target)
+  const parts = [{ heard: 'One.', cut: 'Two.' }]
+  await target.noteHeard(parts)
+  useAppStore.setState({ activeThreadId: null })
+  await target.noteHeard(parts)
+  expect(request.mock.calls).toEqual([[method, { ...conversation, parts }], [method, { ...conversation, parts }]])
+  replies.stop()
+})
+
 describe('a thread: one turn, one answer', () => {
   let target: VoiceTarget
   let replies: ReturnType<typeof read>

@@ -44,7 +44,7 @@ vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({
   startStreamingSpeaker: () => {
     let finish = () => {}
     const done = new Promise<void>((resolve) => { finish = resolve })
-    return { append: (text: string) => { audio.spoken.push(text) }, finish, abort: finish, setPaused() {}, done }
+    return { append: (text: string) => { audio.spoken.push(text) }, finish, abort: finish, setPaused() {}, heard: () => [], done }
   }
 }))
 

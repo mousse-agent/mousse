@@ -39,6 +39,7 @@ export interface StreamingReadOptions {
   highlightKey?: string
   onPlaying?: () => void
   onError?: (message: string) => void
+  onHeard?: SpeakOptions['onHeard']
 }
 
 interface ReadAloudState {
@@ -155,7 +156,9 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         const prev = get().activeCue
         if (prev?.id === cue?.id && prev?.text === cue?.text && prev?.targetKey === cue?.targetKey) return
         set({ activeCue: cue })
-      }
+      },
+      // Told as a session is stopped too, when it is no longer the current one.
+      ...(lifecycle?.onHeard ? { onHeard: lifecycle.onHeard } : {})
     }
     const done = Promise.resolve()
       .then(() => {

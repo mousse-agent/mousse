@@ -108,6 +108,7 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
         throw error
       }
     },
+    noteHeard: (parts) => target.noteHeard(parts),
     onReply: (listener) => watch((next) => target.onReply(next), listener),
     onTurnEnd: (listener) => watch((next) => target.onTurnEnd(next), listener),
     status: () => target.status(),

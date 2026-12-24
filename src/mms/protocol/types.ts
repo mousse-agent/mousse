@@ -333,6 +333,7 @@ export const PROTOCOL_METHODS = [
   'threads.clearContext',
   'threads.compact',
   'threads.stopCompaction',
+  'threads.noteHeard',
   'threads.setModel',
   'threads.setWorktreeEnabled',
   'threads.setPermissionMode',

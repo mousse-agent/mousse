@@ -103,6 +103,7 @@ const DECLARED = {
   'threads.clearContext': AS_ROUTED,
   'threads.compact': AS_ROUTED,
   'threads.stopCompaction': AS_ROUTED,
+  'threads.noteHeard': AS_ROUTED,
   'threads.setModel': AS_ROUTED,
   'threads.setWorktreeEnabled': AS_ROUTED,
   'threads.setPermissionMode': AS_ROUTED,

@@ -263,6 +263,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.clearContext': 'work',
     'threads.compact': 'work',
     'threads.stopCompaction': 'work',
+    'threads.noteHeard': 'work',
     // Setting or continuing a goal starts turns.
     'threads.goal': 'work',
     'orchestrator.answerQuestions': 'work',

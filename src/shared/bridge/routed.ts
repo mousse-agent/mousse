@@ -654,6 +654,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.clearContext': chat('thread', ['threadId'], KEYS),
   'threads.compact': chat('thread', ['threadId', 'focus'], KEYS),
   'threads.stopCompaction': chat('thread', ['threadId'], KEYS),
+  // What was not heard of the thread's replies in voice chat (`HeardPart`), for its agent's next turn. An owner that
+  // lacks it is sent the words without it.
+  'threads.noteHeard': chat('thread', ['threadId', 'parts'], KEYS, { required: ['parts'] }),
   // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
   // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
   'threads.goal': chat('thread', ['threadId', 'action', 'text'], KEYS, { required: ['action'] }),
