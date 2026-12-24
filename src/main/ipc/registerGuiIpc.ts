@@ -50,8 +50,8 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMo
 import { clearBrowserCache } from '../browser/clearBrowserCache'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
-import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
-import type { HandedFileState } from '../../shared/handedFiles'
+import { saveHandedFileCopy, saveHandedFileInPages, saveName } from './handedFiles'
+import type { HandedFileNow } from '../../shared/handedFiles'
 import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from './mediaStream'
 import { RemoteAttachments, handedFileKey, handedFilePage, parseHandedFileKey, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -3340,7 +3340,7 @@ export function registerGuiIpc(
   })
   // What each file a reply hands the person (`files_attach`) is now. Reading and saving one: with the attachment copies below.
   registerHandler('threads:handedFileStates', async (_e, threadId: string, messageId: string) =>
-    guiMms.request<{ files: Array<{ id: string; state: HandedFileState }> }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
+    guiMms.request<{ files: HandedFileNow[] }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.
@@ -4290,7 +4290,7 @@ export function registerGuiIpc(
     read: (threadId, key, offset) => {
       const handed = parseHandedFileKey(key)
       return handed
-        ? guiMms.request<HandedFilePieceReply & { offset?: number }>('thread.handedFile', { threadId, ...handed, offset, length: REMOTE_BOT_FILE_PAGE_BYTES })
+        ? guiMms.request<AssetPiece & { offset?: number }>('thread.handedFile', { threadId, ...handed, offset, length: REMOTE_BOT_FILE_PAGE_BYTES })
           .then((piece) => handedFilePage(piece, handed.fileId, offset))
         : guiMms.request<AttachedFilePage>('thread.attachedFile', { threadId, path: key, offset })
     }
@@ -4309,7 +4309,7 @@ export function registerGuiIpc(
       throw knownAppError({ code: 'not_handed_file', message: 'This is not a file a reply of another computer’s thread hands over.' }, { category: 'invalid', retryable: false })
     return { threadId: threadId as string, path: handedFileKey(messageId as string, fileId as string) }
   }
-  const readCopy = async (sender: Electron.WebContents, at: CopyOf): Promise<FileAsset & { name: string; hash: string; changed?: boolean }> => {
+  const readCopy = async (sender: Electron.WebContents, at: CopyOf): Promise<FileAsset & { name: string; hash: string }> => {
     const binding = bindingOf(sender)
     const held = (await remoteAttachments.use(binding.profileId, at.threadId, at.path))!
     let data: Buffer
@@ -4326,13 +4326,11 @@ export function registerGuiIpc(
       // What Save as… checks the bytes it writes against: those the preview showed, even from a computer that does not
       // say when the file was written.
       hash: createHash('sha256').update(data).digest('hex'),
-      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
-      ...(copy.changed !== undefined ? { changed: copy.changed } : {})
+      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
     }
   }
   /**
-   * A streaming URL for the copy of a video of type `mimeType`, and for a handed file whether it changed since it was
-   * handed; null when `cachedOnly` finds no copy here, or the window closed, left the page or switched profiles
+   * A streaming URL for the copy of a video of type `mimeType`; null when `cachedOnly` finds no copy here, or the window closed, left the page or switched profiles
    * meanwhile. Nothing is copied for a file that is not a video.
    */
   const streamCopy = async (sender: Electron.WebContents, at: CopyOf, mimeType: string | undefined, cachedOnly: boolean): Promise<FileMediaSource | null> => {
@@ -4357,8 +4355,7 @@ export function registerGuiIpc(
       }, cachedOnly)
       return {
         url, mimeType, size: copy.size,
-        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
-        ...(copy.changed !== undefined ? { changed: copy.changed } : {})
+        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
       }
     } catch (error) {
       release()
@@ -4384,16 +4381,14 @@ export function registerGuiIpc(
       return asset
     }, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown)
   })
-  // A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id;
-  // `changed` says it is no longer as it was handed. Another computer's is copied here whole (at most 25 MiB, as an
+  // A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. Another computer's is copied here whole (at most 25 MiB, as an
   // attachment is) and read or played from the copy; this computer's is read where it is.
   registerHandler('threads:handedFile', async (event, threadId: string, messageId: string, fileId: string) => {
     if (!parseQualifiedId(threadId)) {
-      return readHandedFileInPieces((offset, length) =>
-        guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)))
+      return readAssetInPieces((offset, length) =>
+        guiMms.request<AssetPiece>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)))
     }
-    const asset = await readCopy(event.sender, handedOf(threadId, messageId, fileId))
-    return { ...asset, changed: asset.changed === true }
+    return readCopy(event.sender, handedOf(threadId, messageId, fileId))
   })
   // `filePath`, the file's path on its computer, says only what kind of video it is (its name may be a label without one).
   registerHandler('threads:handedFileMedia', async (event, threadId: string, messageId: string, fileId: string, filePath: unknown): Promise<FileMediaSource | null> =>
@@ -4403,7 +4398,7 @@ export function registerGuiIpc(
   // `saveId`, when given, names the `threads:saveProgress` events sent to the window as each piece is written.
   registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown, saveId?: unknown) =>
     saveHandedFileInPages((offset, length) =>
-      guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
+      guiMms.request<AssetPiece>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
     name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown,
     typeof saveId === 'string' ? (saved, size) => {
       // Progress is only shown; a window that can't hear it never fails the save.

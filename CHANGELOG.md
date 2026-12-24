@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
+- Files an agent attaches to its reply now stay too, as they were when it attached them. Before, they were gone once the agent changed or deleted them, or its worktree was removed.
 - A click on a web link in a chat now opens it in that chat's browser in the side panel. Ctrl or Cmd and a click opens it in your own browser, also for a pull request link.
 - Settings now opens in the same raised pane as your chats, in the same place, and its rows light up under your pointer instead of sitting in flat boxes.
 - Mousse Dark's black background is now truly black with every accent color. Before, it took on the accent, so Settings and the sidebar looked blue or purple beside the gray chats and cards.
