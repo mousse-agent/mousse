@@ -3821,7 +3821,10 @@ export class ClaudeSubscriptionProviderService {
     // A bot turn's commands (Linux and macOS): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined
-    const env = botTemp ? { ...turnEnv, CLAUDE_CODE_TMPDIR: botTemp.dir } : turnEnv
+    // Held on Linux, Claude Code makes its sandbox's network sockets in `TMPDIR`: the scratch folder's path is longer than
+    // a socket's may be (107 bytes), and the sandbox would never start.
+    const sockets = locked?.commands.kind === 'held' && process.platform === 'linux' ? { TMPDIR: botTemp?.dir ?? '/tmp' } : {}
+    const env: NodeJS.ProcessEnv = { ...turnEnv, ...sockets, ...(botTemp ? { CLAUDE_CODE_TMPDIR: botTemp.dir } : {}) }
     // A bot turn's gate knows Claude Code's own storage for it (its saved tool output), in the home
     // this turn runs with: reading that back never needs the bot's file access.
     // Its commands are refused outright when their sandbox can't close what it must (`claudeCommandsRefusal`).

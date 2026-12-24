@@ -147,6 +147,10 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     description: () => 'Report once, when done, how much this run needs the person, with a one-line summary.',
     keep: { level: '', summary: '', leftOff: 'Bot schedules: what you checked up to.' }
   },
+  command_run: {
+    description: () => 'Run a shell command in your sandbox, from your files folder. For something long use watch_start.',
+    keep: { command: '', timeoutSeconds: '' }
+  },
   work_wait: {
     description: () => `Wait in this work for a time (inMinutes or at), a thread or a pull request, then carry on here. why says what to do then. End your turn after setting it. ${lookUp('work_wait', 'what to wait on')}`,
     keep: { why: '', inMinutes: '', at: '', thread: '', pr: '', on: { loose: { type: 'string' } } }

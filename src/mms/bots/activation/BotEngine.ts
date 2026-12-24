@@ -84,7 +84,7 @@ import {
 } from '../../../shared/bots/personal/escalation'
 import { findServer, installationOf, mcpAskFor, type BotMcpHost, type BotMcpServer } from '../mcp/BotMcp'
 import { canonicalGrantName } from '../../../shared/toolAliases'
-import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SETTINGS_SET_TOOL, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem, BOT_QUESTION_TOOL } from '../../../shared/bots/personal/manifest'
+import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMMAND_TOOL, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SETTINGS_SET_TOOL, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem, BOT_QUESTION_TOOL } from '../../../shared/bots/personal/manifest'
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
@@ -4120,6 +4120,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A start no build names (a newer build's row, or a provenance on the wrong lane): what it may do is not known, so it
     // does not run, and the chat or the run's end says what could not be read. It is never run with fewer rights instead.
     if (rights === BOT_TURN_KINDS.unknown) return this.block(row, 'bot_turn_unreadable', unreadableStart(row))
+    // Read once: the turn keeps its command tool while its owner changes the sandbox under it.
+    const commandRun = row.lane === 'run' && this.runnerRunsCommands(row.botId, selection.instanceId)
     const compileWith = (manifest: BotManifest, digest: string) => compileBotThread({
       grant: manifest,
       digest,
@@ -4144,7 +4146,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: true, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
+      botTools: { commandRun, workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: true, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -4708,6 +4710,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const remainingMs = main.deadline - this.now()
     if (remainingMs <= 0) return refuse('bot_consult_orphaned', 'The dispatch this consult belongs to has ended.')
     const scratch = row.scratch ?? join(this.store.directory, 'scratch', row.id)
+    const commandRun = this.runnerRunsCommands(row.botId, selection.instanceId)
     const compileWith = (manifest: BotManifest, digest: string) => compileBotThread({
       grant: manifest,
       digest,
@@ -4718,7 +4721,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       remaining: { ...limitsOf(manifest), deadlineMs: remainingMs },
       filesFolder: this.filesFolder(row.botId),
       allSkills: !this.defaultsOff(row.botId).skills,
-      botTools: { escalate: true, consult: false, memory: true }
+      botTools: { commandRun, escalate: true, consult: false, memory: true }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return refuse('policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -4761,7 +4764,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: dispatch.n,
       prompt: dispatch.prompt.text.startsWith('/') ? ` ${dispatch.prompt.text}` : dispatch.prompt.text,
       // A consult is never given MCP tools (its authority offers none): it is told so, never that it holds them.
-      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) } }),
+      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId, true) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) } }),
       selection: { ...selection },
       policy: compiled.policy,
       authority,
@@ -5124,7 +5127,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const policy = this.sandboxes.resolveNow(row.botId, target, launch)
     const computer = this.sandboxComputer()
     // A chat turn runs no command (it hands them to work): only a launch that runs them meets the sandbox.
-    const entry = sandboxEntry(target)
+    const entry = sandboxEntry(this.sandboxes.launcher(row.botId, target))
     if (policy.kind === 'unavailable' && launch !== 'chat' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy, entry)
     const failed = (failedTarget: BotSandboxTarget, unavailable: BotSandboxUnavailable): void => {
       try {
@@ -5149,8 +5152,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The policy of a launch Mousse starts itself (a background or secret command), probed now. */
-  async sandboxForRunner(botId: string, launch: Extract<BotSandboxLaunch, 'watcher' | 'secret'>): Promise<BotSandboxPolicy> {
+  /** The policy of a launch Mousse starts itself (a background or secret command, `command_run`), probed now. */
+  async sandboxForRunner(botId: string, launch: Extract<BotSandboxLaunch, 'work' | 'watcher' | 'secret'>): Promise<BotSandboxPolicy> {
     return this.sandboxes.resolve(botId, { runner: 'mousse' }, launch)
   }
 
@@ -5193,7 +5196,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const support = this.host.harness.botSandbox?.(instanceId)
       if (!support) return undefined
       const policy = this.sandboxes.resolveNow(botId, { instanceId }, 'subagent')
-      const commands = policy.kind === 'open' ? BOT_COMMANDS_OPEN : policy.kind === 'held' ? support.reach(policy.network) : 'none' as const
+      const commands = policy.kind === 'open' ? BOT_COMMANDS_OPEN : policy.kind === 'held' ? this.sandboxes.reach(botId, { instanceId }) ?? 'none' as const : 'none' as const
       const hostedSearch = support.hostedSearch ?? (support.runtime === 'codex' ? 'off_without_web' as const : undefined)
       return { runtime: support.runtime === 'mousse' ? 'pi' : support.runtime, commands, ...(hostedSearch ? { hostedSearch } : {}) }
     } catch {
@@ -5201,10 +5204,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The sandbox's system line of the bot's work, as a chat turn (which hands commands to work) is told it, without starting anything. */
-  private sandboxLineNow(botId: string): string {
+  /** The sandbox's system line of the bot's work, as a chat turn (which hands commands to work) is told it, without starting anything. `runs`: its consult, which runs them. */
+  private sandboxLineNow(botId: string, runs = false): string {
     const instanceId = this.sandboxWorkInstance(botId)
-    return this.withServersLine(botId, botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer(), this.sandboxAllowances(botId)))
+    return this.withServersLine(botId, botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer(), this.sandboxAllowances(botId), runs))
+  }
+
+  /**
+   * Whether the commands of a turn on `instanceId` run on Mousse's runner (`BotSandboxPolicy.runner`): its provider can't
+   * hold them with the chosen network, so the turn gets `command_run` in place of the provider's own shell.
+   */
+  private runnerRunsCommands(botId: string, instanceId: string): boolean {
+    const policy = this.sandboxes.resolveNow(botId, { instanceId }, 'work')
+    return policy.kind === 'held' && policy.runner === true
   }
 
   /** What the owner keeps allowing the bot's background commands, while its sandbox is on (`BotSandboxAllowance`). */
@@ -5333,7 +5345,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The work's own commands on a provider's sandbox (Claude Code, Codex) keep a network of their own.
     const instanceId = this.sandboxWorkInstance(botId)
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
-    const apart = hold === 'inside' && support && !support.noCommands && support.runtime !== 'mousse' && support.runtime !== 'pi' ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : undefined
+    const apart = hold === 'inside' && support && !this.runnerRunsCommands(botId, instanceId!) && !support.noCommands && support.runtime !== 'mousse' && support.runtime !== 'pi' ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : undefined
     return { hold, ...(note ? { note } : {}), forwards, ...(apart ? { apart } : {}) }
   }
 
@@ -5348,8 +5360,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) return line
     const servers = this.serversNow(botId)
     const instanceId = this.sandboxWorkInstance(botId)
-    const bash = (instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined)?.runtime === 'pi'
-    const more = botServersSystemLine(servers.hold, servers.setting.servers ?? 'inside', servers.apart, bash)
+    const shell = instanceId && this.runnerRunsCommands(botId, instanceId) ? BOT_COMMAND_TOOL
+      : (instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined)?.runtime === 'pi' ? 'bash' : undefined
+    const more = botServersSystemLine(servers.hold, servers.setting.servers ?? 'inside', servers.apart, shell)
     return more ? `${line}\n${more}` : line
   }
 
@@ -9637,7 +9650,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * what that runtime would hold less tightly than the work's (`holdOf`): refused when that runtime can't run without it,
    * or can't hold the bot to its grant.
    */
-  private compileSubagent(row: BotActivationRow, selection: ProviderSelection, deadline: number, parentRunId?: string): { compiled: Extract<ReturnType<typeof compileBotThread>, { ok: true }>; effective: BotManifest; definition: BotDefinition; grant: { digest: string; manifest: BotManifest }; hold: BotSubagentHold } | { refused: string; hold?: BotSubagentHold; manifest?: BotManifest; parentEntry?: string } {
+  private compileSubagent(row: BotActivationRow, selection: ProviderSelection, deadline: number, parentRunId?: string, commandRun = this.runnerRunsCommands(row.botId, selection.instanceId)): { compiled: Extract<ReturnType<typeof compileBotThread>, { ok: true }>; effective: BotManifest; definition: BotDefinition; grant: { digest: string; manifest: BotManifest }; hold: BotSubagentHold } | { refused: string; hold?: BotSubagentHold; manifest?: BotManifest; parentEntry?: string } {
     const definition = this.host.definitions.revision(row.botId, row.revision)
     const grant = this.store.activeGrant(row.botId)
     // A grant narrowed since the work started (About → Remove) holds the subagent to what it holds now.
@@ -9663,7 +9676,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       remaining: { ...limitsOf(effective), deadlineMs: Math.max(1, deadline - this.now()) },
       filesFolder: this.filesFolder(row.botId),
       allSkills: !this.defaultsOff(row.botId).skills,
-      botTools: subagentBotTools(row)
+      botTools: { ...subagentBotTools(row), commandRun }
     })
     if (!compiled.ok) return { refused: `A subagent can't run there: ${compiled.error.reason ?? compiled.error.message} ${SUBAGENT_NOTHING_STARTED}` }
     const checked = this.host.harness.checkPolicy(selection.instanceId, { origin: 'bot', ...compiled.policy }, selection.model)
@@ -9892,7 +9905,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Started by one of the work's subagents (nested): held within what that subagent holds, and orphaned once it ended.
     const nestedUnder = runs.delegations.botChildOf(delegation.parentThreadId)?.bot?.rootActivationId === row.id ? delegation.parentRunId : undefined
     if (nestedUnder !== undefined && !this.subagentHeld.has(nestedUnder)) return orphaned()
-    const held = this.compileSubagent(row, spec.selection, main.deadline, nestedUnder)
+    // Read once: it keeps its command tool while its owner changes the sandbox under it.
+    const commandRun = this.runnerRunsCommands(row.botId, spec.selection.instanceId)
+    const held = this.compileSubagent(row, spec.selection, main.deadline, nestedUnder, commandRun)
     if ('refused' in held) return refuse('policy_unenforceable', held.hold ? 'Its entry would now hold it less tightly than its work, and it can\'t run without that there.' : held.refused)
     const { compiled, effective } = held
     const withheld = held.hold.withheld.map((power) => BOT_HELD_POWER_TEXT[power])
@@ -9940,7 +9955,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       sub: { threadId: delegation.childThreadId, runId: payload.runId, delegationId: delegation.delegationId },
       // Compiled as it started, against the grant now (`compileSubagent` reads it).
       permissionsNow: () => {
-        const now = this.compileSubagent(row, spec.selection, main.deadline, nestedUnder)
+        const now = this.compileSubagent(row, spec.selection, main.deadline, nestedUnder, commandRun)
         return 'refused' in now ? undefined : now.compiled.permissions
       }
     })
@@ -9979,7 +9994,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (now.revision !== row.revision || !revision || !this.holdsWithin(now.botId, revision.permissions, grantNow.manifest))
           return this.block(now, 'bot_grant_revoked', "The bot's permissions no longer cover this revision.")
         if (this.live.get(row.id) !== main || main.controller.signal.aborted || main.deadline - this.now() <= 0) return orphaned()
-        const again = this.compileSubagent(now, spec.selection, main.deadline, nestedUnder)
+        const again = this.compileSubagent(now, spec.selection, main.deadline, nestedUnder, commandRun)
         if ('refused' in again) return refuse('policy_unenforceable', again.hold ? "Its entry would now hold it less tightly than its work, and it can't run without that there." : again.refused)
         return { policy: again.compiled.policy }
       }
