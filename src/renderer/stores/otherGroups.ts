@@ -16,7 +16,8 @@ export function otherGroups(deps: {
   held: () => boolean
 }) {
   // `lost` waits for the timer, `refused` for a word.
-  const watches = new Map<string, { channelIds: string[]; state: 'due' | 'on' | 'lost' | 'refused' }>()
+  // `reread`: its channels were read again because this list of them was refused.
+  const watches = new Map<string, { channelIds: string[]; state: 'due' | 'on' | 'lost' | 'refused'; reread?: boolean }>()
   const unread = new Set<string>()
   // Reads that failed: done at the next word about the Group, or at `wake`.
   const owed = new Set<string>()
@@ -65,7 +66,14 @@ export function otherGroups(deps: {
       attempt = 0
       unread.add(id)
     } catch (error) {
-      if (started === era && watches.get(id) === watch) watch.state = lost((error as { code?: unknown } | null)?.code)
+      if (started !== era || watches.get(id) !== watch) return true
+      const code = (error as { code?: unknown } | null)?.code
+      watch.state = lost(code)
+      // Its channels may be others now: read once, and `follow` watches those.
+      if ((code === 'access_denied' || code === 'stale_revision') && !watch.reread) {
+        watch.reread = true
+        unread.add(id)
+      }
     }
     return true
   }
@@ -91,7 +99,12 @@ export function otherGroups(deps: {
         }
       }
       for (const { groupId, channelIds } of groups)
-        if (groupId !== shown && channelIds.length && !watches.has(groupId)) watches.set(groupId, { channelIds, state: 'due' })
+        if (groupId !== shown && channelIds.length) {
+          const watch = watches.get(groupId)
+          // Refused with other channels than it has now. A running watch hears of its new ones by itself.
+          const changed = watch && watch.state !== 'on' && (watch.channelIds.length !== channelIds.length || channelIds.some((id) => !watch.channelIds.includes(id)))
+          if (!watch || changed) watches.set(groupId, { channelIds, state: 'due' })
+        }
       void work()
     },
     /** The window no longer shows this Group; its watch goes on here. */

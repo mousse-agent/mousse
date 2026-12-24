@@ -786,7 +786,12 @@ export function profileGroups(profile: string) {
         queueMicrotask(followOthersNow)
         covered = null
         interrupted = true
-        const full = (error as { code?: string } | null)?.code === 'limit'
+        const code = (error as { code?: string } | null)?.code
+        // Not one of these channels any more: as when a running watch ends for it.
+        if (code === 'access_denied') return changed({ groupId: target, reason: 'ended', error: code })
+        // The Group changed since its channels were read: the next watch asks for those it has now.
+        if (code === 'stale_revision') void state().refresh()
+        const full = code === 'limit'
         chat.store.setState({ live: full ? 'full' : 'reconnecting' })
         if (full) waitForWord()
         else scheduleWatchRetry(target)

@@ -767,6 +767,43 @@ it('marks the channels an older server cannot keep live, keeps the open one live
   }
 })
 
+it.each(['stale_revision', 'access_denied'])('watches the channels a Group has now when a watch is refused with %s, and never the old list again', async (code) => {
+  const { request } = profileClient(undefined, [], { watch: true })
+  const base = request.getMockImplementation()!
+  let armed = false
+  let taken = false
+  request.mockImplementation(async (method: string, input: unknown) => {
+    const watch = input as { channelIds: string[]; shown?: true }
+    // Access to #design is taken away after the window read the Group, and before the server hears of the watch.
+    if (method === 'groups.watch' && armed && watch.shown) {
+      armed = false
+      taken = true
+      api.group.channels = api.group.channels.filter((c) => c.channelId !== 'design')
+    }
+    if (method === 'groups.watch' && taken && watch.channelIds.includes('design')) throw coded(code)
+    return base(method as never, input as never)
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await settle()
+  armed = true
+  vi.useFakeTimers()
+  try {
+    await click('Open #general')
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(watchCalls(request, 'groups.watch').at(-1)).toMatchObject({ channelIds: ['general'] })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    const old = () => watchCalls(request, 'groups.watch').filter((input) => (input as unknown as { channelIds: string[] }).channelIds.includes('design')).length
+    const before = old()
+    expect(taken).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(3_600_000))
+    expect(old()).toBe(before)
+    expect(find('Open #design')).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('asks nothing for two hours while an open Group is live', async () => {
   vi.useFakeTimers()
   try {
