@@ -1,5 +1,5 @@
 import { findListedModel } from '../../shared/modelChoice'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyAppGlass } from '../lib/appGlass'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
@@ -86,6 +86,7 @@ export function SettingsPage() {
 function ProfileSettingsPage({ profileId }: { profileId: string }) {
   const settingsOpen = useAppStore((s) => s.settingsOpen)
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen)
+  const sidebarWidth = useAppStore((s) => (s.threadsSidebarOpen ? s.threadsSidebarWidth : 0))
   const projects = useLocalProjects()
   const [integrationProject, setIntegrationProject] = useState('')
   const integrationClient = useMemo(() => createIntegrationPlatformClient(window.mousse.platformRequest), [])
@@ -375,7 +376,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   }
 
   const settingsNav = (
-    <nav className="settings-nav" aria-label="Settings sections">
+    <nav className="settings-nav" aria-label="Settings sections" style={{ '--threads-sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       <SettingsSearch
         className="settings-nav-search"
         value={navQuery}
@@ -451,17 +452,19 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         {settingsHeader}
         <div className="settings-body">
           {settingsNav}
-          <div className="settings-status">
-            {loadError ? (
-              <>
-                <p className="settings-error">{loadError}</p>
-                <button type="button" className="settings-retry-btn" onClick={loadSettings}>
-                  Retry
-                </button>
-              </>
-            ) : (
-              <DelayedLoader label="Loading settings" />
-            )}
+          <div className="settings-pane">
+            <div className="settings-status">
+              {loadError ? (
+                <>
+                  <p className="settings-error">{loadError}</p>
+                  <button type="button" className="settings-retry-btn" onClick={loadSettings}>
+                    Retry
+                  </button>
+                </>
+              ) : (
+                <DelayedLoader label="Loading settings" />
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -477,6 +480,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       <div className="settings-body">
         {settingsNav}
 
+        <div className="settings-pane">
         <div className="settings-content" key={activeSection} ref={contentRef}>
           {/* Devices draws its own title row: whose devices these are, and Add a device. */}
           {activeSection !== 'connections' && <SettingsPageTitle title={activeSectionLabel} />}
@@ -570,6 +574,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
             <ThisComputerSection />
           </section>
           )}
+        </div>
         </div>
       </div>
     </div>

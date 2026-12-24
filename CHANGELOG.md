@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings now opens in the same raised pane as your chats, in the same place, and its rows light up under your pointer instead of sitting in flat boxes.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.

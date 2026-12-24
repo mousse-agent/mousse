@@ -873,10 +873,6 @@ html .threads-context-menu-item-danger:focus-visible {
 
 /* ---------- Settings and overlay pages ---------- */
 html .settings-nav {
-  border-color: var(--ui-line);
-}
-
-html .settings-nav {
   gap: 1px;
 }
 
@@ -894,8 +890,6 @@ html .settings-nav-item:hover {
 }
 
 html .settings-nav-item.active {
-  background: var(--ui-selected-fill);
-  box-shadow: var(--ui-specular);
   font-weight: 550;
 }
 
@@ -941,7 +935,6 @@ html .composer-workspace-menu {
 .app .threads-sidebar-tab.active,
 .app .header-toggle-active,
 .app .header-actions .icon-btn-ghost.header-toggle-active,
-html .settings-nav-item.active,
 html .composer-command-suggestion.selected {
   position: relative;
 }
@@ -949,7 +942,6 @@ html .composer-command-suggestion.selected {
 .app .threads-sidebar-tab.active::before,
 .app .header-toggle-active::before,
 .app .header-actions .icon-btn-ghost.header-toggle-active::before,
-html .settings-nav-item.active::before,
 html .composer-command-suggestion.selected::before {
   content: "";
   position: absolute;
@@ -1007,7 +999,6 @@ html[data-theme='high-contrast'] .app .main-view-tab.active::before,
 html[data-theme='high-contrast'] .app .threads-sidebar-tab.active::before,
 html[data-theme='high-contrast'] .app .header-toggle-active::before,
 html[data-theme='high-contrast'] .app .header-actions .icon-btn-ghost.header-toggle-active::before,
-html[data-theme='high-contrast'] .settings-nav-item.active::before,
 html[data-theme='high-contrast'] .composer-command-suggestion.selected::before {
   content: none;
 }
