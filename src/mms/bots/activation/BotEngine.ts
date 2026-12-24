@@ -8231,7 +8231,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const atWall = row.lane === 'chat' && row.status === 'waiting_grant'
     if (atWall) this.store.withdrawUnpostedQuestions(row.id)
     const asked = row.lane === 'chat' && !atWall ? this.store.activationQuestions(row.id) : []
-    const questions = asked.filter((question) => question.status === 'open' && question.messageId === null)
+    // Two turns run side by side (the owner's and the notices'): when the other one showed the same question meanwhile,
+    // this one is not shown a second time, also when the owner has answered or skipped that one since this turn asked.
+    const shownElsewhere = asked.length ? [...this.openElsewhere(row), ...this.store.chatQuestionsSettledSince(row.botId, row.id, asked[0]!.createdAt)] : []
+    const questions = asked.filter((question) => question.status === 'open' && question.messageId === null
+      && !(shownElsewhere.some((other) => (other.answeredAt === null || other.answeredAt > question.createdAt) && questionIdentity(other.spec) === questionIdentity(question.spec)) && this.store.withdrawOwnQuestion(question.id, row.botId, row.id)))
     // What turns that reached the turn cap did before this one: their chips first, and their words when it has none.
     const carried = this.carried.get(row.id)
     this.carried.delete(row.id)
@@ -14463,23 +14467,32 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn's question never waits (the turn ends, and the answer is the owner's next message): `wait` is work's.
     for (const ask of asks) delete ask.spec.wait
     let ids: string[] = []
-    const result = this.store.db.transaction((): 'asked' | 'after_ask' | 'repeated' | 'ended' => {
+    let stillOpen: string[] = []
+    const result = this.store.db.transaction((): 'asked' | 'open' | 'after_ask' | 'repeated' | 'ended' => {
       const current = this.store.activation(activationId)
       if (current?.status === 'waiting_grant') return 'after_ask'
       if (current?.status !== 'running') return 'ended'
       if (this.store.escalations({ activationId, status: 'open' }).some((ask) => ask.mode === 'wall')) return 'after_ask'
       const repeats = this.questionRepeats(current, asks)
       if (!repeats) return 'repeated'
+      const elsewhere = this.openElsewhere(current)
+      stillOpen = []
       ids = asks.map((ask, index) => {
         const kept = repeats[index]
         if (kept) return kept
+        const open = elsewhere.find((question) => questionIdentity(question.spec) === questionIdentity(ask.spec))
+        if (open) {
+          stillOpen.push(open.id)
+          return open.id
+        }
         const id = `q_${randomUUID()}`
         this.store.insertQuestion({ id, botId, activationId, dispatchN: this.store.lastMainDispatch(activationId)?.n ?? 1, lane: 'chat', spec: ask.spec, createdAt: this.store.now(), follow: ask.follow })
         return id
       })
-      return 'asked'
+      return stillOpen.length === asks.length ? 'open' : 'asked'
     })
-    if (result === 'asked') return { asked: true, text: QUESTION_ASKED_TEXT, questionIds: ids }
+    if (result === 'open') return { asked: false, text: questionStillOpenText(stillOpen) }
+    if (result === 'asked') return { asked: true, text: stillOpen.length ? `${QUESTION_ASKED_TEXT} Not shown again: ${questionStillOpenText(stillOpen)}` : QUESTION_ASKED_TEXT, questionIds: ids }
     if (result === 'after_ask') return { asked: false, text: QUESTION_AFTER_ASK_TEXT }
     if (result === 'repeated') return { asked: false, text: QUESTION_DUPLICATE_TEXT }
     return { asked: false, text: 'This message has ended; nothing was asked.' }
@@ -14528,6 +14541,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return asked.asked
       ? { ...asked, text: count > 1 ? `Shown to your owner at the end of your reply as one card of ${count} questions, as "${title}" asks them; they answer them all with one Send.` : `Shown to your owner at the end of your reply, as "${title}" asks it.` }
       : asked
+  }
+
+  /**
+   * The chat's questions other turns than `row` asked, open and shown: chat turn `row` never shows one of them again. A
+   * chat Group's question is asked there, not in this chat.
+   */
+  private openElsewhere(row: BotActivationRow): BotQuestionRow[] {
+    return this.store.openChatQuestions(row.botId).filter((question) => question.activationId !== row.id
+      && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? ''))
   }
 
   /**

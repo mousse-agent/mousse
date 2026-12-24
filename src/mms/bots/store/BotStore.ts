@@ -3325,6 +3325,11 @@ export class BotStore {
     return this.all("SELECT * FROM bot_questions WHERE bot_id = ? AND lane = 'chat' AND status = 'open' AND message_id IS NOT NULL ORDER BY created_at, rowid", botId).map(questionOf)
   }
 
+  /** The bot's shown chat questions that other turns than `activationId` asked and that were answered, skipped or defaulted after `at`. */
+  chatQuestionsSettledSince(botId: string, activationId: string, at: string): BotQuestionRow[] {
+    return this.all("SELECT * FROM bot_questions WHERE bot_id = ? AND activation_id <> ? AND lane = 'chat' AND status IN ('answered', 'defaulted') AND message_id IS NOT NULL AND answered_at > ?", botId, activationId, at).map(questionOf)
+  }
+
   /** The bubble carrying a question is posted; `nextAt`: when its first follow-up is due (null: none). */
   setQuestionMessage(id: string, messageId: string, nextAt: string | null = null): void {
     this.run("UPDATE bot_questions SET message_id = ?, next_at = CASE WHEN status = 'open' THEN ? END WHERE id = ? AND message_id IS NULL", messageId, nextAt, id)
