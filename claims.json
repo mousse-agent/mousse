@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "attachments-storage",
-      "session": "pc-0db3bc-d51d70",
-      "machine": "pc-0db3bc",
-      "branch": "attachments-storage",
-      "paths": [
-        "src/mms/lifecycle/StorageUsageService.ts",
-        "src/renderer/components/storage"
-      ],
-      "claimedAt": "2026-12-24T21:50:44.844Z",
-      "expiresAt": "2026-12-25T00:00:45.862Z"
-    },
-    {
       "task": "bot-device-key",
       "session": "pc-0db3bc-d4bd25",
       "machine": "pc-0db3bc",
