@@ -74,7 +74,7 @@ import { remoteThreadFiles } from '../lib/remoteThreadFiles'
 import { admitAttachments, preparedSend, routedFileName, routedFilePayloads, routedFiles } from '../lib/attachmentPreparation'
 import { sameSentMessage, withSentFileNames } from '../lib/routedSendContent'
 import { useAttachmentPreparation } from '../hooks/useAttachmentPreparation'
-import { parseUserMessageContent } from '../utils/messageAttachments'
+import { IMAGE_ONLY_TEXT, parseUserMessageContent } from '../utils/messageAttachments'
 import { MousseAgentChatShell } from '../chat/components/MousseAgentChatShell'
 import { createTurnActions, type TurnActions } from '../chat/components/agent-elements/turn-actions'
 import { countRender } from '../chat/components/agent-elements/render-counts'
@@ -1021,7 +1021,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!
       if (message.role !== 'user') continue
-      const text = parseUserMessageContent(message.content).text
+      const text = parseUserMessageContent(message.content, Boolean(message.images?.length)).text
       if (text) return text
     }
     return undefined
@@ -1435,7 +1435,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       })
       const steerRunId = steerTarget?.runId
       const request = {
-        content: content || (images?.length ? '[Image attachment]' : ''),
+        content: content || (images?.length ? IMAGE_ONLY_TEXT : ''),
         mode,
         images,
         ...(routed ? { files: routed.files } : {}),

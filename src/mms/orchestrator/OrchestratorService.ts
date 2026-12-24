@@ -792,6 +792,7 @@ export interface OrchestratorSendOptions extends TurnSender {
    * Daemon-only: a send bound to the settings its sender saw (`expect`) never waits in the queue, where it would run later
    * on whatever the thread has then. One that would queue is refused (`thread_busy`), as an edited prompt is: before its
    * run exists when the thread is busy at admission, and with its run cancelled when the turn could not start later.
+   * One a shutdown cut off does wait there, for the restart, still on the model and in at most the mode it was bound to.
    */
   refuseQueue?: boolean
   /**
@@ -1466,6 +1467,9 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 }
 
 
+/** One turn's message on its way into the chat: whether it is there, and how to put it back in the queue until then. */
+interface TurnAdmission { rollback: AbortController; accepted: boolean; requeue?: () => OrchestratorResponse }
+
 /** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue, behind agents' messages only. */
 const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
@@ -1560,6 +1564,11 @@ export class OrchestratorService extends EventEmitter {
   /** A turn abort caused by the profile shutting down (worker stop or lifecycle), not by a user. */
   private isShutdownAbort(reason: unknown): boolean {
     return reason instanceof WorkerStoppedError || (this.lifecycle.stopping && reason === this.lifecycle.signal.reason)
+  }
+
+  /** The profile's shutdown (the orchestrator's or the effect worker's stop) cut the turn off. */
+  private cutByShutdown(opts: TurnExecutionOptions | undefined): boolean {
+    return this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)
   }
 
   async shutdown(timeoutMs = 30_000): Promise<void> {
@@ -17735,7 +17744,7 @@ export class OrchestratorService extends EventEmitter {
     opts?: Parameters<OrchestratorService['executeTurnBody']>[4]
   ): Promise<OrchestratorResponse> {
     const runId = opts?.runId
-    const admission = { rollback: new AbortController(), accepted: false }
+    const admission: TurnAdmission = { rollback: new AbortController(), accepted: false }
     const threadId = this.session.threadId
     // Where the turn's start and end spend their time, logged for every thread (`turnBoundary.ts`).
     let requestedAt: string | undefined
@@ -17751,6 +17760,13 @@ export class OrchestratorService extends EventEmitter {
       }
       try {
         return await this.executeTurnBody(admission, input, reuseLastUser, displayUserMessage, opts)
+      } catch (error) {
+        // The profile's shutdown cut the setup off while it made the worktree or took the snapshot: the message goes back
+        // to the queue, as at the setup's waits, and runs after the restart. A wake's notices are delivered again by
+        // themselves, a bot's dispatch ends here, and a turn on a message the chat already has would add it twice.
+        if (this.cutByShutdown(opts) && admission.requeue && !admission.accepted && !reuseLastUser && !opts?.bot && opts?.source !== 'wake' &&
+            runId && this.runEngine.getRun(runId)?.status === 'queued') return admission.requeue()
+        throw error
       } finally {
         if (!admission.accepted) admission.rollback.abort()
         // A turn that ended before it started (a setup failure, a Stop, a requeue) shows no setup step any more.
@@ -17800,7 +17816,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private async executeTurnBody(
-    admission: { rollback: AbortController; accepted: boolean },
+    admission: TurnAdmission,
     input: OrchestratorSendInput,
     reuseLastUser: boolean,
     displayUserMessage: boolean,
@@ -17900,8 +17916,9 @@ export class OrchestratorService extends EventEmitter {
         return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
-      // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted.
-      if (opts?.refuseQueue) {
+      // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted. A shutdown
+      // alone puts it back: it runs after the restart on what it was bound to (its item's mode, `ownStartModel`).
+      if (opts?.refuseQueue && (reuseLastUser || !this.cutByShutdown(opts))) {
         if (opts.runId) this.markRun(opts.runId, (engine, id) => {
           const current = engine.getRun(id)
           if (current && !TERMINAL_RUN_STATUSES.has(current.status)) engine.markTerminal(id, 'cancelled', { error: 'cancelled_before_start' })
@@ -17943,6 +17960,7 @@ export class OrchestratorService extends EventEmitter {
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
     }
+    admission.requeue = requeueUnstarted
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
     // workspace and its snapshots are prepared below, instead of after them.
     this.warmTurnProvider(session, input, opts)
@@ -19819,8 +19837,7 @@ export class OrchestratorService extends EventEmitter {
           : {}),
         // An agent's message drains as that agent's, whenever it runs.
         ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {}),
-        // A restart's continuation keeps the model its own start carried (the cut-off turn's).
-        ...(queued.source === RESTART_SOURCE ? this.restartContinuationModel(runId) : {})
+        ...this.ownStartModel(queued, runId)
       })
     }
     let started: Promise<OrchestratorResponse | undefined>
@@ -19890,10 +19907,13 @@ export class OrchestratorService extends EventEmitter {
     return !next || next.id !== paused.outcome?.pause?.resumeItemId
   }
 
-  /** The model a restart's continuation was written with (its first `turn.start`), for when it runs from the queue. */
-  private restartContinuationModel(runId: string): { modelOverride?: ModelOverride } {
-    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride } | undefined
-    return payload?.modelOverride ? { modelOverride: payload.modelOverride } : {}
+  /**
+   * The model a run was first started with (its first `turn.start`), for when it runs from the queue: a restart's
+   * continuation (the cut-off turn's) and a bound send a shutdown put back (the one its sender saw).
+   */
+  private ownStartModel(item: QueuedMessage, runId: string): { modelOverride?: ModelOverride } {
+    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride; refuseQueue?: boolean } | undefined
+    return payload?.modelOverride && (item.source === RESTART_SOURCE || payload.refuseQueue) ? { modelOverride: payload.modelOverride } : {}
   }
 
   /**

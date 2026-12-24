@@ -21,7 +21,7 @@ await server.listen()
 console.log('http://127.0.0.1:5429/tests/fixtures/groups/preview.html?view=channel&theme=dark')
 console.log('Views: collapsed, general, tree, create, group, manage, channel, access, offline, requests')
 console.log(
-  'Group creation: new-group, zero, ready, server, review, connected, signin, pending, consent'
+  'Group creation: new-group, zero, ready, server, review, connected, signin, pending, pending-slow, failed, full, refused, latency, consent'
 )
 console.log(
   'Invitations: invite-settings, invite, invite-qr, invite-error, invite-expired, invite-revoked, invite-created'

@@ -90,7 +90,9 @@ describe('the first turn in a new worktree', () => {
       mms: {
         threads: d.store, projects: d.projects, orchestrator: d.orch, settings: { get: () => d.settings },
         fileService: new FileService(), ptyManager: pty, threadRuntimes: new ThreadRuntimeManager(),
-        lineEditStats: { record: () => undefined }
+        lineEditStats: { record: () => undefined },
+        // A model here is stored as it is sent.
+        providerInstances: { overrideFor: (model: unknown) => model }
       } as HandlerContext['mms'],
       connection: { id: 'window', clientType: 'gui' } as HandlerContext['connection'],
       globalSequence: () => 0
@@ -725,6 +727,41 @@ describe('the first turn in a new worktree', () => {
     expect(cwd).toBe(draft.manager.load()?.worktreePath)
     expect(cwd).not.toBe(w.repo)
     expect(readFileSync(join(cwd, 'keep', 'tracked.txt'), 'utf8')).toBe('keep')
+  }, 90_000)
+
+  it.each([
+    { send: 'the window sends it', worktree: 'being made as it is typed', bound: true, prepared: true },
+    { send: 'the window sends it', worktree: 'made by its own turn', bound: true, prepared: false },
+    { send: 'an agent or the CLI sends it', worktree: 'made by its own turn', bound: false, prepared: false }
+  ])('a first message runs once after a restart cuts off its worktree: $send, $worktree', async ({ bound, prepared }) => {
+    const w = world()
+    const draft = w.thread()
+    const held = heldCheckout()
+    if (prepared) {
+      await w.focus(draft.id)
+      await held.writing
+    }
+    const image = { data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', mimeType: 'image/png', name: 'plan.png' }
+    // A window binds a chat's first message to the model and mode its composer shows.
+    await w.call('orchestrator.send', {
+      threadId: draft.id, content: 'Read the tracked file', images: [image], clientRequestId: 'first', await: 'ack',
+      ...(bound ? { expect: { model: PI, permissionMode: w.d.settings.permissions.defaultMode } } : {})
+    })
+    await held.writing
+    const down = w.d.shutdown()
+    held.finish()
+    await down
+    expect(w.pi.turns).toHaveLength(0)
+    const ran: Array<{ model: string; images: unknown }> = []
+    const pi = piAdapter((input) => { ran.push({ model: input.model, images: input.images?.map(({ data }) => data) }); return 'Done' })
+    const next = daemon = phase6Daemon(home!, [pi], { pid: 2, orchestratorBoot: true })
+    next.orch.setThreadModelOverride(draft.id, { ...PI, model: 'gpt-picked-later' })
+    next.orch.recoverAndDrainPendingQueues()
+    await waitFor(() => pi.turns.length === 1, 'the message to reach the provider', 50_000)
+    await waitFor(() => next.engine.listRuns(draft.id).every((run) => run.status === 'completed'), 'its turn to end', 50_000)
+    expect(ran).toEqual([{ model: bound ? PI.model : 'gpt-picked-later', images: [image.data] }])
+    expect(pi.turns[0]!.cwd).toBe(draft.manager.load()?.worktreePath)
+    expect(next.orch.getMessages(draft.id).filter((message) => message.role === 'user').map((message) => message.content)).toEqual(['Read the tracked file'])
   }, 90_000)
 
   it('waits for the worktree only to switch to the project folder, and not when that is taken back', async () => {

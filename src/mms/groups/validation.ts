@@ -83,8 +83,13 @@ const discoveredSummary = exact({
   epoch: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
   channels: (v) => Array.isArray(v) && v.length === 0
 })
-const isDiscovered = (v: unknown): boolean =>
-  !!v && typeof v === 'object' && (v as { discovered?: unknown }).discovered === true
+// A Group that cannot be read right now: its last known name and a code for the reason.
+const unreachableSummary = exact({
+  ...group,
+  name,
+  unreachable: (v) => typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v),
+  channels: (v) => Array.isArray(v) && v.length === 0
+})
 const member = exact({ memberId: id, name, role })
 const look: Rule = (v) =>
   typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
@@ -376,7 +381,7 @@ const inputs: Record<GroupMethod, Rule> = {
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
-  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v), 'groupId') }, { next: cursor }),
+  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId') }, { next: cursor }),
   'groups.info': exact({
     ...summary,
     retentionDays: size,
@@ -440,7 +445,7 @@ export function validReply<M extends GroupMethod>(
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
   if ('groups' in result)
     return (
-      result.groups.every((g) => isDiscovered(g) || validSummary(g)) &&
+      result.groups.every((g) => g.discovered || g.unreachable || validSummary(g)) &&
       (!result.next || !('cursor' in input) || result.next !== input.cursor)
     )
   if (!('groupId' in input) || (!allowEnrolledHandle && input.groupId !== result.groupId)) return false
