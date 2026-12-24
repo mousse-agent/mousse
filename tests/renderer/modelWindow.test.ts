@@ -246,6 +246,14 @@ describe('Browse all models', () => {
     expect(fakes.remove.mock.calls.map(([id]) => id).sort()).toEqual(['pocket-tts-de', 'pocket-tts-en'])
   })
 
+  it('keeps tooltips off the rows, where one would block the row above', async () => {
+    await openPage()
+    await opened()
+    const titled = [...dialog()!.querySelectorAll<HTMLElement>('.sp-rail [title], .sp-main [title]')]
+    expect(titled.length).toBeGreaterThan(models().length)
+    expect(titled.filter((entry) => !entry.closest('[data-tooltip-placement]'))).toEqual([])
+  })
+
   it('opens Add provider in Settings, Providers', async () => {
     await openPage()
     await opened()

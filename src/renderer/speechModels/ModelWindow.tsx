@@ -78,7 +78,8 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
 
   return (
     <Modal open title={TITLES[kind]} className={`sp-browse sp-${kind === 'dictation' ? 'listen' : 'speak'}`} onClose={onClose}>
-      <nav className="sp-rail" aria-label="Where models run">
+      {/* Tooltips go beside the lists: over a row, one would keep the pointer from the row above. */}
+      <nav className="sp-rail" aria-label="Where models run" data-tooltip-placement="outside-left">
         {(['Your computers', 'Online'] as const).map((title) => (
           <div key={title} className="sp-rail-group" role="group" aria-label={title}>
             <p className="sp-rail-title" aria-hidden="true">{title}</p>
@@ -94,7 +95,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
           </div>
         ))}
       </nav>
-      <div className="sp-main">
+      <div className="sp-main" data-tooltip-placement="outside">
         <label className="sp-search">
           <Search size={14} aria-hidden="true" />
           <input ref={search} value={text} placeholder="Search all models" aria-label="Search all models" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown') move(event, -1) }} />
