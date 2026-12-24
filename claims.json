@@ -15,18 +15,6 @@
       "expiresAt": "2026-12-24T07:16:12.573Z"
     },
     {
-      "task": "issue-765-spare-worktree",
-      "session": "pc-d706ba-d686fd",
-      "machine": "pc-d706ba",
-      "branch": "issue-765-spare-limits",
-      "paths": [
-        "src/mms/worktree",
-        "tests/spareWorktree.test.ts"
-      ],
-      "claimedAt": "2026-12-24T06:16:58.469Z",
-      "expiresAt": "2026-12-24T10:16:58.469Z"
-    },
-    {
       "task": "online-voice-models",
       "session": "pc-aa00cb-6",
       "machine": "pc-aa00cb",
