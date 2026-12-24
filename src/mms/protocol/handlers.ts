@@ -2,7 +2,8 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
-import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '../bridge/routed/threadFiles'
+import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { keepAttachedFile } from '../threadFiles/keepCopy'
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
 import { isVoiceAskId, voiceValuesOf } from '../../shared/voiceAsk'
@@ -3646,16 +3647,31 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return image
     }
     case 'thread.attachedFile': {
-      // A file the thread's attachment folder keeps (pasted into its composer here, or sent with a message from another
-      // device), in pages, for another device's chips: only a file directly in that folder (`threadFiles.ts`).
+      // A file kept with the thread (attached in its composer here, or sent with a message from another device), in
+      // pages, for another device's chips: only a file directly in the thread's own folder of files (`threadFiles.ts`).
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'path', 'offset'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const path = asString(p.path, 'path', 4096)
       const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REMOTE_BOT_FILE_BYTES }) ?? 0
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      // Kept in `<temp>` (pasted here, or sent as `files`) or in the thread's own folder (sent raw, `sentFiles`).
-      return await readThreadFilePage(threadId, path, offset, [threadAttachmentsRoot(), sentThreadFilesRoot(ctx.mms.threads.getThreadDir(threadId))])
+      return await readThreadFilePage(threadId, ctx.mms.threads.getThreadDir(threadId), path, offset)
+    }
+    case 'thread.keepFile': {
+      // A file a person attached in a window here, before its message is sent: the message names the copy kept with the
+      // thread (`keepAttachedFile`). The only way a path becomes a copy, and only for such a window: another device, the
+      // CLI and agents may write any path in a message, and none of them ever makes Mousse read it.
+      if (!fromLocalWindow(ctx)) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer attaches a file by its path')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'path'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const path = asString(p.path, 'path', 4096)
+      if (!isAbsolute(path) || path.includes('\0')) throw new DomainRpcError('invalid_params', 'path must be absolute')
+      const thread = ctx.mms.threads.getThread(threadId)
+      if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // A chat without a project has no folder of its own (its Files panel shows the home folder).
+      const workspace = thread.projectId ? await localFilesRoot(ctx, { threadId }) : undefined
+      return { path: await keepAttachedFile({ threadId, threadDir: ctx.mms.threads.getThreadDir(threadId), path, workspace }) }
     }
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a

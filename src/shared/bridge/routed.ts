@@ -1541,6 +1541,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A window tells its own daemon which local folders it shows. A thread of another computer brings its changes on its stream.'
   },
   {
+    methods: ['thread.keepFile'],
+    reason: 'A window names a file on its own computer by its path. A message to a thread of another computer carries its files\' bytes instead, and no other device may name a path here.'
+  },
+  {
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'

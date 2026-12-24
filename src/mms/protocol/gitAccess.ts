@@ -109,6 +109,7 @@ export const GIT_ACCESS = {
   'thread.messageImage': 'none',
   'thread.replyImage': 'none',
   'thread.attachedFile': 'none',
+  'thread.keepFile': 'none',
   'thread.handedFile': 'none',
   'thread.handedFileStates': 'none',
   'orchestrator.send': 'owned',

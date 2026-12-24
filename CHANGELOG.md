@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
+- Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
+- A click on a web link in a chat now opens it in that chat's browser in the side panel. Ctrl or Cmd and a click opens it in your own browser, also for a pull request link.
 - Settings now opens in the same raised pane as your chats, in the same place, and its rows light up under your pointer instead of sitting in flat boxes.
 - Mousse Dark's black background is now truly black with every accent color. Before, it took on the accent, so Settings and the sidebar looked blue or purple beside the gray chats and cards.
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.

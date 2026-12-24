@@ -347,6 +347,7 @@ export const PROTOCOL_METHODS = [
   'thread.messageImage',
   'thread.replyImage',
   'thread.attachedFile',
+  'thread.keepFile',
   'thread.handedFile',
   'thread.handedFileStates',
   'orchestrator.send',

@@ -215,3 +215,20 @@ it('what the owner did not hear of a spoken reply goes with their message mid-tu
   await botTurn(async (input) => { preambles.push(input.turnPreamble ?? ''); return ANSWER }, { lane: 'chat', unheard: parts })
   expect(preambles).toEqual([expect.stringContaining('Never voiced.')])
 }, 60_000)
+
+// Claude Code reports these phases (`TurnFrames`), and Codex the same ones (tests/run/codexAdapter.test.ts).
+it.each([['chat', 'complete', 1], ['run', 'complete', 1], ['chat', 'failed', 0]] as const)('a compaction inside a %s turn that ends %s gives the bot its memory again %d time(s)', async (lane, end, times) => {
+  const phases: Array<boolean | 'compacted'> = []
+  const steer: BotTurnSteer = {
+    attached: () => {}, peek: () => undefined, take: () => undefined, accepted: () => {}, handedBack: () => {},
+    compacted: () => { phases.push('compacted') },
+    compacting: (active) => { phases.push(active) }
+  }
+  await botTurn(async (input) => {
+    input.onCompaction?.('start')
+    input.onCompaction?.(end)
+    return ANSWER
+  }, { lane, steer })
+  expect(phases.filter((phase) => phase === 'compacted')).toHaveLength(times)
+  expect(phases.filter((phase) => phase !== 'compacted')).toEqual([true, false])
+}, 60_000)

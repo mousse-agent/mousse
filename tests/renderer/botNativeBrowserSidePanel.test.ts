@@ -46,21 +46,18 @@ beforeEach(() => {
     [HOME]: { profileId: 'prf_one', threadId: HOME, tabs: [page('mail', 'https://mail.example.com/', 'Mail')], selectedId: 'mail' },
     [STARTED]: { profileId: 'prf_one', threadId: STARTED, tabs: [page('app', 'https://github.com/settings/apps/new', 'GitHub App setup')], selectedId: 'app' }
   }
-  // Main's side as the chat sees it: each thread's own tabs; a new tab is selected, and navigating gives it its page.
+  // Main's side as the chat sees it: each thread's own tabs; a new tab is selected, on the page it was opened for.
   const nativeBrowser: NativeBrowserApi = {
     state: async (threadId) => threads[threadId] ?? { profileId: 'prf_one', threadId, tabs: [], selectedId: null },
-    open: async (threadId) => {
-      calls.push(`open ${threadId}`)
+    open: async (threadId, url = '') => {
+      calls.push(`open ${threadId} ${url}`)
       const id = `tab-${threads[threadId]!.tabs.length + 1}`
-      threads[threadId] = { ...threads[threadId]!, tabs: [...threads[threadId]!.tabs, page(id, '', '')], selectedId: id }
+      threads[threadId] = { ...threads[threadId]!, tabs: [...threads[threadId]!.tabs, page(id, url, 'News')], selectedId: id }
       return threads[threadId]!
     },
     select: async (threadId, id) => { threads[threadId] = { ...threads[threadId]!, selectedId: id }; return threads[threadId]! },
     close: async (threadId) => threads[threadId]!,
-    navigate: async (threadId, id, url) => {
-      calls.push(`navigate ${threadId} ${id} ${url}`)
-      threads[threadId] = { ...threads[threadId]!, tabs: threads[threadId]!.tabs.map((tab) => (tab.id === id ? { ...tab, url, title: 'News' } : tab)) }
-    },
+    navigate: async () => {},
     history: async () => {},
     control: async (threadId) => threads[threadId]!,
     place: async () => {},
@@ -110,7 +107,7 @@ describe('a web link in a bot chat', () => {
 
     await act(async () => { link().click() })
     await settle()
-    expect(calls).toEqual([`open ${HOME}`, `navigate ${HOME} tab-2 ${LINK}`])
+    expect(calls).toEqual([`open ${HOME} ${LINK}`])
     // The bot's own browser: its home thread's tabs, the new one in front.
     expect(names()).toEqual(['Mail', 'News'])
     expect(current()).toEqual(['News'])

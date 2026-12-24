@@ -299,6 +299,10 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onHeartbeat: () => ctl.heartbeat(),
       onLineEdits: (lines) => sink.lineEdits(lines),
+      onCompaction: (phase) => {
+        ctl.heartbeat()
+        sink.compaction(phase)
+      },
       onRetry: (attempt, detail) => {
         ctl.heartbeat()
         sink.retry(attempt, detail)

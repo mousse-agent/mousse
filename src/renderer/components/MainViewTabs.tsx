@@ -25,7 +25,7 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
-import { closeNativeTab, openNativeTab, openNativeWebTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
+import { closeNativeTab, openNativeTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -179,7 +179,7 @@ function ThreadViewTabs() {
     if (item.view === 'browser' && id) {
       const url = browserState?.tabs.find((tab) => tab.id === id)?.url
       return browserThread ? async () => {
-        await (url ? openNativeWebTab(browserThread, url) : openNativeTab(browserThread))
+        await openNativeTab(browserThread, url || undefined)
         const store = useAppStore.getState()
         if (store.activeThreadId === activeThreadId && store.profileId === profileId) show('browser')
       } : undefined

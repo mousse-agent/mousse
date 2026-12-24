@@ -88,7 +88,8 @@ export interface NativeBrowserAgentTarget {
 
 export interface NativeBrowserApi {
   state(threadId: string): Promise<NativeBrowserState>
-  open(threadId: string): Promise<NativeBrowserState>
+  /** Opens a new tab, blank or on the web address `url`, and selects it. */
+  open(threadId: string, url?: string): Promise<NativeBrowserState>
   select(threadId: string, tabId: string): Promise<NativeBrowserState>
   close(threadId: string, tabId: string): Promise<NativeBrowserState>
   navigate(threadId: string, tabId: string, url: string): Promise<void>

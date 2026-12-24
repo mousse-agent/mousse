@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, link, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { attachedFilesIn } from '../shared/attachedFilesMarker'
-import { THREAD_ATTACHMENTS_FOLDER } from '../shared/bridge/threadFiles'
+import { isThreadAttachmentPath } from '../shared/bridge/threadFiles'
 import { attachmentFileName } from '../shared/bots/personal/attachments'
 import { isQualifiedId } from '../shared/threadRef'
 import { MAX_DRAG_BYTES, type FileDragItem, type FileDragRequest } from '../shared/fileDrag'
@@ -13,9 +13,9 @@ import { MAX_DRAG_BYTES, type FileDragItem, type FileDragRequest } from '../shar
  *
  * - `workspace`: a file or folder of the thread's (or project's) folder, named relative to it. A path that leaves the
  *   folder, also through a symbolic link, is refused.
- * - `attachment`: a file a message or the composer names by its path. It must be in the thread's folder, in the
- *   folder where Mousse keeps the thread's pasted files, or named as an attached file by one of the thread's messages.
- *   When the chip calls it by another name (a pasted file is kept as `1a2b3c4d-notes.txt`), a copy with the chip's name
+ * - `attachment`: a file a message or the composer names by its path. It must be in the thread's folder, among
+ *   the files Mousse keeps with the thread, or named as an attached file by one of the thread's messages.
+ *   When the chip calls it by another name (such a file is kept as `1a2b3c4d-notes.txt`), a copy with the chip's name
  *   is dragged instead.
  * - `bytes`: a file that has no path, such as a pasted image kept only in the conversation. It is written to a
  *   temporary folder under its own name.
@@ -37,9 +37,6 @@ export interface FileDragDeps {
 const DAY_MS = 24 * 60 * 60 * 1000
 /** Where dragged copies go, one folder per drag, so each keeps its own name. */
 export const DRAG_FOLDER = 'mousse-drag'
-/** Where a thread's pasted files are kept (`stageThreadAttachment`). */
-const STAGED_FOLDER = THREAD_ATTACHMENTS_FOLDER
-const THREAD_FOLDER = /^[A-Za-z0-9_-]{1,128}$/
 
 export class FileDragRefused extends Error {}
 
@@ -146,10 +143,9 @@ export async function dragFilePath(value: unknown, deps: FileDragDeps): Promise<
   const found = await real(item.path)
   if (!found) return refuse(`Can't find ${basename(item.path)}. It may have been moved or deleted.`)
   if (!(await stat(found)).isFile()) refuse(`${basename(item.path)} is not a file.`)
-  const thread = request.threadId && THREAD_FOLDER.test(request.threadId) ? request.threadId : 'new'
-  const staged = await real(join(deps.temp, STAGED_FOLDER, thread))
   const allowed = (root && inside(root, found))
-    || (staged && inside(staged, found))
+    // A file kept with the thread.
+    || (request.threadId && isThreadAttachmentPath(request.threadId, found))
     || (request.threadId && (await deps.messageTexts(request.threadId).catch(() => [] as string[]))
       .some((text) => attachedFilesIn(text).some((entry) => entry.path === item.path)))
   if (!allowed) refuse(`${basename(item.path)} is not a file of this thread.`)

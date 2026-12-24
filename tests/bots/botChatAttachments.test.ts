@@ -3,14 +3,14 @@
  * bot's files folder under `attachments/<date>/`, with a safe name and never over another file; a
  * pasted file first waits in the temporary folder, as it has no path of its own.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../src/shared/bridge/routed'
 import { copyBotAttachments, removeBotAttachments } from '../../src/mms/bots/chat/attachments'
 import { chatInput } from '../../src/mms/bots/chat/BotChatService'
-import { stageBotAttachment, stageThreadAttachment } from '../../src/main/ipc/botAttachments'
+import { dropPastedFile, stagePastedFile } from '../../src/main/ipc/pastedFiles'
 import { MAX_STAGED_FILE_BYTES } from '../../src/shared/attachedFilesMarker'
 import { attachmentFileName } from '../../src/shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../src/shared/bots/personal/methods'
@@ -129,71 +129,43 @@ describe('chatInput', () => {
   })
 })
 
-describe('stageBotAttachment', () => {
-  it('writes a pasted file to its own temporary folder and returns its path', async () => {
-    const path = stageBotAttachment(base, 'paste-1.png', new Uint8Array([137, 80, 78, 71]), at)
-    expect(dirname(dirname(path))).toBe(join(base, 'mousse-bot-attachments'))
-    expect([...readFileSync(path)]).toEqual([137, 80, 78, 71])
+describe('stagePastedFile', () => {
+  it('writes a pasted file to a temporary folder of its own, whatever its name says, and returns its path', async () => {
+    const path = await stagePastedFile(base, 'thread', 'clip.mp4', new Uint8Array([0, 0, 0, 24]), at)
+    expect(basename(path)).toBe('clip.mp4')
+    expect(dirname(dirname(path))).toBe(join(base, 'mousse-pasted'))
+    expect([...readFileSync(path)]).toEqual([0, 0, 0, 24])
     // The same name again never overwrites the first.
-    expect(stageBotAttachment(base, 'paste-1.png', new Uint8Array([1]), at)).not.toBe(path)
-    expect(stageBotAttachment(base, '../../evil.sh', new Uint8Array([1]), at)).toMatch(/[\\/]evil\.sh$/)
+    expect(await stagePastedFile(base, 'bot', 'clip.mp4', new Uint8Array([1]), at)).not.toBe(path)
+    for (const name of ['../../evil.sh', '..\\..\\evil.sh', '/etc/passwd', 'C:\\Windows\\evil.dll', 'con.txt', 'a<b>:c?.mp4', '..'])
+      expect(dirname(dirname(await stagePastedFile(base, 'thread', name, new Uint8Array([1]), at)))).toBe(join(base, 'mousse-pasted'))
   })
 
-  it('takes only a name and bytes up to the limit', async () => {
-    expect(() => stageBotAttachment(base, '', new Uint8Array([1]), at)).toThrow('A pasted file needs a name.')
-    expect(() => stageBotAttachment(base, 'a.png', 'not bytes', at)).toThrow('A pasted file needs its bytes.')
-    expect(() => stageBotAttachment(base, 'big.png', { byteLength: 1 }, at)).toThrow('A pasted file needs its bytes.')
-    expect(() => stageBotAttachment(base, 'big.png', new Uint8Array(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1), at)).toThrow('big.png is larger than 50 MB.')
+  it('takes only a name and bytes, up to the limit of the composer it was pasted in', async () => {
+    await expect(stagePastedFile(base, 'thread', '', new Uint8Array([1]), at)).rejects.toThrow('A pasted file needs a name.')
+    await expect(stagePastedFile(base, 'thread', 'big.mp4', { byteLength: 1 }, at)).rejects.toThrow('A pasted file needs its bytes.')
+    await expect(stagePastedFile(base, { kind: 'bot' }, 'a.png', new Uint8Array([1]), at)).rejects.toThrow('A pasted file needs a bot or a thread.')
+    await expect(stagePastedFile(base, 'bot', 'big.png', new Uint8Array(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1), at)).rejects.toThrow('big.png is larger than 50 MB.')
+    await expect(stagePastedFile(base, 'thread', 'big.mp4', new Uint8Array(MAX_STAGED_FILE_BYTES + 1), at)).rejects.toThrow('big.mp4 is larger than 200 MB.')
   })
 
   it('clears what earlier pastes left more than a day ago', async () => {
-    const old = stageBotAttachment(base, 'old.png', new Uint8Array([1]), at)
+    const old = await stagePastedFile(base, 'thread', 'old.png', new Uint8Array([1]), at)
     const day = 24 * 60 * 60 * 1000
     utimesSync(dirname(old), new Date(at - 2 * day), new Date(at - 2 * day))
-    const recent = stageBotAttachment(base, 'recent.png', new Uint8Array([1]), at)
-    stageBotAttachment(base, 'next.png', new Uint8Array([1]), at)
-    expect(readdirSync(join(base, 'mousse-bot-attachments'))).not.toContain(old.split(/[\\/]/).at(-2))
-    expect(readdirSync(join(base, 'mousse-bot-attachments'))).toContain(recent.split(/[\\/]/).at(-2))
-  })
-})
-
-describe('stageThreadAttachment', () => {
-  it("writes a pasted file into its thread's temporary folder, under a unique name, and returns its path", async () => {
-    const path = await stageThreadAttachment(base, 't-1', 'clip.mp4', new Uint8Array([0, 0, 0, 24]), at)
-    expect(dirname(path)).toBe(join(base, 'mousse-attachments', 't-1'))
-    expect(basename(path)).toMatch(/^[0-9a-f]{8}-clip\.mp4$/)
-    expect([...readFileSync(path)]).toEqual([0, 0, 0, 24])
-    // The same name again never overwrites the first.
-    expect(await stageThreadAttachment(base, 't-1', 'clip.mp4', new Uint8Array([1]), at)).not.toBe(path)
-    // A thread not made yet gets the `new` folder.
-    expect(dirname(await stageThreadAttachment(base, undefined, 'a.txt', new Uint8Array([1]), at))).toBe(join(base, 'mousse-attachments', 'new'))
+    const recent = await stagePastedFile(base, 'bot', 'recent.png', new Uint8Array([1]), at)
+    await stagePastedFile(base, 'thread', 'next.png', new Uint8Array([1]), at)
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(recent)).toBe(true)
   })
 
-  it('keeps every write inside the thread folder, whatever the name or thread id says', async () => {
-    const folder = join(base, 'mousse-attachments', 't-1')
-    for (const name of ['../../evil.sh', '..\\..\\evil.sh', '/etc/passwd', 'C:\\Windows\\evil.dll', 'con.txt', 'a<b>:c?.mp4', '..']) {
-      expect(dirname(await stageThreadAttachment(base, 't-1', name, new Uint8Array([1]), at))).toBe(folder)
-    }
-    for (const thread of ['../t', 't/../../x', 'a\\b', '.']) {
-      await expect(stageThreadAttachment(base, thread, 'a.txt', new Uint8Array([1]), at)).rejects.toThrow('A pasted file needs a thread.')
-    }
-    expect(readdirSync(join(base, 'mousse-attachments')).sort()).toEqual(['t-1'])
-  })
-
-  it('takes only a name and bytes up to the limit', async () => {
-    await expect(stageThreadAttachment(base, 't-1', '', new Uint8Array([1]), at)).rejects.toThrow('A pasted file needs a name.')
-    await expect(stageThreadAttachment(base, 't-1', 'a.mp4', 'not bytes', at)).rejects.toThrow('A pasted file needs its bytes.')
-    await expect(stageThreadAttachment(base, 't-1', 'big.mp4', { byteLength: MAX_STAGED_FILE_BYTES + 1 }, at)).rejects.toThrow('A pasted file needs its bytes.')
-    await expect(stageThreadAttachment(base, 't-1', 'big.mp4', new Uint8Array(MAX_STAGED_FILE_BYTES + 1), at)).rejects.toThrow('big.mp4 is larger than 200 MB.')
-  })
-
-  it("clears a thread's folder a week after its last paste", async () => {
-    const old = await stageThreadAttachment(base, 'old', 'a.txt', new Uint8Array([1]), at)
-    const recent = await stageThreadAttachment(base, 'recent', 'b.txt', new Uint8Array([1]), at)
-    const day = 24 * 60 * 60 * 1000
-    utimesSync(dirname(old), new Date(at - 8 * day), new Date(at - 8 * day))
-    utimesSync(dirname(recent), new Date(at - 6 * day), new Date(at - 6 * day))
-    await stageThreadAttachment(base, 'next', 'c.txt', new Uint8Array([1]), at)
-    expect(readdirSync(join(base, 'mousse-attachments')).sort()).toEqual(['next', 'recent'])
+  it('drops a pasted file once it is kept elsewhere, and never any other file', async () => {
+    const path = await stagePastedFile(base, 'thread', 'a.txt', new Uint8Array([1]), at)
+    const other = await stagePastedFile(base, 'thread', 'b.txt', new Uint8Array([1]), at)
+    const mine = join(base, 'mine.txt')
+    writeFileSync(mine, 'mine')
+    await dropPastedFile(base, path)
+    for (const spelled of [mine, join(base, 'mousse-pasted', 'x', '..', '..', 'mine.txt')]) await dropPastedFile(base, spelled)
+    expect([path, other, mine].map((file) => existsSync(file))).toEqual([false, true, true])
   })
 })

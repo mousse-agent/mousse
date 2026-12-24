@@ -224,7 +224,6 @@ import { releaseExecutionLeaseHandle, settleThreadMutationOwnership, STORAGE_CLE
 import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
-import { removeThreadAttachments } from './bridge/routed/threadFiles'
 import { forgetThreadText } from './run/forgetThreadText'
 import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
@@ -2535,10 +2534,9 @@ export class MmsProfileServices {
 
   /**
    * Removes the copies of a thread deleted for good that live outside its folder (issue #3164): the folder each agent
-   * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the copies of files attached to it
-   * (`removeThreadAttachments`), the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
-   * its subagents' results, notices and fork records (`forgetThreadText`), and its agents' own session files
-   * (`Harness.forgetDeletedThread`).
+   * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the text the run database
+   * kept of it: its effects (`EffectOutbox.forgetThread`), and its subagents' results, notices and fork records
+   * (`forgetThreadText`), and its agents' own session files (`Harness.forgetDeletedThread`).
    * Returns what could not be removed; each part is tried whatever the others did.
    */
   private async releaseDeletedThreadCopies(taskId: string): Promise<LeftBehind[]> {
@@ -2549,11 +2547,6 @@ export class MmsProfileServices {
     await remove('working folder', () => {
       if (!this.harnessImpl) throw new Error('Providers are not ready yet')
       return this.harnessImpl.releaseStandaloneWorkspaces(taskId)
-    })
-    await remove('attached files', async () => {
-      const removed = await removeThreadAttachments(taskId)
-      // A link on the way to them is never followed; it does not clear by trying again, so the delete goes on.
-      if (removed.result === 'refused') console.warn('a deleted thread\'s attached files were left: a link is on their way', { threadId: taskId, reason: removed.reason })
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('background commands', () => this.runEngine.movedCommands.forgetThread(taskId))

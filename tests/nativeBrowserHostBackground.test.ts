@@ -327,6 +327,19 @@ describe('a person using a page on screen', () => {
     expect(w.went).toEqual([`${w.tabId} https://example.org/`])
     w.host.dispose()
   })
+
+  it('opens a link of the chat in a new tab that leaves the keyboard where it was, and no tab for another kind of address', async () => {
+    const w = await at()
+    w.went.length = 0
+    const before = w.tabs.size
+    const { selectedId } = await w.host.open(w.caller, 't-1', 'https://example.org/linked')
+    expect(selectedId).not.toBe(w.tabId)
+    expect(w.went).toEqual([`${selectedId} https://example.org/linked`])
+    expect(w.keys).toEqual([])
+    await expect(w.host.open(w.caller, 't-1', 'file:///etc/hosts')).rejects.toMatchObject({ code: 'browser_refused' })
+    expect(w.tabs.size).toBe(before + 1)
+    w.host.dispose()
+  })
 })
 
 describe('a button remote input pressed and never let go', () => {

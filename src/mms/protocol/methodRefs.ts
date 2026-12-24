@@ -117,6 +117,7 @@ const DECLARED = {
   'thread.messageImage': AS_ROUTED,
   'thread.replyImage': AS_ROUTED,
   'thread.attachedFile': AS_ROUTED,
+  'thread.keepFile': KEYS,
   'thread.handedFile': AS_ROUTED,
   'thread.handedFileStates': AS_ROUTED,
   'orchestrator.send': AS_ROUTED,
