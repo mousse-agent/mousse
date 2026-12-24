@@ -171,7 +171,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'agentDefinitions.list') return agents
     switch (method) {
       case 'groups.list': {
-        const { groups: all } = await api['groups.list']({})
+        const { groups: all, chatUnavailable } = await api['groups.list']({})
+        if (chatUnavailable) return { groups: all, chatUnavailable }
         // MMS marks the Groups hosted by Mousse Plus in a mixed profile.
         const groups = all
           .filter((g) => !gone.has(g.groupId))
@@ -4449,6 +4450,59 @@ it('adds and removes Groups of another device without touching the open Group, i
   expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
   // Only the list was read: the open Group's live updates were never dropped.
   expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
+})
+
+// MMS says once that the list changed, so the window has to get there by itself.
+it.each([
+  'is still connecting, with an older list',
+  'waits long for an older list',
+  'gets no answer',
+  'gets only some of the Groups'
+])('shows a Group of another device also when it hears of it while it %s', async (when) => {
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const real = api['groups.list'].bind(api)
+  const list = vi.spyOn(api, 'groups.list').mockImplementation(real)
+  const now = async () => ({ groups: [...(await real({})).groups, made as never] })
+  vi.useFakeTimers()
+  try {
+    const slow = Promise.withResolvers<void>()
+    const client = profileClient(undefined, [], {
+      watch: true,
+      hosted: () => (when.startsWith('is still') ? slow.promise : undefined) as never
+    })
+    if (when.startsWith('is still')) {
+      await mount('profile')
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      expect(useGroupsStore.getState().connected).toBe(false)
+      list.mockImplementation(now)
+      await client.relist()
+      slow.resolve()
+    } else {
+      await openDesign()
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      if (when.startsWith('waits')) {
+        const before = await real({})
+        list.mockImplementationOnce(async () => (await slow.promise, before))
+        await act(async () => void useGroupsStore.getState().refresh())
+      } else if (when.startsWith('gets no')) list.mockRejectedValueOnce(coded('unavailable')).mockRejectedValueOnce(coded('busy'))
+      else list.mockImplementationOnce(async () => ({ groups: [], chatUnavailable: true }) as never)
+      if (!when.startsWith('waits')) list.mockImplementation(now)
+      await client.relist()
+      if (when.startsWith('waits')) {
+        await act(async () => vi.advanceTimersByTimeAsync(40_000))
+        list.mockImplementation(now)
+        slow.resolve()
+      }
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(35_000))
+    expect(host.textContent).toContain('Bororo')
+    // Told once, read once: it does not go on.
+    const reads = list.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(list.mock.calls.length).toBe(reads)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 // The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never
