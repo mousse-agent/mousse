@@ -216,9 +216,9 @@ describe('a command that went on in the background', () => {
 
     it('a message held for the person ends nothing: only they send it', async () => {
       const w = await start()
-      w.d.engine.queue.mutate(w.id, (items) => [...items, { id: 'held', threadId: w.id, content: 'also the README', intent: 'normal', state: 'pending', heldAfterStop: true, heldForPerson: true, enqueuedAt: new Date().toISOString(), order: 0 }])
+      w.d.engine.queue.mutate(w.id, (items) => [...items, { id: 'held', threadId: w.id, content: 'also the README', intent: 'normal', state: 'pending', heldAfterStop: true, heldForChangedHistory: true, enqueuedAt: new Date().toISOString(), order: 0 }])
       await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(w.d.engine.queue.list(w.id)).toMatchObject([{ id: 'held', heldForPerson: true }])
+      expect(w.d.engine.queue.list(w.id)).toMatchObject([{ id: 'held', heldForChangedHistory: true }])
       expect(w.waits()).toBe(true)
       w.write('\n[exited with code 1]\n')
       w.end()
