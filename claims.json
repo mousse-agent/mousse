@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "attachments-last",
-      "session": "pc-0db3bc-4f8bf4",
-      "machine": "pc-0db3bc",
-      "branch": "attachments-last",
-      "paths": [
-        "src/mms/bridge/routed/threadFiles.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/main/ipc/botAttachments.ts",
-        "src/renderer/lib/composerFilePaths.ts"
-      ],
-      "claimedAt": "2026-12-24T19:53:53.557Z",
-      "expiresAt": "2026-12-24T21:53:53.557Z"
-    },
-    {
       "task": "bot-compaction-recovery",
       "session": "pc-edd4ed-d784a7",
       "machine": "pc-edd4ed",
