@@ -41,7 +41,7 @@ const TERMINAL_SQL = TERMINAL_LIST.map((status) => `'${status}'`).join(',')
 export function openRunStore(profileHome: string): RunStore {
   let db: ProfileDatabase | undefined
   try {
-    db = new ProfileDatabase({ profileHome })
+    db = new ProfileDatabase({ profileHome, migrations: RUN_MIGRATIONS })
     return new RunStore(db)
   } catch (error) {
     db?.close()

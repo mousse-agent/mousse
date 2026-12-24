@@ -304,6 +304,8 @@ export const GIT_ACCESS = {
   'storage.worktrees.remove': 'owned',
   'storage.usage': 'read',
   'storage.browserPartitions': 'none',
+  'storage.archivedFiles': 'none',
+  'storage.removeArchivedFiles': 'none',
   'files.list': 'owned',
   'files.read': 'owned',
   // Brings back a retired worktree before it saves into it, like `files.read`.

@@ -2,7 +2,7 @@
  * Each profile keeps its own keys, and gets them once from the one copy every profile used before. The real service
  * runs on a made-up home with two profiles or more; every key is made up and every request is answered here.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -267,6 +267,20 @@ describe('the one-time update', () => {
     change(second, (conf) => { conf.providers.instances['pi:openrouter'] = listed })
     await start()
     expect([keysOf(first), keysOf(second), entriesOf(second)]).toEqual([{ openrouter: 'k' }, {}, []])
+  })
+
+  it('reading the history leaves the databases as they were stopped, so the start after it checks no more than before', async () => {
+    const ids = await oldHome(['second'], { keys: { openrouter: key('k') } })
+    ran(ids[1]!, 'pi:openrouter', '2026-12-01T00:00:00.000Z')
+    const runFiles = () => ids.map((id) => {
+      const folder = join(pathsOf(id).root, 'run')
+      return Object.fromEntries(readdirSync(folder).sort().map((name) => [name, readFileSync(join(folder, name)).toString('base64')]))
+    })
+    const before = runFiles()
+    expect(before.map((files) => 'run.clean-shutdown' in files)).toEqual([true, true])
+    moveKeysToProfiles(createInstallationPaths(home), ids, ids[0]!)
+    expect(keysOf(ids[1]!)).toEqual({ openrouter: 'k' })
+    expect(runFiles()).toEqual(before)
   })
 
   it('an archived profile gets its keys too', async () => {

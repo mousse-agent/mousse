@@ -1,5 +1,6 @@
 import { lstat, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
+import { FILES_REMOVED_MARK, fileRemovedText } from '../../shared/bridge/threadFiles'
 import { handedFileGoneText, HANDED_FILE_LARGE_PIECE_BYTES, HANDED_FILE_PREVIEW_BYTES, SHOWN_FILES_FOLDER, type HandedFile, type HandedFileNow } from '../../shared/handedFiles'
 import { sniffImage } from '../bridge/remote/botFiles'
 import type { PathGuard } from '../files/pathGuard'
@@ -25,8 +26,13 @@ export interface HandedFilePiece {
   data: string
 }
 
-const gone = (file: HandedFile): DomainRpcError =>
-  new DomainRpcError('file_gone', handedFileGoneText(`${file.name} is no longer there.`, file.size), { reason: 'gone' })
+/** Whether the copy of a file that is gone was removed to free space (`archivedFiles.ts`). */
+const wasRemoved = async (file: HandedFile, threadDir: string): Promise<boolean> =>
+  Boolean(file.kept && await keptFile(threadDir, [SHOWN_FILES_FOLDER, FILES_REMOVED_MARK]))
+
+const gone = async (file: HandedFile, threadDir: string): Promise<DomainRpcError> => await wasRemoved(file, threadDir)
+  ? new DomainRpcError('file_gone', fileRemovedText(file.name), { reason: 'removed' })
+  : new DomainRpcError('file_gone', handedFileGoneText(`${file.name} is no longer there.`, file.size), { reason: 'gone' })
 
 /** Where the record's path leads now, when that is still where it led when the file was handed. */
 async function located(file: HandedFile): Promise<string | undefined> {
@@ -123,7 +129,7 @@ async function openHanded(file: HandedFile, threadDir: string, guard?: PathGuard
 export async function handedFileNow(file: HandedFile, threadDir: string, guard?: PathGuard): Promise<HandedFileNow> {
   try {
     const opened = await openHanded(file, threadDir, guard)
-    if (!opened) return { id: file.id, state: 'gone' }
+    if (!opened) return { id: file.id, state: 'gone', ...(await wasRemoved(file, threadDir) ? { removed: true as const } : {}) }
     await opened.handle.close()
     // The path as it was handed while it still leads to the file, so an edit saves there as the person knows it.
     return { id: file.id, state: 'ready', ...(guard ? {} : { path: opened.path === file.realPath ? file.path : opened.path }) }
@@ -146,7 +152,7 @@ export async function readHandedFilePiece(file: HandedFile, threadDir: string, o
   if (guard && !file.realPath)
     throw new DomainRpcError('file_refused', `${file.name} was handed over before Mousse kept where its path leads, so it opens only on its own computer.`, { reason: 'unchecked' })
   const opened = await openHanded(file, threadDir, guard)
-  if (!opened) throw gone(file)
+  if (!opened) throw await gone(file, threadDir)
   const { handle, size, mtime } = opened
   try {
     if (size > HANDED_FILE_PREVIEW_BYTES && length > HANDED_FILE_LARGE_PIECE_BYTES)

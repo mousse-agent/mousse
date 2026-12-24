@@ -6,7 +6,7 @@ import { attachedFilesIn, MAX_STAGED_FILE_BYTES } from '../../shared/attachedFil
 import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../shared/bridge/routed'
 import { handedFilesOf, SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
-import { isThreadAttachmentPath, THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
+import { FILES_REMOVED_MARK, isThreadAttachmentPath, THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
 import type { ChatMessage } from '../../shared/types'
 import { fsyncDirectorySync } from '../data/AtomicFs'
 import { isInsidePath } from '../files/pathGuard'
@@ -17,7 +17,7 @@ import { DomainRpcError } from '../protocol/domainRegistry'
  * The files of a thread's messages, kept in its own folder: a person's in `<thread folder>/sent-files/mousse-attachments/
  * <threadId>/<hash>-<name>`, an agent's (`files_attach`) in `<thread folder>/shown-files/<hash>/<name>`. They go
  * wherever the thread's folder goes (trash, restore, delete), and a fork gets its own, so nothing has to know who uses
- * them and nothing cleans them up. This is the one place that copies a file into a thread.
+ * them. Only the person removes them, from archived threads (`archivedFiles.ts`). This is the one place that copies a file into a thread.
  */
 
 /** How much of a file is held in memory while it is copied. */
@@ -281,6 +281,8 @@ export async function forkThreadFiles(source: ThreadPlace, fork: ThreadPlace, me
     const [hash, name] = file.split('/') as [string, string]
     await give([SHOWN_FILES_FOLDER, hash, name], () => makeFolders(fork.threadDir, [SHOWN_FILES_FOLDER, hash]), linkOrCopy)
   }
+  // The source's files that were removed to free space are gone from the fork for the same reason.
+  if (kept.size) await give([SHOWN_FILES_FOLDER, FILES_REMOVED_MARK], () => makeFolders(fork.threadDir, [SHOWN_FILES_FOLDER]), linkOrCopy)
   const moved = new Map<string, string>()
   for (const path of named) {
     const name = path.trim().split(/[\\/]+/).pop()!

@@ -10,7 +10,7 @@ A message names a file by its path. When the path is in the temporary folder, or
 
 A file that is part of a chat is copied into that thread's own folder before the chat goes on, and the chat uses the copy.
 
-The copy goes wherever the thread's folder goes: into the trash, back, or away for good. So no list of who uses a file is needed, and no cleanup job that could delete one by mistake. The cost is that the same file in two threads is stored twice.
+The copy goes wherever the thread's folder goes: into the trash, back, or away for good. So no list of who uses a file is needed, and no cleanup job that could delete one by mistake: only the person removes them, from archived threads. The cost is that the same file in two threads is stored twice.
 
 - **A person's files** are in `<thread folder>/sent-files/mousse-attachments/<threadId>/<hash>-<name>`.
 - **An agent's files** are in `<thread folder>/shown-files/<hash>/<name>`, never changed afterwards. Its pictures will be too.
@@ -27,7 +27,7 @@ One pull request each, in this order.
 2. **Handed files last.** `files_attach` answers once the copies are on disk, files in the project included, since worktrees go. A click opens the original while it is unchanged, or as the person last saved it in Files, and the kept copy after that, read-only and with no words about it. A file that was too large and is gone says so. Another device is refused what it was refused before: such a file has no copy.
 3. **Pictures in replies last.** A picture is copied when its block of reply text is complete. It must be a picture by its bytes, up to 25 MB.
 4. **Forks.** A fork, and a side chat, gets its own copies while it is made (`forkThreadFiles`), so deleting either thread takes nothing from the other. An agent's file never changes, so it is hard-linked, which takes no space, and copied where the disk can't link. A person's file is copied, since either thread's agent may change its own, and the fork's messages name the copy. Without room for the copy they keep naming the source's. The fork's first turn is handed the fork's own messages. Two cases still name the other thread's files to the agent: a provider session that was branched, and work merged back from a fork.
-5. **Storage page.** What these files take, and removing them from archived threads, which then say so.
+5. **Storage page.** Settings → Storage → Disk usage, by kind, has a row for what these files take ("Files in threads"), and removes them from archived threads and their subagents after a question (`archivedFiles.ts`). An empty file named `removed` stays in the folder, so the tiles of these files say "Removed to free space", here and on another device. These stay: a file put there after its thread was archived (its message is being sent), and one a fork that is not archived is linked to, which would free nothing.
 
 ## Dropped from the earlier design
 
