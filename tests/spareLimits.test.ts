@@ -18,6 +18,8 @@ import { chooseWorktreeFolder } from '../src/mms/worktree/worktreeFolderSetting'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from '../src/mms/worktree/worktreeLayout'
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 })
+// The computer's own Git settings stay out of it: `git lfs install` alone changes what a checkout takes.
+process.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_SYSTEM = '/dev/null'
 
 /**
  * What spare worktrees may take of a computer (#765), and when they go.
