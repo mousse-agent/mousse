@@ -90,6 +90,17 @@
       "expiresAt": "2026-12-25T00:00:57.473Z"
     },
     {
+      "task": "queue-images-after-start",
+      "session": "pc-0db3bc-85a672",
+      "machine": "pc-0db3bc",
+      "branch": "queue-images-after-start",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-24T23:00:09.139Z",
+      "expiresAt": "2026-12-25T01:00:09.139Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
