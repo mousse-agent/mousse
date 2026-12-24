@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpat
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileService } from '../../src/mms/files/FileService'
 import type { ChatMode } from '../../src/shared/types'
@@ -116,27 +117,32 @@ describe('the first turn in a new worktree', () => {
   /**
    * A trusted smudge filter on every file. Git writes .gitattributes and .gitignore through it first. Its first run for
    * keep/tracked.txt starts a child and both wait until `proceed` exists, so Git holds the worktree's index.lock
-   * meanwhile. Every other run passes the file through at once. The end of the test lets them go, also when it failed, and
-   * they end by themselves once this process is gone.
+   * meanwhile. The child ends only when it is killed. Every other run passes the file through at once. The end of the test lets them go, also when it failed, and
+   * they end by themselves once this process is gone. `holdOutput`: also a process that a Stop does not reach, which holds
+   * Git's output open until `letGo`, so that the stopped Git is not cleaned up after before.
    */
-  function stallingCheckout(w: ReturnType<typeof world>) {
+  function stallingCheckout(w: ReturnType<typeof world>, holdOutput = false) {
     const started = join(home!, 'stalled-checkout-pids')
     const proceed = join(home!, 'release-stalled-checkout')
     const filter = join(home!, 'stalled-checkout.cjs')
-    releaseStalled = () => { writeFileSync(proceed, '') }
+    const letGo = join(home!, 'release-output')
+    releaseStalled = () => { writeFileSync(proceed, ''); writeFileSync(letGo, '') }
     writeFileSync(filter, [
       'const fs = require("node:fs")',
       'const { spawn } = require("node:child_process")',
       'const [started, proceed, path, parent] = process.argv.slice(2)',
       END_WITH_TEST,
+      `const holder = ${JSON.stringify(`${END_WITH_TEST}; setInterval(() => { endWithTest(); if (require("node:fs").existsSync(${JSON.stringify(letGo)})) process.exit() }, 15)`)}`,
       'const wait = (finish) => { const timer = setInterval(() => { endWithTest(); if (fs.existsSync(proceed)) { clearInterval(timer); finish() } }, 15) }',
       'if (parent) {',
+      '  process.on("SIGTERM", () => {})',
       '  fs.writeFileSync(started, JSON.stringify([Number(parent), process.pid]))',
       '  wait(() => {})',
       '} else {',
       '  const bytes = fs.readFileSync(0)',
       '  if (path !== "keep/tracked.txt" || fs.existsSync(started)) process.stdout.write(bytes)',
       '  else {',
+      ...holdOutput ? ['    spawn(process.execPath, ["-e", holder], { detached: true, stdio: ["ignore", "ignore", "inherit"] }).unref()'] : [],
       '    spawn(process.execPath, [__filename, started, proceed, path, String(process.pid)], { stdio: "ignore" }).unref()',
       '    wait(() => process.stdout.write(bytes))',
       '  }',
@@ -151,11 +157,16 @@ describe('the first turn in a new worktree', () => {
     let pids: number[] | undefined
     return {
       proceed,
+      letGo: () => { writeFileSync(letGo, '') },
       /** Waits for the filter and its child to start. */
       async running() {
         await waitFor(() => {
           try { pids = JSON.parse(readFileSync(started, 'utf8')) as number[]; return true } catch { return false }
         }, 'the checkout filter and its child to start', 30_000)
+      },
+      /** Git leads the group its filter runs in. */
+      async git() {
+        return (await readProcessEntries())!.find((entry) => entry.pid === pids![0])!.pgid!
       },
       /** The filter's processes still running. */
       async live() {
@@ -546,6 +557,79 @@ describe('the first turn in a new worktree', () => {
     expect(w.git(stopped.worktreePath, 'status', '--porcelain')).toBe('')
     expect(existsSync(stall.proceed)).toBe(false)
   }, 90_000)
+
+  it('leaves the locks of other commands in a stopped checkout', async () => {
+    const w = world()
+    const draft = w.thread()
+    const stall = stallingCheckout(w)
+    const abort = new AbortController()
+    unblock = () => { writeFileSync(stall.proceed, ''); abort.abort() }
+    const stopped = draft.manager.provision(draft.id, 'main', w.repo, abort.signal).then(() => 'completed', (error: Error) => error.name)
+    pending.push(stopped)
+    await stall.running()
+    const cwd = draft.manager.load()!.worktreePath
+    const admin = w.git(cwd, 'rev-parse', '--absolute-git-dir')
+    const [index, settings, trying] = [join(admin, 'index.lock'), join(admin, 'config.worktree.lock'), join(home!, 'trying')]
+    writeFileSync(settings, 'theirs')
+    // Takes the index lock as soon as the stopped Git lets go of it.
+    const other = spawn(process.execPath, ['-e', [
+      'const fs = require("node:fs")',
+      END_WITH_TEST,
+      'fs.writeFileSync(process.argv[2], "")',
+      'for (let n = 0; ; n++) { if (n % 1000 === 0) endWithTest(); try { fs.writeFileSync(process.argv[1], "theirs", { flag: "wx" }); break } catch {} }'
+    ].join('\n'), index, trying], { windowsHide: true, stdio: 'ignore' })
+    const ended = once(other, 'exit')
+    pending.push(ended)
+    await waitFor(() => existsSync(trying), 'the other command to wait for the lock')
+    abort.abort()
+    expect(await stopped).toBe('AbortError')
+    await ended
+    expect([index, settings].map((lock) => existsSync(lock) && readFileSync(lock, 'utf8'))).toEqual(['theirs', 'theirs'])
+  }, 60_000)
+
+  it.skipIf(process.platform === 'win32').each([
+    { lock: 'its own lock', replaced: false }, { lock: 'not a later one', replaced: true }
+  ])('cleans up after a Git that had to be killed, also when Mousse ends meanwhile: $lock', async ({ replaced }) => {
+    const w = world()
+    await checkout.withCheckoutSlot(w.repo, async () => undefined)
+    const stall = stallingCheckout(w, true)
+    const [directory, stop] = [join(home!, 'killed-thread'), join(home!, 'stop')]
+    mkdirSync(directory)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    const program = await crashChild('tests/run/checkoutChild.ts', CHECKOUT_CHILD_BUILD)
+    const child = spawn(process.execPath, [program, 'provision', 'killed-thread', directory, w.repo, stop], { env: process.env, stdio: 'ignore' })
+    const exited = once(child, 'exit')
+    pending.push(exited)
+    try {
+      await stall.running()
+      const manager = new ThreadWorkspaceManager(directory)
+      const { worktreePath } = manager.load()!
+      const admin = w.git(worktreePath, 'rev-parse', '--absolute-git-dir')
+      const [lock, settings] = [join(admin, 'index.lock'), join(admin, 'config.worktree.lock')]
+      writeFileSync(settings, 'theirs')
+      // Git cannot end by itself. Its filter does, which shows that the Stop has reached them.
+      const pid = await stall.git()
+      process.kill(pid, 'SIGSTOP')
+      writeFileSync(stop, '')
+      while ((await stall.live()).length > 1) await delay(10)
+      child.kill('SIGKILL')
+      await exited
+      while ((await readProcessEntries())!.some((entry) => entry.pid === pid && !entry.zombie)) await delay(10)
+      expect(existsSync(lock)).toBe(true)
+      if (replaced) { rmSync(lock); writeFileSync(lock, 'theirs') }
+      stall.letGo()
+
+      expect(await diskSlotFree(w.repo)).toBe(true)
+      expect(await stall.live()).toEqual([])
+      expect(readFileSync(settings, 'utf8')).toBe('theirs')
+      expect(existsSync(lock) && readFileSync(lock, 'utf8')).toBe(replaced && 'theirs')
+      if (replaced) return
+      rmSync(settings)
+      const lease = tryAcquireExecutionLease(directory, { source: 'test restart' })!
+      try { expect(await manager.resumeInterruptedProvision(w.repo, lease)).toBe(true) } finally { releaseExecutionLeaseHandle(lease) }
+      expect(w.git(worktreePath, 'status', '--porcelain')).toBe('')
+    } finally { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') }
+  }, 60_000)
 
   /** What `work` gives while a checkout is held; 'waits' when it waits for that checkout. The time only bounds a failure. */
   const beforeCheckout = async <T>(work: Promise<T>): Promise<T | 'waits'> => {

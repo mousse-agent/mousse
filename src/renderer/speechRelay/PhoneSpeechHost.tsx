@@ -3,11 +3,13 @@ import type { LocalSttModelId } from '../../shared/dictation'
 import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
 import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
+import { dictationWasChosen } from '../dictation/selection'
 import { transcribeRecording } from '../dictation/transcribe'
 import { useComputersStore } from '../lib/computers'
 import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
@@ -23,13 +25,20 @@ const windowDeps: PhoneSpeechDeps = {
     store.syncProfile(useAppStore.getState().profileId)
     return useDictationStore.getState().selection
   },
-  setDictationSelection: (selection) => useDictationStore.getState().setSelection(selection),
+  setDictationSelection: (selection) => {
+    useDictationStore.getState().setSelection(selection)
+    useSpeechPreferences.getState().forgetGone('dictation')
+  },
+  dictationWasChosen: () => dictationWasChosen(useAppStore.getState().profileId),
   readAloudSelection: () => {
     const store = useReadAloudStore.getState()
     store.syncProfile(useAppStore.getState().profileId)
     return useReadAloudStore.getState().selection
   },
-  setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
+  setReadAloudSelection: (selection) => {
+    useReadAloudStore.getState().setSelection(selection)
+    useSpeechPreferences.getState().forgetGone('readAloud')
+  },
   preferences: currentSpeechPreferences,
   voiceFor,
   // A device picks among models known to do this; which of the others do is decided on this computer.
@@ -82,10 +91,11 @@ const working = (busy: boolean): void => {
 
 /**
  * Mounted once at the app root: lets paired phones dictate and hear messages with this window's
- * speech models. Restarts when the window switches profile.
+ * speech models, and keeps the computers chosen to run speech here right. Restarts when the window switches profile.
  */
 export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
+  useEffect(() => keepSpeechComputers(), [profileId])
   return null
 }

@@ -888,6 +888,7 @@ export class NativeBrowserHost {
     if (typeof url !== 'string' || url.length > 8192 || !isWebUrl(url)) refuse('Only web addresses open in the browser')
     this.usable(tabId)
     void this.tabs.navigate(tabId, url)
+    this.tabs.giveKeys(tabId)
   }
 
   history(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, action: unknown): void {
@@ -896,6 +897,7 @@ export class NativeBrowserHost {
     if (typeof action !== 'string' || !HISTORY_ACTIONS.has(action)) refuse('Invalid browser action')
     this.usable(tabId)
     void this.tabs.go(tabId, action as NativeBrowserHistoryAction)
+    this.tabs.giveKeys(tabId)
   }
 
   /** The window's own toolbar acts on a tab only while nobody else controls it. */

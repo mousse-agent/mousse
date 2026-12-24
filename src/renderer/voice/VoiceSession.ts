@@ -129,6 +129,10 @@ export class VoiceSession {
   private spoken: Reply[] = []
   /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
   private toldRest = false
+  /** The last utterance said before the latest wait for a note was over: that wait and its note were for it too. */
+  private waitedFor = 0
+  /** The words that waited were refused, and their note had told the agent that the reply it writes is not read aloud. */
+  private toldBeforeRefusal = false
   private audible: StreamingSpeaker | undefined
   private readonly paused = new WeakSet<StreamingSpeaker>()
   /** Where the conversation stands. Every change goes through its table (`VOICE_TURN_TABLE`). */
@@ -210,13 +214,13 @@ export class VoiceSession {
     readAloud.syncProfile(profileId)
     const preferences = currentSpeechPreferences()
     // A computer chosen to run speech needs no model here: only open a picker when neither is chosen.
-    const selection = speechRoute(preferences.dictationNode, useDictationStore.getState().selection)
+    const selection = speechRoute('dictation', preferences, useDictationStore.getState().selection)
     if (!selection) {
       dictation.openPicker()
       this.end()
       return false
     }
-    const voice = speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)
+    const voice = speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)
     if (!voice) {
       readAloud.openPicker()
       this.end()
@@ -470,11 +474,14 @@ export class VoiceSession {
   /**
    * Tells the agent what was not heard of the replies that stopped now, once for each. `next`: words are about to be
    * sent. Whatever the reply still writes before the agent reads them is not read aloud either, even if nothing of it
-   * is known here. Returns the note on its way, if there was anything to tell.
+   * is known here. `waited`: they were said while earlier words waited for their note, which told all but a reply that
+   * came since. Returns the note on its way, if there was anything to tell.
    */
-  private noteUnheard(next = false): Promise<void> | undefined {
+  private noteUnheard(next = false, waited = false): Promise<void> | undefined {
     const replies = this.spoken
     this.spoken = []
+    // Nothing sounds while words are undecided: a reply let go by a refusal is still one the note said was not heard.
+    if (waited && (!replies.length || this.toldBeforeRefusal)) return undefined
     const writing = this.reply !== undefined && replies.includes(this.reply)
     const rest = !this.toldRest && (writing || (next && this.target.status().awaiting))
     if (rest) this.toldRest = true
@@ -708,7 +715,8 @@ export class VoiceSession {
    */
   private sendTurn(how: 'pause' | 'now' | 'cut' = 'pause'): void {
     if (!this.input) return
-    const id = `${++this.utteranceCount}:${crypto.randomUUID()}`
+    const utterance = ++this.utteranceCount
+    const id = `${utterance}:${crypto.randomUUID()}`
     // An "okay" answers a question asked aloud, unless a reply plays or is still to come.
     // Nor does a sound that Mute or End cut off before it was known to be speech.
     const { state, waiting, card, undecided } = this.turn
@@ -755,15 +763,21 @@ export class VoiceSession {
       this.turn.apply({ type: 'words', id })
       this.cuesSilenced = false
       this.silence()
-      const note = this.noteUnheard(true)
+      const waited = utterance <= this.waitedFor
+      const note = this.noteUnheard(true, waited)
+      const toldRest = this.toldRest || (waited && this.toldBeforeRefusal)
       this.toldRest = false
+      this.toldBeforeRefusal = false
+      // The words wait for their own note alone, and the replies before them are held back meanwhile. What is said during
+      // the wait goes right after them.
+      const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
-        // The words wait for their own note alone, and the replies before them are held back meanwhile.
-        await this.target.send(words, { spoken: true, requestId: id, ...(note ? { after: atMost(note, NOTE_HEARD_WAIT_MS) } : {}) })
+        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after } : {}) })
         this.turn.apply({ type: 'saved', id })
         // A Quick chat has its thread once its first spoken message was taken.
         if (!this.closed) this.tellConversation()
       } catch (error) {
+        this.toldBeforeRefusal = toldRest
         this.turn.apply({ type: 'refused', id, awaiting: this.owed })
         this.fail(error)
       }

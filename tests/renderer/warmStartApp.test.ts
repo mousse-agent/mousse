@@ -6,10 +6,11 @@
  * transcript's scroll position, a new chat's greeting and composer), a window bound to another profile drops it, and a
  * message sent meanwhile goes once when connected.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WarmStartView } from '../../src/shared/warmStart'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -174,6 +175,9 @@ async function typeAndSend(text: string): Promise<void> {
 
 const freshThreads = [thread('t-release', 'Release notes, final'), thread('t-login', 'Fix the login')]
 const freshMessages = [say('m1', 'user', 'Ship the warm start'), say('m2', 'assistant', 'The cache is written and read at launch')]
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/App') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

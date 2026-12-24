@@ -7,11 +7,20 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
+- When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
+- In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
+- An applet that fits itself to its width no longer shakes without end in the chat.
+- A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
+- With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
+- Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer goes on with its own downloaded model, or asks you to pick one. When speech fails, the message now says why and where to change it.
 - On Linux, Mousse now stops cleanly when it runs from the AppImage and starts at login. Before, it crashed as it stopped, or each update left a dead folder in /tmp.
 - On Linux, when Mousse is started at login and is killed, agents and background commands it left running are ended before your chats go on. Before, an old agent could keep working beside the new one.
 - A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
 - When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
+- Settings, Speech is now one short page. Picking a model also picks where it runs: on this computer, on another of yours, or online. "Browse all models" lists every model with its languages, size or price, and one click downloads it or switches to it. Voice chat's settings moved here from Pill.
+- OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both and make saving a key take a minute.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
+- After a Stop, you can edit an earlier message, switch between its versions, or use Undo and Redo while a message still waits. The waiting message stays there until you send, edit or remove it. Before, Mousse told you to wait for a reply that never came.
 - When this computer is so busy that Mousse stops for a while, Mousse now waits for it and your running work goes on. Before, it was restarted just as it came back, and everything running was cut off.
 - The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
@@ -37,6 +46,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Allowing another computer to use this one is now enough. It can run threads here right away, with nothing to turn on there. Two computers where this was missing fix it by themselves.
 - Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
 - A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
+- When Claude Code lets a long command run on in the background, the agent now always learns how it really ended, also after you press Stop, undo a turn or Mousse restarts. The command's line in the thread shows its exit code and its output.
+- When Claude Code lets a long command run on in the background, the reply now stays open for up to 10 minutes and says what it waits for. The agent's answer about the result comes in the same reply. A message you send meanwhile is answered right away and the command keeps running; if it starts a reply of its own, that one waits for the result instead.
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - While you use a terminal on your phone, this computer now shows the same picture, smaller where it must be, until you click or type there. Before, long lines and vim looked broken.
@@ -44,7 +55,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When files are in the way of a thread's worktree, the thread names them. Sending again shows the same reason, not "Something went wrong".
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - A new chat takes its first message at once, also while its worktree is still being made. You can stop it from the first moment, and its small clock goes right away.
-- After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created.
+- After you stop a chat while its worktree is being made, the next message always finishes the worktree. Before, it sometimes failed because of a file that Git had only just created, or took twice as long because Mousse was preparing a spare worktree.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - After you pair two computers again, opening something on the other one works right away. Before, it could hang for up to a minute although the computer showed as connected.
@@ -562,6 +573,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
+- A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

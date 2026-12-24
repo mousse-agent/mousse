@@ -37,6 +37,7 @@ import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
 import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
+import { goneText, speechRoute } from '../speech/speechRoute'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -51,6 +52,8 @@ export interface PhoneSpeechDeps {
   profileId(): string
   dictationSelection(): DictationSelection | null
   setDictationSelection(selection: DictationSelection): void
+  /** Whether a dictation model was ever chosen here (`dictationWasChosen`). */
+  dictationWasChosen?(): boolean
   readAloudSelection(): ReadAloudSelection | null
   setReadAloudSelection(selection: ReadAloudSelection): void
   preferences(): SpeechPreferences
@@ -211,7 +214,8 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   const voiceIds = speaker ? (voiceAbility(speaker).speak?.voices ?? []).map((entry) => entry.id) : []
   const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
-  const apart = kind === 'dictation' && !selection ? offered.filter((model) => listsItsVoiceModels(model.providerId)) : []
+  // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
+  const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
   return {
     ok: true,
     takesModel: true,
@@ -404,6 +408,9 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   if (!named) {
     const selection = selectionOf(kind, deps)
     if (!selection) return refuse('no_model', `No ${kind === 'dictation' ? 'dictation model' : 'read aloud voice'} is chosen on this computer yet.`)
+    // A phone uses what this computer uses, which is nothing while the computer chosen here is gone. Another computer always gets this one's own model.
+    const preferences = deps.preferences()
+    if (job.from && !job.from.computer && !speechRoute(kind, preferences, selection)) return refuse('no_model', goneText(preferences.names[preferences.gone[kind]!]))
     return (await localModelReady(kind, selection, deps)) ?? (selection as ChosenModel<K>)
   }
   if (named.source === 'provider') {

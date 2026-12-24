@@ -1,5 +1,4 @@
 import { useId, useRef, useState } from 'react'
-import { findLocalSttModel, type DictationSelection } from '../../shared/dictation'
 import { normalizeVocabulary, parseSoundsLike, MAX_TERM_LENGTH, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { SettingsRow } from '../components/settings/SettingsRow'
 import { Modal } from '../components/ui/Modal'
@@ -11,19 +10,8 @@ interface DraftRow {
   soundsLike: string
 }
 
-/** Whether dictation with `selection` writes vocabulary terms: every model does once one is picked. */
-export function usesVocabulary(selection: DictationSelection | null): boolean {
-  return selection !== null
-}
-
-/** Whether `selection` also weighs vocabulary terms against the audio while decoding: local Parakeet models do. */
-export function rescoresVocabulary(selection: DictationSelection | null): boolean {
-  if (selection?.source !== 'local') return false
-  return findLocalSttModel(selection.modelId)?.runtime === 'nemo-transducer'
-}
-
 export function vocabularyCountLabel(count: number): string {
-  return count === 0 ? 'Add terms' : count === 1 ? '1 term' : `${count} terms`
+  return count === 0 ? 'Add names' : count === 1 ? '1 name' : `${count} names`
 }
 
 /** Rows typed in the editor as the saved list: blank rows dropped, duplicates merged. */
@@ -31,18 +19,12 @@ export function vocabularyFromDrafts(rows: readonly Pick<DraftRow, 'term' | 'sou
   return normalizeVocabulary(rows.map((row) => ({ term: row.term, soundsLike: parseSoundsLike(row.soundsLike) })))
 }
 
-/**
- * Settings, Speech, Dictation: the names dictation should spell right, edited in a dialog. Shown
- * only beside a model that uses them (`usesVocabulary`); the saved list is kept for every model.
- */
+/** Settings, Speech: the names to spell right, for every listening model, edited in a dialog. */
 export function VocabularySetting({
   vocabulary,
-  onChange,
-  rescores = false
+  onChange
 }: {
   vocabulary: readonly DictationVocabularyTerm[]
-  /** The selected model also weighs the terms against the audio (`rescoresVocabulary`). */
-  rescores?: boolean
   onChange: (vocabulary: DictationVocabularyTerm[]) => void
 }) {
   const [rows, setRows] = useState<DraftRow[] | null>(null)
@@ -74,22 +56,17 @@ export function VocabularySetting({
   return (
     <>
       <SettingsRow
-        title="Vocabulary"
+        title={<span title="Written in place of their “sounds like” spellings when you type with your voice">Names to spell right</span>}
         anchor="speech-vocabulary"
-        description={
-          rescores
-            ? 'Names dictation should spell right. This model also listens for them as it transcribes.'
-            : 'Names dictation should spell right, written in place of their “sounds like” spellings.'
-        }
         control={
-          <button type="button" className="settings-btn" title="Edit vocabulary" onClick={open}>
+          <button type="button" className="settings-btn" title="Edit names" onClick={open}>
             {vocabularyCountLabel(vocabulary.length)}
           </button>
         }
       />
       <Modal
         open={rows !== null}
-        title="Vocabulary"
+        title="Names to spell right"
         onClose={close}
         className="speech-vocab-dialog"
         footer={
@@ -98,13 +75,13 @@ export function VocabularySetting({
           </button>
         }
       >
-        <p className="speech-vocab-intro">Dictation writes a term in place of its “sounds like” spellings. Parakeet models also write it when what they heard sounds like it.</p>
-        <div className="speech-vocab-list" role="table" aria-label="Vocabulary terms">
+        <p className="speech-vocab-intro">A name is written in place of its “sounds like” spellings. Parakeet models on your computers also write it when what they heard sounds like it.</p>
+        <div className="speech-vocab-list" role="table" aria-label="Names to spell right">
           <div className="speech-vocab-head" role="row">
             <span id={termHeaderId} role="columnheader">
-              Term
+              Name
             </span>
-            <span id={soundsHeaderId} role="columnheader" title="Spellings dictation tends to write instead, separated by commas">
+            <span id={soundsHeaderId} role="columnheader" title="What gets written instead, separated by commas">
               Sounds like
             </span>
             <span />
@@ -133,7 +110,7 @@ export function VocabularySetting({
                   if (event.key === 'Enter') add()
                 }}
               />
-              <button type="button" className="settings-icon-btn" title="Remove" aria-label={`Remove ${draft.term || 'term'}`} onClick={() => remove(draft.key)}>
+              <button type="button" className="settings-icon-btn" title="Remove" aria-label={`Remove ${draft.term || 'name'}`} onClick={() => remove(draft.key)}>
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
@@ -141,7 +118,7 @@ export function VocabularySetting({
         </div>
         <button type="button" className="settings-btn speech-vocab-add" onClick={add}>
           <Plus size={14} aria-hidden="true" />
-          Add term
+          Add name
         </button>
       </Modal>
     </>

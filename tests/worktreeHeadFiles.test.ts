@@ -11,7 +11,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,7 +26,7 @@ const git = (cwd: string, ...args: string[]): string => execFileSync('git', args
 const tryGit = (cwd: string, ...args: string[]): string | undefined => { try { return git(cwd, ...args) || undefined } catch { return undefined } }
 
 function repository(...initArgs: string[]): string {
-  const base = mkdtempSync(join(tmpdir(), 'mousse-head-files-')); roots.push(base)
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-head-files-'))); roots.push(base)
   const repo = join(base, 'repo'); mkdirSync(repo)
   git(repo, 'init', '-q', ...initArgs); git(repo, 'config', 'user.name', 'T'); git(repo, 'config', 'user.email', 't@example.test')
   writeFileSync(join(repo, 'a.txt'), 'a\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one')

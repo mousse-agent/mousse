@@ -374,6 +374,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldNotice === true && state === 'pending' ? { heldNotice: true as const } : {}),
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
+      ...(item.heldAfterStop === true && item.heldForChangedHistory === true ? { heldForChangedHistory: true as const } : {}),
       ...(item.sentNow === true ? { sentNow: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
@@ -691,7 +692,7 @@ export function promoteQueuedMessageToSteer(
   if (current.state !== 'pending' && current.state !== 'steering') {
     throw new QueueValidationError(`Queue item ${id} is not pending.`)
   }
-  const { heldAfterStop: _held, ...sent } = current
+  const { heldAfterStop: _held, heldForChangedHistory: _person, ...sent } = current
   const item: QueuedMessage = {
     ...sent,
     intent: 'steer',
@@ -868,16 +869,41 @@ export function orderAfterStop(items: QueuedMessage[]): QueuedMessage[] {
   return reorderQueuedMessages(items, [...pending.filter((item) => !item.heldAfterStop), ...pending.filter((item) => item.heldAfterStop)].map((item) => item.id))
 }
 
-/** The queue goes on (a turn of the thread starts): no item is held by a Stop any more, and what was held runs last. */
+/**
+ * The queue goes on (a turn of the thread starts): no item is held by a Stop any more, and what was held runs last. Not
+ * what was written for a conversation that has changed since (`heldForChangedHistory`): only the person sends that.
+ */
 export function releaseStopHold(items: QueuedMessage[]): QueuedMessage[] {
-  return items.some((item) => item.heldAfterStop) ? liftStopHold(orderAfterStop(items), new Set(items.map((item) => item.id))) : items
+  const lifted = new Set(items.filter((item) => item.heldAfterStop && !item.heldForChangedHistory).map((item) => item.id))
+  return lifted.size ? liftStopHold(orderAfterStop(items), lifted) : items
+}
+
+/** How the run of a message `holdForChangedHistory` held ends: read by whoever waits for it (an agent, a scheduled job). */
+export const HELD_BACK_ERROR = 'Held back: the conversation changed while the message waited (an edited prompt, another version, Undo, Redo or /clear). It stays in the queue and runs only when a person sends it.'
+
+/**
+ * The thread's conversation changes under what waits in the queue (an edited prompt, another version, Undo, Redo,
+ * `/clear`): a message that waits for the person (held by a Stop, or behind a message kept for Retry, `failure`) keeps
+ * waiting for them, also once a turn starts. It gives up its queued run, which would otherwise wait with it for good; Send
+ * now makes a new one. Internal items have no Send now, so they go on with the next turn as before.
+ */
+export function holdForChangedHistory(items: QueuedMessage[], failure?: ThreadSetupFailure): QueuedMessage[] {
+  const behindRetry = failure?.retryable === true && !failure.passed
+  const holds = (item: QueuedMessage): boolean => !item.internal && !item.heldForChangedHistory && item.state === 'pending' &&
+    (item.heldAfterStop === true || (behindRetry && !item.sentNow))
+  if (!items.some(holds)) return items
+  return items.map((item) => {
+    if (!holds(item)) return item
+    const { runId: _runId, ...waiting } = heldByStop(item)
+    return { ...waiting, heldForChangedHistory: true as const }
+  })
 }
 
 /** A Stop holds the items `ids` no longer; the rest it still does. */
 export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
   return items.map((item) => {
     if (!item.heldAfterStop || !ids.has(item.id)) return item
-    const { heldAfterStop: _held, ...rest } = item
+    const { heldAfterStop: _held, heldForChangedHistory: _person, ...rest } = item
     return rest
   })
 }

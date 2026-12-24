@@ -8,7 +8,7 @@ import { useAfterTurnsLayout } from '../chat/components/agent-elements/after-tur
 import { shortTokens } from '../lib/promptCache'
 import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
-import { isAgentItem, QueuedAgentMessages, queueByPerson, queueOrderWith } from './QueuedAgentMessages'
+import { HELD_FOR_CHANGED_HISTORY_LABEL, HELD_FOR_CHANGED_HISTORY_TITLE, isAgentItem, QueuedAgentMessages, queueByPerson, queueOrderWith } from './QueuedAgentMessages'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { canEditQueued, isOnItsWay, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
@@ -450,7 +450,10 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const label = unanswered
           ? <span className="queued-message-state" title={`${unanswered.computer} hasn’t said whether it got this message. Mousse keeps asking.`}>No answer from {unanswered.computer} yet</span>
           : isOnItsWay(item) ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
-          : !last ? null : item.heldAfterStop
+          : item.heldForChangedHistory
+          ? <span className="queued-message-state" title={HELD_FOR_CHANGED_HISTORY_TITLE}>{HELD_FOR_CHANGED_HISTORY_LABEL}</span>
+          : !last ? null
+          : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>{HELD_AFTER_STOP_LABEL}</span>
           : hold
           ? <span className="queued-message-state is-held" title="Sends after compacting"><Loader2 size={12} className="animate-spin" aria-hidden="true" />Queued</span>

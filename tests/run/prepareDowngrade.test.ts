@@ -149,9 +149,9 @@ it('a damaged event stops it with nothing changed', async () => {
 })
 
 it('leaves a newer database and a profile without one alone', async () => {
-  withDb((db) => db.database.exec('PRAGMA user_version=42'))
+  withDb((db) => db.database.exec('PRAGMA user_version=43'))
   await expect(run()).rejects.toMatchObject({ code: 'downgrade_unsupported' })
-  expect(state().schema).toBe(42)
+  expect(state().schema).toBe(43)
   rmSync(join(root, 'run'), { recursive: true })
   expect(await run()).toEqual({ schema: null, restored: 0 })
   expect(existsSync(join(root, 'run'))).toBe(false)

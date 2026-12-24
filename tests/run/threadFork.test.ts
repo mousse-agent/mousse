@@ -14,6 +14,7 @@ import { type ForkAccepted, type RunTerminalStatus } from '../../src/mms/run/Run
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { closeSharedThreadDbClient } from '../../src/mms/data/threadDb/threadDbClient'
 import { testHarness } from '../../src/mms/run/testkit/harness'
+import * as checkout from '../../src/mms/worktree/worktreeCheckout'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
 import { acquireRepositoryLease } from '../../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
@@ -562,6 +563,47 @@ describe('fork point seeding (M5)', () => {
       await service.orchestrator.send('Continue after expired ref', false, { threadId: expiredFork.threadId, clientRequestId: 'unpinned-expired-send' })
       expect(service.runEngine.transfers.get(expiredFork.transferId)!.payload.seed).toEqual({ kind: 'source_head', sha: sourceHead })
     } finally {
+      await stop()
+    }
+  }, 180_000)
+
+  it.each(['the accepted checkpoint', 'the source\'s HEAD'] as const)('a fork stopped while Git registers its worktree starts from %s at the next message', async (from) => {
+    const { f, service, stop } = await bootWithRepo((input) => {
+      if (input.prompt.includes('Write v1')) writeFileSync(join(input.cwd!, 'value.txt'), 'v1\n')
+      return 'done'
+    })
+    const registered = vi.spyOn(checkout, 'registerWorktree')
+    try {
+      const source = service.threads.createThread('Source', service.projects.openProject(f.repo).id)
+      service.orchestrator.setThreadModelOverride(source.id, PI)
+      await service.orchestrator.send({ content: 'Write v1', mode: 'agent' }, false, { threadId: source.id, clientRequestId: 'stopped-src' })
+      const sourceDir = service.threads.getThreadDir(source.id)
+      const worktree = new ThreadWorkspaceManager(sourceDir).load()!.worktreePath
+      if (from === 'the source\'s HEAD') {
+        const receiptId = new ThreadActionService(sourceDir).list().find((action) => action.endSha)!.receiptId
+        git(f.repo, 'update-ref', '-d', `refs/mousse/changes/${receiptId}/after`)
+        git(worktree, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qam', 'source head')
+      }
+      const fork = await service.runEngine.forkThread({ sourceThreadId: source.id, atRunOrdinal: 1, clientRequestId: 'stopped-fork' })
+      expect(service.runEngine.transfers.get(fork.transferId)!.payload.pinnedCheckpoint === true).toBe(from === 'the accepted checkpoint')
+      registered.mockImplementationOnce(async (input) => {
+        registered.mockRestore()
+        await checkout.registerWorktree(input)
+        // Git had not written HEAD yet.
+        rmSync(join(git(input.add[0]!, 'rev-parse', '--absolute-git-dir'), 'HEAD'))
+        void service.orchestrator.stopThread(fork.threadId)
+        throw new DOMException('Thread stopped', 'AbortError')
+      })
+      await service.orchestrator.send('Continue', false, { threadId: fork.threadId, clientRequestId: 'stopped-1' }).catch(() => undefined)
+      const manager = new ThreadWorkspaceManager(service.threads.getThreadDir(fork.threadId))
+      expect(manager.load()!.lifecycle).toBe('provisioning')
+      expect(service.runEngine.transfers.get(fork.transferId)!.payload.seed).toBeUndefined()
+
+      await service.orchestrator.send('Continue again', false, { threadId: fork.threadId, clientRequestId: 'stopped-2' })
+      expect(manager.load()!.lifecycle).toBe('ready')
+      expect(readFileSync(join(manager.load()!.worktreePath, 'value.txt'), 'utf8')).toBe('v1\n')
+    } finally {
+      registered.mockRestore()
       await stop()
     }
   }, 180_000)

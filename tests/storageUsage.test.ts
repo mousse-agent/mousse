@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { usageParts, type StorageUsageEntry, type StorageUsagePart, type StorageUsageSnapshot } from '../src/shared/storage'
@@ -13,7 +13,7 @@ import type { Project, Thread } from '../src/shared/types'
 const KB = 1024
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
-const temp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mousse-usage-')); dirs.push(dir); return dir }
+const temp = (): string => { const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-usage-'))); dirs.push(dir); return dir }
 const at = '2026-10-21T10:00:00.000Z'
 
 function file(path: string, kib: number): void {

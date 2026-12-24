@@ -1,5 +1,5 @@
 import type { LocalModelFacts, LocalRuntimeKind, LocalToolSupport } from '../../../shared/localServers'
-import type { VoiceAbility } from '../../../shared/voiceModels'
+import type { VoiceAbility, VoiceName } from '../../../shared/voiceModels'
 import { saidVoiceAbility, voiceNames } from '../voice/saidVoiceAbility'
 import { localRequest, type LocalFetch, type LocalReply } from './http'
 
@@ -178,7 +178,7 @@ function voiceOfRow(row: Record<string, unknown>): Pick<LocalModelRead, 'voice'>
 }
 
 /** The voices a server offers, where it has the list many speech servers add to OpenAI's API; undefined when it has none. */
-export async function readServerVoices(root: string, options: ReadOptions): Promise<string[] | undefined> {
+export async function readServerVoices(root: string, options: ReadOptions): Promise<VoiceName[] | undefined> {
   const reply = await get(root, (options.listPath ?? '/v1/models').replace(/models$/, 'audio/voices'), options).catch(() => undefined)
   if (!reply || reply.status < 200 || reply.status >= 300) return undefined
   const names = voiceNames(Array.isArray(reply.json) ? reply.json : (record(reply.json)?.voices ?? record(reply.json)?.data))

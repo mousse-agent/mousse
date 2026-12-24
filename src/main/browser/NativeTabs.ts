@@ -103,7 +103,11 @@ export interface NativeTabEvents {
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
 export const TABS_PER_PROFILE = BROWSER_HOST_MAX_TABS
 
-const guestPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false } as const
+/**
+ * `focusOnNavigation` off: Electron otherwise gives a view the keyboard at every page it loads (a shield's blank page
+ * too), so a tab an agent browses in would take it from the message box someone types in.
+ */
+const guestPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false, focusOnNavigation: false } as const
 /** A shield's own throwaway session: it loads nothing but a blank page, with scripts off. */
 const SHIELD_PARTITION = 'browser-shield'
 
@@ -1295,6 +1299,12 @@ export class NativeTabs {
         if (this.tabs.get(id) === tab && tab.pendingUrl === url) tab.pendingUrl = undefined
       })
     })
+  }
+
+  /** The page takes the keyboard where it is shown: a person sent it somewhere from the panel, and reads on there. */
+  giveKeys(id: string): void {
+    const tab = this.tab(id)
+    if (tab.mount.kind !== 'hidden' && !tab.locked) tab.view.webContents.focus()
   }
 
   /** Back, forward or reload; false when the page asked to stay (`leaves`). With nowhere to go, nothing asked. */
