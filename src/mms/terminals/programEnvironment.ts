@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { APP_IMAGE_VARIABLES, withoutForeignAppImageMounts } from '../../cli/appImageMounts'
+import { SYSTEMD_RUN } from '../ownership/leftBehind'
 
 /** Variables a running Claude Code session sets for the commands it starts. */
 export const CLAUDE_SESSION_MARKERS = [
@@ -26,7 +27,7 @@ const SESSION_SIGN_IN = [
   'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR'
 ]
 /** What describes the program that started Mousse (a shell, its terminal window, npm), not the person's setup. */
-const STARTER = ['INIT_CWD', 'SHLVL', 'OLDPWD', '_', 'CHROME_DESKTOP', 'ORIGINAL_XDG_CURRENT_DESKTOP', 'AI_AGENT']
+const STARTER = ['INIT_CWD', 'SHLVL', 'OLDPWD', '_', 'CHROME_DESKTOP', 'ORIGINAL_XDG_CURRENT_DESKTOP', 'AI_AGENT', ...SYSTEMD_RUN]
 /** What the agent library sets on Mousse itself when it loads (compared in capitals). */
 const AGENT_LIBRARY = ['NODEFAULTCURRENTDIRECTORYINEXEPATH']
 /** The terminal window Mousse was started from, if any: a program reads these to decide what its own terminal can do. */

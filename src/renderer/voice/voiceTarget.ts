@@ -41,7 +41,8 @@ export interface VoiceReply {
 export interface VoiceTarget {
   /**
    * Resolves on admission, including queueing or steering. Rejects if the message was refused, with its words back in
-   * the conversation's composer. From here on, only what is written after the agent read the words is a reply.
+   * the conversation's composer. From here on, only what is written after the agent read the words is a reply; an answer
+   * that was held back for words that are refused is handed on after all.
    */
   send(text: string, options?: VoiceSendOptions): Promise<void>
   /**

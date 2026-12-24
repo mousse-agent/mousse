@@ -56,8 +56,8 @@ afterEach(() => {
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 }
-const render = async () => {
-  await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined })))
+const render = async (variant?: 'rail') => {
+  await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined, variant })))
   await flush()
 }
 const trigger = () => host.querySelector<HTMLButtonElement>('.profile-sidebar-trigger')!
@@ -195,6 +195,12 @@ describe('the profile footer with a Mousse ID profile (username and picture)', (
     expect(identity.querySelector('strong')?.textContent).toBe('ada.l')
     expect(shown(identity)?.querySelector('img')?.getAttribute('src')).toBe(PICTURE)
     expect(document.body.innerHTML).not.toContain('ada@example.com')
+  })
+
+  it('shows the same picture on the rail, while the sidebar is closed', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render('rail')
+    expect(host.querySelector('.profile-rail-trigger img')?.getAttribute('src')).toBe(PICTURE)
   })
 
   it('shows the default swirl when the picture fails to load, or with no profile', async () => {
