@@ -23,8 +23,6 @@ export interface AttachedFilePage {
   dataB64: string
   /** When the file was written there; absent from an older computer. */
   mtimeMs?: number
-  /** A handed file only: it is no longer as it was handed. */
-  changed?: boolean
 }
 
 /** The copy of a file on this computer. */
@@ -36,8 +34,6 @@ export interface RemoteAttachmentCopy {
   mimeType: string
   /** When the file there was written, for the version this copy is of. */
   mtimeMs?: number
-  /** A handed file only: the version this copy is of is no longer the one handed. */
-  changed?: boolean
 }
 
 const HANDED_FILE_KEY = 'handed-file:'
@@ -62,11 +58,10 @@ export function parseHandedFileKey(key: string): { messageId: string; fileId: st
 }
 
 /** A `thread.handedFile` piece as a page of the copy: it carries no name, so the file's id stands for one. */
-export function handedFilePage(piece: AssetPiece & { offset?: number; changed?: boolean }, fileId: string, offset: number): AttachedFilePage {
+export function handedFilePage(piece: AssetPiece & { offset?: number }, fileId: string, offset: number): AttachedFilePage {
   return {
     name: fileId, mime: piece.mimeType, size: piece.size, offset: typeof piece.offset === 'number' ? piece.offset : offset, dataB64: piece.data,
-    ...(typeof piece.mtimeMs === 'number' ? { mtimeMs: piece.mtimeMs } : {}),
-    ...(typeof piece.changed === 'boolean' ? { changed: piece.changed } : {})
+    ...(typeof piece.mtimeMs === 'number' ? { mtimeMs: piece.mtimeMs } : {})
   }
 }
 
@@ -89,7 +84,6 @@ interface Meta {
   size: number
   mimeType: string
   mtimeMs?: number
-  changed?: boolean
 }
 
 export interface RemoteAttachmentsOptions {
@@ -122,8 +116,7 @@ function asPage(value: unknown, offset: number): AttachedFilePage & { bytes: Buf
   if (
     !page || typeof page.name !== 'string' || typeof page.mime !== 'string' || !Number.isSafeInteger(page.size) ||
     page.size! < 0 || page.offset !== offset || typeof page.dataB64 !== 'string' ||
-    (page.mtimeMs !== undefined && typeof page.mtimeMs !== 'number') ||
-    (page.changed !== undefined && typeof page.changed !== 'boolean')
+    (page.mtimeMs !== undefined && typeof page.mtimeMs !== 'number')
   ) throw unreadable()
   return { ...(page as AttachedFilePage), bytes: Buffer.from(page.dataB64, 'base64') }
 }
@@ -132,16 +125,12 @@ function asMeta(value: unknown): Meta | undefined {
   const meta = value as Partial<Meta> | null
   if (!meta || typeof meta.file !== 'string' || !/^data-[0-9a-f-]+$/.test(meta.file) || typeof meta.name !== 'string' ||
     !Number.isSafeInteger(meta.size) || typeof meta.mimeType !== 'string' ||
-    (meta.mtimeMs !== undefined && typeof meta.mtimeMs !== 'number') ||
-    (meta.changed !== undefined && typeof meta.changed !== 'boolean')) return undefined
+    (meta.mtimeMs !== undefined && typeof meta.mtimeMs !== 'number')) return undefined
   return meta as Meta
 }
 
-/** What a copy says of its version: when the file was written there and, for a handed file, whether it changed since. */
-const versionOf = (from: { mtimeMs?: number; changed?: boolean }): { mtimeMs?: number; changed?: boolean } => ({
-  ...(from.mtimeMs !== undefined ? { mtimeMs: from.mtimeMs } : {}),
-  ...(from.changed !== undefined ? { changed: from.changed } : {})
-})
+/** What a copy says of its version: when the file was written there. */
+const versionOf = (from: { mtimeMs?: number }): { mtimeMs?: number } => (from.mtimeMs !== undefined ? { mtimeMs: from.mtimeMs } : {})
 
 export class RemoteAttachments {
   private readonly loading = new Map<string, Promise<RemoteAttachmentCopy>>()

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, statfsSync } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, rm, type FileHandle } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { constants, statfsSync, type Stats } from 'node:fs'
+import { lstat, mkdir, open, realpath, rename, rm, rmdir, type FileHandle } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { MAX_STAGED_FILE_BYTES } from '../../shared/attachedFilesMarker'
 import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../shared/bridge/routed'
+import { SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
 import { THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_THREAD, THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
 import { fsyncDirectorySync } from '../data/AtomicFs'
 import { isInsidePath } from '../files/pathGuard'
@@ -12,8 +13,8 @@ import { sensitiveFolderContaining } from '../files/sensitiveFolders'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
- * The files of a thread's messages, kept in its own folder: `<thread folder>/sent-files/mousse-attachments/<threadId>/
- * <hash>-<name>`. They go wherever the thread's folder goes (trash, restore, delete), so nothing has to know who uses
+ * The files of a thread's messages, kept in its own folder: a person's in `<thread folder>/sent-files/mousse-attachments/
+ * <threadId>/<hash>-<name>`, an agent's (`files_attach`) in `<thread folder>/shown-files/<hash>/<name>`. They go wherever the thread's folder goes (trash, restore, delete), so nothing has to know who uses
  * them and nothing cleans them up. This is the one place that copies a file into a thread.
  */
 
@@ -29,18 +30,23 @@ export function threadFilesFolder(threadId: string, threadDir: string): string {
 }
 
 /**
- * That folder, made when it is not there. Each folder is made in the one before it, so the folder of a thread deleted
- * meanwhile is never made again, and one that is a link is refused: the files would go elsewhere.
+ * The folder `names` leads to from `from`, made when it is not there. Each folder is made in the one before it, so the
+ * folder of a thread deleted meanwhile is never made again, and one that is a link is refused: the files would go elsewhere.
  */
-export async function makeThreadFilesFolder(threadId: string, threadDir: string): Promise<string> {
-  const target = threadFilesFolder(threadId, threadDir)
-  let folder = threadDir
-  for (const name of [THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER, threadId]) {
+async function makeFolders(from: string, names: readonly string[]): Promise<string> {
+  let folder = from
+  for (const name of names) {
     folder = join(folder, name)
     await mkdir(folder, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error })
     if (!(await lstat(folder)).isDirectory()) throw new Error('not a folder')
   }
-  return target
+  return folder
+}
+
+/** `threadFilesFolder`, made when it is not there. */
+export async function makeThreadFilesFolder(threadId: string, threadDir: string): Promise<string> {
+  threadFilesFolder(threadId, threadDir)
+  return makeFolders(threadDir, [THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER, threadId])
 }
 
 /** Bytes free on the disk of `folder`; undefined when unreadable. */
@@ -56,7 +62,8 @@ export function diskFree(folder: string): number | undefined {
 /** Whether the disk of `folder` keeps its reserve after `bytes` more. */
 export const hasRoom = (folder: string, bytes: number): boolean => (diskFree(folder) ?? Infinity) - bytes >= ROUTED_STAGE_DISK_RESERVE_BYTES
 
-async function* piecesOf(file: FileHandle, size: number): AsyncGenerator<Buffer> {
+/** The first `size` bytes of an open file, a piece at a time: one still growing is read as it was. */
+export async function* piecesOf(file: FileHandle, size: number): AsyncGenerator<Buffer> {
   for (let at = 0; at < size; ) {
     const { bytesRead, buffer } = await file.read(Buffer.allocUnsafe(Math.min(PIECE_BYTES, size - at)), 0, undefined, at)
     if (!bytesRead) return
@@ -81,9 +88,9 @@ async function hashOf(path: string): Promise<string | undefined> {
  * Writes `pieces` into `folder` as `<hash>-<name>`, readable by this user only, and returns where. On the disk before it
  * has its name, so a crash leaves at most a stray part. The name comes from the bytes: the same file sent again is the
  * copy already there (`made` false). A copy changed since (an agent edited it) is left alone, and the file gets a name of
- * its own.
+ * its own. `inFolders` names it `<hash>/<name>` instead, so what opens it shows the name alone.
  */
-export async function keepCopy(folder: string, name: string, pieces: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<{ path: string; made: boolean }> {
+export async function keepCopy(folder: string, name: string, pieces: Iterable<Uint8Array> | AsyncIterable<Uint8Array>, inFolders = false): Promise<{ path: string; made: boolean }> {
   const part = join(folder, `.${randomUUID()}.part`)
   try {
     const hash = createHash('sha256')
@@ -98,16 +105,17 @@ export async function keepCopy(folder: string, name: string, pieces: Iterable<Ui
       await file.close()
     }
     const digest = hash.digest('hex')
-    let path = join(folder, `${digest.slice(0, 8)}-${name}`)
+    const placed = async (id: string) => (inFolders ? join(await makeFolders(folder, [id]), name) : join(folder, `${id}-${name}`))
+    let path = await placed(digest.slice(0, 8))
     if (await lstat(path).catch(() => undefined)) {
       if (await hashOf(path) === digest) {
         await rm(part, { force: true })
         return { path, made: false }
       }
-      path = join(folder, `${randomUUID().slice(0, 8)}-${name}`)
+      path = await placed(randomUUID().slice(0, 8))
     }
     await rename(part, path)
-    fsyncDirectorySync(folder)
+    fsyncDirectorySync(dirname(path))
     return { path, made: true }
   } catch (error) {
     await rm(part, { force: true }).catch(() => undefined)
@@ -115,14 +123,38 @@ export async function keepCopy(folder: string, name: string, pieces: Iterable<Ui
   }
 }
 
-/** Keeps an open file as it is now; undefined when it changed while it was read, unless this is the `last` reading. */
-async function keepOpenFile(folder: string, name: string, file: FileHandle, last: boolean): Promise<string | undefined> {
-  const before = await file.stat({ bigint: true })
-  const { path, made } = await keepCopy(folder, name, piecesOf(file, Number(before.size)))
-  const after = await file.stat({ bigint: true })
-  if (last || (after.size === before.size && after.mtimeNs === before.mtimeNs)) return path
-  if (made) await rm(path, { force: true })
-  return undefined
+/** What is opened to be copied: the name itself, never a link put there since, and without waiting (a pipe). */
+export const openPlain = (real: string): Promise<FileHandle> =>
+  open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+
+/**
+ * Keeps an open regular file in the thread's folder `into` names; a file that changes meanwhile is read again. Answers
+ * where, and the file as it was when it was read. Undefined for a file that is not kept: one over
+ * `MAX_STAGED_FILE_BYTES`, or that would leave the disk under its reserve.
+ */
+async function keepOpenFile(file: FileHandle, name: string, threadDir: string, into: readonly string[], inFolders = false): Promise<{ path: string; was: Stats } | undefined> {
+  const { size } = await file.stat()
+  if (size > MAX_STAGED_FILE_BYTES || !hasRoom(threadDir, size)) return undefined
+  const folder = await makeFolders(threadDir, into)
+  for (let read = 1; ; read += 1) {
+    const [before, was] = [await file.stat({ bigint: true }), await file.stat()]
+    const { path, made } = await keepCopy(folder, name, piecesOf(file, Number(before.size)), inFolders)
+    const after = await file.stat({ bigint: true })
+    if (read === READS || (after.size === before.size && after.mtimeNs === before.mtimeNs)) return { path, was }
+    if (made) await rm(path, { force: true })
+    if (made && inFolders) await rmdir(dirname(path)).catch(() => undefined)
+  }
+}
+
+/**
+ * Keeps the open file an agent hands over, at `path` and really at `real`, and answers its copy as a record names it
+ * (`HandedFile.kept`) with the file as it was then. Undefined when no copy is kept, so the file stays a link to where it
+ * is: as `keepOpenFile` says, a file in a folder of sign-ins and keys, and one that can't be copied.
+ */
+export async function keepShownFile(threadDir: string, file: FileHandle, path: string, real: string): Promise<{ kept: string; was: Stats } | undefined> {
+  if (sensitiveFolderContaining(real) || sensitiveFolderContaining(path)) return undefined
+  const copy = await keepOpenFile(file, attachmentFileName(basename(path)), threadDir, [SHOWN_FILES_FOLDER], true).catch(() => undefined)
+  return copy && { kept: `${basename(dirname(copy.path))}/${basename(copy.path)}`, was: copy.was }
 }
 
 /**
@@ -143,14 +175,10 @@ export async function keepAttachedFile(from: { threadId: string; threadDir: stri
       if (folder && isInsidePath(real, await realpath(folder).catch(() => folder))) return path
     if (sensitiveFolderContaining(real)) return path
     if (!(await lstat(real)).isFile()) return path
-    file = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    const info = await file.stat()
-    if (!info.isFile() || info.size > MAX_STAGED_FILE_BYTES || !hasRoom(threadDir, info.size)) return path
-    const folder = await makeThreadFilesFolder(threadId, threadDir)
-    for (let read = 1; ; read += 1) {
-      const kept = await keepOpenFile(folder, attachmentFileName(basename(path)), file, read === READS)
-      if (kept) return kept
-    }
+    file = await openPlain(real)
+    if (!(await file.stat()).isFile()) return path
+    const into = [THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER, threadId]
+    return (await keepOpenFile(file, attachmentFileName(basename(path)), threadDir, into))?.path ?? path
   } catch (error) {
     if (!(await lstat(threadDir).catch(() => undefined))) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const code = (error as NodeJS.ErrnoException).code

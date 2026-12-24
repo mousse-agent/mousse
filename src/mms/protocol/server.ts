@@ -1502,7 +1502,7 @@ export class MmsProtocolServer {
     for (const [index, stored] of replay.events.entries()) {
       if (!windowsOnlyAllowed(session, stored, inView)) continue
       // Project for this client first, so the budget counts what is actually sent.
-      if (stored.type === 'bots.tell' || stored.type === 'voice.end') continue // Live-only events; never replayed to a later window.
+      if (stored.type === 'bots.tell' || stored.type === 'voice.ask') continue // Live-only events; never replayed to a later window.
       if (stored.type === 'threads.row' && lastRow >= 0 && index !== lastRow) continue
       const event = projectEventFor(session.clientType, this.eventForSession(session, stored), this.remoteListsFor(session))
       replayBytes += Buffer.byteLength(JSON.stringify(event), 'utf8') + (result.replay.length ? 1 : 0)

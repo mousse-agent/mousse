@@ -339,8 +339,8 @@ export function bridgeProtocolEvent(
       broadcast('meetings:activeChanged', undefined)
       return true
     }
-    case 'voice.end': {
-      broadcast('speech:voiceEnd', event.data)
+    case 'voice.ask': {
+      broadcast('speech:voiceAsk', event.data)
       return true
     }
     case 'settings.changed': {

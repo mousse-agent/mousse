@@ -42,7 +42,7 @@ export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'group
   | 'skills.importPackage' | 'skills.exportPackage'
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
-  | 'orchestrator.sendAccepted' | 'threads.noteHeard' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold'
+  | 'orchestrator.sendAccepted' | 'threads.noteHeard' | 'threads.voiceAnswer' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold'
   | 'threads.dismissArchiveKept'
   | 'ownerAddress.set' | 'ownerAddress.shown'
 

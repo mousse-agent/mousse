@@ -139,7 +139,8 @@ async function botTurn(
   bot: Pick<BotAuthority, 'check' | 'sandbox'>,
   cwd: string,
   mcp: false | 'mousse' | 'relay' = false,
-  threadScopedMcp = true
+  threadScopedMcp = true,
+  seen: string[] = []
 ) {
   const saved = new Map<string, SavedAcpSession>()
   const questions = new UserQuestionService()
@@ -160,8 +161,8 @@ async function botTurn(
   cleanups.push(() => sessions.stop())
   const hold = deliveryControl(ANTIGRAVITY_CAPS)
   cleanups.push(() => hold.close())
-  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
-  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS })
+  const sink = hold.wrap({ text: () => {}, thinking: () => {}, tool: (event: { phase: string }) => { if (event.phase === 'start') seen.push('call') }, progress: () => {}, providerRef: () => {}, usage: () => {}, contextWindow: () => {}, compaction: (phase: string) => { seen.push(phase) } } as unknown as TurnSink)
+  const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: ANTIGRAVITY_CAPS, contextUsage: ANTIGRAVITY_CAPS.contextUsage })
   const input = { threadId: 'bot-thread', instanceId: 'antigravity', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd, permissionMode: 'ask', signal: new AbortController().signal } as unknown as TurnInput
   const bridge = mcp === false
     ? undefined
@@ -212,6 +213,38 @@ function tempDir(): string {
 }
 
 describe('a bot on Antigravity', () => {
+  // agy 1.6.4 compacts inside a turn and says nothing of it: `41_050, 18_869` is what the real one reported around one
+  // (`agy acp` with AGY_CLI_AUTO_COMPACT_OVERRIDE). A number is a `usage_update`; each step's comes before its call.
+  it.each([
+    ['its next call follows the compaction', [18_505, 'call', 41_050, 'call', 18_869, 'call'], ['call', 'call', 'start', 'complete', 'call']],
+    ['a compaction is told once', [41_050, 'call', 18_869, 'call', 19_081, 'call'], ['call', 'start', 'complete', 'call', 'call']],
+    ['a second one is told too', [41_050, 'call', 18_869, 'call', 45_000, 'call', 19_000, 'call'], ['call', 'start', 'complete', 'call', 'call', 'start', 'complete', 'call']],
+    ['nothing follows it in the turn', [41_050, 'call', 18_869], ['call']],
+    ['the conversation only grows, or shrinks a little', [18_505, 'call', 41_050, 'call', 30_000, 'call'], ['call', 'call', 'call']],
+    ['a size of 0 is no size yet', [0, 'call', 18_505, 'call', 0, 'call', 19_000, 'call'], ['call', 'call', 'call', 'call']]
+  ] as const)('a bot gets its memory again after a compaction agy names no event for: %s', async (_name, updates, expected) => {
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: 'native-1' }) as never)
+        .onRequest(methods.agent.session.prompt, async (c) => {
+          const send = (update: unknown) => c.client.notify(methods.client.session.update, { sessionId: c.params.sessionId, update: update as never })
+          for (const [index, update] of updates.entries()) {
+            if (typeof update === 'number') await send({ sessionUpdate: 'usage_update', used: update, size: 1_000_000 })
+            else {
+              await send({ sessionUpdate: 'tool_call', toolCallId: `c-${index}`, name: 'read_file', title: 'Read', status: 'in_progress' })
+              await send({ sessionUpdate: 'tool_call_update', toolCallId: `c-${index}`, name: 'read_file', status: 'completed' })
+            }
+          }
+          return { stopReason: 'end_turn' }
+        })
+    })
+    const cwd = tempDir()
+    const seen: string[] = []
+    await botTurn(agent, botAllowing(cwd).bot, cwd, false, true, seen)
+    expect(seen).toEqual(expected)
+  })
+
   it("answers each permission request with the bot's authority and never asks a person", async () => {
     const cwd = tempDir()
     const inside = join(cwd, 'notes.md')

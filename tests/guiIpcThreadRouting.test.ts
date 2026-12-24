@@ -615,22 +615,22 @@ describe('a long thread of another computer', () => {
       request.mockImplementation(async (method: string, params?: unknown) => {
         calls.push({ method, params })
         const { offset, length } = params as { offset: number; length: number }
-        return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, offset, data: bytes.subarray(offset, offset + length).toString('base64'), changed: true }
+        return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, offset, data: bytes.subarray(offset, offset + length).toString('base64') }
       })
       binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
     })
     afterEach(() => binding.mockRestore())
 
-    it('is copied from that computer by the reply and the file’s id, read from the copy with whether it changed, and the copy reused', async () => {
-      const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
-      expect({ bytes: Buffer.from(file.data), changed: file.changed }).toEqual({ bytes, changed: true })
+    it('is copied from that computer by the reply and the file’s id, read from the copy, and the copy reused', async () => {
+      const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array }
+      expect(Buffer.from(file.data)).toEqual(bytes)
       expect(sent('thread.handedFile').map((call) => call.params)).toEqual([
         { threadId: REMOTE, messageId: 'message-4', fileId: 'hf_1', offset: 0, length: REMOTE_BOT_FILE_PAGE_BYTES }
       ])
       calls.length = 0
-      // Opened again: only its first page is asked, to see it is still that version, and it still says it changed.
-      const again = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
-      expect({ bytes: Buffer.from(again.data), changed: again.changed }).toEqual({ bytes, changed: true })
+      // Opened again: only its first page is asked, to see it is still that version.
+      const again = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array }
+      expect(Buffer.from(again.data)).toEqual(bytes)
       expect(sent('thread.handedFile')).toHaveLength(1)
       await invoke('threads:handedFileStates', REMOTE, 'message-4')
       expect(sent('thread.handedFileStates').map((call) => call.params)).toEqual([{ threadId: REMOTE, messageId: 'message-4' }])
@@ -638,7 +638,7 @@ describe('a long thread of another computer', () => {
 
     it('plays a video from its copy, and copies nothing for a file that is not a video', async () => {
       const media = (await invoke('threads:handedFileMedia', REMOTE, 'message-4', 'hf_clip', '/home/them/clip.mp4')) as { url: string; mimeType: string; size: number }
-      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length, changed: true })
+      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length })
       expect(typeof media.url).toBe('string')
       expect(sent('thread.handedFile').map((call) => call.params)).toEqual([expect.objectContaining({ fileId: 'hf_clip', offset: 0 })])
       calls.length = 0

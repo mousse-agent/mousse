@@ -362,7 +362,6 @@ div.files-video-preview {
 /* A handed file of another computer's thread, read-only: a bar with its notice and Save as…, then the file. */
 .files-handed { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .files-handed-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
-.files-handed-notice { min-width: 0; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .files-handed-bar > .handed-file-save { margin-left: auto; }
 .files-handed .handed-file-save,
 .files-conflict-actions > .handed-file-save { display: inline-flex; align-items: center; gap: 6px; }

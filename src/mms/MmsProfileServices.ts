@@ -8,6 +8,7 @@ import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
 import { entryLabel, settingsToolHost } from './settings/saveSettings'
+import type { SentVoiceAsk } from './run/voiceAsk'
 import { putSettingsBack } from './run/mcp/appTools/settings'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
@@ -32,7 +33,6 @@ import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
 import { OwnerAddress } from './settings/OwnerAddress'
 import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSettings, type MousseSettingsUpdate } from '../shared/settings'
-import { settingsVoiceHost } from './run/mcp/appTools/voice'
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
@@ -1268,6 +1268,7 @@ export class MmsProfileServices {
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
       devices: async () => this.botReach?.devices(),
       noteHeard: (threadId, parts) => { this.orchestrator.heardReplies.note(threadId, parts) },
+      voiceAnswer: (botId, askId, values, from) => this.orchestrator.voiceAsks.answer({ botId }, askId, values, from),
       forgetHeard: (threadId) => { this.orchestrator.heardReplies.forget(threadId) },
       // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
       secretsHeld: (threadId) => {
@@ -1762,12 +1763,11 @@ export class MmsProfileServices {
     const botSettings = settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }))
     this.orchestrator.setSettingsTools(botSettings)
     this.personalBots?.service.setSettingsUndo((undo) => putSettingsBack(undo, botSettings))
-    // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
-    this.orchestrator.setVoiceTools(settingsVoiceHost(
-      this.settings,
-      (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
-      (conversation) => this.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: conversation } })
-    ))
+    // What an agent's voice tool asks of a voice chat on this computer reaches its windows; one on another device is
+    // asked through that device's live view of the thread or bot (`bridge/live`).
+    this.orchestrator.on('voice-ask', ({ ask, to }: SentVoiceAsk) => {
+      if (!to) this.events.emit({ channel: 'protocol:event', data: { type: 'voice.ask', data: ask } })
+    })
     this.orchestrator.setScheduledJobs({
       jobLimits: () => config.agentJobLimits(),
       // A bot's schedules are the bot's: an agent's schedule tools never see or change them.

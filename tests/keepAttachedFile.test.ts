@@ -8,6 +8,8 @@
  * - what it is: a file, a folder, empty, gone; its size at and over the limit; a name Windows refuses;
  * - what happens meanwhile: it changes once, it never stops changing, it is sent again (as it was, or changed), the copy
  *   was edited, the thread is deleted, the disk is nearly full, the disk fills up;
+ * - a file an agent hands over (`files_attach`), by the same copying: in its project, changing meanwhile, handed again, in a
+ *   folder of sign-ins (also by a link), over the limit, with no room;
  * - who asks: a window here; the CLI, another computer's call and an agent's shell, which never may, by that call or by
  *   naming a path in a message.
  */
@@ -46,6 +48,7 @@ vi.mock('node:fs', async (actual) => {
 
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { forgetResolvedSensitiveFolders } from '../src/mms/files/sensitiveFolders'
+import { checkHandedFiles } from '../src/mms/handedFiles/attach'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../src/mms/protocol/types'
 import { keepAttachedFile, threadFilesFolder } from '../src/mms/threadFiles/keepCopy'
@@ -187,6 +190,54 @@ describe('what happens while it is copied', () => {
     expect(keptFiles()).toEqual([])
     during.write = undefined
     expect(dirname(await keep(source))).toBe(folder())
+  })
+})
+
+describe('a file an agent hands over', () => {
+  const shown = () => join(threadDir, 'shown-files')
+  const hand = async (path: string) => (await checkHandedFiles({ files: [{ path }] }, { folder: project, threadDir, held: [] })).files[0]!
+  const copyOf = (kept: string) => join(shown(), ...kept.split('/'))
+
+  it('is kept under its own name, from the project too, before the call answers; the same file again is that copy', async () => {
+    const source = write(join(project, 'out', 'report.md'), '# Report')
+    const file = await hand('out/report.md')
+    expect(file).toMatchObject({ path: source, size: 8 })
+    expect(basename(file.kept!)).toBe('report.md')
+    expect(readFileSync(copyOf(file.kept!), 'utf8')).toBe('# Report')
+    expect((await hand(source)).kept).toBe(file.kept)
+    write(source, '# Report 2')
+    expect((await hand(source)).kept).not.toBe(file.kept)
+    expect(readFileSync(copyOf(file.kept!), 'utf8')).toBe('# Report')
+    expect(readdirSync(shown())).toHaveLength(2)
+  })
+
+  it('that changes while it is copied is recorded as the version that was kept', async () => {
+    const source = write(join(project, 'a.log'), 'one')
+    let grown = false
+    during.write = () => { if (!grown) { grown = true; writeFileSync(source, 'one two') } }
+    const file = await hand(source)
+    expect([file.size, file.modifiedAt]).toEqual([7, statSync(source).mtime.toISOString()])
+    expect(readFileSync(copyOf(file.kept!), 'utf8')).toBe('one two')
+    expect(readdirSync(shown())).toHaveLength(1)
+  })
+
+  it('is a link only, with no part of it left, when it is a sign-in, too large, or does not fit on the disk', async () => {
+    const key = write(join(base, 'user', '.ssh', 'id_ed25519'), 'private')
+    symlinkSync(join(base, 'user', '.ssh'), join(project, 'notes'), 'junction')
+    const large = write(join(project, 'large.bin'), '')
+    truncateSync(large, MAX_STAGED_FILE_BYTES + 1)
+    for (const path of [key, join(project, 'notes', 'id_ed25519'), large]) {
+      const { path: named, kept } = await hand(path)
+      expect([named, kept]).toEqual([path, undefined])
+    }
+    expect(existsSync(shown())).toBe(false)
+    const small = write(join(project, 'small.txt'), 'four')
+    during.free = ROUTED_STAGE_DISK_RESERVE_BYTES + 3
+    expect((await hand(small)).kept).toBeUndefined()
+    during.free = undefined
+    during.write = () => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }) }
+    expect((await hand(small)).kept).toBeUndefined()
+    expect(readdirSync(shown())).toEqual([])
   })
 })
 

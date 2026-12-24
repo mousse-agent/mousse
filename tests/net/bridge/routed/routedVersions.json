@@ -1284,6 +1284,11 @@
     "digest": "2a27f073e7829290",
     "security": "926c4af141d1208d"
   },
+  "threads.voiceAnswer": {
+    "version": 1,
+    "digest": "7f6d30dc5c0827f3",
+    "security": "926c4af141d1208d"
+  },
   "usage.history": {
     "version": 1,
     "digest": "f3df56718390264d",

@@ -220,6 +220,7 @@ export const BOT_METHODS = {
   // What the owner did not hear of its replies in voice chat (`HeardPart`); the bot is told with its next turn. Kept only
   // in memory, and a send waits for it, so it is not kept in the request ledger.
   'bots.chat.heard': { level: 'use', local: chat(['botId', 'parts']), remote: { capability: 'chat', mutating: false, required: ['botId', 'parts'] }, refs: BY_BOT },
+  'bots.chat.voiceAnswer': { level: 'use', local: chat(['botId', 'askId', 'values']), remote: { capability: 'chat', mutating: false, required: ['botId', 'askId', 'values'] }, refs: BY_BOT },
   // The owner's Undo on Mousse's line about settings the bot changed: a person's at a Mousse window, here or on another
   // device, as for `bots.chainHold.answer`.
   'bots.settings.undo': {

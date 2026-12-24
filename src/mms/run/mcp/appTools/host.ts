@@ -31,7 +31,6 @@ import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
 import type { SettingsToolHost } from './settings'
-import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
 import type { AppToolTurn, ToolLedger } from './types'
@@ -740,8 +739,8 @@ export interface AppToolHost extends DelegationToolsHost {
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
-  /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
-  voice?(): VoiceSettingsToolHost | undefined
+  /** Asks the device the person talks on to read or change its voice chat settings, or to end the voice chat; absent: unavailable. */
+  voice?(): Pick<import('../../voiceAsk').VoiceAsks, 'ask'> | undefined
   /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
   settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
