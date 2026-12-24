@@ -23,6 +23,7 @@ import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
+import { secretTools } from '../../src/mms/run/mcp/appTools/secrets'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotTurnPayload } from '../../src/mms/run/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
@@ -226,7 +227,8 @@ describe('a watcher ends and wakes the bot once', () => {
  *
  * Inputs: the turn reads the result or not (`watch_list`, the real tool); it ends done, failed, stopped, cut by a restart,
  * or with its last words still on their way; one command or several; another turn of the owner's reads it instead; the
- * owner writes on meanwhile; a wake-up at a time, and a thread's end read with `thread_wait`, which come the same way.
+ * owner writes on meanwhile; the turn waits for its owner (a permission card, a secret); its reply can't be written; a
+ * wake-up at a time, which no tool could have read, and a thread's end read with `thread_wait` (botNoticeQueue).
  * After every one: no result is answered twice, and none is lost.
  */
 describe('a command that ends while the turn that started it still runs', () => {
@@ -368,13 +370,57 @@ describe('a command that ends while the turn that started it still runs', () => 
     expect(wakeTurn(second!)?.status).toBe('running')
   })
 
-  it('a wake-up at a time, due while that turn runs, waits for it too', async () => {
+  it('the turn stops at a permission card: the wake runs at once, not once the owner answers', async () => {
+    const { turn, ids: [id], end } = await busy()
+    await end()
+    expect(wakeTurn(id!)?.status).toBe('queued')
+    turn.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'To clean up.' })
+    await finish(f, turn.payload, 'completed', { text: 'May I clean up?' })
+    expect(f.store.activation(turn.activation.id)?.status).toBe('waiting_grant')
+    expect(wakeTurn(id!)?.status).toBe('running')
+    expect(said().at(-1)).toBe('May I clean up?')
+  })
+
+  it('a call of the turn waits for the owner (`secret_request`): the wake runs at once; one after the answer waits for the reply', async () => {
+    const { turn, ids: [first, second], end } = await busy(2)
+    await end(0)
+    expect(wakeTurn(first!)?.status).toBe('queued')
+    let answer!: (outcome: unknown) => void
+    const secret = secretTools({ secrets: () => ({ request: () => new Promise((resolve) => { answer = resolve }) }) } as never).find((tool) => tool.name === 'secret_request')!
+    const asked = secret.handler({ label: 'Key', reason: 'To sign in' }, {
+      caller: { threadId: turn.payload.threadId, runId: turn.payload.runId, provider: 'pi', accessLevel: 'lineage' },
+      turn: { threadId: turn.payload.threadId, runId: turn.payload.runId, bot: turn.prepared.authority },
+      toolCallId: 'secret', signal: new AbortController().signal, transport: 'mcp'
+    } as unknown as ToolCallContext)
+    await flush()
+    expect(wakeTurn(first!)?.status).toBe('running')
+    await finish(f, (await start(f, wakeTurn(first!)!.id)).payload, 'completed', { text: 'The first went through.' })
+    answer({ kind: 'declined' })
+    await asked
+    await end(1)
+    expect(wakeTurn(second!)?.status).toBe('queued')
+    await finish(f, turn.payload, 'completed', { text: 'No key, then.' })
+    expect(wakeTurn(second!)?.status).toBe('running')
+  })
+
+  it('its reply can\'t be written: the wake still runs', async () => {
+    const { turn, ids: [id], end } = await busy()
+    await end()
+    f.runs.markTerminal(turn.payload.runId, 'completed')
+    f.bots.settle(turn.payload, { runOnly: true })
+    await flush()
+    vi.spyOn(BotChatProjection.prototype, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
+    f.bots.settle(turn.payload, { text: 'I started it.' })
+    await flush()
+    expect(wakeTurn(id!)?.status).toBe('running')
+  })
+
+  it('a wake-up at a time, due while that turn runs, starts at once: no tool could have told the turn', async () => {
     const turn = await chat('Check in a minute', 'timed')
     const { wakeId } = await f.bots.tools.wakes!.add(botId, turn.activation.id, { brief: 'Check it.', dueAt: new Date(f.clock.now + 60_000).toISOString() })
     f.clock.now += 61_000
     await f.bots.deliverDueReminders()
-    expect(wakeTurn(wakeId)?.status).toBe('queued')
-    await finish(f, turn.payload, 'completed', { text: 'I will check.' })
+    expect(f.store.activation(turn.activation.id)?.status).toBe('running')
     expect(wakeTurn(wakeId)?.status).toBe('running')
   })
 })
