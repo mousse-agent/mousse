@@ -19,7 +19,7 @@ import type {
 import { usageText } from './usageText'
 import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
-import { onlineVoiceAbility, voiceOf, type VoiceModel } from '../../shared/voiceModels'
+import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
@@ -347,6 +347,7 @@ export class ProviderAuthService {
     const models = this.models.getModels(id).map((model) => {
       // A local model's window is the one the server runs it at; unknown is shown as unknown, not as the 4K plan.
       const local = isLocal ? this.local.facts(id, model.id) : undefined
+      const voice = isLocal ? this.local.voiceAbility(id, model.id) : undefined
       const efforts =
         getModelEffortLevels(model) ??
         (model.reasoning ? getSupportedThinkingLevels(model).filter((level) => level !== 'off') : undefined)
@@ -359,6 +360,7 @@ export class ProviderAuthService {
         ...(localDefault ? { defaultEffort: localDefault } : {}),
         ...(model.input.includes('image') ? { images: true as const } : {}),
         ...(model.contextWindow > 0 && !(local && !local.loadedWindow && !local.windowOverride) ? { contextWindow: model.contextWindow } : {}),
+        ...(voice && voice !== UNSAID_VOICE_ABILITY && (voice.listen || voice.speak) ? { speech: true as const } : {}),
         ...(local ? { local } : {})
       }
     })

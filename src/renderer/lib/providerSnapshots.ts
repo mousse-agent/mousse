@@ -4,6 +4,7 @@ import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, typ
 import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationKind, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
+import { firstChatModel } from '../../shared/voiceModels'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorLine } from './errorText'
 import { providerIconKey, syncInstanceIcons } from './providerIcons'
@@ -720,6 +721,7 @@ function pickerModel(model: InstanceSnapshot['models']['entries'][number], catal
     ...(effortDescriptions ? { effortDescriptions } : {}),
     ...(model.capabilities.thinkingOff === false || catalog?.thinkingOff === false ? { thinkingOff: false as const } : {}),
     ...(catalog?.speed ? { speed: catalog.speed } : {}),
+    ...(catalog?.speech ? { speech: true as const } : {}),
     ...(model.older ? { older: true as const } : {})
   }
 }
@@ -836,16 +838,16 @@ export function pickerIdFor(selection: { instanceId?: string; llmProvider: strin
 /**
  * The model a composer starts on when no usable default was chosen: the first provider in picker
  * order that is ready (else the first offered at all), on its first listed model, which a provider
- * lists as its default. Undefined while the picker offers nothing.
+ * lists as its default. Models known to be for speech do not count. Undefined while the picker offers nothing else.
  */
 export function fallbackModel(providers: readonly PickerProvider[]): ModelOverride | undefined {
-  const offered = providers.filter((provider) => provider.models.length > 0)
+  const offered = providers.filter((provider) => firstChatModel(provider.models))
   const provider = offered.find((entry) => entry.status?.tone === 'ready') ?? offered[0]
   if (!provider) return undefined
   return {
     instanceId: provider.instanceId,
     llmProvider: provider.llmProvider,
-    model: provider.models[0]!.id
+    model: firstChatModel(provider.models)!.id
   }
 }
 

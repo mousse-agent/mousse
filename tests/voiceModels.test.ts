@@ -381,6 +381,12 @@ describe('OpenRouter and addresses the person added', () => {
     expect(model && { listen: Boolean(model.can.listen), speak: Boolean(model.can.speak), unsaid: Boolean(model.unsaid) }).toEqual(expected)
   })
 
+  it('marks the models that are for speech in the list chats pick from, and no other', async () => {
+    const mine = await connect([{ id: 'whisper-1' }, { id: 'my-ears', task: 'automatic-speech-recognition' }, { id: 'omni', input_modalities: ['text', 'audio'], output_modalities: ['text', 'audio'] }, { id: 'qwen3' }])
+    const models = service.getCatalogLlmProviders().find((entry) => entry.id === mine.id)!.models
+    expect(models.map((model) => [model.id, Boolean(model.speech)])).toEqual([['whisper-1', true], ['my-ears', true], ['omni', false], ['qwen3', false]])
+  })
+
   it('does either with a model whose server does not say, sending no voice', async () => {
     const mine = await connect([{ id: 'my-model' }])
     await service.synthesizeSpeech({ providerId: mine.id, modelId: 'my-model', text: 'Hi' })
