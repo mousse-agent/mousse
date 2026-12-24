@@ -80,11 +80,16 @@
         "src/mms/workspace/ThreadWorkspaceManager.ts",
         "src/mms/worktree/spareWorktree.ts",
         "src/mms/git/runGitProcess.ts",
+        "src/mms/git/stoppedGitTree.ts",
+        "src/mms/worktree/checkoutSlotProcess.ts",
+        "src/mms/worktree/worktreeCheckout.ts",
         "tests/spareWorktree.test.ts",
-        "tests/run/earlyCheckoutPreparation.test.ts"
+        "tests/run/earlyCheckoutPreparation.test.ts",
+        "tests/run/checkoutChild.ts",
+        "tests/gitCancellation.test.ts"
       ],
       "claimedAt": "2026-12-24T09:28:28.822Z",
-      "expiresAt": "2026-12-24T11:28:28.822Z"
+      "expiresAt": "2026-12-24T13:51:59.470Z"
     },
     {
       "task": "parallel-step-goes-on",
