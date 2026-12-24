@@ -992,8 +992,9 @@ export function profileGroups(profile: string) {
         // restarts by itself, and that says nothing about the Groups shown.
         if (!changed) {
           useGroupsStore.setState({
-            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null,
-            ...(next ? {} : { pendingCreation: null })
+            creation: port.creation
+              ? { port: port.creation, scope: port.creation.recoveryScope, ...(next ? {} : { away: true as const }) }
+              : null
           })
           if (waiting) void state().refresh()
         } else {

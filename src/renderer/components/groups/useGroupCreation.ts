@@ -1,29 +1,18 @@
 import { bounded, displayServerHost } from './groupReview'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { GroupCreateRequest, ServerCandidate } from '../../../shared/groups'
-import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
+import { createAfterSignIn, startGroup } from '../../stores/groupCreations'
+import { useChatsStore } from '../../stores/chatsStore'
 import { type CreationSession, useGroupsStore } from '../../stores/groupsStore'
 
-type Step = 'draft' | 'link' | 'review' | 'signIn' | 'check' | 'consent' | 'finished'
+type Step = 'draft' | 'link' | 'review' | 'signIn'
 type Active = () => boolean
 const groups = useGroupsStore.getState
 const id = () => crypto.randomUUID().replaceAll('-', '')
-const failure = (code?: string) =>
-  code === 'expired' ? 'Setup expired. You can create a new Group.'
-  : code === 'cancelled' ? 'Group creation cancelled.'
-  : code === 'limit' || code === 'group_limit'
-    ? 'Group limit reached'
-    : code === 'hosted_unsupported'
-      ? 'Mousse Plus Groups need a newer Mousse on this computer.'
-      : code === 'hosted_not_ready'
-        ? 'Mousse Plus Groups are still getting ready on this computer. Try again in a minute.'
-        : 'Could not create this Group. Try again.'
-
-const stillCreating = 'Your Group is still being set up. Check status again in a minute.'
 
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session
-  const [step, setStep] = useState<Step>(() => (groups().pendingCreation ? 'check' : 'draft'))
+  const [step, setStep] = useState<Step>('draft')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [candidate, setCandidate] = useState<ServerCandidate>()
@@ -32,10 +21,10 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const input = useRef<HTMLInputElement>(null)
   // The setup code, kept apart from the link field; both go to the client together, once.
   const codeInput = useRef<HTMLInputElement>(null)
-  const offerInvite = useRef<(() => void) | undefined>(undefined)
   const preparing = useRef<string | undefined>(undefined)
   const generation = useRef(0)
   const running = useRef(false)
+  const submitted = useRef(false)
 
   function cancel() {
     generation.current++
@@ -44,17 +33,13 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     if (codeInput.current) codeInput.current.value = ''
     const operationId = preparing.current
     preparing.current = undefined
+    createAfterSignIn(null)
     if (operationId) void port['groups.cancel']({ operationId }).catch(() => {})
   }
   useLayoutEffect(() => cancel, [session])
   function dismiss() {
     cancel()
     close()
-  }
-  function finish() {
-    const offer = offerInvite.current
-    dismiss()
-    offer?.()
   }
   function back() {
     cancel()
@@ -79,21 +64,13 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     try {
       await task(active)
     } catch {
-      if (active() && step === 'draft' && !server && !groups().pendingCreation) {
-        cancel()
-        setBusy(false)
-        setError('Could not prepare your Group. Try again.')
-        return
-      }
       if (active())
         setError(
-          groups().pendingCreation
-            ? 'Check the status of your Group before trying again.'
-            : step === 'link' || step === 'review'
-              ? 'Could not verify this server. Check the link and try again.'
-              : step === 'signIn'
-                ? 'Sign-in unavailable. Try again.'
-                : 'Could not complete this step. Try again.'
+          step === 'link' || step === 'review'
+            ? 'Could not verify this server. Check the link and try again.'
+            : step === 'signIn'
+              ? 'Sign-in unavailable. Try again.'
+              : 'Could not complete this step. Try again.'
         )
     } finally {
       if (active()) {
@@ -191,170 +168,46 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setStep('draft')
     })
 
-  /**
-   * Creating waits for the service's own answer, not a fixed few seconds: the service bounds each step of a hosted
-   * setup (the Group client, Plus and the node), and a first hosted Group can take longer than other calls. When that
-   * answer is lost or late, what this computer saved says whether the Group exists, before anyone is told to check.
-   */
-  async function creating(request: GroupCreateRequest) {
-    try {
-      return await port['groups.create'](request)
-    } catch (error) {
-      const saved = await bounded(port['groups.status']({ operationId: request.opId })).catch(() => undefined)
-      if (saved?.state === 'created' || saved?.state === 'failed') return saved
-      throw error
-    }
+  /** The dialog is done as soon as the choices are valid: the Group is listed and open while it is set up. */
+  function submit(request: GroupCreateRequest) {
+    preparing.current = undefined
+    dismiss()
+    startGroup(request, server?.host)
   }
 
-  async function submit(
-    request: GroupCreateRequest,
-    active: Active,
-    sameSelection: Active,
-    check = false
-  ) {
-    if (!check) {
-      // From here on, closing only dismisses progress. A new dialog must
-      // reconcile this exact request before it can start another one.
-      preparing.current = undefined
-      useGroupsStore.setState({ pendingCreation: { request, host: server?.host } })
-      setStep('check')
+  function create(choices: Pick<GroupCreateRequest, 'name' | 'agentIds' | 'projectId'>) {
+    // A second press can come before the dialog is gone.
+    if (submitted.current || running.current || groups().creation !== session) return
+    const request: GroupCreateRequest = {
+      ...choices,
+      opId: (preparing.current ??= id()),
+      displayName: port.displayName,
+      target: server ? { serverHandle: server.serverHandle } : 'hosted'
     }
-    let result = check
-      ? await bounded(port['groups.status']({ operationId: request.opId }))
-      : await creating(request)
-    // A newer chat choice leaves the operation available for an explicit check.
-    if (!active() || !sameSelection()) return
-    if (check && result.state === 'retry') {
-      result = await creating(request)
-      if (!active() || !sameSelection()) return
-    }
-    if (result.state === 'failed') {
-      useGroupsStore.setState({ pendingCreation: null })
-      setStep('finished')
-      setError(failure(result.errorCode))
-      return
-    }
-    if (result.state !== 'created') {
-      setError(stillCreating)
-      return
-    }
-    // Wait for the service's bounded info reads instead of cutting off a newly created Group at 10 seconds.
-    let verifying = true
-    const opened = await useChatsStore
-      .getState()
-      .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
-      .finally(() => {
-        verifying = false
-      })
-    if (!active()) return
-    if (!opened) {
-      setError('Your Group is not available yet. Check again to open it.')
-      return
-    }
-    useGroupsStore.setState({ pendingCreation: null })
-    const { target, invitations } = groups()
-    if (invitations && target?.groupId === result.groupId) {
-      const selected = captureChatSelection()
-      offerInvite.current = () => {
-        const state = groups()
-        if (
-          selected() &&
-          state.target === target &&
-          state.view &&
-          state.invitations === invitations &&
-          invitations.allowed(state.view)
-        )
-          state.show('invite')
-      }
-    }
-    if (request.agentIds?.length) {
+    if (!server && port.signedIn === false) {
       setDraft(request)
-      setStep('consent')
-    } else finish()
+      setStep('signIn')
+      return
+    }
+    submitted.current = true
+    submit(request)
   }
-
-  const create = (choices: Pick<GroupCreateRequest, 'name' | 'agentIds' | 'projectId'>) =>
-    run(async (active) => {
-      if (groups().pendingCreation) return
-      const sameSelection = captureChatSelection()
-      const opId = (preparing.current ??= id())
-      const request: GroupCreateRequest = {
-        ...choices,
-        opId,
-        displayName: port.displayName,
-        target: server ? { serverHandle: server.serverHandle } : 'hosted'
-      }
-      if (!server) {
-        const result = await bounded(port['groups.prepare']({ draftId: opId, target: 'hosted' }))
-        if (!active()) return
-        if (result.state === 'sign_in') {
-          setDraft(request)
-          setStep('signIn')
-          return
-        }
-        if (result.state !== 'ready') {
-          cancel()
-          setBusy(false)
-          setError(failure(result.errorCode))
-          return
-        }
-      }
-      await submit(request, active, sameSelection)
-    })
   const signIn = (paste: boolean) =>
     void run(async (active) => {
-      if (!draft || draft.target !== 'hosted') return
-      const sameSelection = captureChatSelection()
+      if (!draft) return
       if (!paste && input.current) input.current.value = ''
+      const codeHandle = paste ? takeInput() : undefined
+      // The new account replaces this dialog's session, maybe before the answer below: the Group starts with it.
+      createAfterSignIn(draft)
       const result = await bounded(
         port['groups.confirm']({
           operationId: draft.opId,
           decision: 'sign_in',
-          ...(paste ? { codeHandle: takeInput() } : {})
+          ...(codeHandle ? { codeHandle } : {})
         })
       )
       if (!active()) return
       if (result.state !== 'ready' || result.serverHandle) throw new Error()
-      await submit(draft, active, sameSelection)
-    })
-  const cancelCreation = () => void run(async (active) => {
-    const pending = groups().pendingCreation
-    if (pending?.request.target !== 'hosted') return
-    const result = await bounded(port['groups.cancel']({operationId: pending.request.opId}))
-    if (!active()) return
-    if (result.state === 'active') return submit(pending.request,active,captureChatSelection(),true)
-    if (result.state === 'cancelling') {
-      setError('Cancellation requested. Check status to confirm.')
-      return
-    }
-    useGroupsStore.setState({ pendingCreation: null })
-    dismiss()
-  })
-  const check = () =>
-    void run(async (active) => {
-      const pending = groups().pendingCreation
-      if (pending) await submit(pending.request, active, captureChatSelection(), true)
-    })
-  const addAgents = () =>
-    void run(async (active) => {
-      if (!draft?.agentIds?.length) return
-      const result = await bounded(
-        port['groups.confirm']({ operationId: draft.opId, decision: 'add_agents' })
-      )
-      if (!active()) return
-      if (result.state !== 'ready') {
-        setError('Your Group is ready. Could not add agents.')
-        return
-      }
-      if (!offerInvite.current) {
-        void groups().refresh()
-        dismiss()
-        return
-      }
-      // The consent write already succeeded. A stalled roster refresh must not
-      // prompt another write or offer an invite against the previous snapshot.
-      await bounded(groups().refresh()).catch(() => undefined)
-      if (active()) finish()
     })
   function chooseServer() {
     cancel()
@@ -369,17 +222,12 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     candidate,
     input,
     codeInput,
-    draft,
     dismiss,
-    finish,
     back,
     chooseServer,
     discover,
     confirm,
     create,
-    signIn,
-    check,
-    cancelCreation,
-    addAgents
+    signIn
   }
 }

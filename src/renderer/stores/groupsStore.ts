@@ -8,7 +8,6 @@ import type {
   GroupCreationAdapter,
   GroupJoinAdapter,
   GroupJoinRequest,
-  GroupCreateRequest,
   InviteRequest,
   InviteResult,
   PendingDecision,
@@ -404,7 +403,12 @@ async function applyChange(
 }
 
 // A new connection always has a distinct identity, even when the port is reused.
-export type CreationSession = { port: GroupCreationAdapter; scope: string }
+export type CreationSession = {
+  port: GroupCreationAdapter
+  scope: string
+  /** The helper is away, so `scope` does not say who is signed in: only a private server can be used. */
+  away?: true
+}
 
 // One immutable request per Group in this connection. Never retain the
 // locator, the response or a roster in recovery state.
@@ -544,12 +548,13 @@ interface GroupsState {
     view: GroupView,
     input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }
   ): Promise<void>
-  pendingCreation: { request: GroupCreateRequest; host?: string } | null
+  /** Verifies a Group just made or joined and lists it. Opens it too, unless `shown` says the person is elsewhere. */
   openReceipt(
     groupId: string,
     channelId: string | undefined,
     current: () => boolean,
-    joinedMemberId?: string
+    joinedMemberId?: string,
+    shown?: () => boolean
   ): Promise<boolean>
   profile: string | null
   chat: ProfileChat | null
@@ -606,7 +611,6 @@ const initial = {
   transfer: null,
   transferSignal: 0,
   creation: null,
-  pendingCreation: null,
   chat: null,
   edits: null,
   sendMentions: false,
@@ -1107,19 +1111,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async connect(profile, port) {
       if (profile !== get().profile) return
-      const previous = get().creation
       const creation = port?.creation
         ? { port: port.creation, scope: port.creation.recoveryScope }
         : null
-      // Reattaching retires callbacks even when the same authority can recover the receipt.
-      const pendingCreation =
-        port === api &&
-        creation?.scope &&
-        previous &&
-        previous.port === creation.port &&
-        previous.scope === creation.scope
-          ? get().pendingCreation
-          : null
       // The same attachment connecting again (another account scope) keeps the open Group selected: the refresh below
       // reads it again, and closes it when this account is not in it.
       const target = port && port === api ? get().target : null
@@ -1364,7 +1358,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             }
           : null,
         creation,
-        pendingCreation,
         // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
         departure: get().departure?.stage === 'confirm' ? null : get().departure,
         expanded: new Set(prefs().expanded)
@@ -1615,7 +1608,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     closeJoin() {
       set({ joinOpen: false })
     },
-    async openReceipt(groupId, channelId, current, joinedMemberId) {
+    async openReceipt(groupId, channelId, current, joinedMemberId, shown = () => true) {
       const port = api
       if (!port || !current() || !groupId) return false
       const owner = session
@@ -1644,6 +1637,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const currentSummary = groups.find((g) => g.groupId === groupId)!
       const view = checkDetails(currentSummary, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
+      if (!shown()) {
+        expand(groupId, true)
+        set({ groups })
+        // A list already being read can be older than this Group: it would drop it again, or add it a second time under
+        // the id a discovery gave it. Whoever asked for a relist asks again.
+        relists++
+        if (get().refreshing) void get().refresh()
+        return true
+      }
       resetRetry()
       navigation++
       read++
