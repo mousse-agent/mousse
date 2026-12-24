@@ -169,6 +169,20 @@ it('the last line of a reply that stays open is said while the agent thinks or w
   expect(spoken).toEqual([FULL, CLEAN, 'All tests passed.'])
 })
 
+it.each([
+  { where: 'in a sentence', before: 'The build failed bec', after: 'ause the disk was full.', heard: [FULL] },
+  { where: 'in a code block', before: `${FULL}\n\n\`\`\`\n# Free some room. Then build.`, after: `\nnpm run clean\n\`\`\`\n\n${CLEAN}`, heard: [FULL, CLEAN] }
+])('a stop $where does not end the line', async ({ before, after, heard }) => {
+  await ask()
+  show(writes('a1', before))
+  await wait(5_000)
+  show(writes('a1', before + after))
+  ends('t1')
+  await wait(20_000)
+  expect(spoken.join(' ')).not.toMatch(/Free|clean\b/)
+  expect(spoken.filter((line) => heard.includes(line))).toEqual(heard)
+})
+
 it('a subagent\'s tool does not cut a line that is still being written', async () => {
   await ask()
   show(writes('a1', 'The build failed bec'), tool('c1', { activity: { parentId: 'subagent' } as never }))

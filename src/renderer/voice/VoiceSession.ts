@@ -44,8 +44,8 @@ const END_LATE_REPLY_GRACE_MS = 400
 /** Words wait at most this long for the note of what was not heard: a computer that does not answer never holds them. */
 const NOTE_HEARD_WAIT_MS = 1_500
 /**
- * A line nobody has added to for this long is whole, and its last sentence is said. Nothing else tells: a tool, the next
- * line or the turn's end can come minutes later, while the agent thinks or waits for a command.
+ * A line that ends a sentence and that nobody has added to for this long is whole, and its last sentence is said. Nothing
+ * else tells: a tool, the next line or the turn's end can come minutes later, while the agent thinks or waits for a command.
  */
 const LINE_WHOLE_MS = 1_000
 
@@ -879,7 +879,7 @@ export class VoiceSession {
     reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
     clearTimeout(this.lineTimer)
-    this.lineTimer = setTimeout(() => this.finishStretch(), LINE_WHOLE_MS)
+    this.lineTimer = setTimeout(() => { if (this.reply?.speaker?.whole()) this.finishStretch() }, LINE_WHOLE_MS)
   }
 
   /** The first sound of `speaker`. */
