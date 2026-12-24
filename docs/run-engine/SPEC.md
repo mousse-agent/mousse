@@ -171,6 +171,7 @@ Extract from `src/mms/net/store/database.ts`:
 - `src/mms/run/db/ProfileDatabase.ts`: `node:sqlite` `DatabaseSync`, `PRAGMA foreign_keys=ON; busy_timeout=5000; journal_mode=WAL; synchronous=FULL`, `quick_check` on open, `BEGIN IMMEDIATE` transactions, nested-transaction depth, `assertSynchronous` (a transaction callback returning a Promise throws), `afterCommit` deferred callbacks, `checkpoint(point)` fault-injection hook, 0o600 perms, symlink refusal.
 - Do **not** import Net's `NetError`; define `RunStoreError` with codes `storage_full | storage_corrupt | storage_unreadable | stale_write | bad_request | internal`.
 - One connection per profile. Transactions are synchronous and short; provider I/O never runs inside one.
+- **No `VACUUM` of `run.db`, and no larger pages.** Measured in December 2026 on a copy of a 275 MiB database: it had no free pages, and a rebuild returned 3.8 MiB, less than half an average day of new events. The rebuild held the write lock for 7.3 s, past the 5 s `busy_timeout`, so a write made meanwhile failed with `database is locked`; it also wrote a 274 MiB WAL. Pages of 16 KiB save 27 MiB, but each event commit then writes 3.3 times as much to the WAL. The space is events that `runs.wait`, `thread_read` and restart notes read, so a smaller file needs a retention design, not maintenance.
 
 ## 9. Testing
 
