@@ -196,7 +196,7 @@ import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { access, realpath as realpathNative } from 'node:fs/promises'
+import { access, realpath as realpathNative, stat } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
@@ -1134,6 +1134,28 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
   return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+}
+
+/**
+ * Runs a person's save of the file at `path`. A file an agent of the thread handed over there, which still opens there,
+ * opens as they saved it from now on (`HandedFile.edited`), not as the copy kept of it.
+ */
+async function saveHandedFile<T>(ctx: HandlerContext, threadId: string | undefined, path: string, save: () => Promise<T>): Promise<T> {
+  if (!threadId || !isPerson(ctx.connection) || ctx.routedAgent) return await save()
+  const real = await realpathNative(path).catch(() => path)
+  await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
+  const handed = ctx.mms.orchestrator.getMessages(threadId).flatMap((message) => handedFilesOf(message.handedFiles)).filter((file) => file.realPath === real)
+  const now = await Promise.all(handed.map((file) => handedFileNow(file, ctx.mms.threads.getThreadDir(threadId))))
+  const ids = new Set(handed.filter((file, index) => now[index]!.path === file.path).map((file) => file.id))
+  const saved = await save()
+  if (ids.size) try {
+    const { size, mtime } = await stat(real)
+    ctx.mms.orchestrator.noteHandedFilesEdited(threadId, ids, { size, modifiedAt: mtime.toISOString() })
+  } catch (error) {
+    // The file is saved, whatever the reply says of it.
+    console.warn("a person's save of a handed file could not be noted", { threadId, error: error instanceof Error ? error.message : String(error) })
+  }
+  return saved
 }
 
 /** The calls that take a browsed folder (`root`). */
@@ -6324,7 +6346,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const name = guard.contained ? asString(p.path, 'path', 4096) : path
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
         await guard.prepare?.(folder, name, 'write').catch(() => undefined)
-        const saved = await ctx.mms.fileService.saveFile(folder, name, content, revision, guard)
+        const saved = await saveHandedFile(ctx, asOptionalString(p.threadId, 256), resolve(folder, name), () => ctx.mms.fileService.saveFile(folder, name, content, revision, guard))
         ctx.mms.lineEditStats.record('manual', saved.lineEdits)
         return { path, revision: saved.revision }
       })

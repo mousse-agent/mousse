@@ -3708,6 +3708,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           }
           // A personal bot: the run's final text, capped and framed as data from that thread.
           if (bot) {
+            const reader = bots?.()?.host
+            const turn = reader?.activationOf(ctx.caller.threadId)
+            if (turn) reader?.resultRead?.(turn.botId, turn.activationId, { runId: now.runId })
             const title = oneLine(titleOf(threadId) ?? threadId)
             const cut = resultText !== undefined && resultText.length > BOT_RESULT_CHARS
             return botData(`What thread «${title}» answered`, { status: 'finished', threadId, title, run: reported, ...(resultText !== undefined ? { resultText: cut ? `${resultText.slice(0, BOT_RESULT_CHARS)}…` : resultText, ...(cut ? { cut: true } : {}) } : {}) })

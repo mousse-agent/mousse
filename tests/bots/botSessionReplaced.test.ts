@@ -63,6 +63,23 @@ describe('a chat turn whose conversation was replaced', () => {
     expect(third.prepared.preamble).not.toContain(WISH)
   })
 
+  it.each(sides)('%s: a new conversation that is then compacted gets the memory once more, and the next turn starts over with it once', async (_name, turn) => {
+    const count = (text: string | undefined) => (text ?? '').split(WISH).length - 1
+    await finish(f, (await turn('u1')).payload, 'completed', { text: 'Hi.' })
+    const second = await turn('u2')
+    expect(count(second.prepared.replaced!().preamble)).toBe(1)
+    second.prepared.steer!.compacted()
+    const given = second.prepared.steer!.take()!
+    expect(count(given.text)).toBe(1)
+    second.prepared.steer!.accepted(given.token)
+    expect(second.prepared.steer!.peek()).toBeUndefined()
+    await finish(f, second.payload, 'completed', { text: 'OK.' })
+    const third = await turn('u3')
+    expect(third.prepared.history).toBe('cleared')
+    expect(count(third.prepared.preamble)).toBe(1)
+    expect(third.prepared.replaced).toBeUndefined()
+  })
+
   it.each([['failed'], ['interrupted']] as const)('a replacement whose turn %s is not gone on from: the next turn starts over with the whole pack', async (status) => {
     await finish(f, (await ownerTurn('u1')).payload, 'completed', { text: 'Hi.' })
     const second = await ownerTurn('u2')

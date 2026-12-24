@@ -30,7 +30,7 @@ it('keeps a reply in view while it arrives and folds, never a blank transcript, 
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
     const result = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
-    expect(result.runs.length).toBe(12)
+    expect(result.runs.length).toBe(14)
     for (const run of result.runs) {
       const where = `${JSON.stringify(run.scenario)}: ${JSON.stringify(run.samples.map(({ blank, reserve, distEnd, readTop }) => ({ blank, reserve, distEnd, readTop })))}`
       expect(run.samples.length, where).toBeGreaterThan(30)
