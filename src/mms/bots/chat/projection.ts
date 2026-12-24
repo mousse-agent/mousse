@@ -197,7 +197,10 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
 
 /** A message's cards as the app draws them: a gallery's pictures named by their files, or by their address on the web (`web`). */
 function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
+  // A command that started and ended in the same turn shows once, with its result.
+  const ended = new Set((cards ?? []).flatMap((card) => card.type === 'watcher_result' ? [card.watcherId] : []))
   return (cards ?? []).flatMap((card): BotChatCard[] => {
+    if (card.type === 'watcher' && card.started && ended.has(card.watcherId)) return []
     if (card.type === 'watcher_result') {
       const result = watcher(card.watcherId)
       return result ? [result] : []

@@ -1303,6 +1303,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         }
         const kept = call.deps.host.watchers?.output?.(call.botId, args.watcherId)
         if (!kept) return error('You have no background command with that id, running or ended in the last few hours. See watch_list.')
+        if (kept.end) call.deps.host.resultRead?.(call.botId, call.activationId, { watcherId: kept.id })
         const page = terminalPage(kept.output, {
           ...(typeof args.lines === 'number' ? { lines: args.lines } : {}),
           ...(typeof args.before === 'number' ? { before: args.before } : {}),
