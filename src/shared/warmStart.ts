@@ -1,3 +1,4 @@
+import type { ShownPlusAccount } from './netEngine/local'
 import type { ProfilePublicDto } from './profiles/types'
 import type { ProjectIconImage } from './projectIcon'
 import type { ChatMessage, Project, Thread, ThreadActivitySnapshot } from './types'
@@ -13,6 +14,9 @@ export interface WarmStartView {
   profileId: string
   /** That profile's name, colour and avatar, for the profile button. */
   profile?: ProfilePublicDto
+  /** The Mousse ID it was signed in with, for the same button; null when signed out, absent when that was not known. */
+  account?: ShownPlusAccount | null
+  /** The rows the sidebar draws at a start, not the whole list (`rowsAtStart` in main's `warmStartCache`). */
   threads: Thread[]
   projects: Project[]
   /** The thread the window showed, and its most recent messages. */

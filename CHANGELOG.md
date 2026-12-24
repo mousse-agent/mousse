@@ -612,6 +612,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Linux, Mousse connects again a few seconds sooner after "Restart to update", when it runs as a service that starts at login.
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
 - A bot's wake-up at a set time, or news that a thread needs you, no longer waits until the bot has finished its answer to you. When the bot is waiting for your answer, news of a finished command comes at once too.
+- When Mousse opens after an update, it keeps your account and your latest threads on screen and connects by itself, even when that takes a while. Before, it could look signed out, show old threads and wait for a click on Retry.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
