@@ -47,6 +47,11 @@
       "run": ["tests/run/earlyCheckoutPreparation.test.ts"]
     },
     {
+      "name": "spare worktree crash child runs the spare and checkout code in another process",
+      "when": ["tests/run/spareChild.ts", "src/mms/worktree/**", "src/mms/workspace/checkoutProcess.ts"],
+      "run": ["tests/spareWorktree.test.ts"]
+    },
+    {
       "name": "network and bridge reach the bundled net daemons and crash children",
       "when": ["src/mms/net/**", "src/mms/bridge/**", "src/shared/net/**", "src/shared/bridge/**"],
       "run": ["tests/net/**/*.test.ts"]

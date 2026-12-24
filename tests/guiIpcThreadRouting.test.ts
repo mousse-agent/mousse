@@ -44,7 +44,7 @@ import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
 import { isQualifiedId, qualifyId } from '../src/shared/threadRef'
-import type { TurnState } from '../src/shared/types'
+import type { QueuedMessage, TurnState } from '../src/shared/types'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { ThreadsSidebar } from '../src/renderer/components/ThreadsSidebar'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
@@ -393,6 +393,48 @@ describe('selecting a thread on another computer', () => {
     expect(received.filter((entry) => entry.channel === 'orchestrator:questionsPending').map((entry) => entry.data)).toEqual([
       { requestId: 'req-a', questions: [{ id: 'q', prompt: 'Which?', options: [] }], threadId: 'local-a' }
     ])
+  })
+
+  describe('a thread opened with messages in its queue', () => {
+    /** Opens a thread this window knows nothing about yet, and answers what its row and composer show. */
+    const shownOnOpen = async (threadId: string, answer: Record<string, unknown>): Promise<string> => {
+      const received: Array<Record<string, string>> = []
+      windows.push({ isDestroyed: () => false, webContents: { id: 7, send: (channel, data) => { if (channel === 'threads:activity') received.push(data as Record<string, string>) } } })
+      snapshotThread.mockImplementationOnce(async () => ({
+        messages: [], queue: [], claimed: [], activeTurn: { active: false, running: false }, connectionFailed: false, activity: 'idle', ...answer
+      }) as unknown as Awaited<ReturnType<typeof snapshotThread>>)
+      await invoke('threads:select', threadId)
+      return received.at(-1)?.[threadId] ?? 'idle'
+    }
+    const queued = (over: Partial<QueuedMessage> = {}): QueuedMessage =>
+      ({ id: 'q-1', threadId: 't', content: 'Then update the page title', enqueuedAt: '2026-01-01T00:00:00.000Z', order: 0, intent: 'normal', state: 'pending', ...over })
+    const failed = { reason: 'The folder is gone.', at: '2026-01-01T00:00:00.000Z', retryable: true }
+
+    // Nothing clears the spinner of an idle thread: the service has nothing to send about it.
+    it.each<[string, Record<string, unknown>]>([
+      ['a Stop holds it', { queue: [queued({ heldAfterStop: true })] }],
+      ['a Stop holds it while its turn gives it back', { claimed: [queued({ state: 'claimed', heldAfterStop: true })] }],
+      ['nobody knows whether it was delivered', { queue: [queued({ state: 'uncertain' })] }],
+      ['it waits behind a message kept for Retry', { queue: [queued()], thread: { setupFailure: failed } }]
+    ])('does not show it as working when %s', async (name, answer) => {
+      expect(await shownOnOpen(`waits: ${name}`, answer)).toBe('idle')
+    })
+
+    it.each<[string, Record<string, unknown>]>([
+      ['it is next', { queue: [queued()] }],
+      ['it was sent after the one a Stop holds', { queue: [queued({ heldAfterStop: true }), queued({ id: 'q-2', order: 1 })] }],
+      ['other work holds the folder', { queue: [queued({ waitsFor: 'lease' })] }],
+      ['its turn was just taken', { claimed: [queued({ state: 'claimed' })] }],
+      ['it was sent with Send now past a message kept for Retry', { queue: [queued({ sentNow: true })], thread: { setupFailure: failed } }],
+      ['a later message got past the setup', { queue: [queued()], thread: { setupFailure: { ...failed, passed: true } } }],
+      ['a turn runs', { activeTurn: { active: true, running: false } }]
+    ])('shows it as working at once when %s', async (name, answer) => {
+      expect(await shownOnOpen(`goes on: ${name}`, answer)).toBe('processing')
+    })
+
+    it.each(['paused', 'awaiting_input', 'waiting'])('shows what the service says (%s) over the queue', async (activity) => {
+      expect(await shownOnOpen(`service: ${activity}`, { queue: [queued()], activity })).toBe(activity)
+    })
   })
 
   it('still shows the thread when the hold fails', async () => {

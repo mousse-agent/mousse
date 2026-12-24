@@ -63,8 +63,10 @@ const SHORT_PROJECT_LENGTH = 16
 const SHORT_SLUG_LENGTH = 20
 /** A thread's worktree folder name in a chosen worktree folder; also what a retirement source accepts as a leaf. */
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,127}$/i
-/** Names a thread's folder never takes in a repository's folder: its agents' folder and its marker. */
-const RESERVED_NAMES = new Set(['agents', WORKTREE_TRASH_FOLDER, REPOSITORY_FOLDER_MARKER])
+/** The folder of a repository's spare worktree, beside its threads' worktrees (`spareWorktree.ts`). */
+const SPARE_FOLDER = 'spare'
+/** Names a thread's folder never takes in a repository's folder: its agents' folder, its spare's and its marker. */
+const RESERVED_NAMES = new Set(['agents', SPARE_FOLDER, WORKTREE_TRASH_FOLDER, REPOSITORY_FOLDER_MARKER])
 /** How often a thread waiting for its drive looks again. */
 export const DRIVE_POLL_MS = 2_000
 const MARKER_ID = /^[a-f0-9]{32}$/
@@ -316,6 +318,24 @@ function dropContents(folder: string): void {
 // ---------------------------------------------------------------------------------------------------------
 // Where a new worktree goes
 
+/**
+ * The folder of the repository's spare worktree for a thread's worktree at `worktreePath`: on the same drive, because a
+ * spare is taken by renaming it. In a chosen folder only while that folder is connected.
+ */
+export function spareWorktreeBase(worktreePath: string, input: { home: string; repositoryId: string }): string {
+  const placed = chosenFolderPlace(worktreePath)
+  return join(placed?.repositoryId === input.repositoryId ? placed.repositoryFolder : defaultWorktreeBase(input.home, input.repositoryId), SPARE_FOLDER)
+}
+
+/** Every place a repository's spare can be: in Mousse's own folder and in each connected chosen folder. */
+export async function spareWorktreeBases(home: string): Promise<Array<{ path: string; repositoryId: string }>> {
+  const names = await readdir(join(home, 'repositories')).catch(() => [])
+  const bases = names.filter((name) => REPOSITORY_ID.test(name)).map((repositoryId) => ({ path: join(defaultWorktreeBase(home, repositoryId), SPARE_FOLDER), repositoryId }))
+  await refreshWorktreeFolders()
+  for (const [path, entry] of repositoryFolders) bases.push({ path: join(path, SPARE_FOLDER), repositoryId: entry.repositoryId })
+  return bases
+}
+
 /** Mousse's own folder for a repository's worktrees. */
 export function defaultWorktreeBase(home: string, repositoryId: string): string {
   return join(home, 'repositories', repositoryId, 'worktrees')
@@ -523,7 +543,7 @@ export async function worktreeContainers(home: string): Promise<Array<{ path: st
   return containers
 }
 
-/** Names in a repository's folder in a chosen folder that are never a worktree: its agents' folder and its marker. */
+/** Names in a repository's folder in a chosen folder that are never a worktree: its agents' folder, its spare's and its marker. */
 export function isReservedInRepositoryFolder(name: string): boolean {
   return RESERVED_NAMES.has(name.toLowerCase())
 }

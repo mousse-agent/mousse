@@ -173,6 +173,12 @@ const SYNC_SHARED_MS = 25_000
 /** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
 const RECHECK_FIRST_MS = 65_000
 const RECHECK_MAX_MS = 3_600_000
+/**
+ * Another device said its Groups changed. Plus lists a new one only once its host settled it, which it does every 15
+ * seconds: the waits between the looks, half a minute in all. A Group that showed does not end them, as the device may
+ * have spoken of two.
+ */
+const HEARD_MS = [500, 3_500, 5_000, 5_000, 6_000, 10_000]
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -195,7 +201,9 @@ export class ManagedHosted {
     /** The profile home, for a hosted-only `groups/profile.json`. */
     private readonly home?: string,
     /** Plus's current issuer public keys (SEC1 hex), through the helper. */
-    private readonly issuers?: () => Promise<PlusIssuers>
+    private readonly issuers?: () => Promise<PlusIssuers>,
+    /** This device made, joined, left or deleted a hosted Group. */
+    private readonly moved?: () => void
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
     child.setListFilter((groups) => this.offered(groups))
@@ -253,6 +261,7 @@ export class ManagedHosted {
   private told?: Set<string>
   private recheckTimer?: NodeJS.Timeout
   private recheckWait = RECHECK_FIRST_MS
+  private heardTimer?: NodeJS.Timeout
 
   /**
    * What the window lists. The client lists a Group as discovered when this device has not joined it, and also while
@@ -267,7 +276,10 @@ export class ManagedHosted {
       journal = this.load()
       const own = groups.flatMap((group) => (group.discovered || group.unreachable ? [] : (this.spaces.get(group.groupId) ?? [])))
       const joined = [...new Set([...(journal.joined ?? []), ...own])]
-      if (joined.length > (journal.joined?.length ?? 0)) this.write((journal = { ...journal, joined }))
+      if (joined.length > (journal.joined?.length ?? 0)) {
+        this.write((journal = { ...journal, joined }))
+        this.moved?.()
+      }
     } catch {
       /* what is not saved is noted at a later list */
     }
@@ -427,6 +439,7 @@ export class ManagedHosted {
     this.syncTimer = undefined
     clearTimeout(this.recheckTimer)
     clearTimeout(this.sharedTimer)
+    clearTimeout(this.heardTimer)
   }
 
   /**
@@ -573,6 +586,43 @@ export class ManagedHosted {
     const now = Date.now()
     if (this.syncLastAttemptAt && now - this.syncLastAttemptAt < SYNC_DEBOUNCE_MS) return
     void this.sync().catch(() => undefined)
+  }
+
+  /**
+   * This device left or deleted a Group. Joined again, it is told as a new one. One on a server of the person's own is
+   * not for the other devices to look for.
+   */
+  left(groupId: string): void {
+    let journal: Journal
+    try {
+      journal = this.load()
+    } catch {
+      // Whether it was hosted can't be read: the other devices find it gone at their next look.
+      return
+    }
+    const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
+    const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+    if (!space) return
+    this.spaces.delete(groupId)
+    try {
+      if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
+    } catch {
+      /* it still left */
+    }
+    this.moved?.()
+  }
+
+  /** Another device of this Mousse ID made, joined, left or deleted a Group: Plus is asked a few times. */
+  heard(attempt = 0): void {
+    clearTimeout(this.heardTimer)
+    const gen = this.currentGen()
+    if (this.disposed || attempt >= HEARD_MS.length) return
+    this.heardTimer = setTimeout(() => {
+      if (this.disposed || this.currentGen() !== gen || !this.transport.linked()) return
+      this.heard(attempt + 1)
+      void this.sync()
+    }, HEARD_MS[attempt])
+    this.heardTimer.unref?.()
   }
 
   /**
@@ -1211,6 +1261,7 @@ export class ManagedHosted {
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
     this.told?.add(creation.spaceId)
+    this.moved?.()
     return { state: 'created', groupId, channelId }
   }
 

@@ -90,7 +90,7 @@ const focusables = (root: HTMLElement, selector: string) =>
  */
 export function initialDialogFocus(dialog: HTMLElement): HTMLElement {
   const body = dialog.querySelector<HTMLElement>(':scope > .modal-body') ?? dialog
-  const inBody = (selector: string) => focusables(body, selector).find((item) => !item.closest('.modal-header'))
+  const inBody = (selector: string) => focusables(body, selector).find((item) => !item.closest('.modal-header, .modal-footer'))
   return inBody(FIELDS) ?? inBody(FOCUSABLE) ?? dialog
 }
 

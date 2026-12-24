@@ -73,7 +73,13 @@ async function mount(enabled: boolean | 'profile' = true, id = 'profile-' + ++pr
     )
   })
 }
-/** The saved agents Create a new Group offers. */
+/** Opens Create or Join on its Join side, the only one when this connection cannot create. */
+const openJoin = async () => {
+  await click('Create or Join')
+  const tab = document.body.querySelector<HTMLElement>('[role="tab"]:last-child')
+  if (tab) await act(async () => tab.click())
+}
+/** The saved agents a new Group offers. */
 let agents: typeof savedAgents
 beforeEach(() => {
   agents = []
@@ -782,7 +788,7 @@ it('reads all directory pages and advances history only at a confirmed head', as
   await mount('profile')
   expect(request).toHaveBeenCalledWith('groups.list', { cursor: 'more' })
   await click('Expand Atlas')
-  for (const name of ['Create a new Group', 'Join Group', 'Add channel'])
+  for (const name of ['Create or Join', 'Add channel'])
     expect(find(name)).toBeUndefined()
   await click('Open #design')
   expect(document.body.textContent).toContain('Notes for design')
@@ -1391,7 +1397,7 @@ function pressEnter(field: HTMLInputElement, isComposing = false) {
 async function startCreation(name = 'Launch') {
   const port = api.enableCreation()
   await mount()
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', name)
   return port
 }
@@ -1560,7 +1566,7 @@ it('keeps private input out of the draft and reviews the verified server before 
     expect.objectContaining({ target: { serverHandle: 'atlas-server' }, name: 'Launch' })
   )
   expect(useGroupsStore.getState().view?.group.name).toBe('Launch')
-  await click('Create a new Group')
+  await click('Create or Join')
   expect(button('Create Group').disabled).toBe(true)
 })
 
@@ -1661,7 +1667,7 @@ it('keeps two Groups of the same name apart', async () => {
     await second.promise
     return submit(request)
   }
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', 'Launch')
   await click('Create Group')
   expect(groupRows()).toHaveLength(2)
@@ -1692,7 +1698,7 @@ it('says why a Group was not created, and tries again or removes it on request',
   expect(groupRows()).toHaveLength(1)
 
   refuse = true
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', 'Extra')
   await click('Create Group')
   await click('Remove')
@@ -1758,7 +1764,7 @@ it('does not create while every hosted Group is used', async () => {
   port.usage = async () => ({ used: 3, limit: 3 })
   const create = vi.spyOn(port, 'groups.create')
   await mount()
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', 'Launch')
   expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('3 of 3 hosted Groups used')
   expect(button('Create Group').disabled).toBe(true)
@@ -1780,7 +1786,7 @@ it.each(['a Group', 'a bot', 'another place'])('takes a Group away when the last
   await click('Create Group')
   if (before === 'another place') await act(async () => useChatsStore.getState().openGroup('second', 'general'))
   // A new form is open, and someone types in it, as the refusal comes.
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', 'Next')
   const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
   field.focus()
@@ -1874,7 +1880,7 @@ it('offers no agents where the service cannot add them', async () => {
   agents = savedAgents
   api.enableCreation().addsAgents = undefined
   await mount()
-  await click('Create a new Group')
+  await click('Create or Join')
   expect(find('Pip')).toBeUndefined()
   await type('Group name', 'Launch')
   await click('Create Group')
@@ -1916,7 +1922,7 @@ it.each(['is still being read', 'was read in part'])('hides no Group of the same
     void useGroupsStore.getState().refresh()
     void useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api)
   })
-  await click('Create a new Group')
+  await click('Create or Join')
   await type('Group name', 'Studio')
   await click('Create Group')
   api['groups.list'] = read
@@ -2734,7 +2740,7 @@ it.each([
     throw { code }
   }
   await mount()
-  await click('Join Group')
+  await openJoin()
   await type('Group invitation', exampleInvite)
   await click('Review invitation')
   await click('Continue')
@@ -2744,22 +2750,213 @@ it.each([
   expect(!!useGroupsStore.getState().pendingJoin).toBe(keepsPending)
 })
 
-it('opens Join Group from the Create a new Group dialog and joins with a pasted code', async () => {
+const dialog = () => document.body.querySelector('[role="dialog"]')
+const tab = () => document.body.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+const valueOf = (label: string) => document.body.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value
+
+it('opens on Create, keeps what each side holds while the other is looked at, and joins from there', async () => {
   api.enableCreation()
   enableJoin(api, 'join-returning')
   await mount()
-  await click('Create a new Group')
-  expect(document.body.querySelector('.group-creation')).toBeTruthy()
+  await click('Create or Join')
+  expect(tab()).toBe('Create a Group')
+  await type('Group name', 'Launch')
   await click('Join a Group')
-  expect(document.body.querySelector('.group-creation')).toBeNull()
-  expect(document.body.querySelector('.group-join')).toBeTruthy()
   await type('Group invitation', exampleInvite)
+  await click('Create a Group')
+  expect(valueOf('Group name')).toBe('Launch')
+  await click('Join a Group')
+  expect(valueOf('Group invitation')).toBe(exampleInvite)
   await click('Review invitation')
   await click('Continue')
   await type('Display name', 'Jo')
   await click('Join')
   expect(useGroupsStore.getState().target).toEqual(joinedTarget)
-  expect(document.body.querySelector('.group-join')).toBeNull()
+  expect(dialog()).toBeNull()
+})
+
+it.each(['its code was refused', 'its browser sign-in is still open'])('signing in to join makes no Group left at the sign-in of Create, when %s', async (how) => {
+  const creation = api.enableCreation()
+  creation.signedIn = false
+  const port = enableJoin(api, 'join-signin')
+  const create = vi.spyOn(creation, 'groups.create')
+  const cancel = vi.spyOn(creation, 'groups.cancel')
+  const confirm = vi.spyOn(creation, 'groups.confirm')
+  await mount()
+  await click('Create or Join')
+  await type('Group name', 'Launch')
+  await click('Create Group')
+  if (how === 'its code was refused') {
+    confirm.mockRejectedValueOnce(new Error())
+    await type('Paste code', crypto.randomUUID())
+    await click('Use code')
+    expect(document.body.textContent).toContain('Sign-in unavailable')
+  } else {
+    confirm.mockReturnValueOnce(new Promise(() => {}))
+    await click('Continue in browser')
+  }
+  await click('Join a Group')
+  expect(cancel).toHaveBeenCalledWith({ operationId: confirm.mock.calls[0][0].operationId })
+  // The name is kept, one step back.
+  expect(valueOf('Group name')).toBe('Launch')
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+  await click('Continue')
+  // The sign-in there links this computer, so the window attaches again under the new account.
+  const { profile } = useGroupsStore.getState()
+  await act(async () => {
+    Object.assign(creation, { signedIn: true, recoveryScope: 'signed-in' })
+    Object.assign(port, { recoveryScope: 'signed-in' })
+    await useGroupsStore.getState().connect(profile!, api)
+  })
+  expect(create).not.toHaveBeenCalled()
+  expect(items()).toEqual([])
+})
+
+it('offers Join with the Group limit used up', async () => {
+  const creation = api.enableCreation()
+  creation.usage = async () => ({ used: 3, limit: 3 })
+  enableJoin(api)
+  await mount()
+  await reviewInvitation()
+  expect(document.body.textContent).toContain('[fd12:3456::7]:8443')
+})
+
+it.each([
+  ['an invitation is read', async (port: ReturnType<typeof enableJoin>) => {
+    const gate = Promise.withResolvers<void>()
+    const connect = port['groups.connect']
+    port['groups.connect'] = async (input) => (await gate.promise, connect(input))
+    await openJoin()
+    await type('Group invitation', exampleInvite)
+    await click('Review invitation')
+    return gate
+  }],
+  ['a withdrawn request is settled', async (port: ReturnType<typeof enableJoin>) => {
+    const gate = Promise.withResolvers<void>()
+    const cancel = port['groups.cancel']
+    await openJoin()
+    await type('Group invitation', exampleInvite)
+    await click('Review invitation')
+    await click('Continue')
+    await type('Display name', 'Jo')
+    await click('Join')
+    port['groups.cancel'] = async (input) => (await gate.promise, cancel(input))
+    await click('Cancel request')
+    return gate
+  }],
+  ['a checked request turns out withdrawn', async (port: ReturnType<typeof enableJoin>) => {
+    const gate = Promise.withResolvers<void>()
+    await openJoin()
+    await type('Group invitation', exampleInvite)
+    await click('Review invitation')
+    await click('Continue')
+    await type('Display name', 'Jo')
+    await click('Join')
+    port['groups.status'] = async (binding) => (await gate.promise, { ...binding, state: 'cancelled' })
+    await click('Check status')
+    return gate
+  }],
+  ['a checked request turns out approved', async (port: ReturnType<typeof enableJoin>) => {
+    const gate = Promise.withResolvers<void>()
+    await openJoin()
+    await type('Group invitation', exampleInvite)
+    await click('Review invitation')
+    await click('Continue')
+    await type('Display name', 'Jo')
+    await click('Join')
+    const status = port['groups.status']
+    port['groups.status'] = async (binding) => (await gate.promise, status(binding))
+    await click('Check status')
+    return gate
+  }]
+])('leaves a new Group being named alone when %s late', async (_case, start) => {
+  api.enableCreation()
+  const port = enableJoin(api)
+  await mount()
+  const gate = await start(port)
+  await click('Create a Group')
+  await type('Group name', 'Launch')
+  const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
+  field.focus()
+  await act(async () => gate.resolve())
+  expect(tab()).toBe('Create a Group')
+  expect(field.value).toBe('Launch')
+  expect(document.activeElement).toBe(field)
+})
+
+it.each(['Create a Group', 'Join a Group'])('withdraws a review still under way when closed from %s, and keeps nothing of it', async (from) => {
+  api.enableCreation()
+  const port = enableJoin(api)
+  const gate = Promise.withResolvers<void>()
+  const read = port['groups.connect']
+  const connect = vi.spyOn(port, 'groups.connect').mockImplementationOnce(async (input) => (await gate.promise, read(input)))
+  const cancel = vi.spyOn(port, 'groups.cancel')
+  await mount()
+  await reviewInvitation()
+  await click(from)
+  await click('Close')
+  const [{ operationId }] = connect.mock.calls[0]
+  expect(cancel.mock.calls).toEqual([[{ operationId }]])
+  await act(async () => gate.resolve())
+  expect(dialog()).toBeNull()
+  await openJoin()
+  expect(valueOf('Group invitation')).toBe('')
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+})
+
+it('opened on a waiting request, focuses none of its buttons and gives the focus back to +', async () => {
+  // jsdom lays nothing out: every element that is not in a hidden part counts as visible.
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    return (this.closest('[hidden]') ? [] : [{}]) as unknown as DOMRectList
+  })
+  try {
+    enableJoin(api)
+    await prepareJoin()
+    await click('Join')
+    await click('Close')
+    button('Create or Join').focus()
+    await click('Create or Join')
+    expect(find('Cancel request')).toBeTruthy()
+    expect(dialog()!.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement?.closest('button')).toBeNull()
+    await click('Close')
+    expect(document.activeElement).toBe(button('Create or Join'))
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
+it('keeps a new Group being named when joining is no longer offered', async () => {
+  api.enableCreation()
+  enableJoin(api)
+  await mount()
+  await click('Create or Join')
+  await type('Group name', 'Launch')
+  delete api.join
+  await act(async () => useGroupsStore.getState().refresh())
+  expect(document.body.querySelector('[role="tab"]')).toBeNull()
+  expect(valueOf('Group name')).toBe('Launch')
+})
+
+it.each(['create', 'join'] as const)('with %s open, a helper that comes back restarts only creation', async (side) => {
+  api.enableCreation()
+  enableJoin(api)
+  await mount()
+  await click('Create or Join')
+  await type('Group name', 'Launch')
+  if (side === 'join') {
+    await click('Join a Group')
+    await type('Group invitation', exampleInvite)
+  }
+  // As profileGroups does when only the hosted service changed: the Groups connection stays.
+  const { creation } = useGroupsStore.getState()
+  await act(async () => useGroupsStore.setState({ creation: { ...creation! } }))
+  if (side === 'create') return expect(dialog()).toBeNull()
+  expect(tab()).toBe('Join a Group')
+  expect(valueOf('Group invitation')).toBe(exampleInvite)
+  // A name typed for the other connection does not carry over to this one.
+  expect(valueOf('Group name')).toBe('')
 })
 
 it('does not invite into another Group selected during agent consent', async () => {
@@ -2779,7 +2976,7 @@ it('does not invite into another Group selected during agent consent', async () 
 })
 
 async function reviewInvitation() {
-  await click('Join Group')
+  await openJoin()
   await type('Group invitation', exampleInvite)
   await click('Review invitation')
 }
@@ -2800,7 +2997,7 @@ it('reviews the private endpoint offline without sending the pasted material or 
   const join = vi.spyOn(port, 'groups.join')
   api.online = () => false
   await mount()
-  await click('Join Group')
+  await openJoin()
   const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!
   await type('Group invitation', 'mousse://spaces/join#' + exampleInvite)
   expect(preview).not.toHaveBeenCalled()
@@ -2830,7 +3027,7 @@ it('rejects other purposes before protected input and clears malformed or expire
   const protect = vi.spyOn(port, 'protectInput')
   const confirm = vi.spyOn(port, 'groups.confirm')
   await mount()
-  await click('Join Group')
+  await openJoin()
   for (const value of [
     'mousse-join.v1',
     'msc2_AA',
@@ -2955,7 +3152,7 @@ it('keeps pending approval through dismissal, then freshly opens the actual gene
   expect(document.body.textContent).toContain('A74B91F32E8D')
   expect(useGroupsStore.getState().target).toBeNull()
   await click('Close')
-  await click('Join Group')
+  await openJoin()
   expect(status).not.toHaveBeenCalled()
   expect(join).toHaveBeenCalledOnce()
   await click('Check status')
@@ -3048,7 +3245,7 @@ it.each(['lost acknowledgement', 'pending approval'])(
     expect(saved.comparison).toBe(mode === 'pending approval' ? 'A74B91F32E8D' : undefined)
     await click('Close')
     await reattachGroups()
-    await click('Join Group')
+    await openJoin()
     expect(useGroupsStore.getState().pendingJoin).toBe(saved)
     if (saved.comparison) expect(document.body.textContent).toContain(saved.comparison)
     expect(status).not.toHaveBeenCalled()
@@ -3080,7 +3277,7 @@ it('retires an outstanding status reply while keeping cancellation available on 
   const saved = useGroupsStore.getState().pendingJoin!
   await reattachGroups()
   expect(document.body.querySelector('.group-join')).toBeNull()
-  await click('Join Group')
+  await openJoin()
   await act(async () => {
     gate.resolve()
   })
@@ -3112,7 +3309,7 @@ it('lets an approval win a failed withdrawal without another submission', async 
   expect(useGroupsStore.getState().pendingJoin?.request).toBe(request)
   await click('Close')
   await reattachGroups()
-  await click('Join Group')
+  await openJoin()
   expect(status).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain('Cancellation is unconfirmed')
   await click('Check status')
@@ -3150,7 +3347,7 @@ it.each(['valid', 'expired'])(
       expect(useGroupsStore.getState().pendingJoin).toBeNull()
       expect(document.body.textContent).not.toContain('was denied')
       expect(document.body.querySelector('.group-join')).toBeNull()
-      await click('Join Group')
+      await openJoin()
       expect(document.body.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
       expect(join).toHaveBeenCalledOnce()
     } finally {
@@ -3247,7 +3444,7 @@ it.each([
     })
     await click('Close')
     if (reattach) await reattachGroups()
-    await click('Join Group')
+    await openJoin()
     await click('Check status')
     expect(status).toHaveBeenCalledOnce()
     if (first === 'pending') {
@@ -3259,7 +3456,7 @@ it.each([
     await acknowledge()
     expect(document.body.querySelector('.group-join')).toBeNull()
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
-    await click('Join Group')
+    await openJoin()
     if (first === 'cancelled')
       await act(async () => {
         gate.resolve()
@@ -3302,7 +3499,7 @@ it('fences a held membership read when cancellation wins and leaves the selected
     await gate.promise
     return result
   })
-  await click('Join Group')
+  await openJoin()
   await click('Check status')
   expect(detail).toHaveBeenCalledWith(joinedTarget)
   await acknowledge()
@@ -3328,7 +3525,7 @@ it.each(['same account', 'new scope'])(
         state: 'cancelled'
       }))
       await click('Close')
-      await click('Join Group')
+      await openJoin()
       await click('Check status')
     }
     await reviewInvitation()
@@ -3397,7 +3594,7 @@ it('applies a delayed cancellation limit only to the same application, even afte
   await act(async () => {
     gate.reject({ ...limited, retryAfterMs: 30000 })
   })
-  await click('Join Group')
+  await openJoin()
   expect(button('Cancel request').disabled).toBe(true)
   expect(button('Check status').disabled).toBe(false)
   await click('Close')
@@ -3421,7 +3618,7 @@ it('does not shorten the status retry delay when reattaching', async () => {
     await click('Check status')
     await click('Close')
     await reattachGroups()
-    await click('Join Group')
+    await openJoin()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(limited.retryAfterMs - 1)
     })
@@ -3492,7 +3689,7 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(document.body.querySelector('.group-join')).toBeNull()
   }
-  if (mode === 'capability') expect(find('Join Group')).toBeUndefined()
+  if (mode === 'capability') expect(find('Create or Join')).toBeUndefined()
 })
 
 it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {
@@ -3910,7 +4107,7 @@ it('hides your own server when the client does not offer pairing', async () => {
   const port = api.enableCreation()
   delete port.servers
   await mount()
-  await click('Create a new Group')
+  await click('Create or Join')
   expect(button('Create Group')).toBeTruthy()
   expect(find('selfhost your spaces')).toBeUndefined()
 })
