@@ -38,7 +38,7 @@ function PreviewLink({
   }
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" onClick={(event) => {
-      if (href && /^https?:\/\//i.test(href)) { event.preventDefault(); routeLink(href) }
+      if (href && /^https?:\/\//i.test(href)) { event.preventDefault(); routeLink(href, { click: event }) }
     }}>
       {href ? <LinkLabel href={href}>{children}</LinkLabel> : children}
     </a>

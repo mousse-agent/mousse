@@ -159,6 +159,11 @@ function tabIdOf(value: unknown): string {
   return value
 }
 
+function webUrlOf(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 8192 || !isWebUrl(value)) refuse('Only web addresses open in the browser')
+  return value
+}
+
 function boundsOf(value: unknown, zoom: number): Rectangle {
   const raw = value as Record<string, unknown> | null
   const edge = (key: string, min: number) => {
@@ -830,9 +835,11 @@ export class NativeBrowserHost {
     return this.snapshot(surface, threadIdOf(threadId))
   }
 
-  async open(caller: NativeBrowserCaller, rawThreadId: unknown): Promise<NativeBrowserState> {
+  /** A new tab, blank or on `rawUrl` (a link the person clicked beside it, so the keyboard stays where it was). */
+  async open(caller: NativeBrowserCaller, rawThreadId: unknown, rawUrl?: unknown): Promise<NativeBrowserState> {
     const surface = this.caller(caller)
     const threadId = threadIdOf(rawThreadId)
+    const url = rawUrl === undefined ? undefined : webUrlOf(rawUrl)
     const thread = await this.deps.thread(caller.sender, threadId)
     if (!thread || thread === 'deleting' || thread.id !== threadId) refuse('Thread not found')
     const refusal = browserThreadRefusal(thread)
@@ -857,6 +864,10 @@ export class NativeBrowserHost {
     const id = this.tabs.open(owner, downloadDir ? { downloadDir } : undefined)
     this.openedBy.set(id, 'person')
     this.keepPartition(owner)
+    if (url) {
+      this.personUsed(id)
+      void this.tabs.navigate(id, url)
+    }
     surface.selected.set(threadId, id)
     if (surface.placed?.threadId === threadId) this.show(surface)
     this.push(owner)
@@ -882,10 +893,10 @@ export class NativeBrowserHost {
     return this.snapshot(surface, threadId)
   }
 
-  navigate(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, url: unknown): void {
+  navigate(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, rawUrl: unknown): void {
     const surface = this.caller(caller)
     const tabId = this.ownTab(surface, threadIdOf(rawThreadId), tabIdOf(rawTabId))
-    if (typeof url !== 'string' || url.length > 8192 || !isWebUrl(url)) refuse('Only web addresses open in the browser')
+    const url = webUrlOf(rawUrl)
     this.usable(tabId)
     void this.tabs.navigate(tabId, url)
     this.tabs.giveKeys(tabId)
@@ -1034,7 +1045,7 @@ type Register = (channel: string, handler: (event: IpcMainInvokeEvent, ...args: 
 
 export function registerNativeBrowserIpc(register: Register, host: NativeBrowserHost): void {
   register('browser:state', (event, threadId) => host.state(event, threadId))
-  register('browser:open', (event, threadId) => host.open(event, threadId))
+  register('browser:open', (event, threadId, url) => host.open(event, threadId, url))
   register('browser:select', (event, threadId, tabId) => host.select(event, threadId, tabId))
   register('browser:close', (event, threadId, tabId) => host.close(event, threadId, tabId))
   register('browser:navigate', (event, threadId, tabId, url) => host.navigate(event, threadId, tabId, url))
