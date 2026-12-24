@@ -597,6 +597,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 - When you take control of a page from your phone while your computer shows it too, the phone now shows the whole page in its right shape. Before, it was squeezed into a corner, or part of it was cut off.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
+- A bot no longer answers one message twice when a command it started in the background ends while it is still writing its reply.
 - An agent that another computer refused now tries again after you give it access there. Before, it was told never to try again.
 - A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 - When you edit a file an agent attached to its reply, a click on it now opens your version. Before, it opened the agent's version again.
