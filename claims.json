@@ -59,27 +59,6 @@
       "expiresAt": "2026-12-24T15:51:51.349Z"
     },
     {
-      "task": "issue-3996-after-stop",
-      "session": "pc-d706ba-7672a8",
-      "machine": "pc-d706ba",
-      "branch": "issue-3996-after-stop",
-      "paths": [
-        "src/mms/workspace/checkoutProcess.ts",
-        "src/mms/workspace/ThreadWorkspaceManager.ts",
-        "src/mms/worktree/spareWorktree.ts",
-        "src/mms/git/runGitProcess.ts",
-        "src/mms/git/stoppedGitTree.ts",
-        "src/mms/worktree/checkoutSlotProcess.ts",
-        "src/mms/worktree/worktreeCheckout.ts",
-        "tests/spareWorktree.test.ts",
-        "tests/run/earlyCheckoutPreparation.test.ts",
-        "tests/run/checkoutChild.ts",
-        "tests/gitCancellation.test.ts"
-      ],
-      "claimedAt": "2026-12-24T09:28:28.822Z",
-      "expiresAt": "2026-12-24T13:51:59.470Z"
-    },
-    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
