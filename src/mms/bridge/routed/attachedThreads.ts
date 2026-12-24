@@ -459,7 +459,7 @@ export class AttachedThreads {
       : this.answer(attachment, {}, { offline: this.options.computer(node) })
   }
 
-  /** What the view does not carry; undefined when the computer cannot be reached. */
+  /** What the view does not carry: nothing while the computer is busy, undefined when it cannot be reached. */
   private async extras(attachment: Attachment): Promise<Json | undefined> {
     const { node, threadId } = attachment
     try {
@@ -467,6 +467,8 @@ export class AttachedThreads {
       return isRecord(read) ? read : {}
     } catch (error) {
       if (error instanceof DomainRpcError && isUnreachedCode(error.code)) return undefined
+      // Its view may have the thread here all the same (`firstState` says when it does not).
+      if (error instanceof DomainRpcError && error.code === 'rate_limited') return {}
       throw error
     }
   }
