@@ -91,6 +91,21 @@
       "expiresAt": "2026-12-24T09:53:10.628Z"
     },
     {
+      "task": "pictures-stay",
+      "session": "pc-0db3bc-986cbc",
+      "machine": "pc-0db3bc",
+      "branch": "pictures-stay",
+      "paths": [
+        "src/renderer/lib/remotePictures.ts",
+        "src/renderer/lib/pictureLoad.ts",
+        "src/renderer/chat/components/agent-elements/remote-reply-images.ts",
+        "native/net-helper/ENGINE_COMMIT",
+        "src/mms/netEngine/helper/appChannel.ts"
+      ],
+      "claimedAt": "2026-12-24T10:44:07.698Z",
+      "expiresAt": "2026-12-24T12:44:07.698Z"
+    },
+    {
       "task": "voice-heard-leftovers",
       "session": "pc-d706ba-cf0b40",
       "machine": "pc-d706ba",
