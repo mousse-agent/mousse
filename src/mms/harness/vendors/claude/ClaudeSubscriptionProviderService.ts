@@ -3897,7 +3897,7 @@ export class ClaudeSubscriptionProviderService {
     /** Set once Claude Code named another session than `resume` (`observe`), and what ends the wait for its answer. */
     let sessionLost: SessionMissing | undefined
     let loseSession: (error: SessionMissing) => void = () => {}
-    /** The model wrote or called something in this turn, on any of its queries: it is never sent again. */
+    /** The model worked on this turn's request, on any of its queries (`mainTurnAnswered`): it is never sent again. */
     let modelBegan = false
     let branch: { from: string; at: string; id: string; turns: SessionTurn[]; fork: boolean } | undefined
     let credentialIdentity: SavedSession['credentialIdentity']
@@ -4393,7 +4393,7 @@ export class ClaudeSubscriptionProviderService {
         // A bot's chat turn carries only what is new to the session it resumes. Claude Code names the session it is in
         // before the model writes or calls anything: another one than asked for holds none of the chat, so the turn ends
         // there and starts over in a new one. Once the model has begun, it is never sent again (`resumeLost`).
-        if (mainTurnModelOutput(message)) modelBegan = true
+        if (mainTurnAnswered(message)) modelBegan = true
         if (!modelBegan && resume && !branch && input.replacement &&
           message.type === 'system' && message.subtype === 'init' && message.session_id !== resume) {
           sessionLost = new SessionMissing(resume, 'substituted_session')
@@ -5063,6 +5063,11 @@ export function steerContent(text: string, images: readonly ChatImageAttachment[
 function oneShotPromptRead(message: SDKMessage, id: string): boolean {
   const lifecycle = lifecycleOf(message)
   if (lifecycle) return lifecycle.id === id && lifecycle.state === 'completed'
+  return mainTurnAnswered(message)
+}
+
+/** The model worked on the request: it wrote or called something, or its answer came in a successful result alone. */
+function mainTurnAnswered(message: SDKMessage): boolean {
   if (mainTurnModelOutput(message)) return true
   return message.type === 'result' && message.subtype === 'success' && !message.is_error
 }

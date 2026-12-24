@@ -3,7 +3,8 @@
  * taller than the chat stops at its first line, and keeps that place once posted, as the same bubble; folding a long
  * reply from below brings it back into view; the reader's wheel stops Go to latest and a landing on their way; an older
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
- * is at the end at once, and there only the newest rows are drawn again.
+ * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
+ * space under it.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -27,7 +28,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -104,6 +105,9 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(next.fromEnd, all).toBeLessThan(2)
       expect(next.jump, all).toBeNull()
     }
+
+    // Folded, a message full of quotes leaves no empty space to scroll over under it.
+    expect(Math.abs(evidence.belowQuotes - evidence.belowReply), all).toBeLessThanOrEqual(8)
 
     // Typing past two lines and continuing on line three keeps the chat pinned to its end (no transient composer collapse).
     expect(evidence.typedWrapHeight, all).toBeGreaterThanOrEqual(80)

@@ -241,9 +241,10 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-find-text { display: contents; }
 /* Long messages in a bot chat clamp to 320px with a bottom mask fade and a "Show more" / "Show less" toggle
    (BotMessageFold.tsx). Using a mask instead of a painted gradient blends cleanly across dark, light, tinted bubbles
-   and wallpaper panes alike. The inner box stays unclamped so ResizeObserver always measures the full rendered height. */
+   and wallpaper panes alike. The inner box stays unclamped so ResizeObserver always measures the full rendered height.
+   Positioned, so it also clips a quote's hidden "Replying to", as a long prompt in a thread does (global.css). */
 .bot-message-fold-body { min-width: 0; max-width: 100%; }
-.bot-message-fold-body.is-folded { max-height: 320px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); }
+.bot-message-fold-body.is-folded { position: relative; max-height: 320px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2.75rem), transparent); }
 .bot-message-fold-inner { display: flow-root; min-width: 0; max-width: 100%; }
 .bot-message-fold-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
 .bot-message-fold-foot > .bot-message-fold-toggle { margin-top: 0; }

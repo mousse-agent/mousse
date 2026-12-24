@@ -157,6 +157,13 @@ await execute('qa.scroll(1500)')
     await settle()
     const followedAfterFailed = await view()
 
+    // A long message of the owner's, full of quotes, folds: the chat ends where it does under any message.
+    const belowReply = await execute<number>('qa.belowLast()')
+    await execute('qa.ownerQuotes(165)')
+    await until('Boolean(document.querySelector(\'[data-turn-key="m165"] .bot-message-fold-body.is-folded\'))', 'the long message folded')
+    await settle()
+    const belowQuotes = await execute<number>('qa.belowLast()')
+
     // Typing three lines in the composer while at the end keeps the chat at its end, without Go to latest.
     await click('.bot-input-area textarea')
     for (let index = 0; index < 20 && (await execute<number>('qa.composerHeight()')) < 88; index++) {
@@ -173,7 +180,7 @@ await execute('qa.scroll(1500)')
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, typedWrap, typedWrapHeight, typedOnThreeLines, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()
