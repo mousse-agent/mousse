@@ -27,8 +27,7 @@ describe('ApprovalService', () => {
       policySnapshotId: 'pol',
       requestDigest: 'abc',
       description: 'script collect',
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString()
+      createdAt: new Date().toISOString()
     })
     const first = service.decide({
       approvalId: created.approvalId,
@@ -53,7 +52,7 @@ describe('ApprovalService', () => {
     ).toThrow(WorkflowConcurrencyError)
   })
 
-  it('rejects stale digest and expired approvals', () => {
+  it('rejects a decision on a step that changed since it asked', () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-appr-'))
     dirs.push(root)
     const service = new ApprovalService({ profileId: 'p1', profileRoot: root })
@@ -69,8 +68,7 @@ describe('ApprovalService', () => {
       policySnapshotId: 'pol',
       requestDigest: 'abc',
       description: 'script',
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() - 1000).toISOString()
+      createdAt: new Date().toISOString()
     })
     expect(() =>
       service.decide({
@@ -80,9 +78,9 @@ describe('ApprovalService', () => {
         approved: true,
         now: new Date().toISOString(),
         expectedRunId: created.runId,
-        expectedDigest: 'abc'
+        expectedDigest: 'changed'
       })
-    ).toThrow(/expired/)
+    ).toThrow(/digest/i)
   })
 
   it('rejects path-shaped ids and approvals submitted for another run', () => {
@@ -102,8 +100,7 @@ describe('ApprovalService', () => {
       policySnapshotId: 'pol',
       requestDigest: 'abc',
       description: 'script',
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString()
+      createdAt: new Date().toISOString()
     })
     expect(() => service.decide({
       approvalId: created.approvalId,

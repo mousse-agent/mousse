@@ -7,6 +7,7 @@ import { json, str, type Row } from './db/rows'
 import { RunStoreError, fail, isProfileRefused } from './db/RunStoreError'
 import { settleWaitingDelegations } from './delegation/hold'
 import { isAgentAccessLevel, narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import { payloadText, storePayload } from './eventPayload'
 import { stableStringify } from './json'
 import { currentStopGeneration } from './stopGeneration'
 import {
@@ -600,12 +601,13 @@ export class RunStore {
   }): number {
     return this.db.transaction(() => {
       const payload = stableStringify(input.payload)
+      const stored = storePayload(input.type, input.payload, payload)
       const createdAt = this.now()
       const result = this.db
         .statement(
-          'INSERT INTO thread_events(thread_id, run_id, type, payload, created_at) VALUES(?, ?, ?, ?, ?)'
+          'INSERT INTO thread_events(thread_id, run_id, type, payload, created_at, packed) VALUES(?, ?, ?, ?, ?, ?)'
         )
-        .run(input.threadId, input.runId ?? null, input.type, payload, createdAt)
+        .run(input.threadId, input.runId ?? null, input.type, stored.payload, createdAt, stored.packed)
       const seq = Number(result.lastInsertRowid)
       if (this.eventListeners.size) {
         const event: ThreadEvent = {
@@ -792,7 +794,7 @@ function toEvent(row: Row): ThreadEvent {
     threadId: String(row.thread_id),
     runId: str(row.run_id),
     type: String(row.type),
-    payload: JSON.parse(String(row.payload)) as unknown,
+    payload: JSON.parse(payloadText(row)) as unknown,
     createdAt: String(row.created_at)
   }
 }

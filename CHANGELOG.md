@@ -6,10 +6,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
+- A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
+- A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
+- While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
+- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID by itself, usually within seconds. A brand new one can take up to about 20 seconds.
+- One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
+- A chat no longer refuses Archive because of a queued message that nobody can see.
+- Antigravity chats take much less disk space on Windows. Leftover log files from chats that have ended are now folded back into the saved chat in the background, and your chats stay as they were.
+- A message waiting in a chat with no messages yet now shows, and you can send, edit or remove it. Before, for example after you pressed Stop on the first message, the next one waited there without you knowing.
 - When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
+- When a workflow step waits for your permission or an answer, a card now shows in the thread, on your phone too, and the app on your computer notifies you. Press Allow or Refuse, or answer it there. It no longer runs out after an hour. Before, you could only answer from the command line.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
+- A picture sent without words from your phone now shows as just the picture. Before, the words "[Image attachment]" stood under it.
 - A thread can be deleted right after you cancel or refuse a workflow that was waiting in it. Before, you had to restart Mousse first.
 - When an agent asks you to do something in a browser tab, the request always shows. Before, it could stay hidden while many tabs were open, and the agent waited without you knowing.
 - The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
@@ -396,6 +407,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A phone on your Mousse ID account no longer gets "forbidden" from this computer until you restart it.
 - Agents reading a page no longer see any part of a password or its length, even after Show password.
 - Reminders under a bot's reply are compact rows with a live countdown, Pause, and Cancel with Undo. Asking a bot for its reminders shows the same rows.
+- Pause works on the reminders of a bot on another computer, and a row says why when Pause, Resume or Cancel fails.
 - A bot chat message's time sits at the end of its last line when there is room.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Mousse uses less memory in plain chats by waiting to load unused panels and code highlighting.
@@ -537,6 +549,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
 - Typing, streaming replies and switching chats are smoother.
+- The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
+- A thread you stopped no longer shows as working when you open it again while a message still waits in it.
+- Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

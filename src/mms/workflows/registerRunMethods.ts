@@ -90,7 +90,6 @@ export function registerWorkflowRunMethods(domains: DomainHandlerRegistry, servi
             const pending = view.pendingApprovals?.find((item) => item.approvalId === params.approvalId)
             if (!pending || pending.approvalId !== params.approvalId || pending.nodeId !== params.nodeId || pending.instanceKey !== params.instanceKey || pending.attempt !== params.attempt) throw new DomainRpcError('stale_approval', 'This node attempt is no longer waiting for the displayed approval')
             if (pending.childRunId) throw new DomainRpcError('child_run_required', `Resolve this approval on child workflow run ${pending.childRunId}`)
-            if (!Number.isFinite(Date.parse(approval!.expiresAt)) || Date.parse(approval!.expiresAt) <= Date.now()) throw new DomainRpcError('approval_expired', 'This approval has expired')
             return await present(await services.runtime.approve(runId, owner, { approvalId: pending.approvalId, approved: params.approved as boolean, actorId: context.connection!.id }))
           }
           case 'workflowRuns.answer': {

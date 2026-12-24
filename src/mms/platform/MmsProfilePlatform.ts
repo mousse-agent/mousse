@@ -87,6 +87,7 @@ export class MmsProfilePlatform {
         return { ...prepared, executionBindings: { ...prepared.executionBindings, agents: agents.bindings } }
       },
       onEnded: (runId) => this.workflowBrowser.runEnded(runId),
+      onAsks: (runId, asks) => services.questions.showHeldAsks(runId, asks),
       onError: (runId, error) => services.events.emit({
         channel: 'workflow-runs:error',
         data: { profileId, runId, message: error instanceof Error ? error.message : String(error) }

@@ -376,7 +376,7 @@ const api = {
   },
   /** Groups: requests go through `platformRequest`; this is told what changed. */
   chats: {
-    onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'disconnect' }) => void): (() => void) => {
+    onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)

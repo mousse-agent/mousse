@@ -108,6 +108,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.reminders.restore': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
+    'bots.schedules.setPaused': { botId, scheduleId: 'daily', paused: true },
     'bots.permissions.set': { botId, permissionId: 'p1', enabled: false },
     'bots.permissions.revoke': { botId, permissionId: 'p1' },
     'bots.memory.forget': { botId, id: 'm1' },

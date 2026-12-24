@@ -122,6 +122,9 @@ interface Computer {
   models?: string
   /** The revision of its Devices page, as its lists last carried it live (`ListsState.devices`). */
   devices?: string
+  /** What it last said live of its Groups (`ListsState.groups`), and what of that was heard (`groupsMoved`). */
+  groupsSaid?: string
+  groups?: string
 }
 
 export interface MergedListsOptions {
@@ -168,6 +171,11 @@ export interface MergedListsOptions {
    * reads its threads again.
    */
   botRowsChanged?(rows: ReadonlyArray<{ launcherThreadId: string; botId: string }>): void
+  /**
+   * Groups were made, joined, left or deleted on `node` since it last said, maybe while it was out of reach. False while
+   * it is not known to be on this Mousse ID: it is asked again, as the pairing may only just be learning that.
+   */
+  groupsMoved?(node: NodeId): boolean
 }
 
 /** The shape the whole lists of a computer are checked against before any row is made from them. */
@@ -182,7 +190,8 @@ function listsState(value: unknown): ListsState | undefined {
     // The bots of other computers are listed elsewhere (`RemoteBotRegistry`).
     bots: [],
     models: text(value.models),
-    devices: text(value.devices)
+    devices: text(value.devices),
+    groups: text(value.groups)
   }
 }
 
@@ -459,6 +468,7 @@ export class MergedLists implements RemoteListsPort {
       this.syncHidden(c)
       this.follow(c)
       this.renameFurther(c)
+      this.hearGroups(c)
     }
     this.noteLists()
   }
@@ -675,6 +685,11 @@ export class MergedLists implements RemoteListsPort {
     }
     if (projectsChanged || revisionsChanged) c.listRevision = ++this.revision
 
+    if (how !== 'copy') {
+      c.groupsSaid = next.groups
+      this.hearGroups(c)
+    }
+
     // The rows that changed: an unchanged one is the same object as before (`applyLists`).
     const held = new Map(before?.threads.map((thread) => [thread.id, thread]))
     const changed = next.threads
@@ -766,6 +781,14 @@ export class MergedLists implements RemoteListsPort {
     this.botLaunchers(c, transitions.map((transition) => transition.id), launchers)
     this.noteBotRows(launchers)
     if (projectsChanged || this.now() >= c.matchAgainAt) this.matchProjects(c)
+  }
+
+  private hearGroups(c: Computer): void {
+    const said = c.groupsSaid
+    if (!said || said === c.groups) return
+    this.safely(() => {
+      if (this.options.groupsMoved?.(c.node)) c.groups = said
+    })
   }
 
   private qualify(c: Computer, thread: ListsThread): Json {

@@ -151,17 +151,6 @@ export interface ScriptSpawnResult {
   truncated: boolean
 }
 
-export interface ApprovalHostAdapter {
-  /** Optional UI notifier. Decisions are stored by ApprovalService, not invented here. */
-  notify?(record: {
-    approvalId: string
-    profileId: string
-    runId: string
-    description: string
-    unattended: boolean
-  }): Promise<void>
-}
-
 export interface WorkflowExecutionAdapters {
   workspace?: WorkspaceFileAdapter
   artifacts?: ArtifactStoreAdapter
@@ -172,5 +161,4 @@ export interface WorkflowExecutionAdapters {
   browser?: BrowserExecutorAdapter
   sandbox?: SandboxAdapter
   interpreters?: InterpreterResolver
-  approvalHost?: ApprovalHostAdapter
 }

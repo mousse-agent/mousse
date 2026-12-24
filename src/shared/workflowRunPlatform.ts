@@ -86,7 +86,6 @@ export interface WorkflowPendingApproval {
   instanceKey: string
   attempt: number
   description: string
-  expiresAt?: string
   childRunId?: string
 }
 

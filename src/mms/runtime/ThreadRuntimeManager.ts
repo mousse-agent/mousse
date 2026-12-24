@@ -36,10 +36,10 @@ export function deriveThreadActivity(
   hasPendingDelegations = false,
   hasBackgroundWork = false,
   hasPendingQuestions = false,
-  /** Its agent asked a person for a step in its browser and has not gone on to other work since. */
-  waitsInBrowser = false
+  /** Its agent asked a person for a step in its browser, or its workflow waits for one, and no other work goes on since. */
+  asksPerson = false
 ): ThreadActivityState {
-  if (waitsInBrowser && turnActivity !== 'paused') return 'awaiting_input'
+  if (asksPerson && turnActivity !== 'paused') return 'awaiting_input'
   if (hasPendingQuestions && (turnActivity === 'processing' || turnActivity === 'waiting')) return 'awaiting_input'
   if (turnActivity !== 'idle' && turnActivity !== 'completed') return turnActivity
   return hasPendingDelegations || hasBackgroundWork || agents.some((agent) => BUSY_AGENT_STATUSES.has(agent.status))
@@ -124,10 +124,10 @@ export class ThreadRuntimeManager extends EventEmitter {
     this.unseenDone = deps.unseenDone ?? null
     this.liveWork = deps.liveWork ?? null
 
-    // A step in the browser waits on the person although no turn does. Before the question itself is announced, so a
+    // A step in the browser, or of a workflow, waits on the person although no turn does. Before the question itself is announced, so a
     // window hears of it once.
     deps.questions.on('pending', ({ threadId, questions }: PendingUserQuestions & { threadId: string }) => {
-      if (questions[0]?.browser) this.publishDerivedActivity(threadId, this.getOrHydrate(threadId))
+      if (questions[0]?.browser || questions[0]?.workflow) this.publishDerivedActivity(threadId, this.getOrHydrate(threadId))
     })
     deps.questions.on('cleared', ({ threadId }: { threadId: string }) => {
       const rt = this.runtimes.get(threadId)
@@ -339,14 +339,14 @@ export class ThreadRuntimeManager extends EventEmitter {
     const turnActivity = this.turnActivity.get(threadId) ?? rt.activity
     // A later turn that runs while the request is open shows as the work it is.
     const laterTurn = isThreadActivityActive(turnActivity) ? this.orchestrator?.getTurnState(threadId).turnId : undefined
-    const waitsInBrowser = this.questions?.browserAsks(threadId).some((ask) => !laterTurn || ask.runId === laterTurn) ?? false
+    const asksPerson = this.questions?.asksPersonAside(threadId, laterTurn ?? undefined) ?? false
     const state = this.settling(threadId, rt, deriveThreadActivity(
       turnActivity,
       rt.agents.list(),
       this.pendingDelegations.has(threadId),
       this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId) || this.pendingWakes.has(threadId),
       hasPendingQuestions,
-      waitsInBrowser
+      asksPerson
     ))
     if (!force && state === rt.activity) return
     if (state !== rt.activity) rt.setActivity(state)

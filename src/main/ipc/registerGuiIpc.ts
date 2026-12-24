@@ -70,6 +70,7 @@ import { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { coalescedRunner } from '../mms/coalescedRunner'
 export { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { MmsProtocolError } from '../../mms/protocol/client'
+import { queueGoesOn } from '../../mms/queue/ThreadMessageQueue'
 import { DELETE_TOO_LONG } from '../../shared/resourceLifecycle'
 import { guiChatRequestError, guiPlatformRequestError, guiSendFailureAnswer } from '../mms/requestErrors'
 import { createQuestionAnswerSender } from '../questionAnswerSender'
@@ -1620,7 +1621,7 @@ export function registerGuiIpc(
     if (event.type === 'ui.notify') {
       const change = event.data as { kind?: unknown; reason?: unknown } | null
       // Opening history updates the read position. Never feed it back into another open.
-      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
+      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
       if (change?.kind === 'groups.forgotten') {
@@ -1677,7 +1678,8 @@ export function registerGuiIpc(
       // automation's to announce (`scheduled.runEnded`, as its Tell me says), unless it stopped to ask.
       const scheduledTurn = (event.data as { scheduled?: unknown } | null)?.scheduled === true
       // A turn a person stopped (theirs, or the thread that launched it) is not announced to them as stopped.
-      if (!replay && isThreadActivityActive(previousActivity) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
+      // A workflow's step may ask long after the turn that started it ended: news on a thread that was at rest.
+      if (!replay && (isThreadActivityActive(previousActivity) || (state === 'awaiting_input' && previousActivity !== state)) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
         const kind: ThreadNotificationKind = state === 'completed'
           ? 'completed'
           : state === 'awaiting_input'
@@ -2627,16 +2629,10 @@ export function registerGuiIpc(
     },
     log: (line) => console.warn(line)
   })
-  const answerQuestions = async (requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown): Promise<QuestionAnswerOutcome> => {
-    const res = await answerSender.send({ requestId, answers, threadId, attachments })
-    const busy = activityTrackerFor().getBusyThreadId()
-    if (res.ok && busy) setThreadActivity(busy, 'processing')
-    return res
-  }
   registerHandler(
     'orchestrator:answerQuestions',
     async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => {
-      const outcome = await answerQuestions(requestId, answers, threadId)
+      const outcome = await answerSender.send({ requestId, answers, threadId })
       // Not through (still being sent, or refused on the way): the request still waits, so the caller keeps its prompt,
       // as it does for any call that fails.
       if (!outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')) throw new Error(outcome.message ?? 'The answer was not sent.')
@@ -2647,7 +2643,7 @@ export function registerGuiIpc(
   // the card says who decided what (SPEC §17.4).
   registerHandler(
     'orchestrator:answerQuestionsDetailed',
-    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerQuestions(requestId, answers, threadId, attachments)
+    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerSender.send({ requestId, answers, threadId, attachments })
   )
   registerHandler('orchestrator:dismissQuestions', async (_e, requestId: string, threadId?: unknown) => {
     // Dismissed: an answer to it that has not gone through yet is never sent later.
@@ -3203,14 +3199,15 @@ export function registerGuiIpc(
     // Selecting a thread must not reset an activity state already tracked for it. The
     // snapshot only fills in a state when this GUI has not observed that thread yet;
     // otherwise an older/partial snapshot can dismiss its sidebar spinner.
+    // Messages wait in the queue of an idle thread too (a Stop holds them): only a queue that goes on by itself counts,
+    // since nothing would clear the spinner of one that waits for a person.
     // Skip rebroadcasting the full activity map when we already track this thread —
     // that re-render used to hitch every switch even for idle chats.
     if (activityTrackerFor().getState(threadId) === undefined) {
       const hasPendingWork =
         snap.activeTurn.active ||
         snap.activeTurn.running ||
-        snap.queue.length > 0 ||
-        snap.claimed.length > 0
+        queueGoesOn([...snap.queue, ...snap.claimed] as QueuedMessage[], (snap.thread as Thread | null | undefined)?.setupFailure)
       const activity: import('../../shared/types').ThreadActivityState =
         full.activity && full.activity !== 'idle'
           ? full.activity

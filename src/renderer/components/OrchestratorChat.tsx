@@ -74,7 +74,7 @@ import { remoteThreadFiles } from '../lib/remoteThreadFiles'
 import { admitAttachments, preparedSend, routedFileName, routedFilePayloads, routedFiles } from '../lib/attachmentPreparation'
 import { sameSentMessage, withSentFileNames } from '../lib/routedSendContent'
 import { useAttachmentPreparation } from '../hooks/useAttachmentPreparation'
-import { parseUserMessageContent } from '../utils/messageAttachments'
+import { IMAGE_ONLY_TEXT, parseUserMessageContent } from '../utils/messageAttachments'
 import { MousseAgentChatShell } from '../chat/components/MousseAgentChatShell'
 import { createTurnActions, type TurnActions } from '../chat/components/agent-elements/turn-actions'
 import { countRender } from '../chat/components/agent-elements/render-counts'
@@ -1021,7 +1021,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!
       if (message.role !== 'user') continue
-      const text = parseUserMessageContent(message.content).text
+      const text = parseUserMessageContent(message.content, Boolean(message.images?.length)).text
       if (text) return text
     }
     return undefined
@@ -1068,8 +1068,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // questions are open answers the one the card shows. The card's height animates in and out so there
   // is no layout jump. Inline quick-action approvals have no card (the decision UI lives on the card itself).
   const showQuestions = Boolean(pendingQuestions && !quickActionApproval)
-  // Agent questions (not an approval request, which only its buttons answer) take the composer's message as an answer.
-  const questionsTakeMessage = showQuestions && !pendingQuestions?.approval
+  // Agent questions (not an approval request or a workflow's step, which only the card answers) take the composer's message as an answer.
+  const questionsTakeMessage = showQuestions && !pendingQuestions?.approval && !pendingQuestions?.questions[0]?.workflow
   // The card's handle for answering its shown question, and whether that answer would be the last one (and submit).
   const questionCardRef = useRef<QuestionCardHandle | null>(null)
   const [questionAnswerSubmits, setQuestionAnswerSubmits] = useState(false)
@@ -1435,7 +1435,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       })
       const steerRunId = steerTarget?.runId
       const request = {
-        content: content || (images?.length ? '[Image attachment]' : ''),
+        content: content || (images?.length ? IMAGE_ONLY_TEXT : ''),
         mode,
         images,
         ...(routed ? { files: routed.files } : {}),
@@ -3064,7 +3064,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // The thread in view's sends that wait for the window to reconnect: one notice, whose Cancel takes them all back.
   const shownReconnectingSends = reconnectingSends.filter((entry) => entry.threadId === (activeThreadId ?? null))
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
-  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
+  // Neither is one with a message waiting in its queue (held by a Stop before the first reply, or sent by an agent): the
+  // queue shows in the transcript. A started thread may have one until its queue is read; a new chat never does.
+  const messageWaits = queue.items.length > 0 || queue.opening !== null || (!newChat && !queue.read)
+  const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !messageWaits && !transcriptPending && !openFailed && !turnBusy && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
   const newThreadSettings = newChat && !turnBusy && !firstSendShown
   // The first message shows in the transcript while its thread is made: the locked composer that still holds it (to

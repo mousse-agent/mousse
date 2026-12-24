@@ -416,7 +416,10 @@ interface BotsState {
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<void>
   revokePermission(botId: string, permissionId: string): Promise<void>
   removeSchedule(botId: string, scheduleId: string): Promise<void>
-  cancelReminder(botId: string, reminderId: string): Promise<void>
+  /** Pause and Resume on an automation's row. Rejects with why, for the row to say. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<void>
+  /** Whether it was cancelled; when not, the chat says why. */
+  cancelReminder(botId: string, reminderId: string): Promise<boolean>
   /** Undo on a reminder's row: one cancelled a moment ago waits again. Rejects when it can't come back. */
   restoreReminder(botId: string, reminderId: string): Promise<void>
   loadMemory(botId: string): Promise<void>
@@ -1887,12 +1890,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
       } catch (cause) { fail(owner, cause, botId) }
     },
 
+    async setSchedulePaused(botId, scheduleId, paused) {
+      const owner = epoch
+      const detail = await bots().setSchedulePaused(botId, scheduleId, paused)
+      if (owner === epoch) set((state) => ({ details: { ...state.details, [botId]: detail } }))
+    },
+
     async cancelReminder(botId, reminderId) {
       const owner = epoch
       try {
         const detail = await bots().cancelReminder(botId, reminderId)
         if (owner === epoch) set((state) => ({ details: { ...state.details, [botId]: detail } }))
-      } catch (cause) { fail(owner, cause, botId) }
+        return true
+      } catch (cause) {
+        fail(owner, cause, botId)
+        return false
+      }
     },
 
     async restoreReminder(botId, reminderId) {
