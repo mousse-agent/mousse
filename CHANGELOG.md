@@ -6,7 +6,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Models on your own server (llama.cpp, Ollama, LM Studio) now offer the thinking levels the server itself gives them, or just Off and On. Long replies can use all the room the chat has left.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
@@ -16,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse Dark's black background is now truly black with every accent color. Before, it took on the accent, so Settings and the sidebar looked blue or purple beside the gray chats and cards.
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
+- Models on your own server (llama.cpp, Ollama, LM Studio) now offer the thinking levels the server itself gives them, or just Off and On. Long replies can use all the room the chat has left.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
