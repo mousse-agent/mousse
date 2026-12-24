@@ -1,0 +1,49 @@
+# Isolated profiles
+
+Status: slice 1 built. Tracking issue: #4079.
+
+## Problem
+
+Profiles on one computer looked separate but used one set of keys. Any profile could spend any key, a new key showed up in every profile, and Remove or Sign out took it from all of them.
+
+## Decisions
+
+- **Keys and sign-ins belong to a profile.** Another profile never uses, shows or removes them, and no run falls back to another profile's key or to the environment.
+- **Sharing is done by hand.** To use an API key in two profiles, enter it in both. There is no "share with profile", because it would need rules for who owns, changes and deletes the key.
+- **An entry exists because a person added it.** A saved key alone lists nothing.
+- **API keys in the environment are the default profile's**, as its other environment secrets are. The computer's cloud credentials (Bedrock, Vertex) work in another profile once a person adds them there.
+- **Per computer:** the public model lists, agents' programs, repository locks, and the GitHub account. `gh`, Git credentials and SSH keys belong to the computer's user, so a GitHub account per profile would only look isolated.
+
+**The limit.** All profiles run as one user of the computer. Mousse keeps its own features apart. It cannot stop a full-access agent, a terminal or another program of that user from reading the files. People who do not trust each other need separate user accounts.
+
+## Where things are
+
+Each profile has `auth.json`, `local-connections.json` and `models-cache.json` in its folder, and its own `ProviderAuthService`, which starts and stops with it (`profileProviders`). The two lists anyone can read (`pi-catalog-cache.json`, `openrouter-voices.json`) are read once for all.
+
+A run on a provider the profile has no sign-in for is refused before anything starts (`admissionGate`), so no process gets a chance to find a key elsewhere.
+
+## The one-time update
+
+`moveKeysToProfiles` runs after the service holds the installation and before any profile starts, so nothing can refresh a sign-in meanwhile.
+
+- One profile gets everything, and nothing is asked of its history.
+- With several, a profile gets a key if it used the provider or chose it. `providersUsedBy` lists the sources: runs, bot turns, bots' and agents' definitions, the title and bot models, schedules, project defaults, and the entry's folder or account.
+- What Mousse fills in by itself is not evidence. That is the provider entries, and the last model of the composer, a project or a thread: those move by themselves to a provider that is signed in.
+- No evidence at all: the default profile gets it, so no key is lost.
+- A sign-in whose token changes at each refresh cannot be copied: the first refresh would end the other copy. One user keeps it.
+
+The old files are only read, a profile's own keys are never replaced, and `profile-keys.json` is written last. So a pass cut off anywhere is made again with the same result. Without the default profile's keys Mousse does not start; a problem in another profile's folder is logged and tried again at the next start.
+
+**Accepted limits**
+
+- A key used only for speech or web search leaves no history. It may have to be entered again in a profile that is not the default one.
+- Until slice 3, Claude Code and Codex on the computer's own setup still see a key in the environment, in every profile.
+- A key added in an older version after going back must be added again after updating.
+
+## Slices
+
+1. Keys, local servers and model lists per profile, with the update above.
+2. Signing out of Antigravity or an ACP agent stays in the profile and never signs the computer out.
+3. New profiles start empty. Add provider offers this computer's sign-in or the profile's own.
+4. Sign in and out per profile with `mousse-cli`, also over SSH.
+5. A release later: delete the old files in the Mousse home.

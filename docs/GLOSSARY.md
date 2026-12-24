@@ -4,7 +4,7 @@ Use these terms in issues, PRs, comments, and docs. If you need a term that is n
 
 - **Daemon (MMS):** the background process (`mousse-cli service run`) that runs the Mousse Main Service. It owns agents, queues, and the scheduler, and keeps running when clients quit.
 - **Client:** the Electron GUI or the CLI. Clients talk to the daemon over a local socket and never run agents themselves.
-- **Profile:** one person's threads, projects, schedules, and settings inside an installation. Provider credentials and the model catalog are shared by all profiles.
+- **Profile:** one person's threads, projects, schedules, settings, API keys and sign-ins inside an installation. Only the list of available models and the programs of agents are shared by all profiles.
 - **Project:** a workspace directory registered in a profile.
 - **Thread:** a conversation and its work history. A thread that changes a Git repository gets its own branch and worktree. Deleting a thread deletes its conversation and its subagent threads; its worktrees are saved (uncommitted changes included) and stay until the person chooses Forget, and its branches stay. Deleting a thread never happens on its own: only a person deletes one, from Archived.
 - **Pill:** the small window that floats above other apps with one bot's face, for Quick chat, voice chat, dictation and meeting notes.
