@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ProfileDatabase } from '../../../src/mms/run/db/ProfileDatabase'
+import { OLDEST_SCHEMA, ProfileDatabase } from '../../../src/mms/run/db/ProfileDatabase'
 import { BotMemoryStore, type BotMemoryStoreOptions } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../../../src/mms/bots/memory/schema'
 import type { BotJournalInput } from '../../../src/mms/bots/seams'
@@ -36,7 +36,8 @@ export function memoryFixture(options: Partial<BotMemoryStoreOptions> = {}): Mem
   const clock = { now: T0 }
   const db = new ProfileDatabase({ profileHome: home, name: 'bots', clock: () => clock.now })
   db.migrate([{
-    version: 1,
+    // One a reopened `bots.db` accepts.
+    version: OLDEST_SCHEMA.bots,
     sql: `CREATE TABLE bot_messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot_id TEXT NOT NULL, at TEXT NOT NULL,
       author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, activation_id TEXT) STRICT;\n${BOT_MEMORY_SCHEMA_SQL}${BOT_MEMORY_SECRET_SQL}`
   }])
@@ -66,6 +67,7 @@ export function memoryFixture(options: Partial<BotMemoryStoreOptions> = {}): Mem
     }),
     dispose: () => {
       db.close()
+      fixture.db.close()
       rmSync(home, { recursive: true, force: true })
     }
   }

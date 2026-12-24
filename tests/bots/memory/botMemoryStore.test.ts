@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { BotJournalError, BotMemoryStore, ftsTerms } from '../../../src/mms/bots/memory/BotMemoryStore'
+import { ProfileDatabase } from '../../../src/mms/run/db/ProfileDatabase'
 import { shortChipText } from '../../../src/shared/bots/personal/chips'
 import { disposeFixtures, memoryFixture } from './memoryFixture'
 
@@ -204,7 +205,7 @@ describe('forget', () => {
 })
 
 describe('indexes', () => {
-  it('a broken FTS index is rebuilt at open, and by reindex', () => {
+  it('a broken FTS index is rebuilt at the open after an unclean stop, and by reindex', () => {
     const fx = memoryFixture()
     fx.message({ botId: 'ada', id: 'a', author: 'owner', text: 'kiwi smoothie' })
     ok(fx.store.save('ada', { lane: 'chat', kind: 'note', text: 'Likes kiwi.' }))
@@ -212,7 +213,15 @@ describe('indexes', () => {
     fx.db.statement('DELETE FROM bot_memories_fts').run()
     expect(fx.store.search('ada', { query: 'kiwi' })).toEqual([])
     const logged: string[] = []
-    const reopened = fx.reopen({ log: (message) => logged.push(message) })
+    // After a clean stop the indexes are not checked, as the check reads the whole journal.
+    fx.db.close()
+    const clean = new ProfileDatabase({ profileHome: fx.home, name: 'bots' })
+    expect(fx.reopen({ db: clean, log: (message) => logged.push(message) }).search('ada', { query: 'kiwi' })).toEqual([])
+    expect(logged).toEqual([])
+    // Killed: closed without the mark of a clean stop.
+    clean.database.close()
+    fx.db = new ProfileDatabase({ profileHome: fx.home, name: 'bots' })
+    const reopened = fx.reopen({ db: fx.db, log: (message) => logged.push(message) })
     expect(reopened.search('ada', { query: 'kiwi' }).map((hit) => hit.ref)).toEqual(['m1', 'j1'])
     expect(logged).toHaveLength(2)
     fx.db.statement("INSERT INTO bot_journal_fts(bot_journal_fts) VALUES('delete-all')").run()

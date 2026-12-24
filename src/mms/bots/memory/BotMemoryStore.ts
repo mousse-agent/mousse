@@ -61,7 +61,7 @@ import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, r
 const REPLY_COPY_KEY = 'reply_copy:'
 
 /** The `bots.db` connection the store works on (`BotStore.db`). */
-export type BotMemoryDb = Pick<ProfileDatabase, 'statement' | 'inTransaction' | 'transaction' | 'database'> & Partial<Pick<ProfileDatabase, 'afterCommit'>>
+export type BotMemoryDb = Pick<ProfileDatabase, 'statement' | 'inTransaction' | 'transaction' | 'database'> & Partial<Pick<ProfileDatabase, 'afterCommit' | 'ranQuickCheck'>>
 
 /** Capture or a journal write failed: the dispatch fails, and the bot is stuck until it can save again. */
 export class BotJournalError extends Error {
@@ -144,7 +144,10 @@ export interface BotMemoryStoreOptions {
   redactMessage?: (tx: BotStoreTx, botId: string, messageId: string, text: string) => void
   /** Runs a cut of forgotten passwords over the words of chat Groups, which are encrypted (`BotStore.cutGroupWords`). In the caller's transaction. */
   cutGroupWords?: (botId: string, cut: (text: string) => string) => void
-  /** Checks both FTS indexes at open and rebuilds a broken one (default true). */
+  /**
+   * Checks both FTS indexes at open and rebuilds a broken one. Default: when the database was checked too, after an unclean
+   * stop or a storage error. Triggers change an index with its rows, and the check reads the whole journal.
+   */
   checkIndexes?: boolean
   log?: (message: string, error?: unknown) => void
 }
@@ -392,7 +395,7 @@ export class BotMemoryStore {
       this.pairLegacyReplies()
       this.setState('', key, true)
     })
-    if (options.checkIndexes !== false) this.checkIndexes()
+    if (options.checkIndexes ?? options.db.ranQuickCheck) this.checkIndexes()
   }
 
   /** Runs `listener` after an item row (`item:*`) is saved, forgotten, wiped, or purged for a bot. */
