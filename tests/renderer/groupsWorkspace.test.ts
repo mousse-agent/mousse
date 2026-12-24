@@ -309,7 +309,7 @@ it('watches the open Group and reads again what changed', async () => {
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
-  expect(watchCalls(request, 'groups.watch').at(-1)).toEqual({ groupId: 'atlas', channelIds: ['design', 'general'] })
+  expect(watchCalls(request, 'groups.watch').at(-1)).toEqual({ groupId: 'atlas', channelIds: ['design', 'general'], shown: true })
   // While the live watch is connected and healthy, the manual refresh button and bar stay hidden.
   expect(host.querySelector('.group-history-actions')).toBeNull()
   expect(host.textContent).not.toContain('Refresh messages')
@@ -709,6 +709,59 @@ it('asks what the client offers once, and again only when MMS says that it runs'
     await click('Open #design')
     await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('marks the channels an older server cannot keep live, keeps the open one live, and forgets the mark once it was updated', async () => {
+  const { request, push } = profileClient(undefined, [], { watch: true })
+  const base = request.getMockImplementation()!
+  let updated = false
+  // A server that takes one channel in a watch, standing for one that takes 8.
+  request.mockImplementation(async (method: string, input: unknown) => {
+    const reply = await base(method as never, input as never)
+    if (method !== 'groups.watch' || updated) return reply
+    const { groupId, channelIds } = input as { groupId: string; channelIds: string[] }
+    const rest = channelIds.slice(1)
+    return { groupId, channels: [{ channelId: channelIds[0], head: '2' }], ...(rest.length ? { notLive: { channelIds: rest, reason: 'server_update' } } : {}) } as never
+  })
+  const live = () => useGroupsStore.getState().chat?.store.getState().live
+  const marked = () => [...host.querySelectorAll('.group-not-live')].map((mark) => mark.closest('button')!.getAttribute('aria-label'))
+  await mount('profile')
+  await click('Expand Atlas')
+  await settle()
+  await click('Open #design')
+  await settle()
+  expect(live()).toBe('on')
+  expect(marked()).toEqual(['Open #general'])
+  expect(host.querySelector('.group-not-live')!.getAttribute('title')).toContain('server is updated')
+  // Opening the other one makes it live, once.
+  await click('Open #general')
+  await settle()
+  expect(live()).toBe('on')
+  expect(marked()).toEqual(['Open #design'])
+  const watches = watchCalls(request, 'groups.watch').length
+  await settle()
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(watches)
+  // Another window took its place: said in the channel, and not taken back, or the two would go on for ever.
+  await push({ groupId: 'atlas', reason: 'coverage', channelIds: ['design'], notLive: { channelIds: ['general'], reason: 'server_update' } })
+  await settle()
+  expect(live()).toBe('off')
+  expect(host.textContent).toContain("Not live: this Group's server needs an update.")
+  expect(marked()).toEqual(['Open #general'])
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(watches)
+  // The update restarts the server, which ends the watch.
+  vi.useFakeTimers()
+  try {
+    updated = true
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect(marked()).toEqual([])
+    expect(live()).toBe('reconnecting')
+    await act(async () => vi.advanceTimersByTimeAsync(2100))
+    expect(live()).toBe('on')
+    expect(marked()).toEqual([])
+    expect(host.textContent).not.toContain('Not live')
   } finally {
     vi.useRealTimers()
   }

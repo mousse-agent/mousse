@@ -518,6 +518,8 @@ export interface GroupsState {
   words: number
   /** Counts what of that can lift a refusal: the list of Groups changed, or the live connection is back. */
   openings: number
+  /** Channels without live updates until their Group's server is updated, by Group. */
+  notLive: ReadonlyMap<string, ReadonlySet<string>>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -610,6 +612,7 @@ const initial = {
   transferSignal: 0,
   words: 0,
   openings: 0,
+  notLive: new Map(),
   creation: null,
   chat: null,
   edits: null,

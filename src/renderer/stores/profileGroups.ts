@@ -15,7 +15,7 @@ import type {
   GroupMethod,
   GroupsAdapter,
   GroupSummary,
-  GroupWatchEvent, GroupWatchReply,
+  GroupWatchEvent, GroupNotLive, GroupWatchReply,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState,
@@ -628,9 +628,24 @@ export function profileGroups(profile: string) {
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
   const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
+  /** What the server of a Group can't keep live. Only its newest answer counts, so nothing is left after an update. */
+  function noteCoverage(groupId: string, notLive?: GroupNotLive) {
+    const before = state().notLive
+    if (!notLive && !before.has(groupId)) return
+    const next = new Map(before)
+    if (notLive) next.set(groupId, new Set(notLive.channelIds))
+    else next.delete(groupId)
+    useGroupsStore.setState({ notLive: next })
+  }
+  // The uncovered channel of the watched Group that its server was last asked to watch instead of another.
+  let moved: string | undefined
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
-    watch: (groupId, channelIds) => request('groups.watch', { groupId, channelIds }),
+    watch: async (groupId, channelIds) => {
+      const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
+      noteCoverage(groupId, reply?.notLive)
+      return reply
+    },
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
     read: (groupId) => call('groups.info', { groupId }),
     held: () => watchInFlight,
@@ -729,7 +744,8 @@ export function profileGroups(profile: string) {
     const open = view.channel.channelId
     const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)]
     const token = generation
-    request('groups.watch', { groupId: target, channelIds }).then(
+    moved = open
+    request('groups.watch', { groupId: target, channelIds, shown: true }).then(
       (reply) => {
         if (token !== generation || watching !== target) return
         watchInFlight = false
@@ -738,9 +754,12 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, notLive } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
         covered = new Set(channels.map((c) => c.channelId))
+        noteCoverage(target, notLive)
+        // Another channel was opened meanwhile.
+        queueMicrotask(follow)
         const shown = state().view
         chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
         const here = shown?.group.groupId === target
@@ -783,6 +802,7 @@ export function profileGroups(profile: string) {
     watchOpenedAt = 0
     watchRetryAttempt = 0
     interrupted = false
+    moved = undefined
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
@@ -804,8 +824,15 @@ export function profileGroups(profile: string) {
       // Another channel of the watched Group: live only if the watch covers it.
       const live = chat.store.getState().live
       if (covered && (live === 'on' || live === 'off')) {
-        const next = liveFor(state().view?.channel.channelId)
+        const channelId = state().view?.channel.channelId
+        const next = liveFor(channelId)
         if (next !== live) chat.store.setState({ live: next })
+        // The server can't watch it beside the others: it takes the place of one, as the person looks at it.
+        if (channelId && channelId !== moved && state().notLive.get(target ?? '')?.has(channelId)) {
+          const others = [...state().notLive.get(target!)!].filter((id) => id !== channelId)
+          noteCoverage(target!, others.length ? { channelIds: others, reason: 'server_update' } : undefined)
+          openWatch(target!)
+        }
       } else if (target && !covered && !watchInFlight && watchRetryTimer === undefined && !pendingReconnect && (live === 'reconnecting' || live === 'full')) {
         openWatch(target)
       }
@@ -867,6 +894,16 @@ export function profileGroups(profile: string) {
   }
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat) return
+    if (event.reason === 'coverage') {
+      noteCoverage(event.groupId, event.notLive)
+      if (event.groupId !== watching || !covered) return
+      covered = new Set(event.channelIds)
+      const live = chat.store.getState().live
+      if (live === 'on' || live === 'off') chat.store.setState({ live: liveFor(state().view?.channel.channelId) })
+      return
+    }
+    // What an ended watch could not cover says nothing about the next one.
+    if (event.reason === 'ended') noteCoverage(event.groupId)
     if (event.groupId !== watching) {
       others.changed(event)
       if (event.reason === 'ended' && (event.error === 'access_denied' || event.error === 'trust_failed')) showRefused(event.groupId)

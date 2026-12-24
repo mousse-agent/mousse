@@ -702,6 +702,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
+  const notLive = useGroupsStore((s) => live !== 'on' && !!s.notLive.get(group.groupId)?.has(channel.channelId))
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
   // Only the message the mentions were verified against: a sequence alone may name another message.
   const mentionsOf = useCallback((message: GroupDisplayMessage) => {
@@ -841,7 +842,7 @@ export function GroupConversation({
         answering={{ unanswerable, onAnswer: (botId, answer) => chat.answer(view, botId, answer) }}
         onReply={canPost ? handleReply : undefined}
       />
-      {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
+      {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
         <div className="group-history-actions">
           {status === 'error' && <span role="alert">{errorMessage}</span>}
           {status === 'error' && (
@@ -851,6 +852,9 @@ export function GroupConversation({
           )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
           {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'off' && notLive && status === 'ready' && (
+            <span role="status">Not live: this Group's server needs an update. New messages show when you come back to this window.</span>
+          )}
           {live === 'full' && status === 'ready' && (
             <span role="status">Too many Groups open for live updates. New messages show when you come back to this window.</span>
           )}
