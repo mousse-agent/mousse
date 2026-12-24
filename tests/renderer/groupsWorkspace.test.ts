@@ -209,6 +209,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
         // A version 2 client: report and serve only what it advertised.
         const m = method as string
         if (capabilities && m === 'groups.capabilities') return { capabilities }
+        // As `domainRegistry` answers for a service from before the question.
+        if (m === 'groups.capabilities') throw Object.assign(new Error('Domain method is unavailable'), { code: 'method_not_available' })
         if (capabilities?.includes(m) && m === 'groups.invite') return invite(input as never)
         if (capabilities?.includes(m) && m === 'groups.pending.list') return pending(input as never)
         if (capabilities?.includes(m) && m === 'groups.pending.decide') return decide(input)
@@ -399,6 +401,48 @@ it('opens a bot mention picker on @, picks without sending, and sends resolved m
     text: '@Notes please check @build and @notes!',
     mentions: ['build', 'notes']
   })
+})
+
+it.each(['the connection is lost before it is sent', 'its answer is lost', 'access is refused for a moment'])('keeps a bot tag a tag, and sends it once, when %s', async (what) => {
+  const { send, connection, relist } = profileClient(['groups.send.mentions'], [], { watch: true })
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    const bot = useGroupsStore.getState().view!.group.bots.find((b) => useGroupsStore.getState().view!.channel.botIds!.includes(b.botId))!
+    await typeMessage(`@${bot.name} please look`)
+    if (what.startsWith('the connection')) {
+      await connection('disconnected')
+      await act(async () => vi.advanceTimersByTimeAsync(3_600_000))
+      expect(send).not.toHaveBeenCalled()
+      await connection('ready')
+      await act(async () => vi.advanceTimersByTimeAsync(100))
+      expect(document.body.querySelector('textarea')?.value).toBe(`@${bot.name} please look`)
+      await click('Send message')
+    } else {
+      if (what.startsWith('its answer')) send.mockRejectedValueOnce(coded('service_timeout'))
+      else {
+        send.mockRejectedValueOnce(coded('unavailable'))
+        vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('access_denied')).mockRejectedValueOnce(coded('access_denied'))
+      }
+      await click('Send message')
+      if (what.startsWith('access')) {
+        await act(async () => useGroupsStore.getState().refresh())
+        await relist()
+        await relist()
+      }
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    expect(send).toHaveBeenCalled()
+    // Every try is the same message with the same tag: the server takes one of an ID.
+    for (const [input] of send.mock.calls) expect(input).toMatchObject({ text: `@${bot.name} please look`, mentions: [bot.botId] })
+    expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(1)
+    const settled = send.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(600_000))
+    expect(send).toHaveBeenCalledTimes(settled)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('warns plainly when mentioning a bot whose Group build cannot send mentions or a bot not in the channel', async () => {

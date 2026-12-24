@@ -539,6 +539,8 @@ export type ChatPort = Pick<
   }
 
 /** The Group client or the service can't answer now. Any other failure of `groups.capabilities` or `groups.hosted.state` is an older service's. */
+/** How a service from before a method answers it. */
+const NOT_ASKED_YET = new Set<unknown>(['method_not_found', 'method_not_available', 'unknown_method', 'unsupported'])
 const PASSING = new Set<unknown>(['unavailable', 'busy', 'offline'])
 
 /** What each profile left behind still held when this window left it, for when it comes back. */
@@ -1013,16 +1015,18 @@ export function profileGroups(profile: string) {
       let advertised: GroupCapabilities | undefined
       let waited = false
       for (;;) {
-        let passing = false
+        let known = true
+        const since = words
         advertised = await call('groups.capabilities', {}).catch((error: unknown) => {
-          passing = PASSING.has((error as { code?: unknown } | null)?.code)
+          // Only a service from before this question offers nothing. After any other failure it is not known.
+          known = NOT_ASKED_YET.has((error as { code?: unknown } | null)?.code)
           return undefined
         })
         if (token !== generation || !current() || state().connected) return
-        if (!passing) break
+        if (known) break
         waited = true
         // MMS starts its client again by itself, and says when it runs.
-        await word()
+        if (since === words) await word()
         if (token !== generation || !current() || state().connected) return
       }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
@@ -1039,8 +1043,11 @@ export function profileGroups(profile: string) {
   }
   // Whoever waits for something to change: MMS says something, the window comes back, or this ends.
   const waiting = new Set<() => void>()
+  // One said while a question was on its way counts too.
+  let words = 0
   const word = () => new Promise<void>((resolve) => void waiting.add(resolve))
   function heard() {
+    words++
     const all = [...waiting]
     waiting.clear()
     for (const go of all) go()
