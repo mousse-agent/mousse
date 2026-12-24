@@ -96,7 +96,8 @@ export class EngineGrantWays {
   /**
    * Lets `grant`'s device reach this computer over `ways` only (`grant.set_ways`), at the revision the helper lists
    * now; a change made meanwhile (`revision_conflict`) is read again and the change sent once more. The helper closes
-   * the device's live connections over a way turned off. Answers the ways the helper keeps.
+   * the device's live connections over a way turned off. Answers the ways the helper keeps; when it fails, they are
+   * read from the helper first.
    */
   async set(grant: string, ways: GrantWay[]): Promise<GrantWay[]> {
     for (let attempt = 1; ; attempt++) {
@@ -123,6 +124,8 @@ export class EngineGrantWays {
         const code = helperCode(error)
         if (code === 'revision_conflict' && attempt < 2) continue
         if (code === 'no_grant') throw gone()
+        // A failed save can leave the change in place: the ways are the helper's, read again before anyone is told.
+        await this.read(helper).catch(() => undefined)
         throw new NetError(
           code === 'bad_request' ? 'bad_request' : 'peer_offline',
           code === 'paused'

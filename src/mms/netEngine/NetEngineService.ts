@@ -816,6 +816,8 @@ export class NetEngineService implements EngineDirectoryPort {
         destination: parsed.destination
       })
     } catch (error) {
+      // A failed save can leave the change in place.
+      this.rereadRelays('peers')
       throw relayError(error)
     }
     this.setDismissed(row.endpoint, parsed.destination, !allow)
@@ -2074,7 +2076,11 @@ export class NetEngineService implements EngineDirectoryPort {
     // A relay (a Mousse relay by its opaque key) must be one this pairing's relays offer, as Stop using checks.
     const relay = relayDestination(destination) ? this.relayRoute(node, destination).parsed.destination : undefined
     const target = relay ?? destination
-    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target })
+    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target }).catch((error) => {
+      // A failed save can leave the route removed.
+      if (relay) this.rereadRelays('peers')
+      throw error
+    })
     // The helper's tombstone is the removal; what follows only mirrors it here. A Not now that can't be saved is still
     // kept for this run, the rest is cleaned up, and the save's error is returned last.
     let unsaved: unknown

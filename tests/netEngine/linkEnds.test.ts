@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/shared/net/errors'
-import { eventually, type Computer } from './checks/harness'
+import { eventually, REAL_HELPER, type Computer } from './checks/harness'
 import { computer, crashOnce, device, fabricOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -75,6 +75,26 @@ describe('Remove and Stop finish whatever happens', () => {
         expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint)
       })
     }, 60_000)
+
+  it('removes one that only used this computer while it is off: once back, neither lists the other', async () => {
+    const owner = await computer(fabric, 'away-owner'),
+      caller = await computer(fabric, 'away-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    await fabric.away(caller)
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await fabric.back(caller)
+    // The real helper dials by itself; the fake one only when asked.
+    if (!REAL_HELPER) caller.fake!.emit({ ev: 'dial.failed', identity: owner.endpoint, why: 'not_authorized' })
+    await eventually(() => {
+      expect(caller.mms.netEngine.status().devices).toEqual([])
+      expect(caller.mms.netEngine.status().ended).toEqual([expect.objectContaining({ node: ownerOnCaller, why: 'removed_there' })])
+    }, 25_000)
+    await eventually(async () => {
+      const { peers } = await caller.mms.netEngine.currentHelper()!.request('peers.list')
+      expect(peers).toEqual([])
+    })
+    expect(owner.mms.netEngine.status().devices).toEqual([])
+  }, 60_000)
 
   it('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
     const owner = await computer(fabric, 'stop-owner'),
