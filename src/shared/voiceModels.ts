@@ -78,6 +78,22 @@ export const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'max
 /** A model nothing is known about: it may do either, and names no voices. */
 export const UNSAID_VOICE_ABILITY: VoiceAbility = { ...LISTENS, ...speaks([]) }
 
+/** An ability read back from disk: what is damaged in it is left out, so a damaged file never stops a request. */
+export function savedVoiceAbility(value: unknown): VoiceAbility {
+  const { listen, speak } = (value ?? {}) as { listen?: unknown; speak?: { voices?: unknown; maxChars?: unknown; format?: unknown } | null }
+  const voices: unknown[] | undefined = Array.isArray(speak?.voices) ? speak.voices : undefined
+  const names = voices?.flatMap((voice) => (typeof (voice as Voice | null)?.id === 'string' ? [(voice as Voice).id] : []))
+  return {
+    ...(listen ? LISTENS : {}),
+    ...(names
+      ? speaks(names, {
+          ...(typeof speak!.maxChars === 'number' && speak!.maxChars >= 1 ? { maxChars: speak!.maxChars } : {}),
+          ...(speak!.format === 'wav' ? { format: 'wav' as const } : {})
+        })
+      : {})
+  }
+}
+
 const OPENAI_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
 const PLAYAI_VOICES = ['Fritz', 'Arista', 'Atlas', 'Basil', 'Briggs', 'Calum', 'Celeste', 'Cheyenne', 'Chip', 'Cillian', 'Deedee', 'Gail', 'Indigo', 'Mamaw', 'Mason', 'Mikail', 'Mitch', 'Quinn', 'Thunder']
 /** Groq's Orpheus takes 200 characters at a time and answers only in WAV. */

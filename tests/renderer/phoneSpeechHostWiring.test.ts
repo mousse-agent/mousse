@@ -19,8 +19,10 @@ afterEach(() => {
   vi.resetModules()
 })
 
-it('the window says it works while it runs a job another device sent, and stops after', async () => {
+it('the window says it works while it runs a job another device sent, stops after, and offers no model whose server does not say what it does', async () => {
   const working: boolean[] = []
+  const answers: unknown[] = []
+  const listed = { providerId: 'local-server', providerLabel: 'My server', label: 'A model', can: { listen: { live: false } } }
   let announced = false
   let finish: () => void = () => undefined
   const finished = new Promise<void>((resolve) => (finish = resolve))
@@ -31,13 +33,16 @@ it('the window says it works while it runs a job another device sent, and stops 
       return { jobs: [{ id: 'sj_wiring_job', op: 'options', kind: 'dictation' }], cancelled: [] }
     }
     if (method === 'speech.host.take') return { job: { id: params?.id, op: 'options', kind: 'dictation', params: {} } }
-    if (method === 'speech.host.finish') finish()
+    if (method === 'speech.host.finish') {
+      answers.push(params?.result)
+      finish()
+    }
     return { active: true }
   })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     'platformRequest.request': request,
     'speech.setWorking': async (busy: boolean) => void working.push(busy),
-    'settings.getOptions': async () => ({ llmProviders: [] }),
+    'settings.getOptions': async () => ({ llmProviders: [], voiceModels: [{ ...listed, modelId: 'unclear', unsaid: true }, { ...listed, modelId: 'whisper-1' }] }),
     'dictation.localModels': async () => [],
     'readAloud.localModels': async () => []
   })
@@ -47,4 +52,6 @@ it('the window says it works while it runs a job another device sent, and stops 
   await finished
   await vi.waitFor(() => expect(working).toEqual([true, false]))
   await act(async () => root.unmount())
+  expect(JSON.stringify(answers)).toContain('"modelId":"whisper-1"')
+  expect(JSON.stringify(answers)).not.toContain('unclear')
 })

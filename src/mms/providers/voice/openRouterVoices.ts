@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { UNSAID_VOICE_ABILITY, type VoiceAbility } from '../../../shared/voiceModels'
+import { UNSAID_VOICE_ABILITY, savedVoiceAbility, type VoiceAbility } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { saidVoiceAbility } from './saidVoiceAbility'
 
@@ -16,10 +16,15 @@ interface ListedVoiceModel {
   can: VoiceAbility
 }
 
+/** One of the two lists as it was last read. */
+interface SavedList {
+  readAt: number
+  models: ListedVoiceModel[]
+}
+
 interface CacheFile {
   version: 1
-  checkedAt: number
-  models: ListedVoiceModel[]
+  lists: Partial<Record<(typeof LISTS)[number], SavedList>>
 }
 
 function readRows(body: unknown): ListedVoiceModel[] {
@@ -33,54 +38,80 @@ function readRows(body: unknown): ListedVoiceModel[] {
   })
 }
 
+/** A saved list without its damaged models; with any damaged, it counts as not read, so it is read again. */
+function savedList(value: unknown): SavedList {
+  const { readAt, models } = (value ?? {}) as { readAt?: unknown; models?: unknown }
+  const rows: unknown[] = Array.isArray(models) ? models : []
+  const whole = rows.flatMap((row) => {
+    const { id, label, can: saved } = (row ?? {}) as { id?: unknown; label?: unknown; can?: unknown }
+    const can = savedVoiceAbility(saved)
+    return typeof id === 'string' && typeof label === 'string' && (can.listen || can.speak) ? [{ id, label, can }] : []
+  })
+  return { readAt: typeof readAt === 'number' && whole.length === rows.length ? readAt : 0, models: whole }
+}
+
 /** OpenRouter's voice models, kept on disk so a restart, a lost network or a sign-out does not lose what they can do. */
 export class OpenRouterVoices {
-  private checkedAt = 0
-  private byId: Map<string, ListedVoiceModel> | undefined
+  private lists: CacheFile['lists'] | undefined
+  private byId = new Map<string, ListedVoiceModel>()
 
   constructor(private readonly path: string) {}
 
-  private load(): Map<string, ListedVoiceModel> {
-    if (this.byId) return this.byId
-    this.byId = new Map()
+  private load(): CacheFile['lists'] {
+    if (this.lists) return this.lists
+    this.lists = {}
     try {
       const saved = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<CacheFile>
-      if (saved.version === 1 && Array.isArray(saved.models)) {
-        for (const model of saved.models) if (typeof model?.id === 'string' && typeof model.label === 'string' && model.can && typeof model.can === 'object') this.byId.set(model.id, model)
-        if (typeof saved.checkedAt === 'number') this.checkedAt = saved.checkedAt
-      }
+      if (saved.version === 1) this.lists = Object.fromEntries(LISTS.map((path) => [path, savedList(saved.lists?.[path])]))
     } catch {
       // No list saved yet, or one that cannot be read: the next refresh writes it.
     }
-    return this.byId
+    this.join()
+    return this.lists
+  }
+
+  /** One model per id: a model in both lists does both. */
+  private join(): void {
+    this.byId = new Map()
+    for (const path of LISTS) for (const model of this.lists?.[path]?.models ?? []) this.byId.set(model.id, { ...model, can: { ...this.byId.get(model.id)?.can, ...model.can } })
   }
 
   models(): ListedVoiceModel[] {
-    return [...this.load().values()]
+    this.load()
+    return [...this.byId.values()]
   }
 
   /** What a model can do. One that is not listed is still tried, so a choice made earlier fails only if OpenRouter refuses it. */
   can(modelId: string): VoiceAbility {
     if (BATCH.test(modelId)) return {}
-    return this.load().get(modelId)?.can ?? UNSAID_VOICE_ABILITY
+    this.load()
+    return this.byId.get(modelId)?.can ?? UNSAID_VOICE_ABILITY
   }
 
-  /** Reads both lists again when the saved ones are old. A list that cannot be read leaves the saved ones as they are. */
+  /**
+   * Reads each list again when its saved one is old. A list that cannot be read, or comes back empty, leaves its saved
+   * models as they are and is asked again at the next refresh, whatever became of the other list.
+   */
   async refresh(baseUrl: string, signal: AbortSignal, now = Date.now()): Promise<void> {
-    const known = this.load()
-    if (known.size > 0 && now >= this.checkedAt && now - this.checkedAt < REFRESH_MS) return
-    const lists = await Promise.all(
-      LISTS.map(async (path) => {
-        const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
-        if (!response.ok) throw new Error(`OpenRouter's voice models could not be read (HTTP ${response.status})`)
-        return readRows(await response.json())
+    const saved = this.load()
+    const old = LISTS.filter((path) => {
+      const readAt = saved[path]?.readAt ?? 0
+      return now < readAt || now - readAt >= REFRESH_MS
+    })
+    const read = await Promise.all(
+      old.map(async (path) => {
+        try {
+          const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
+          return response.ok ? readRows(await response.json()) : []
+        } catch {
+          return []
+        }
       })
     )
-    const next = new Map<string, ListedVoiceModel>()
-    for (const model of lists.flat()) next.set(model.id, { ...model, can: { ...next.get(model.id)?.can, ...model.can } })
-    if (signal.aborted || next.size === 0) return
-    this.byId = next
-    this.checkedAt = now
-    atomicWriteJsonSync(this.path, { version: 1, checkedAt: now, models: [...next.values()] } satisfies CacheFile)
+    const fresh = old.flatMap((path, index) => (read[index]!.length > 0 ? [[path, { readAt: now, models: read[index]! }] as const] : []))
+    if (signal.aborted || fresh.length === 0) return
+    this.lists = { ...this.lists, ...Object.fromEntries(fresh) }
+    this.join()
+    atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
   }
 }
