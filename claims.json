@@ -40,6 +40,19 @@
       "expiresAt": "2026-12-24T21:09:55.581Z"
     },
     {
+      "task": "voice-held-order",
+      "session": "pc-0db3bc-2a64af",
+      "machine": "pc-0db3bc",
+      "branch": "voice-held-order",
+      "paths": [
+        "src/renderer/voice",
+        "src/renderer/readAloud/readAloudStore.ts",
+        "src/renderer/stores/botLiveReplies.ts"
+      ],
+      "claimedAt": "2026-12-24T19:18:08.176Z",
+      "expiresAt": "2026-12-24T21:18:08.176Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
