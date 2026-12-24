@@ -278,6 +278,12 @@ describe('a command that went on in the background', () => {
       expect(await next(w.d, w.id)).toBe('next')
     })
 
+    it.each([['before Mousse has a turn for it', false], ['while its turn runs', true]])("Claude Code's own turn told it %s: Mousse does not tell it again", async (_name, apart) => {
+      const w = await start()
+      await tellsItself(w, apart)
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
     it('an edited prompt or another version without that turn: told there, and not again in the one that has it', async () => {
       const w = await told()
       const version = w.d.orch.getMessagesForPersistence(w.id)
