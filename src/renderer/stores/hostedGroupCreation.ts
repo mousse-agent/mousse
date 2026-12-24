@@ -54,6 +54,7 @@ export function hostedCreation(
     usage: async () => (await call('groups.hosted.state', { usage: true })).usage,
     recoveryScope: state.recoveryScope,
     displayName: state.displayName,
+    signedIn: state.linked,
     protectInput(value) {
       const handle = crypto.randomUUID()
       inputs.set(handle, value)

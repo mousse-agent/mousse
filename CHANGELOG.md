@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - Antigravity chats take much less disk space on Windows. Leftover log files from chats that have ended are now folded back into the saved chat in the background, and your chats stay as they were.

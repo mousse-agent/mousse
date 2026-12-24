@@ -24,7 +24,7 @@ interface ChatsState {
   newChatOpen: boolean
   activate(profileId: string): void
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
-  openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId?: string): Promise<boolean>
+  openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId: string): Promise<boolean>
   openBot(botId: string): Promise<void>
 }
 // Fence async navigation into or out of a Group. A window without Groups keeps its own ordering.
@@ -34,7 +34,7 @@ export function captureChatSelection() {
   const choice = selection
   return () => choice === selection
 }
-const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
+export const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
 export const useChatsStore = create<ChatsState>((set, get) => ({
   profileId: null, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false,
@@ -61,7 +61,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const groups = useGroupsStore.getState()
     const choice = beginChoice()
     const current = () => active() && choice === selection && groups.profile === get().profileId
-    if (joinedMemberId === undefined ? !groups.creation : !groups.join?.current()) return false
+    if (!groups.join?.current()) return false
     if (!current() || !await confirmNavigation()) return false
     if (!await groups.openReceipt(groupId, channelId, current, joinedMemberId) || !current()) return false
     useAppStore.getState().setChatsSidebarSectionCollapsed('groups', false)
