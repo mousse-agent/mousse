@@ -45,6 +45,8 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
   let longReply = false
   /** What each request of the thread's own agent held after its first prompt, newest last. */
   const requests: string[] = []
+  /** The newest of them, first prompt included. */
+  let whole = ''
   const open = new Set<ServerResponse>()
 
   beforeAll(async () => {
@@ -59,6 +61,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
         const prompt = texts.findIndex((text) => text.includes(`start ${label}`))
         const main = Boolean(body.tools?.length) && prompt !== -1
         if (main) requests.push(texts.slice(prompt + 1).join('\n'))
+        if (main) whole = texts.join('\n')
         open.add(res)
         res.on('close', () => open.delete(res))
         res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -147,7 +150,14 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     return {
       d, id: thread.id, next, pid, claude, output: record.outputFile!,
       starts: () => readFileSync(started, 'utf8').trim().split('\n').length,
-      records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands').get()!.n),
+      /** The commands the agent was not told of yet. */
+      records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands WHERE told_turn IS NULL').get()!.n),
+      /** Undo of the last turn, as `actions.undoLatest` does it. */
+      undo: () => {
+        const messages = d.orch.getMessagesForPersistence(thread.id).filter((message) => message.hiddenBeforeUndo === undefined)
+        const turn = messages.at(-1)!.turnId
+        d.orch.restoreConversationBoundary(thread.id, d.orch.getMessagesForPersistence(thread.id).findIndex((message) => message.turnId === turn), { headEntryId: null } as never)
+      },
       row: () => d.orch.getMessages(thread.id).find((message) => message.activity?.callId === `toolu_${name}`)!.activity as unknown as Record<string, unknown>
     }
   }
@@ -169,6 +179,14 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     await waitFor(() => !w.d.orch.isActiveTurnRunning(w.id), 'the reply to end', 60_000)
     // Claude Code told it: Mousse says nothing more.
     expect(await w.next()).not.toContain('How commands of yours')
+    // Without the turns that told it, the agent does not know any more.
+    w.undo()
+    w.undo()
+    await w.next()
+    expect(whole).toContain(`finished with exit code 3. Output: ${w.output}`)
+    await w.next()
+    // Once in the conversation, not once per prompt.
+    expect(whole.split('How commands of yours')).toHaveLength(2)
   }, 120_000)
 
   it.each([['after the reply', false], ['while the reply still runs', true]])('Stop %s ends the command, and the next prompt says so', async (_name, longReply) => {

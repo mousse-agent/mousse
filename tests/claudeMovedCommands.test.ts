@@ -91,7 +91,8 @@ describe('a command moved to the background', () => {
     await w.say(roster({ id: 't1' }), movedResult(), messageStart(), resultFrame({ uuids: [w.first.id] }), roster(), ended('failed'), messageStart(), textDelta('It failed.'))
     expect(w.events).toEqual([MOVED])
     await w.say(wakeResult())
-    expect(w.events).toEqual([MOVED, TOLD])
+    // The thread has no turn for it yet, so the event names it.
+    expect(w.events).toEqual([MOVED, { ...TOLD, continuationId: expect.any(String) }])
   })
 
   it.each<[string, Frame]>([

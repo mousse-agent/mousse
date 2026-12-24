@@ -38,7 +38,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Allowing another computer to use this one is now enough. It can run threads here right away, with nothing to turn on there. Two computers where this was missing fix it by themselves.
 - Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
 - A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
-- When Claude Code lets a long command run on in the background, the agent now always learns how it really ended, also after you press Stop or Mousse restarts. The command's line in the thread shows its exit code and its output.
+- When Claude Code lets a long command run on in the background, the agent now always learns how it really ended, also after you press Stop, undo a turn or Mousse restarts. The command's line in the thread shows its exit code and its output.
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - While you use a terminal on your phone, this computer now shows the same picture, smaller where it must be, until you click or type there. Before, long lines and vim looked broken.

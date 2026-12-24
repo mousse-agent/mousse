@@ -12,6 +12,7 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { KEPT_COMMANDS } from '../../src/mms/run/MovedCommands'
 import { FakeClaudeCli, messageStart, notification, resultFrame, roster, taskStarted, textDelta, toolResult, toolStart, toolUse } from './fakeClaudeCli'
 import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
 
@@ -234,6 +235,96 @@ describe('a command that went on in the background', () => {
     expect(prompt).toContain('- make lint: finished with exit code 2.\n- make docs: no end was recorded, so it may have been cut off or still run.\n')
     expect(prompt).not.toMatch(/output file|Output:/)
     expect(await next(w.d, w.id)).toBe('next')
+  })
+
+  describe('the conversation changes after the agent was told', () => {
+    type Started = Awaited<ReturnType<typeof start>>
+    const boundary = { headEntryId: null } as never
+    /** Undo of the last turn, as `actions.undoLatest` does it; returns its Redo. */
+    const undo = (w: Started) => {
+      const messages = w.d.orch.getMessagesForPersistence(w.id)
+      const from = messages.findIndex((message) => message.turnId === messages.at(-1)!.turnId)
+      w.d.orch.restoreConversationBoundary(w.id, from, boundary)
+      return () => w.d.orch.restoreConversationActionEnd(w.id, from, messages.length, boundary)
+    }
+    const tellsItself = async (w: Started, apart: boolean) => {
+      w.write('\n[exited with code 3]\n')
+      const say = w.d.cli.last.emit.bind(w.d.cli.last)
+      say(roster(), { ...notification('t1', 'failed'), tool_use_id: 'c1', run_id: 'r1', output_file: w.output }, messageStart(), textDelta('One test failed.'))
+      if (apart) await waitFor(() => w.d.orch.isActiveTurnRunning(w.id), 'the turn for the end')
+      say({ ...resultFrame(), origin: { kind: 'task-notification', runId: 'r1' } })
+      await waitFor(() => w.d.orch.getMessages(w.id).some((message) => message.content === 'One test failed.') && !w.d.orch.isActiveTurnRunning(w.id), 'the reply to the end')
+    }
+    /** Stopped, and told so by Mousse with the next prompt. */
+    const told = async (): Promise<Started> => {
+      const w = await start()
+      await w.d.orch.stopThread(w.id, 'user')
+      expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+      return w
+    }
+
+    it('Undo of the turn that told it: the next prompt tells it again, once', async () => {
+      const w = await told()
+      undo(w)
+      expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
+    it.each([['before Mousse has a turn for it', false], ['while its turn runs', true]])("Undo of Claude Code's own turn for the end, which told it %s", async (_name, apart) => {
+      const w = await start()
+      await tellsItself(w, apart)
+      undo(w)
+      expect(await next(w.d, w.id)).toContain(line('finished with exit code 3', w.output))
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
+    it('an edited prompt or another version without that turn: told there, and not again in the one that has it', async () => {
+      const w = await told()
+      const version = w.d.orch.getMessagesForPersistence(w.id)
+      w.d.orch.replaceConversationState(w.id, version.slice(0, version.findIndex((message) => message.turnId === version.at(-1)!.turnId)))
+      expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
+    it('Redo brings the turn back: nothing is told', async () => {
+      const w = await told()
+      undo(w)()
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
+    it('Undo of the turn that ran the command: the agent hears nothing of it, unless Redo brings that turn back', async () => {
+      const w = await start()
+      await w.d.orch.stopThread(w.id, 'user')
+      const redo = undo(w)
+      expect(await next(w.d, w.id)).toBe('next')
+      undo(w)
+      redo()
+      expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+    })
+
+    it('a thread keeps its newest told commands only, and every one that is still owed', async () => {
+      const w = await told()
+      const commands = w.d.engine.movedCommands
+      const turn = w.d.orch.getMessages(w.id).at(-1)!.turnId!
+      commands.record(w.id, { callId: 'owed', taskId: 'x', command: 'make lint', turn })
+      for (let i = 0; i < KEPT_COMMANDS; i++) {
+        commands.record(w.id, { callId: `told-${i}`, taskId: `x${i}`, command: 'make', turn })
+        commands.told(w.id, `told-${i}`, turn)
+      }
+      commands.owe(w.id, 'owed')
+      expect(await next(w.d, w.id)).toContain('- make lint: ')
+      const kept = w.d.engine.store.db.statement('SELECT call_id AS id FROM moved_commands ORDER BY rowid').all().map((entry) => entry.id)
+      expect(kept).toEqual(['owed', ...Array.from({ length: KEPT_COMMANDS }, (_, i) => `told-${i}`)])
+    })
+  })
+
+  it('Mousse stops while it waits for the exit code in the output file: the row does not stay at running', async () => {
+    const w = await start()
+    w.d.cli.last.emit(roster(), { ...notification('t1', 'completed'), tool_use_id: 'c1', output_file: w.output })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(row(w.d, w.id).summary).toBe('Running in the background')
+    w.d.orch.beginShutdown()
+    expect(row(w.d, w.id)).toMatchObject({ status: 'done', summary: 'task t1 completed' })
   })
 
   it("the prompt hides the thread's secrets in the command it names", async () => {

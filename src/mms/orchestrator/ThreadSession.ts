@@ -35,6 +35,8 @@ export interface ActiveTurnControl {
   abort: AbortController
   /** The Run Engine run this turn executes, so a Stop aimed at one run cannot abort a later turn of the thread. */
   runId?: string
+  /** The turn the runtime started on its own that this one shows (`ContinuationInfo.id`). */
+  continuationId?: string
   /** The turn's delivery of queued steers, notes and notices (`DeliveryController`), once its provider is called. */
   delivery?: DeliveryController
   /**

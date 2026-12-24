@@ -7,7 +7,7 @@ import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
 import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 import type { MovedCommandEvent, ProviderTaskEnd } from '../../driver'
-import { MovedCommands } from './movedCommands'
+import { MovedCommandTracker } from './movedCommands'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -961,7 +961,7 @@ export class LiveSession<Turn = unknown> {
   /** The helper that started each task, as Claude Code last said it, until the task ends (`helperOwned`). */
   private readonly parents = new Map<string, string>()
   /** The commands moved to the background while the agent waited for them, until it was told how each ended. */
-  private readonly moved: MovedCommands
+  private readonly moved: MovedCommandTracker
   lastUsed = Date.now()
 
   constructor(
@@ -969,7 +969,13 @@ export class LiveSession<Turn = unknown> {
     private readonly hooks: LiveSessionHooks,
     private readonly timings: LiveTimings = DEFAULT_LIVE_TIMINGS
   ) {
-    this.moved = new MovedCommands((event) => this.hooks.movedCommand?.(event), () => this.busy, timings.wakeDeadlineMs)
+    this.moved = new MovedCommandTracker((event, run) => this.noteMoved(event, run as LiveRun | undefined), () => this.busy, timings.wakeDeadlineMs)
+  }
+
+  /** Tells the host, naming a run that is not the thread's running turn (`MovedCommandEvent`). */
+  private noteMoved(event: MovedCommandEvent, run?: LiveRun): void {
+    const named = (event.kind === 'moved' || event.kind === 'told') && run && (run.kind === 'continuation' || run.abandoned)
+    this.hooks.movedCommand?.(named ? { ...event, continuationId: run.id } : event)
   }
 
   /** Starts reading the query. Called once, right after it is created. */
@@ -1800,7 +1806,7 @@ export class LiveSession<Turn = unknown> {
     // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
     if (message.type === 'assistant') this.noteCalls(message)
     // Whoever owns the frame: a command that goes on after its turn was cut off is owed all the same.
-    this.moved.observe(message)
+    this.moved.observe(message, this.cursor)
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -2165,8 +2171,8 @@ export class LiveSession<Turn = unknown> {
    * then to the turn in flight.
    */
   private routeResult(message: SDKResultMessage): void {
-    this.moved.turnEnded(message)
     const echoed = echoedIds(message)
+    this.moved.turnEnded(message, echoed.length ? this.ownerOf(echoed) : this.openContinuation())
     // A result ends the turn in flight. One that names nothing, of a turn no run owns, is that turn's too.
     const stray = this.strayTurn
     this.strayTurn = false
