@@ -87,6 +87,7 @@ app.whenReady().then(async () => {
   }
   assert.deepEqual(taken, [], 'the keyboard never left the message box')
   site.close()
+  window.destroy()
   app.exit(0)
 }).catch((error) => {
   console.error(error)
