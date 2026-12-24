@@ -847,12 +847,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(readFileSync(join(home, 'other.json'), 'utf8')).toBe('hosted')
   })
 
-  it('a failed scheduled fetch re-arms with backoff, and dispose stops it even mid-fetch', async () => {
+  it('a failed fetch of the keys is owed until Plus answers, never tried by time, and dispose stops it even mid-fetch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(1_000_000)
     const { dir, plus, groups } = setup((req) =>
       req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
     )
+    // What a list from Plus that worked does: `sync` is tested on its own.
+    const heard = () => {
+      const run = managed as unknown as { runSync: () => Promise<unknown> }
+      run.runSync = async () => ({ synced: true, active: 0, pruned: 0 })
+      return managed.sync()
+    }
     let calls = 0
     let failing = false
     let hold: (() => void) | undefined
@@ -866,19 +872,21 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     failing = true
     await vi.advanceTimersByTimeAsync(60_000) // the refresh a minute before expiry fails
     expect(calls).toBe(2)
-    await vi.advanceTimersByTimeAsync(30_000) // backoff floor
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(calls).toBe(2)
+    // Plus is heard of, and still has no keys: owed once more.
+    await heard()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
     expect(calls).toBe(3)
-    await vi.advanceTimersByTimeAsync(60_000) // doubled
-    expect(calls).toBe(4)
     // A fetch in flight when dispose runs never re-arms.
     hold = () => undefined
-    await vi.advanceTimersByTimeAsync(120_000)
-    expect(calls).toBe(5)
+    await heard()
+    expect(calls).toBe(4)
     managed.dispose()
     failing = false
     hold?.()
     await vi.advanceTimersByTimeAsync(3_600_000)
-    expect(calls).toBe(5)
+    expect(calls).toBe(4)
     vi.useRealTimers()
   })
 

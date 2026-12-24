@@ -77,7 +77,8 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
+  Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -383,7 +384,11 @@ export class ManagedHosted {
     const ended = () => {
       if (this.clearRun === run) this.clearRun = undefined
     }
-    run.then(ended, ended)
+    run.then(() => {
+      ended()
+      // Whose Groups these are is known again: whoever could not be told asks now.
+      if (turn === this.clears && !this.disposed) this.child.relist()
+    }, ended)
     return run
   }
 
@@ -402,8 +407,6 @@ export class ManagedHosted {
   private syncInFlightGen?: number
   private syncLast?: Promise<HostedSyncResult>
   private disposed = false
-  /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
-  private backoff = 0
   dispose() {
     this.disposed = true
     for (const wake of [...this.waiting]) wake()
@@ -446,7 +449,6 @@ export class ManagedHosted {
 
   private schedule(expires: number | undefined) {
     if (expires === undefined) return this.arm(undefined)
-    this.backoff = 0
     this.arm(Math.max(expires - Date.now() - 60_000, 30_000))
   }
 
@@ -458,15 +460,18 @@ export class ManagedHosted {
     this.timer.unref?.()
   }
 
+  /** The keys could not be fetched or handed over: that is done when Plus is next heard of, never by time. */
+  private keysOwed = false
   private retryLater(): false {
-    this.backoff = Math.min(this.backoff ? this.backoff * 2 : 30_000, 600_000)
-    this.arm(this.backoff)
+    this.keysOwed = true
+    this.arm(undefined)
     return false
   }
 
-  /** A failed fetch tries again with backoff; nothing re-arms after dispose, even when it ends mid-fetch. */
+  /** Before the keys expire, or owed. Nothing re-arms after dispose, even when it ends mid-fetch. */
   private async scheduledRefresh() {
     this.timer = undefined
+    this.keysOwed = false
     let current: PlusIssuers
     try {
       current = await this.issuers!()
@@ -725,7 +730,12 @@ export class ManagedHosted {
       .then((result) => {
         if (this.disposed || this.currentGen() !== gen) return result
         this.owed = !result.synced
-        if (result.synced) this.listedSeq = seq
+        if (result.synced) {
+          this.listedSeq = seq
+          // Plus answers, for this account: a pass that could not be had before may be had now.
+          if (this.keysOwed) void this.scheduledRefresh()
+          this.child.mayWorkNow?.()
+        }
         return result
       })
       .finally(() => {
