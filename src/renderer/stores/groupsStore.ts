@@ -1640,7 +1640,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!shown()) {
         expand(groupId, true)
         set({ groups })
-        // A list already being read can be older than this Group and would drop it again.
+        // A list already being read can be older than this Group: it would drop it again, or add it a second time under
+        // the id a discovery gave it. Whoever asked for a relist asks again.
+        relists++
         if (get().refreshing) void get().refresh()
         return true
       }

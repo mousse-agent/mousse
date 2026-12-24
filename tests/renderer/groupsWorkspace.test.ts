@@ -1946,6 +1946,30 @@ it('shows one row when a discovery lists the Group being made as one of another 
   expect(groupRows()).toHaveLength(1)
 })
 
+it('drops what a discovery read before the Group was made, when it comes back after', async () => {
+  const port = await startCreation()
+  const { release } = holdCreate(port)
+  await click('Create Group')
+  await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+  const read = api['groups.list']
+  const held = Promise.withResolvers<void>()
+  api['groups.list'] = async (input) => {
+    const { groups } = await read(input)
+    await held.promise
+    const found = { ...groups[0], groupId: 'space', name: 'Launch', channels: [], discovered: true as const, owned: true }
+    return { groups: [...groups.filter((g) => g.name !== 'Launch'), found] }
+  }
+  const older = useGroupsStore.getState().relist()
+  await release()
+  await act(async () => held.resolve())
+  // False: the window owes itself a newer list, and reads it.
+  expect(await older).toBe(false)
+  api['groups.list'] = read
+  await act(async () => void (await useGroupsStore.getState().relist()))
+  expect(groupRows()).toHaveLength(1)
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+})
+
 it('shows one row when a list read since before Create already has the new Group', async () => {
   const port = await startCreation()
   const read = api['groups.list']
