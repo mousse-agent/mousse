@@ -64,7 +64,7 @@ const isWalDatabase = (path) => withFile(path, (file) => {
   return header.toString('latin1', 0, 16) === 'SQLite format 3\0' && header[18] === 2 && header[19] === 2
 })
 // SQLite reads a log up to its first damaged frame and its close removes the rest. So the log is read first
-// (https://sqlite.org/walformat.html): it must end with its last good commit, so that every byte the
+// (SQLite's page on the WAL format): it must end with its last good commit, so that every byte the
 // close removes is known to be in the database. Bytes after that commit may be an unfinished write or older frames, but
 // also a damaged commit, and nothing tells them apart for certain: such a log stays.
 const isWholeLog = (path, index) => withFile(path, (file) => {
