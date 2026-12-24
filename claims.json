@@ -14,21 +14,6 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
-      "task": "compact-speech-page",
-      "session": "pc-aa00cb-31",
-      "machine": "pc-aa00cb",
-      "branch": "compact-speech-page",
-      "paths": [
-        "src/renderer/speech",
-        "src/renderer/speechModels",
-        "src/renderer/dictation",
-        "src/renderer/readAloud",
-        "src/mms/providers/voice"
-      ],
-      "claimedAt": "2026-12-24T08:38:06.912Z",
-      "expiresAt": "2026-12-25T08:38:06.912Z"
-    },
-    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
