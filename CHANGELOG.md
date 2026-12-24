@@ -605,6 +605,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When you edit a file an agent attached to its reply, a click on it now opens your version. Before, it opened the agent's version again.
 - Signing out of Antigravity or an ACP agent now signs out only the profile you are in. Your other profiles and your terminal stay signed in.
 - Mousse opens in a few seconds again when you have many chats and a blocked device. Before, it could hang for half a minute after each start, and once more two minutes later.
+- `mousse-cli --profile <name> config providers add`, `sign-in` and `sign-out` sign one profile in and out from a terminal, also over SSH.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
 - A bot's wake-up at a set time, or news that a thread needs you, no longer waits until the bot has finished its answer to you. When the bot is waiting for your answer, news of a finished command comes at once too.

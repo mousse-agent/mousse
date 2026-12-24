@@ -323,11 +323,28 @@ mousse-cli config providers --provider groq --api-key "$GROQ_API_KEY"
 ```
 
 - The provider is added to the profile (running it again changes nothing), then the key is saved.
-- Providers Mousse runs through an agent (Anthropic through Claude Code) are added in Settings → Providers, as that agent.
+- Providers Mousse runs through an agent (Anthropic through Claude Code) are added as that agent (`config providers add claude`, below, or Settings → Providers).
 - Cloud credentials (Amazon Bedrock, Google Vertex) take no key: `--provider amazon-bedrock` checks the environment's credentials and adds the provider only when they are found.
 
 - Provider and model preferences are stored in `mousse.conf` (`settings.provider`).
 - API keys and OAuth tokens are stored in `~/.mousse/profiles/<id>/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+
+Sign a profile in and out, also over SSH. `--profile` names the profile; without it the default one is used. No other profile changes:
+
+```bash
+mousse-cli --profile bot config providers add claude                  # a sign-in of the profile's own
+mousse-cli --profile bot config providers add claude --this-computer  # the sign-in Claude Code has on this computer
+mousse-cli --profile bot config providers sign-in claude:claude-code-2
+mousse-cli --profile bot config providers sign-out claude:claude-code-2
+```
+
+- `add` takes `claude`, `codex` and `antigravity` (with or without `--this-computer`), `cursor` (Grok Build, always the profile's own), `opencode` (only with `--this-computer`), or a model provider such as `openrouter`. Every `add claude` without `--this-computer` adds one more account. The answer names its id.
+- `sign-in` and `sign-out` take that id. A wrong one lists the ids the profile has. Signing in again when signed in changes nothing.
+- The link or code is shown in the terminal, and a code or address the page gives is pasted there. No browser opens on the computer Mousse runs on. Over SSH use `ssh -t`. Ctrl+C, or a lost connection, cancels the sign-in.
+- `--this-computer` on a computer where the agent is not signed in signs the computer in. `sign-out` never signs the computer out.
+- `--method <id>` picks one of the ways a provider offers, such as `api_key` for `openrouter`, which then asks for the key without showing it.
+- With `--json` each step and the result is one line of JSON on stdout, and answers are read from stdin, one a line.
+- An agent's program must be installed already.
 
 ## service
 

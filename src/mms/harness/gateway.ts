@@ -499,9 +499,11 @@ export interface HarnessInstances {
   update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
   /**
    * `method` picks one of the driver's sign-in methods; absent = its default. `options.remote`: started from another of
-   * the user's computers (`LoginSessionOptions.remote`), as the protocol handler reads it from the connection.
+   * the user's computers, which alone gets its prompts and answers them. `options.terminal`: started here from a
+   * terminal, maybe over SSH; the signal cancels it when that terminal is gone. Both open no browser here
+   * (`LoginSessionOptions.remote`). The protocol handler reads them from the connection.
    */
-  signIn(instanceId: string, method?: string, options?: { remote?: boolean }): Promise<ProviderOperationStarted>
+  signIn(instanceId: string, method?: string, options?: { remote?: boolean; terminal?: AbortSignal }): Promise<ProviderOperationStarted>
   /**
    * False when the operation or prompt is no longer waiting, and when it was not started from where the answer comes:
    * a sign-in started from another computer (`options.remote`, read from the connection) takes answers only from such
@@ -3456,24 +3458,29 @@ export class Harness implements HarnessGateway {
     const entries = this.instanceMap.list()
     const hasOne = Object.values(entries).some((entry) => entry.driver === driver.kind)
     if (hasOne && !driver.multiInstance) return harnessFail('unsupported', `${driver.label} supports one instance in this version.`)
-    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under
-    // the driver's usual id; further ones are other accounts with private homes.
+    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under the driver's usual
+    // id, unless a home of its own is asked for; further ones are other accounts with private homes.
     const ownSetup = defaultInstanceId(driver.kind)
     // An entry that must have a home of its own (a managed Codex) is never the user's own setup,
     // and does not count as one.
     const rule = privateHomeRule(driver, driver.decodeConfig(patch as Record<string, unknown>))
-    const hasOwnSetup = Object.values(entries).some((entry) => entry.driver === driver.kind && privateHomeRule(driver, driver.decodeConfig(entry.config)) !== 'required')
+    const hasOwnSetup = Object.values(entries).some((entry) => {
+      if (entry.driver !== driver.kind) return false
+      const config = driver.decodeConfig(entry.config)
+      return config.home !== 'private' && privateHomeRule(driver, config) !== 'required'
+    })
     // A driver whose home depends on the setup has one entry on the user's own setup at most.
     if (driver.privateHomeFor && rule === 'forbidden' && hasOwnSetup)
       return harnessFail('unsupported', `${driver.label} on your own setup is already added. Add one Mousse manages for another account.`)
-    const useOwnSetup = rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
+    const wantsOwnHome = patch.home === 'private' && rule !== 'forbidden'
+    const useOwnSetup = !wantsOwnHome && rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
     let instanceId = useOwnSetup ? ownSetup : ''
     let named = patch
     if (!useOwnSetup) {
-      // A further entry the caller did not name is "<Label> 2", "<Label> 3", ... (the first name no entry has).
+      // An entry the caller did not name is "<Label>", else "<Label> 2", "<Label> 3", ... (the first name no entry has).
       if (!patch.displayName?.trim()) {
         const names = Object.entries(entries).map(([id, entry]) => this.storedName(id, entry))
-        named = { ...patch, displayName: nextEntryName(driver.label, names) }
+        named = { ...patch, displayName: names.includes(driver.label) ? nextEntryName(driver.label, names) : driver.label }
       }
       // An id whose state directory is still on disk (a removal that could not delete it) is taken.
       const taken = new Set(Object.keys(entries))
@@ -4468,7 +4475,7 @@ export class Harness implements HarnessGateway {
     return this.install(instanceId, 'rollback', offer.command, version)
   }
 
-  private async signIn(instanceId: string, method?: string, options: { remote?: boolean } = {}): Promise<ProviderOperationStarted> {
+  private async signIn(instanceId: string, method?: string, options: { remote?: boolean; terminal?: AbortSignal } = {}): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     // Signed out in Mousse on the user's own sign-in (their CLI's home): reconnecting only clears the
@@ -4496,7 +4503,9 @@ export class Harness implements HarnessGateway {
     const modelsBefore = runtime.modelsRefreshedAt?.()
     const listingInProgress = this.modelRefreshes.has(instanceId)
     let refreshModels = false
-    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true })
+    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true || options.terminal !== undefined })
+    const gone = () => session.abort.abort()
+    options.terminal?.addEventListener('abort', gone, { once: true })
     const operation: Operation = {
       started,
       session,
@@ -4532,6 +4541,7 @@ export class Harness implements HarnessGateway {
         })
         .catch((error) => this.emit({ type: 'operation', data: { ...started, phase: 'failed', error: { code: 'protocol', message: errorText(error), instanceId } } }))
         .finally(() => {
+          options.terminal?.removeEventListener('abort', gone)
           this.operations.delete(started.operationId)
           this.deleteRemoved()
           // A check already running read the credentials from before the sign-in: wait for it, then

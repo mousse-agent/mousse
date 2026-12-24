@@ -1,6 +1,6 @@
 # Isolated profiles
 
-Status: slices 1 and 2 built. Tracking issue: #4079.
+Status: slices 1, 2 and 4 built. Tracking issue: #4079.
 
 ## Problem
 
