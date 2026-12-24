@@ -43,7 +43,12 @@ this adapter.
   after the one on screen. Each word about one has its unread counts read once.
 - A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
   looked at when a message arrives, and once when its time is over.
-- A read that failed is tried again with growing pauses of up to 30 seconds.
+- A read that failed is not repeated by time. It is owed, and done once at the next word: the service says that it may
+  work now (`GroupService.mayWorkNow`), the live connection is back, the list of Groups changed, the person comes back to
+  the window, or presses **Retry**. The service says so once when its client runs again, a request slot is free, a live
+  connection to that Group was made, or Plus answered. When a read fails although the live connection seems to work, that
+  connection is made again once. A server that stays busy after that is asked again at the next of these words.
+- Only a broken connection is tried again with growing pauses: the client process, and the live connection to a Group.
 - More new messages than one page holds are read as up to four older pages. If that
   does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New
