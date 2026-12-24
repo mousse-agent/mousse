@@ -282,6 +282,11 @@ describe('more repositories than fit a drive\'s share', () => {
       record.made.at = 1_000; writeFileSync(path, JSON.stringify(record))
     }
     built = []
+    // The two used last take longest, so the others must know of them from before.
+    spareProbe.step = async (step, folder) => {
+      if (step === 'build-written') built.push(folder)
+      if (step === 'build-made' && repos.slice(2).some((repo) => folder.startsWith(repo.place()))) await quiet()
+    }
     await setSpareWorktrees(true); await startSpares(home)
     await waitUntil(() => built.length >= 2 && repos.slice(2).every((repo) => repo.ready()), 'both again'); await quiet()
     expect([repos.map((repo) => repo.ready()), built.length]).toEqual([[false, false, true, true], 2])
