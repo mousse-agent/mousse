@@ -312,7 +312,6 @@ function bindingInput(params: unknown): GroupBotBindingRecord {
     typeof p.mousseBotId !== 'string' ||
     !/^[A-Za-z0-9_:.-]{1,256}$/.test(p.mousseBotId) ||
     !Array.isArray(p.allowed) ||
-    p.allowed.length > 256 ||
     !p.allowed.every(hex32) ||
     new Set(p.allowed).size !== p.allowed.length
   )
