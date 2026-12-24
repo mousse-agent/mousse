@@ -15,7 +15,7 @@ import type {
   GroupMethod,
   GroupsAdapter,
   GroupSummary,
-  GroupWatchEvent,
+  GroupWatchEvent, GroupWatchReply,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState,
@@ -612,7 +612,10 @@ export function profileGroups(profile: string) {
   let watchRetryAttempt = 0
   let watchRefusedAt = 0
   let watchRetryTimer: ReturnType<typeof setTimeout> | undefined
+  // Watch again once something happens: the window comes back, or the Groups are listed again.
   let pendingReconnect = false
+  // This watch replaces one that stopped, so what came between them is read once.
+  let interrupted = false
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
   const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
@@ -643,9 +646,19 @@ export function profileGroups(profile: string) {
         pendingReconnect = true
         return
       }
-      if (state().view?.group.groupId === target) chat.invalidate()
       openWatch(target)
     }, delay)
+  }
+  /** Asking again after a wait would only repeat the question: something has to change first. */
+  function waitForWord() {
+    clearWatchRetry()
+    pendingReconnect = true
+  }
+  function reconnectNow() {
+    if (!pendingReconnect || !watching || pageHidden()) return
+    if (!watchable || !current() || !ready || state().chat !== chat) return
+    pendingReconnect = false
+    openWatch(watching)
   }
   function openWatch(target: string) {
     if (watchInFlight || !watchable || !current() || !ready || state().chat !== chat || watching !== target) return
@@ -653,7 +666,7 @@ export function profileGroups(profile: string) {
     if (view?.group.groupId !== target) return
     watchInFlight = true
     const open = view.channel.channelId
-    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)].slice(0, 8)
+    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)]
     const token = generation
     request('groups.watch', { groupId: target, channelIds }).then(
       (reply) => {
@@ -663,20 +676,35 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
-        covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
+        const { channels: listed, revision } = (reply ?? {}) as Partial<GroupWatchReply>
+        const channels = Array.isArray(listed) ? listed : []
+        covered = new Set(channels.map((c) => c.channelId))
         const shown = state().view
         chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
+        const here = shown?.group.groupId === target
+        // What came while nothing watched is read once: the Group's details unless they are still the same, which reads
+        // the channel too, how far it was read elsewhere, and what an ownership offer came to.
+        const missed = interrupted
+        interrupted = false
+        const details = missed && here && (revision === undefined || revision !== shown.group.revision)
         // Messages that arrived between the first read and the watch's start are read now, after the shown head.
-        if (shown?.group.groupId === target && covered.has(shown.channel.channelId)) chat.invalidate()
+        if (!details && here && covered.has(shown.channel.channelId)) chat.invalidate()
+        if (!missed) return
+        if (details) void state().refresh()
+        else
+          for (const { channelId, maxRead } of channels)
+            if (maxRead !== undefined) changed({ groupId: target, channelId, reason: 'read', maxRead })
+        state().bumpTransferSignal()
       },
       (error: unknown) => {
         if (token !== generation || watching !== target) return
         watchInFlight = false
         covered = null
+        interrupted = true
         const full = (error as { code?: string } | null)?.code === 'limit'
         chat.store.setState({ live: full ? 'full' : 'reconnecting' })
-        scheduleWatchRetry(target)
+        if (full) waitForWord()
+        else scheduleWatchRetry(target)
       }
     )
   }
@@ -686,6 +714,7 @@ export function profileGroups(profile: string) {
     watchInFlight = false
     watchOpenedAt = 0
     watchRetryAttempt = 0
+    interrupted = false
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
@@ -731,6 +760,7 @@ export function profileGroups(profile: string) {
     const done = current() && (await state().relist())
     if (asked !== owed || !owed) return
     if (done) owed = 0
+    if (done) reconnectNow()
   }
   /** What kept an owed list from being read is over: another read ended, or the Groups are connected or online again. */
   function owedCanRun(now: GroupsState, before: GroupsState) {
@@ -741,12 +771,7 @@ export function profileGroups(profile: string) {
   function onVisibilityChange() {
     if (pageHidden()) return
     onFocusSync()
-    if (!pendingReconnect || !watching) return
-    if (!watchable || !current() || !ready || state().chat !== chat) return
-    pendingReconnect = false
-    const target = watching
-    if (state().view?.group.groupId === target) chat.invalidate()
-    openWatch(target)
+    reconnectNow()
   }
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
@@ -783,7 +808,14 @@ export function profileGroups(profile: string) {
         useGroupsStore.setState({ groups })
         if (hadUnread) void state().refresh()
       }
-    } else if (event.reason === 'revision') void state().refresh()
+    } else if (event.reason === 'revision') {
+      if (covered && (event.channelsAdded || event.channelsRemoved)) {
+        const now = new Set([...covered, ...(event.channelsAdded ?? [])])
+        for (const id of event.channelsRemoved ?? []) now.delete(id)
+        covered = now
+      }
+      void state().refresh()
+    }
     else if (event.error === 'unwatched') {
       clearWatchRetry()
       covered = null
@@ -801,15 +833,20 @@ export function profileGroups(profile: string) {
       const again = Date.now() - watchRefusedAt < 60_000
       watchRefusedAt = Date.now()
       if (again) {
-        chat.store.setState({ live: 'reconnecting' })
-        scheduleWatchRetry(event.groupId)
+        interrupted = true
+        waitForWord()
       } else unwatch()
       void state().refresh()
     } else {
       covered = null
+      interrupted = true
+      // The server went back to an earlier state: what is shown may not be in it.
+      if (event.error === 'reset_required') chat.forgetGroupHistory(event.groupId)
       if (watchOpenedAt && Date.now() - watchOpenedAt > 10_000) watchRetryAttempt = 0
-      chat.store.setState({ live: event.error === 'limit' ? 'full' : 'reconnecting' })
-      scheduleWatchRetry(event.groupId)
+      const full = event.error === 'limit'
+      chat.store.setState({ live: full ? 'full' : 'reconnecting' })
+      if (full) waitForWord()
+      else scheduleWatchRetry(event.groupId)
     }
   }
   const port: ChatPort = {

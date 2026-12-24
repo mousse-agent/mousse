@@ -523,20 +523,23 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
   return true
 }
 
-/** The client watches 1 to 8 channels of one Group. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, 8)(v) && (v as unknown[]).length > 0 }) as (
+/** A watch covers every channel of its Group that the member may read. */
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0 }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
-const watchAck = exact({ ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count }), 'channelId', 8) }, watchTag)
-/** The client's `groups.watch` reply: the same Group and exactly the channels asked for. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string }[]; watchId?: string } {
+const watchAck = exact(
+  { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
+  { ...watchTag, revision: count }
+)
+/** The client's `groups.watch` reply: the same Group, and channels asked for. An older server watches only the first 8. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[] }
   return (
     ack.groupId === input.groupId &&
-    ack.channels.length === input.channelIds.length &&
+    ack.channels.length > 0 &&
     ack.channels.every((c) => input.channelIds.includes(c.channelId))
   )
 }
@@ -554,7 +557,9 @@ const endCodes = new Set([
   'unwatched',
   'pass_required',
   'pass_expired',
-  'pass_invalid'
+  'pass_invalid',
+  // The server holds less than was already seen, as after a restored backup.
+  'reset_required'
 ])
 const unwatchReply = exact({ ...group, unwatched: flag })
 /** The client's `groups.unwatch` reply for the same Group. */
@@ -566,18 +571,21 @@ const changes: Rule[] = [
     { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
   ),
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id), channelsRemoved: list(id) }),
+  // Retention removed messages up to `floor` before they were pushed.
+  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)
 ]
+export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
  * fault); other events (a hosted pass step) are not for any window and are ignored.
  */
-export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent; watchId?: string } | 'ignore' | null {
+export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent; watchId?: string } | 'ignore' | null {
   if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
-  return { event: event as GroupWatchEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
+  return { event: event as GroupWatchEvent | GroupFloorEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 // Bot replies echo the Group and bot they answer. Mentions come strictly after max(after, start), in order, up to the

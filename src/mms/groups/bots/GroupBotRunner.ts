@@ -12,27 +12,29 @@ export interface GroupBotRunnerClient {
 /** The watch name the runner uses on the chat Group client, beside windows' connections. */
 const CONNECTION = 'group-bot-bridge'
 let runners = 0
-/** A slow backstop poll, for a missed or unavailable watch. */
-const BACKSTOP_MS = 5 * 60_000
-/** The first wait after a failed read or a lost watch; it doubles up to the backstop. */
+/** The first wait before a lost connection is tried again; it doubles up to the longest. */
 const RETRY_MS = 3_000
+const LONGEST_RETRY_MS = 5 * 60_000
+/** Refusals that waiting does not change: the next word about the Group does (a bot just added has no pass yet). */
+const REFUSED = new Set<unknown>(['access_denied', 'not_found', 'pass_required', 'pass_expired', 'pass_invalid', 'stale_generation', 'unsupported'])
 /** A watch that ended for good: the bot's owner lost the Group. */
 const ENDED_FOR_GOOD = new Set<unknown>(['access_denied', 'trust_failed'])
 const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']
 
 /**
- * Runs the bot bridge for the profile's bound Group bots (issue #3287, D5): polls a binding when its Group reports a new
- * message (`groups.watch`), and every few minutes as a backstop. A read that fails (a bot just added, whose pass Plus
- * does not give yet) and a watch that ends are tried again within seconds, then less often: someone waits for the answer.
- * Starts nothing when the client lacks the bot ops.
+ * Runs the bot bridge for the profile's bound Group bots (issue #3287, D5): reads a bot's mentions when its Group reports
+ * a new message (`groups.watch`), and once whenever that watch starts, for what came before it. Nothing is read on a
+ * timer. A lost connection is tried again within seconds, then less often. A refusal is not: that bot is read again when
+ * its Group or the list of Groups changes. Starts nothing when the client lacks the bot ops.
  */
 export class GroupBotRunner {
-  private timer: unknown
   /** Its own watch name: a runner stopped while its watch still starts never drops its replacement's. */
   private readonly connection = `${CONNECTION}-${(runners += 1)}`
   private readonly watched = new Set<string>()
   /** The next try of each binding, and how long it waited. */
   private readonly retries = new Map<GroupBotBinding, { handle?: unknown; ms: number }>()
+  /** Bindings refused last time, read again at the next word. */
+  private readonly refused = new Set<GroupBotBinding>()
   private stopped = false
   private canWatch = false
   /** Bindings whose bot was removed: nothing more is asked for them. */
@@ -46,14 +48,13 @@ export class GroupBotRunner {
       bridge: Pick<GroupBotBridge, 'poll'>
       bindings: () => readonly GroupBotBinding[]
       groups: GroupBotRunnerClient
-      timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void; once?(fn: () => void, ms: number): unknown }
-      backstopMs?: number
+      timers?: { once(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
       log?: (message: string) => void
     }
   ) {}
 
   private get timers() {
-    return this.deps.timers ?? { set: (fn: () => void, ms: number) => setInterval(fn, ms).unref(), clear: (h: unknown) => clearInterval(h as NodeJS.Timeout) }
+    return this.deps.timers ?? { once: (fn: () => void, ms: number) => setTimeout(fn, ms).unref(), clear: (h: unknown) => clearTimeout(h as NodeJS.Timeout) }
   }
 
   private poll(binding: GroupBotBinding) {
@@ -61,74 +62,92 @@ export class GroupBotRunner {
     void this.deps.bridge.poll(binding).then(
       (result) => {
         if (result === 'revoked') this.revoked.add(binding)
-        // No new try is planned: it is looked at again by the backstop, or at a new message.
+        // No new try is planned: it is looked at again at a new message.
         if (result === 'unheld' && !this.unheld.has(binding)) {
           this.unheld.add(binding)
           this.deps.log?.('group bot bridge: this computer no longer has the key of a bot it answers for')
         }
         if (result === 'ok') this.unheld.delete(binding)
+        // A refused watch still waits for its word.
+        if (!this.canWatch || this.watched.has(binding.groupId)) this.refused.delete(binding)
         if (!this.retries.get(binding)?.handle) this.retries.delete(binding)
       },
       (error: unknown) => {
         const code = (error as { code?: unknown } | null)?.code
         this.deps.log?.(`group bot bridge: ${error instanceof Error ? error.message : 'poll failed'}${typeof code === 'string' ? ` (${code})` : ''}`)
-        this.retry(binding)
+        this.failed(binding, code)
       }
     )
+  }
+
+  private failed(binding: GroupBotBinding, code: unknown) {
+    if (REFUSED.has(code)) this.refused.add(binding)
+    else this.retry(binding)
+  }
+
+  /** The list of Groups changed: what was refused before may be allowed now. */
+  wake(): void {
+    for (const binding of [...this.refused]) {
+      this.refused.delete(binding)
+      this.connect(binding)
+    }
+  }
+
+  /** Watch the binding's Group, then read what came before that, for every bot in it when the watch is new. */
+  private connect(binding: GroupBotBinding) {
+    void this.watch(binding).then((started) => (started ? this.pollGroup(binding.groupId) : this.poll(binding)))
   }
 
   /** Watch and read a binding again after a wait that doubles while it keeps failing. */
   private retry(binding: GroupBotBinding) {
     const last = this.retries.get(binding)
     if (this.stopped || last?.handle) return
-    const ms = Math.min(last ? last.ms * 2 : RETRY_MS, this.deps.backstopMs ?? BACKSTOP_MS)
-    const once = this.timers.once ?? ((fn: () => void, wait: number) => setTimeout(fn, wait).unref())
+    const ms = Math.min(last ? last.ms * 2 : RETRY_MS, LONGEST_RETRY_MS)
     const fire = () => {
       this.retries.set(binding, { ms })
-      void this.watch(binding).then(() => this.poll(binding))
+      this.connect(binding)
     }
-    this.retries.set(binding, { ms, handle: once(fire, ms) ?? true })
+    this.retries.set(binding, { ms, handle: this.timers.once(fire, ms) ?? true })
   }
 
-  /** Watch the binding's Group, unless it is watched already; whether it started one. A failure is left to the retries and the backstop. */
+  /** Watch the binding's Group, unless it is watched already or that is not offered; whether it started one. */
   private async watch(binding: GroupBotBinding): Promise<boolean> {
     const { groupId } = binding
     if (this.stopped || !this.canWatch || this.revoked.has(binding) || this.watched.has(groupId)) return false
     try {
       const info = await this.deps.groups.call('groups.info', { groupId })
-      const channelIds = info.channels.map((c) => c.channelId).slice(0, 8)
+      const channelIds = info.channels.map((c) => c.channelId)
       if (this.stopped || !channelIds.length || this.watched.has(groupId)) return false
       this.watched.add(groupId)
       await this.deps.groups.watch({ groupId, channelIds }, this.connection, (event) => {
         if (event.reason === 'message') this.pollGroup(groupId)
+        // Its members or bots changed: a bot refused before may be one of them now.
+        if (event.reason === 'revision') this.pollGroup(groupId, true)
         if (event.reason !== 'ended') return
         this.watched.delete(groupId)
-        if (!ENDED_FOR_GOOD.has(event.error)) this.retry(binding)
+        // The bot it was started for may be gone, and others still there.
+        const next = this.bound.find((b) => b.groupId === groupId && !this.revoked.has(b)) ?? binding
+        if (ENDED_FOR_GOOD.has(event.error)) this.refused.add(next)
+        else this.retry(next)
       })
       // Stopped while the client answered: this runner's watch is not left behind.
       if (this.stopped) this.deps.groups.unwatch(groupId, this.connection)
       return !this.stopped
-    } catch {
+    } catch (error) {
       this.watched.delete(groupId)
+      this.failed(binding, (error as { code?: unknown } | null)?.code)
       return false
     }
   }
 
   /** Every bot of this profile in that Group: they share its one watch. */
-  private pollGroup(groupId: string) {
-    for (const binding of this.bound) if (binding.groupId === groupId) this.poll(binding)
-  }
-
-  private pollAll() {
-    for (const binding of this.bound) {
-      this.poll(binding)
-      if (!this.watched.has(binding.groupId)) void this.watch(binding).then((started) => started && this.poll(binding))
-    }
+  private pollGroup(groupId: string, onlyRefused = false) {
+    for (const binding of this.bound)
+      if (binding.groupId === groupId && (!onlyRefused || this.refused.has(binding))) this.poll(binding)
   }
 
   async start(): Promise<void> {
     this.bound = this.deps.bindings()
-    this.timer = this.timers.set(() => this.pollAll(), this.deps.backstopMs ?? BACKSTOP_MS)
     if (!this.bound.length) return
     const offered = await this.deps.groups.capabilities().catch(() => undefined)
     if (this.stopped || (offered && !NEEDED.every((op) => offered.includes(op)))) return
@@ -143,9 +162,9 @@ export class GroupBotRunner {
 
   stop(): void {
     this.stopped = true
-    this.timers.clear(this.timer)
-    for (const { handle } of this.retries.values()) if (handle) clearTimeout(handle as NodeJS.Timeout)
+    for (const { handle } of this.retries.values()) if (handle) this.timers.clear(handle)
     this.retries.clear()
+    this.refused.clear()
     for (const groupId of this.watched) this.deps.groups.unwatch(groupId, this.connection)
     this.watched.clear()
   }

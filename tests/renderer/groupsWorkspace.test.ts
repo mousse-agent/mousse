@@ -115,6 +115,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     watch?: boolean
     full?: boolean
     covers?: string[]
+    /** What the watch says of the Group's revision; an older client says nothing. */
+    revision?: () => string
     kept?: (input: { groupId: string; channelId: string }) => Promise<GroupCachedPage | null>
     history?: (input: { before: string }) => Promise<unknown>
     hosted?: () => HostedGroupsState
@@ -174,7 +176,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       // The watch answers after the first read finished.
       await new Promise((resolve) => setTimeout(resolve, 5))
       const ids = options.covers ?? watch.channelIds
-      return { groupId: watch.groupId, channels: ids.map((channelId) => ({ channelId, head: '2' })) }
+      return { groupId: watch.groupId, ...(options.revision ? { revision: options.revision() } : {}), channels: ids.map((channelId) => ({ channelId, head: '2' })) }
     }
     if (live === 'groups.unwatch') return {}
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
@@ -528,24 +530,51 @@ it('says when the client watches too many Groups for this one to update live', a
   expect(host.querySelector('.group-history-actions button')).toBeNull()
 })
 
-it('reads a channel without live updates again by itself', async () => {
+it('reads a channel without live updates again when the window comes back, never by time', async () => {
   vi.useFakeTimers()
   try {
-    const { open } = profileClient()
+    const { open, request } = profileClient()
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
     const reads = open.mock.calls.length
+    const asked = request.mock.calls.length
     open.mockImplementationOnce(async (input) => ({
       ...input,
       head: '2',
-      messages: [{ messageId: 'polled', memberId: 'jo', sequence: '2', text: 'Found by itself' }]
+      messages: [{ messageId: 'later', memberId: 'jo', sequence: '2', text: 'Found on return' }]
     }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000)
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
     })
-    expect(open.mock.calls.length).toBe(reads + 1)
-    expect(host.textContent).toContain('Found by itself')
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    expect(open.mock.calls.length).toBe(reads)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(host.textContent).toContain('Found on return')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('asks nothing for two hours while an open Group is live', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    const asked = request.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+    })
+    expect(request.mock.calls.slice(asked)).toEqual([])
   } finally {
     vi.useRealTimers()
   }
@@ -573,10 +602,10 @@ it('recovers from a failed read by itself, keeping the messages on screen', asyn
   }
 })
 
-it('polls the open channel and re-subscribes with backoff after a watch drops', async () => {
+it('watches again with backoff after a watch drops, reads nothing until it is back, then catches up once', async () => {
   vi.useFakeTimers()
   try {
-    const { request, open, push } = profileClient(undefined, [], { watch: true })
+    const { request, open, push } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
     await mount('profile')
     await click('Expand Atlas')
     await click('Open #design')
@@ -586,7 +615,7 @@ it('polls the open channel and re-subscribes with backoff after a watch drops', 
     expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 
-    // The watch drops: show Reconnecting…, do not flash Loading messages…, poll and re-subscribe.
+    // The watch drops: show Reconnecting…, do not flash Loading messages…, and watch again.
     await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
     expect(host.textContent).toContain('Reconnecting…')
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
@@ -595,9 +624,9 @@ it('polls the open channel and re-subscribes with backoff after a watch drops', 
     open.mockImplementationOnce(async (input) => ({
       ...input,
       head: '2',
-      messages: [{ messageId: 'polled', memberId: 'jo', sequence: '2', text: 'Arrived via fallback poll' }]
+      messages: [{ messageId: 'polled', memberId: 'jo', sequence: '2', text: 'Arrived meanwhile' }]
     }))
-    // First retry fails once while polling catches up the new message.
+    // The first try fails: nothing is read for it.
     const baseImpl = request.getMockImplementation()!
     let failNextWatch = true
     request.mockImplementation(async (method: string, input: unknown) => {
@@ -611,8 +640,7 @@ it('polls the open channel and re-subscribes with backoff after a watch drops', 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100)
     })
-    expect(open.mock.calls.length).toBeGreaterThan(opensBefore)
-    expect(host.textContent).toContain('Arrived via fallback poll')
+    expect(open.mock.calls.length).toBe(opensBefore)
     expect(host.textContent).not.toContain('Loading messages…')
     expect(watchCalls(request, 'groups.watch').length).toBeGreaterThanOrEqual(1)
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('reconnecting')
@@ -621,10 +649,12 @@ it('polls the open channel and re-subscribes with backoff after a watch drops', 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4100)
     })
+    expect(open.mock.calls.length).toBe(opensBefore + 1)
+    expect(host.textContent).toContain('Arrived meanwhile')
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
     expect(host.textContent).not.toContain('Reconnecting…')
 
-    // No further polling once the live watch is back.
+    // Nothing more once the live watch is back.
     const opensAfterReconnect = open.mock.calls.length
     await act(async () => {
       await vi.advanceTimersByTimeAsync(35000)
@@ -677,10 +707,10 @@ it('pauses watch retries while hidden and resumes immediately when visible again
   }
 })
 
-it('retries and polls when the initial groups.watch call fails', async () => {
+it('watches again when the initial groups.watch call fails, then reads what came', async () => {
   vi.useFakeTimers()
   try {
-    const { request, open } = profileClient(undefined, [], { watch: true })
+    const { request, open } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
     const baseImpl = request.getMockImplementation()!
     let failFirst = true
     request.mockImplementation(async (method: string, input: unknown) => {
@@ -710,6 +740,38 @@ it('retries and polls when the initial groups.watch call fails', async () => {
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
     expect(host.textContent).not.toContain('Reconnecting…')
     expect(host.textContent).toContain('Recovered live message')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['the same', '9007199254740993', 0],
+  ['another', '9007199254740999', 1],
+  ['not said by an older client', undefined, 1]
+])('reads the details of a Group once after its watch is back when its revision is %s', async (_what, revision, reads) => {
+  vi.useFakeTimers()
+  try {
+    const { request, push } = profileClient(undefined, [], { watch: true, ...(revision ? { revision: () => revision } : {}) })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    const infos = watchCalls(request, 'groups.info').length
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100)
+    })
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    expect(watchCalls(request, 'groups.info')).toHaveLength(infos + reads)
+    // Once, however long it stays.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600_000)
+    })
+    expect(watchCalls(request, 'groups.info')).toHaveLength(infos + reads)
+    expect(host.textContent).toContain('Notes for design')
   } finally {
     vi.useRealTimers()
   }
@@ -5375,7 +5437,7 @@ it('does not keep asking for a Group whose messages alone are refused', async ()
   }
 })
 
-it('slows down when the live updates start and are refused again and again', async () => {
+it('waits for a word when the live updates start and are refused again and again', async () => {
   const { request, push } = profileClient(undefined, [], { watch: true })
   vi.useFakeTimers()
   try {
@@ -5393,9 +5455,15 @@ it('slows down when the live updates start and are refused again and again', asy
       }
       await act(async () => vi.advanceTimersByTimeAsync(1000))
     }
-    // Once every thirty seconds at most, after the first few.
-    expect(watchCalls(request, 'groups.watch').length - started).toBeLessThan(30)
-    expect(watchCalls(request, 'groups.watch').length - started).toBeGreaterThan(3)
+    // Once more after the first refusal, when the Group could still be read.
+    const tried = watchCalls(request, 'groups.watch').length
+    expect(tried - started).toBe(1)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(20)
+    })
+    expect(watchCalls(request, 'groups.watch')).toHaveLength(tried + 1)
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
   } finally {
     vi.useRealTimers()
   }

@@ -482,8 +482,6 @@ function GroupChatComposer({
 }
 
 const NONE: readonly Outgoing[] = []
-/** While a channel has no live updates, it is read again this often. */
-const POLL_MS = 10_000
 /** The channels whose last read was refused, so their details are read once and not for every refusal. */
 const refused = new Set<string>()
 const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
@@ -726,13 +724,13 @@ export function GroupConversation({
     // More is new than can be joined to what is shown: the next read starts over at the latest messages.
     let latest = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    // Read as soon as the window shows again.
+    // A failed read waited for the window to show again.
     let due = false
     const later = (ms: number) => {
       clearTimeout(timer)
       timer = setTimeout(() => {
         if (document.visibilityState === 'hidden') due = true
-        else if (failures || chat.store.getState().live !== 'on') read()
+        else read()
       }, ms)
     }
     const read = () => {
@@ -754,7 +752,6 @@ export function GroupConversation({
           setClosed(false)
           failures = 0
           setStatus('ready')
-          if (chat.store.getState().live !== 'on') later(POLL_MS)
         },
         (error) => {
           if (!live || useGroupsStore.getState().view !== view) return
@@ -788,7 +785,8 @@ export function GroupConversation({
       })
     }
     const visible = () => {
-      if (document.visibilityState === 'hidden' || !due) return
+      // Without live updates, coming back to the window is what brings new messages.
+      if (document.visibilityState === 'hidden' || (!due && chat.store.getState().live === 'on')) return
       due = false
       read()
     }
@@ -796,10 +794,7 @@ export function GroupConversation({
     document.addEventListener('visibilitychange', visible)
     const stop = chat.store.subscribe((now, before) => {
       // A refused channel is read again only after its wait: MMS drops what it kept on a refusal, and says so here.
-      if (now.revision !== before.revision) {
-        if (!refused.has(id)) read()
-      }
-      else if (now.live !== 'on' && before.live === 'on') later(POLL_MS)
+      if (now.revision !== before.revision && !refused.has(id)) read()
     })
     return () => {
       live = false
@@ -845,7 +840,7 @@ export function GroupConversation({
           {status === 'loading' && <span role="status">Loading messages…</span>}
           {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
           {live === 'full' && status === 'ready' && (
-            <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
+            <span role="status">Too many Groups open for live updates. New messages show when you come back to this window.</span>
           )}
         </div>
       )}
