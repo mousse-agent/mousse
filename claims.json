@@ -42,20 +42,6 @@
       "expiresAt": "2026-12-24T12:07:50.821Z"
     },
     {
-      "task": "issue-765-spare-settings",
-      "session": "pc-d706ba-8b8b60",
-      "machine": "pc-d706ba",
-      "branch": "issue-765-spare-settings",
-      "paths": [
-        "src/mms/worktree",
-        "src/mms/git/runGitProcess.ts",
-        "tests/spareWorktree.test.ts",
-        "tests/spareLimits.test.ts"
-      ],
-      "claimedAt": "2026-12-24T07:44:27.415Z",
-      "expiresAt": "2026-12-24T11:29:21.811Z"
-    },
-    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
