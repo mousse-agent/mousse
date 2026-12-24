@@ -602,6 +602,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 - When you edit a file an agent attached to its reply, a click on it now opens your version. Before, it opened the agent's version again.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
+- After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
