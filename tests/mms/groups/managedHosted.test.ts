@@ -1847,6 +1847,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     let gen = 1
     let asked = 0
     let hold: Promise<void> | undefined
+    let failing = false
     const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
     dirs.push(dir)
     const child = new Child((req) => {
@@ -1865,7 +1866,9 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         asked++
         // What Plus had when it was asked, however late the answer comes.
         const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        const fails = failing
         await hold
+        if (fails) throw new SpacesTransportError('unreachable')
         return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
       }
     }
@@ -1913,6 +1916,28 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       managed.heardFromPlus({ live: true, seq: 6 })
       await settled()
       expect([asked, told()]).toEqual([4, 3])
+      // A change is told while the list for the one before is on its way, and that list fails: once more, for the new one.
+      failing = true
+      hold = new Promise((resolve) => (release = resolve))
+      managed.heardFromPlus({ live: true, seq: 7 })
+      await settled()
+      listed = [...listed, 'e'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 8 })
+      failing = false
+      hold = undefined
+      release()
+      await settled()
+      expect([asked, told()]).toEqual([6, 4])
+      // Both fail: nothing more until the next word, however long that takes.
+      failing = true
+      managed.heardFromPlus({ live: true, seq: 9 })
+      await settled()
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(asked).toBe(7)
+      failing = false
+      managed.heardFromPlus({ live: true, seq: 9 })
+      await settled()
+      expect(asked).toBe(8)
       // Another account's numbers mean nothing for this one: it is listed even though the number is the same.
       await managed.onLinkChanged(++gen, true, 'other')
       asked = 0

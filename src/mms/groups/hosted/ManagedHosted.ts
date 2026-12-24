@@ -529,6 +529,8 @@ export class ManagedHosted {
   /** No list succeeded for this account yet, or a later one failed. */
   private owed = true
   private catchingUp = false
+  /** Counts what Plus said, also when the number was the same: it is there again. */
+  private words = 0
 
   /**
    * What the stream from Plus says. Groups are listed once for each new number, also for one that moved while this
@@ -538,6 +540,7 @@ export class ManagedHosted {
     if (this.disposed) return
     this.live = live
     if (seq !== undefined) this.heardSeq = seq
+    if (live) this.words++
     if (live) void this.catchUp()
   }
 
@@ -555,9 +558,11 @@ export class ManagedHosted {
           await this.syncInFlight.catch(() => undefined)
           continue
         }
+        const words = this.words
         const { synced } = await this.sync()
         await this.recheck()
-        if (!synced) return
+        // One that failed waits for the next word, unless that came meanwhile.
+        if (!synced && words === this.words) return
       }
     } finally {
       this.catchingUp = false
