@@ -770,25 +770,13 @@ describe('a client whose watches resume', () => {
     await groups.close()
   })
 
-  it('says which channels an older server watches, keeps to them, and does not ask again for the others', async () => {
-    const eight = ids.slice(0, 8).map((channelId) => ({ channelId, head: '4' }))
-    const { child, groups, events, reply } = await live(ids, { channels: eight })
-    expect(reply.channels).toEqual(eight)
-    says(child, '1', { channelId: ids[0], reason: 'message', head: '5' })
-    says(child, '1', { channelId: ids[9], reason: 'message', head: '5' })
-    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'message', head: '5' }])
-    const second = await groups.watch({ groupId, channelIds: ids }, 'w2', vi.fn())
-    expect(second.channels).toHaveLength(8)
-    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
-    await groups.close()
-  })
-
   it.each([
     ['none', []],
-    ['one nobody asked for', [{ channelId: 'f'.repeat(32), head: '1' }]]
+    ['one nobody asked for', [{ channelId: 'f'.repeat(32), head: '1' }]],
+    ['only some, without a word about the others', ids.slice(0, 8).map((channelId) => ({ channelId, head: '1' }))]
   ])('refuses an answer that covers %s', async (_what, channels) => {
     const { child, groups } = await started(resuming)
-    const reply = groups.watch({ groupId, channelIds: [ids[0]] }, 'w1', vi.fn())
+    const reply = groups.watch({ groupId, channelIds: ids }, 'w1', vi.fn())
     reply.catch(() => undefined)
     await tick()
     child.receive({ re: child.requests.at(-1)!.id, result: { groupId, watchId: '1', revision: '7', channels } })
@@ -894,6 +882,127 @@ describe('a client whose watches resume', () => {
     expect(events).toEqual([{ groupId, reason: 'ended', error: 'reset_required' }])
     expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
+  })
+})
+
+describe('a server that takes 8 channels in a watch', () => {
+  /** A client over a server that is old until `updated`. It keeps every watch until it is ended, as the real one does. */
+  async function old() {
+    const child = new Child()
+    const invalidate = vi.fn()
+    const groups = new GroupService('p', 'home', invalidate, () => child)
+    const server = { updated: false, full: false, open: new Set<string>(), most: 0, tag: 0, inputs: [] as { channelIds: string[]; cursors?: Record<string, string> }[] }
+    let done = 0
+    const settle = async () => {
+      for (let turn = 0; turn < 10; turn++) {
+        for (; done < child.requests.length; done++) {
+          const { id, op, input } = child.requests[done] as { id: number; op: string; input: { channelIds: string[] } }
+          if (op === 'hello') child.receive({ re: id, result: { version: 2, capabilities: [...pinned, 'groups.watch.resume', 'groups.unwatch'] } })
+          else if (op === 'groups.unwatch') {
+            const ended = [...server.open]
+            server.open.clear()
+            child.receive({ re: id, result: { groupId, unwatched: ended.length > 0 } })
+            for (const watchId of ended) child.receive({ ev: 'groups.changed', groupId, watchId, reason: 'ended', error: 'unwatched' })
+          } else if (op === 'groups.watch') {
+            if (server.full) {
+              child.receive({ re: id, error: 'busy' })
+              continue
+            }
+            const watchId = String(++server.tag)
+            server.open.add(watchId)
+            server.most = Math.max(server.most, server.open.size)
+            server.inputs.push(input)
+            const covered = server.updated ? input.channelIds : input.channelIds.slice(0, 8)
+            const rest = input.channelIds.slice(covered.length)
+            child.receive({ re: id, result: { groupId, watchId, revision: '7', channels: covered.map((channelId) => ({ channelId, head: '4' })), ...(rest.length ? { notLive: { channelIds: rest, reason: 'server_update' } } : {}) } })
+          }
+        }
+        await tick()
+      }
+    }
+    const watch = async (channelIds: string[], window: string, events: GroupWatchEvent[], shown = true) => {
+      const reply = groups.watch({ groupId, channelIds, ...(shown ? { shown: true as const } : {}) }, window, (e) => events.push(e))
+      reply.catch(() => undefined)
+      await settle()
+      return reply
+    }
+    const first = (id: string) => [id, ...ids.filter((other) => other !== id)]
+    return { child, groups, server, settle, watch, first }
+  }
+
+  it('names the channels that are not live, tells the client nothing of the screen, and asks nothing more by itself', async () => {
+    const t = await old()
+    const reply = await t.watch(ids, 'w1', [])
+    expect(reply.channels.map((c) => c.channelId)).toEqual(ids.slice(0, 8))
+    expect(reply.notLive).toEqual({ channelIds: ids.slice(8), reason: 'server_update' })
+    expect(t.server.inputs[0]).not.toHaveProperty('shown')
+    // Another window on a covered channel, and one that only counts unread messages, change nothing.
+    await t.watch(t.first(ids[3]), 'w2', [])
+    await t.watch(t.first(ids[10]), 'w3', [], false)
+    expect(t.server.inputs).toHaveLength(1)
+    await t.groups.close()
+  })
+
+  it('moves its one watch to the channel on screen, five times, and goes on where it was', async () => {
+    const t = await old()
+    const events: GroupWatchEvent[] = []
+    await t.watch(ids, 'w1', events)
+    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', channelId: ids[0], reason: 'message', head: '9' })
+    for (const at of [11, 10, 9, 8, 7]) {
+      const reply = await t.watch(t.first(ids[at]), 'w1', events)
+      expect(reply.channels[0].channelId).toBe(ids[at])
+      expect(reply.notLive!.channelIds).not.toContain(ids[at])
+      expect([...reply.channels.map((c) => c.channelId), ...reply.notLive!.channelIds].sort()).toEqual([...ids].sort())
+    }
+    // Never two on the server at once.
+    expect(t.server.most).toBe(1)
+    expect(t.server.open.size).toBe(1)
+    expect(t.server.inputs[1].cursors).toMatchObject({ [ids[0]]: '9' })
+    // What the replaced watch says late changes nothing.
+    events.length = 0
+    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', channelId: ids[0], reason: 'message', head: '10' })
+    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unavailable' })
+    expect(events).toEqual([])
+    await t.groups.close()
+  })
+
+  it('keeps the channels of two windows live, and tells one when it lost its place', async () => {
+    const t = await old()
+    const one: GroupWatchEvent[] = []
+    await t.watch(t.first(ids[11]), 'w1', one)
+    const two = await t.watch(t.first(ids[10]), 'w2', [])
+    expect(two.channels.map((c) => c.channelId).slice(0, 2)).toEqual([ids[10], ids[11]])
+    expect(one.filter((e) => e.reason === 'coverage')).toEqual([
+      { groupId, reason: 'coverage', channelIds: two.channels.map((c) => c.channelId), notLive: two.notLive }
+    ])
+    await t.groups.close()
+  })
+
+  it('is never called live when its place was taken between ending and opening', async () => {
+    const t = await old()
+    const events: GroupWatchEvent[] = []
+    await t.watch(ids, 'w1', events)
+    t.server.full = true
+    await expect(t.watch(t.first(ids[11]), 'w1', events)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(events).toEqual([{ groupId, reason: 'ended', error: 'unavailable' }])
+    expect(t.server.open.size).toBe(0)
+    // The window tries the connection again, as after any loss.
+    t.server.full = false
+    expect((await t.watch(t.first(ids[11]), 'w1', events)).channels[0].channelId).toBe(ids[11])
+    await t.groups.close()
+  })
+
+  it('covers every channel once the server was updated, and remembers nothing', async () => {
+    const t = await old()
+    const events: GroupWatchEvent[] = []
+    await t.watch(ids, 'w1', events)
+    t.server.updated = true
+    t.server.open.clear()
+    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unavailable' })
+    const reply = await t.watch(ids, 'w1', events)
+    expect(reply.channels).toHaveLength(12)
+    expect(reply).not.toHaveProperty('notLive')
+    await t.groups.close()
   })
 })
 

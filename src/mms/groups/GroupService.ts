@@ -7,7 +7,7 @@ import {
   type GroupSummary,
   type GroupCapability,
   type GroupMethod,
-  type GroupWatchEvent,
+  type GroupNotLive, type GroupWatchEvent,
   type GroupWatchInput,
   type GroupWatchReply
 } from '../../shared/groups'
@@ -336,12 +336,13 @@ class Session {
   }
 
   async watch(
-    all: GroupWatchInput,
+    { shown: _shown, ...all }: GroupWatchInput,
     signal?: AbortSignal,
     from?: WatchFrom
   ): Promise<{
     channels: GroupWatchReply['channels']
     revision?: string
+    notLive?: GroupNotLive
     resumes: boolean
     watchId?: string
     mentions: boolean
@@ -384,6 +385,7 @@ class Session {
     return {
       channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
       ...(ack.revision ? { revision: ack.revision } : {}),
+      ...(ack.notLive ? { notLive: ack.notLive } : {}),
       resumes,
       ...(ack.watchId ? { watchId: ack.watchId } : {}),
       mentions,
@@ -546,6 +548,10 @@ type Watch = {
   // What was seen of each channel and of the Group so far: a renewed watch goes on from there.
   channels: GroupWatchReply['channels']
   revision?: string
+  // What the server can't watch until it is updated.
+  notLive?: GroupNotLive
+  // The channel on screen of each window that has one, the latest last.
+  shown: Map<string, string>
   ready: Promise<void>
   // The client goes on with it, and with more channels, without missing anything.
   resumes?: boolean
@@ -842,6 +848,7 @@ export class GroupService {
         waiting: 0,
         channels: watchInput.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
+        shown: new Map(),
         ready: this.startWatch(session, watchInput, cancel.signal).then(
           (ack) => {
             this.acked(created, ack)
@@ -858,6 +865,10 @@ export class GroupService {
       this.watches.set(input.groupId, watch)
     }
     watch.windows.set(connection, deliver)
+    if (input.shown) {
+      watch.shown.delete(connection)
+      watch.shown.set(connection, input.channelIds[0])
+    }
     // Each waiting window holds the queued call; the last one to close cancels it.
     const held = watch
     held.waiting++
@@ -875,6 +886,11 @@ export class GroupService {
         this.widen(session, watch, input.channelIds)
         await watch.ready
       }
+      // The server watches only some, and not the one this window shows: that one takes the place of another.
+      if (input.shown && watch.notLive?.channelIds.includes(input.channelIds[0]) && this.watches.get(input.groupId) === watch && !watch.leaving) {
+        this.widen(session, watch, [])
+        await watch.ready
+      }
     } catch (error) {
       throw error instanceof DomainRpcError ? error : failure()
     } finally {
@@ -886,7 +902,8 @@ export class GroupService {
     return {
       groupId: input.groupId,
       channels: structuredClone(watch.channels),
-      ...(watch.revision ? { revision: watch.revision } : {})
+      ...(watch.revision ? { revision: watch.revision } : {}),
+      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {})
     }
   }
 
@@ -903,6 +920,7 @@ export class GroupService {
   /** A window stopped showing this Group. */
   unwatch(groupId: string, connection: string) {
     const watch = this.watches.get(groupId)
+    watch?.shown.delete(connection)
     if (watch?.windows.delete(connection)) this.release(groupId, watch)
   }
 
@@ -1025,12 +1043,15 @@ export class GroupService {
       if (!gone?.length) return
       watch.channels = watch.channels.filter((c) => !gone.includes(c.channelId))
       watch.input.channelIds = watch.input.channelIds.filter((id) => !gone.includes(id))
+      const left = watch.notLive?.channelIds.filter((id) => !gone.includes(id))
+      watch.notLive = left?.length ? { channelIds: left, reason: 'server_update' } : undefined
     }
   }
 
   private acked(watch: Watch, ack: Awaited<ReturnType<Session['watch']>>) {
     watch.channels = ack.channels
     watch.revision = ack.revision
+    watch.notLive = ack.notLive
     watch.resumes = ack.resumes
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
@@ -1051,7 +1072,10 @@ export class GroupService {
   private widen(session: Session, watch: Watch, more: string[], event?: GroupWatchEvent) {
     const { groupId } = watch.input
     const before = watch.ready.catch(() => undefined)
-    watch.input.channelIds = [...new Set([...watch.input.channelIds, ...more])]
+    // What is on screen comes first, the latest before the others, for a server that can't watch them all.
+    const all = new Set([...watch.input.channelIds, ...more])
+    const first = [...watch.shown].filter(([window, id]) => watch.windows.has(window) && all.has(id)).map(([, id]) => id).reverse()
+    watch.input.channelIds = [...new Set([...first, ...all])]
     this.rewatch(session, watch, 'unavailable', async () => {
       await before
       if (this.watches.get(groupId) !== watch || watch.leaving) return
@@ -1145,10 +1169,19 @@ export class GroupService {
         // Its frames can follow the reply at once, before the reply is handled here: they are not another watch's.
         watch.watchId = undefined
         const was = { channels: watch.channels, revision: watch.revision }
+        const wasNotLive = watch.notLive
         const ack = await this.startWatch(session, watch.input, watch.cancel.signal, was)
         if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
         this.acked(watch, ack)
         watch.passRenewals = 0
+        // Every window of the Group hears which channels are covered now, also after the server was updated.
+        if (wasNotLive || ack.notLive)
+          this.deliver(watch, {
+            groupId,
+            reason: 'coverage',
+            channelIds: ack.channels.map((c) => c.channelId),
+            ...(ack.notLive ? { notLive: ack.notLive } : {})
+          })
         for (const { channelId, head, maxRead } of ack.channels) {
           const prev = was.channels.find((c) => c.channelId === channelId)
           if (!prev || BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })

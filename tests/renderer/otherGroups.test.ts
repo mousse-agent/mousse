@@ -170,3 +170,20 @@ it('owes a read that failed until the next word, and never tries it by time', as
   expect(t.read).toHaveBeenCalledTimes(3)
   expect(t.watch).toHaveBeenCalledTimes(1)
 })
+
+it.each(['access_denied', 'stale_revision'])('reads a Group once after its channels were refused with %s, and watches those it has now', async (code) => {
+  const t = setup()
+  t.watch.mockRejectedValueOnce(refusal(code))
+  t.others.follow([{ groupId: 'a', channelIds: ['one', 'gone'] }], null)
+  await settle()
+  expect(t.read.mock.calls).toEqual([['a']])
+  // Still the same ones, as every change of the store says: nothing is asked again.
+  t.others.follow([{ groupId: 'a', channelIds: ['gone', 'one'] }], null)
+  await settle()
+  expect(t.watch).toHaveBeenCalledTimes(1)
+  t.others.follow([{ groupId: 'a', channelIds: ['one'] }], null)
+  await settle()
+  expect(t.watch.mock.calls.at(-1)).toEqual(['a', ['one']])
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(t.watch).toHaveBeenCalledTimes(2)
+})
