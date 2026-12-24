@@ -465,7 +465,8 @@ class Session {
       } else if (!this.events.push(raw)) throw failure()
       return
     }
-    if (value && typeof value === 'object' && 'part' in value) {
+    const joined = !!value && typeof value === 'object' && 'part' in value
+    if (joined) {
       value = this.join(value as Record<string, unknown>)
       if (!value) return
     }
@@ -480,7 +481,7 @@ class Session {
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
     // A reply that began in parts ends in parts.
-    if (request.parts && !('result' in value)) throw failure()
+    if (request.parts && !joined) throw failure()
     if ('result' in value) request.accept(value.result, request.events)
     else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
       request.reject(new Refused(value.error, request.events))

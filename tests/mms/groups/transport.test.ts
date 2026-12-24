@@ -101,6 +101,7 @@ describe('a reply too large for one frame', () => {
     ['a piece of another request', () => [frame({ re: 3, part: '{', more: true })]],
     ['a missing piece', () => pieces(2, crowd()).toSpliced(1, 1)],
     ['an error after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, error: 'limit' })]],
+    ['a plain reply after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, result: { ...crowd(), members: crowd().members.slice(0, 1), bots: [] } })]],
     ['an empty piece', () => [frame({ re: 2, part: '', more: true })]]
   ])('never shows part of a Group: %s', async (_what, frames) => {
     const { child, groups, info } = await asked()
