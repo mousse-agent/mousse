@@ -492,7 +492,7 @@ export type MemberBotPort = {
 /** Transient cross-member bot status kept across Group refreshes within one session. */
 export type MemberBotNotice = { registeredBotId?: string; approvedNotice?: string }
 
-interface GroupsState {
+export interface GroupsState {
   departure: Departure | null
   startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
   closeDeparture(): void

@@ -4987,26 +4987,28 @@ it('shows the Group until the bot opened from it is ready, not the New bot scree
   expect(useChatsStore.getState().activeBotId).toBe('review-bot')
 })
 
-it('looks for Groups made on other devices while the window is on screen and signed in, and only then', async () => {
+it('asks for Groups made on other devices when the window comes back and is signed in, never while it just stays open', async () => {
   let linked = true
   const client = profileClient(undefined, [], { watch: true, hosted: () => ({ available: true, linked, recoveryScope: linked ? 'mina' : 'signed-out', displayName: 'Mina' }) })
   const asked = () => client.request.mock.calls.filter(([method]) => (method as string) === 'groups.hosted.sync').length
+  const comesBack = () => act(async () => void window.dispatchEvent(new Event('focus')))
   vi.useFakeTimers()
   try {
     await openDesign()
-    const minute = () => act(async () => vi.advanceTimersByTimeAsync(60_000))
     let before = asked()
-    await minute()
-    expect(asked()).toBeGreaterThan(before)
+    await act(async () => vi.advanceTimersByTimeAsync(3_600_000))
+    expect(asked()).toBe(before)
+    await comesBack()
+    expect(asked()).toBe(before + 1)
     const shown = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     before = asked()
-    await minute()
+    await comesBack()
     expect(asked()).toBe(before)
     shown.mockRestore()
     linked = false
     await client.accountChanged()
     before = asked()
-    await minute()
+    await comesBack()
     expect(asked()).toBe(before)
   } finally {
     vi.useRealTimers()
@@ -5079,7 +5081,7 @@ it.each([
         const before = await real()
         list.mockImplementationOnce(async () => (await slow.promise, before))
         await act(async () => void useGroupsStore.getState().refresh())
-      } else if (when.startsWith('gets no')) list.mockRejectedValueOnce(coded('unavailable')).mockRejectedValueOnce(coded('busy'))
+      } else if (when.startsWith('gets no')) list.mockRejectedValueOnce(coded('unavailable'))
       else list.mockImplementationOnce(async () => ({ groups: [], chatUnavailable: true }) as never)
       if (!when.startsWith('waits')) list.mockImplementation(now)
       await client.relist()
@@ -5090,6 +5092,15 @@ it.each([
       }
     }
     await act(async () => vi.advanceTimersByTimeAsync(35_000))
+    if (when.startsWith('gets')) {
+      // Still owed, and nothing tries again by time: the window that comes back reads it.
+      const before = list.mock.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(600_000))
+      expect(list.mock.calls.length).toBe(before)
+      expect(host.textContent).not.toContain('Bororo')
+      await act(async () => void window.dispatchEvent(new Event('focus')))
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+    }
     expect(host.textContent).toContain('Bororo')
     // Told once, read once: it does not go on.
     const reads = list.mock.calls.length
