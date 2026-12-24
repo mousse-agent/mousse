@@ -52,7 +52,7 @@ function readPrices(path: ListPath, body: unknown): PricedModel[] {
   const rows = (body as { data?: unknown } | null)?.data
   if (!Array.isArray(rows)) throw new Error('OpenRouter sent no list of prices')
   return rows.flatMap((row: { id?: unknown; name?: unknown; pricing?: { prompt?: unknown; completion?: unknown } | null } | null) => {
-    if (typeof row?.id !== 'string' || !row.id || row.id.length > 256 || BATCH.test(row.id)) return []
+    if (typeof row?.id !== 'string' || !row.id || row.id.length > 256) return []
     const [into, out] = [row.pricing?.prompt, row.pricing?.completion].map((value) => (typeof value === 'string' && value.trim() ? Number(value) : typeof value === 'number' ? value : NaN))
     if (!(into! >= 0) || !Number.isFinite(into)) return []
     const price = out! > 0 ? 'varies' : path === '/audio/speech/models' || into! >= 0.01 ? into! : into! * 3600

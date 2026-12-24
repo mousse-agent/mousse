@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
-import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioOffer, STUDIO, update, type RemoteCall } from './speechPage'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioOffer, STUDIO, theirs, update, type RemoteCall } from './speechPage'
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
@@ -95,6 +96,27 @@ describe('Settings, Speech', () => {
     expect([...document.querySelectorAll('[role=option]')].map((option) => option.textContent)).toEqual(['Kokoro 82M', 'Browse all models'])
   })
 
+  it('keeps this computer\'s own online model in the menu while another computer runs speech, also one picked in an older version', async () => {
+    fakes.online = [SCRIBE]
+    fakes.studio = () => studioOffer({ selection: { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' }, local: [theirs('whisper-small', 'Whisper Small', 'downloaded')] })
+    await openPage({ studio: 'open', dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/scribe', label: 'OpenRouter · ElevenLabs: Scribe' }, preferences: { dictationNode: STUDIO } })
+    expect(await openMenu('Listening')).toEqual(['Studio', '  Whisper Small', 'OpenRouter', '  Scribe', '  Browse all models'])
+  })
+
+  it('leaves out a computer that is blocked', async () => {
+    useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open', policy: { blocked: true } }] as never })
+    await openPage()
+    expect(await openMenu('Speaking')).toEqual(['  Browse all models'])
+  })
+
+  it('says what is missing when that computer has no model of its own, and when a provider stopped listing the one in use', async () => {
+    fakes.online = [SCRIBE]
+    fakes.studio = () => studioOffer({ selection: null })
+    await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO }, dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/old', label: 'OpenRouter · ElevenLabs: Old' } })
+    const reason = (title: string) => row(title)!.querySelector('.settings-item-desc')?.textContent
+    expect([reason('Speaking'), reason('Listening')]).toEqual(['No model is chosen on Studio.', 'OpenRouter no longer lists this model.'])
+  })
+
   it.each([
     ['a computer whose own model was used', { preferences: { readAloudNode: STUDIO } }, 'Kokoro 82MStudio', undefined],
     ['a computer that is gone', { preferences: { readAloudNode: 'node_gone' } }, 'Its own choiceUnavailable computer', 'That computer is no longer connected. Choose another model.'],
@@ -130,6 +152,27 @@ describe('Settings, Speech', () => {
     await act(async () => voices()!.click())
     await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
     expect(preferences().remoteModels[STUDIO]!.readAloud!.voice).toBe('nova')
+  })
+
+  it('never shows the voices of the model before for the one just picked on another computer', async () => {
+    fakes.studio = ({ params }: RemoteCall) => (JSON.stringify(params.model ?? '').includes('kokoro') ? new Promise(() => undefined) : studioOffer({ voice: 'nova', modelVoices: ['nova', 'onyx'] }))
+    await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO, remoteModels: { [STUDIO]: { readAloud: TTS1 } } } })
+    expect(page.querySelector('[aria-label="Voice"]')).not.toBeNull()
+    await pick('Speaking', 'Kokoro 82M')
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MStudio')
+    expect(page.querySelector('[aria-label="Voice"]')).toBeNull()
+  })
+
+  it('keeps a model chosen while a language was still downloading', async () => {
+    fakes.ready = ['pocket-tts-en', 'kokoro-82m']
+    let done = (_: { modelId: string; state: { status: 'downloaded' } }): void => undefined
+    fakes.download.mockImplementation(() => new Promise((resolve) => (done = resolve)))
+    await openPage({ readAloud: { source: 'local', modelId: 'pocket-tts-en', label: 'Pocket TTS English' } })
+    await openMenu('Language')
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')].find((option) => option.textContent!.startsWith('German'))!.click())
+    await pick('Speaking', 'Kokoro 82M')
+    await act(async () => done({ modelId: 'pocket-tts-de', state: { status: 'downloaded' } }))
+    expect(useReadAloudStore.getState().selection!.modelId).toBe('kokoro-82m')
   })
 
   it('downloads a language of Pocket TTS when it is chosen, and then speaks it', async () => {
