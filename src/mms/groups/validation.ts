@@ -533,13 +533,13 @@ const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
   { ...watchTag, revision: count }
 )
-/** The client's `groups.watch` reply: the same Group and exactly the channels asked for. */
+/** The client's `groups.watch` reply: the same Group, and channels asked for. An older server watches only the first 8. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[] }
   return (
     ack.groupId === input.groupId &&
-    ack.channels.length === input.channelIds.length &&
+    ack.channels.length > 0 &&
     ack.channels.every((c) => input.channelIds.includes(c.channelId))
   )
 }

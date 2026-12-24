@@ -717,6 +717,32 @@ describe('a client whose watches resume', () => {
     await groups.close()
   })
 
+  it('says which channels an older server watches, keeps to them, and does not ask again for the others', async () => {
+    const eight = ids.slice(0, 8).map((channelId) => ({ channelId, head: '4' }))
+    const { child, groups, events, reply } = await live(ids, { channels: eight })
+    expect(reply.channels).toEqual(eight)
+    says(child, '1', { channelId: ids[0], reason: 'message', head: '5' })
+    says(child, '1', { channelId: ids[9], reason: 'message', head: '5' })
+    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'message', head: '5' }])
+    const second = await groups.watch({ groupId, channelIds: ids }, 'w2', vi.fn())
+    expect(second.channels).toHaveLength(8)
+    expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
+    await groups.close()
+  })
+
+  it.each([
+    ['none', []],
+    ['one nobody asked for', [{ channelId: 'f'.repeat(32), head: '1' }]]
+  ])('refuses an answer that covers %s', async (_what, channels) => {
+    const { child, groups } = await started(resuming)
+    const reply = groups.watch({ groupId, channelIds: [ids[0]] }, 'w1', vi.fn())
+    reply.catch(() => undefined)
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, watchId: '1', revision: '7', channels } })
+    await expect(reply).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
+
   it('goes on after a pass ended from what it saw last, and tells only what came meanwhile', async () => {
     const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], head: '4', maxRead: '3' }, { channelId: ids[1], head: '9' }] })
     groups.setPassBroker(async () => {})
