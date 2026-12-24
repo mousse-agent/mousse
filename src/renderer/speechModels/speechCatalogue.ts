@@ -85,6 +85,8 @@ export interface CurrentModel {
   /** The id of its place, which may not be listed (any more). */
   place: string
   node: string | null
+  /** The provider's label, for an online model another computer is signed in to. */
+  through?: string
   /** Why it cannot be used now. */
   reason?: string
   row?: ModelRow
@@ -192,7 +194,7 @@ function throughRows(computer: SpeechComputer, offer: PhoneSpeechOptions, here: 
     placeName: computer.name,
     model: { source: 'provider', providerId: model.providerId, modelId: model.modelId },
     ...splitMaker(model.providerId, model.label),
-    label: model.label,
+    label: `${model.providerLabel} · ${model.label}`,
     ready: true,
     through: model.providerLabel
   }))
@@ -300,7 +302,10 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
       const model = named?.model ?? offer?.selection
       const row = model ? all.find((entry) => isUsed(entry, node, model as PhoneSpeechChoice)) : undefined
       const placeName = computer?.name ?? preferences.names[node] ?? 'Unavailable computer'
-      const name = named ? (row?.name ?? splitMaker(named.model.source === 'provider' ? named.model.providerId : '', named.label).name) : (row?.name ?? offer?.selection?.label ?? 'Its own choice')
+      const saved = named?.model.source === 'provider' ? namesOfSaved({ providerId: named.model.providerId, label: named.label }) : undefined
+      // A choice saved before its provider was kept with it has only the model's own name.
+      const through = row ? row.through : named?.label.includes(' · ') ? saved?.placeName : undefined
+      const name = named ? (row?.name ?? saved?.name ?? named.label) : (row?.name ?? offer?.selection?.label ?? 'Its own choice')
       const reason = !computer
         ? goneText(preferences.names[node])
         : named || answer?.failed || !computer.online || offer?.serveRemoteSpeech === false
@@ -308,7 +313,7 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
           : offer && !offer.selection
             ? `No model is chosen on ${placeName}.`
             : undefined
-      return { key: row?.key ?? `${node}|${model ? modelKey(model as PhoneSpeechChoice) : 'own'}`, name, placeName, place: node, node, ...(reason ? { reason } : {}), ...(row ? { row } : {}) }
+      return { key: row?.key ?? `${node}|${model ? modelKey(model as PhoneSpeechChoice) : 'own'}`, name, placeName, place: node, node, ...(through ? { through } : {}), ...(reason ? { reason } : {}), ...(row ? { row } : {}) }
     }
     if (!selection) return null
     const row = all.find((entry) => isUsed(entry, null, choiceOf(selection)))

@@ -214,8 +214,8 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   const voiceIds = speaker ? (voiceAbility(speaker).speak?.voices ?? []).map((entry) => entry.id) : []
   const offered = online.map(({ providerId, providerLabel, modelId, label }) => ({ providerId, providerLabel, modelId, label }))
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
-  // After the chosen one was deleted it picks no online model by itself either (dictation/firstModel.ts).
-  const apart = kind === 'dictation' && !selection ? offered.filter((model) => deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
+  // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
+  const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
   return {
     ok: true,
     takesModel: true,

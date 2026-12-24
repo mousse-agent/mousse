@@ -76,6 +76,12 @@ describe('phone speech jobs', () => {
     expect(await offer(true)).toMatchObject({ providers: [], onlyWhenPicked: [{ providerId: 'openai' }] })
   })
 
+  it('lets a phone pick no online model by itself once the chosen computer is unpaired, when nothing else was ever chosen', async () => {
+    const fake = fakeDeps({ dictationWasChosen: () => false })
+    fake.setPreferences({ gone: { dictation: 'nod_mac' }, names: { nod_mac: 'Studio Mac' } })
+    expect(await runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io)).toMatchObject({ ok: true, selection: null, providers: [], onlyWhenPicked: [{ providerId: 'openai' }] })
+  })
+
   it('tells a phone which online models there are, and nothing a phone does not read', async () => {
     const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
     expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })

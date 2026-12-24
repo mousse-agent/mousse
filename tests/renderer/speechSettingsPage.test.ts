@@ -6,7 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
-import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioOffer, STUDIO, theirs, update, type RemoteCall } from './speechPage'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type RemoteCall } from './speechPage'
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
@@ -140,12 +140,25 @@ describe('Settings, Speech', () => {
     fakes.studio = () => studioOffer({ providers: [theirs('elevenlabs/scribe', 'ElevenLabs: Scribe'), theirs('nova/three', 'Nova: Three')] })
     const picked = { model: { source: 'provider' as const, providerId: 'openrouter', modelId: 'elevenlabs/scribe' }, label: 'ElevenLabs: Scribe' }
     await openPage({ studio: 'open', preferences: { dictationNode: STUDIO, remoteModels: { [STUDIO]: { dictation: picked } } } })
-    expect(menu('Listening')!.textContent).toBe('ScribeStudio')
+    expect(menu('Listening')!.textContent).toBe('ScribeOpenRouter, Studio')
     expect(row('Listening')!.querySelector('.settings-item-desc')).toBeNull()
     // It stays there to be picked again after another one; what was not picked is listed once, under this computer's provider.
-    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe', '  Browse all models'])
+    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe · OpenRouter', '  Browse all models'])
     await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')][0]!.click())
-    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe', '  Browse all models'])
+    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe · OpenRouter', '  Browse all models'])
+  })
+
+  it('names the provider of an online model on another computer, where a model that runs there has the same name', async () => {
+    fakes.studio = () => studioOffer({ providers: [{ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'hexgrad/kokoro-82m', label: 'hexgrad: Kokoro 82M' }] })
+    await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO, pickedOnline: { readAloud: [{ providerId: 'openrouter', modelId: 'hexgrad/kokoro-82m', node: STUDIO }] } } })
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MStudio')
+    expect(await openMenu('Speaking')).toEqual(['Studio', '  Kokoro 82M', '  Kokoro 82M · OpenRouter', '  Browse all models'])
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')][1]!.click())
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MOpenRouter, Studio')
+    // Also while that computer can't say what it has.
+    await act(async () => studioIs('closed'))
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MOpenRouter, Studio')
+    expect(await openMenu('Speaking')).toContain('  Kokoro 82M · OpenRouter')
   })
 
   it('leaves out a computer that is blocked', async () => {
