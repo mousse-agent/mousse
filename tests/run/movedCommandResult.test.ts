@@ -302,6 +302,16 @@ describe('a command that went on in the background', () => {
       expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
     })
 
+    it('what the agent was told stays as it was said, and its task id is free again', async () => {
+      const w = await told()
+      const commands = w.d.engine.movedCommands
+      expect(commands.hasTask(w.id, 't1')).toBe(false)
+      // A later process that could not be ended says nothing about this command.
+      commands.stopFailed(w.id)
+      undo(w)
+      expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+    })
+
     it('a thread keeps its newest told commands only, and every one that is still owed', async () => {
       const w = await told()
       const commands = w.d.engine.movedCommands
