@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, rmSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { StoppedGitTree } from './stoppedGitTree'
+import { GIT_END_WAIT_MS, StoppedGitTree } from './stoppedGitTree'
 import { timeGitChild, timeGitRun } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from './gitExecutable'
 import { activeCheckoutSlot } from '../worktree/checkoutSlotProcess'
@@ -69,11 +69,12 @@ export function gitWorkCancelled(): boolean {
 const REF_WRITERS = new Set(['update-ref', 'symbolic-ref', 'pack-refs', 'branch', 'tag', 'commit'])
 
 /**
- * After a stop: how long its processes are waited for before the run ends anyway (`exitWaitMs`, from the stop), how
+ * After a stop: how long a Git that may hold lock files (`GitProcessObserver.locks`) has to end by itself before it is
+ * killed (`endWaitMs`, only off Windows), how long its processes are waited for before the run ends anyway (`exitWaitMs`, from the stop), how
  * often they are looked at meanwhile (`pollMs`) and after (`slowPollMs`, until they are gone, however long), and after
  * how long what is left is logged as an error (`survivorLimitMs`). Tests shorten them.
  */
-export const GIT_STOP_TIMING = { exitWaitMs: 5_000, pollMs: 50, slowPollMs: 5_000, survivorLimitMs: 10 * 60_000 }
+export const GIT_STOP_TIMING = { endWaitMs: GIT_END_WAIT_MS, exitWaitMs: 5_000, pollMs: 50, slowPollMs: 5_000, survivorLimitMs: 10 * 60_000 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => { setTimeout(done, ms).unref() })
@@ -116,6 +117,13 @@ export const LISTING_MAX_BUFFER = 256 * 1024 * 1024
 export interface GitProcessObserver {
   beforeSpawn(): void
   spawned(pid: number, at: number): void
+  /**
+   * The lock files this Git may take. With them, a stop first asks Git to end, which removes the locks it holds: one that
+   * is there afterwards is somebody else's and stays. A Git that has to be killed leaves its locks behind. Its checkout
+   * slot then removes them itself; without a slot, `killing` is called right before the kill, while Git still holds them.
+   */
+  locks?: readonly string[]
+  killing?(): void
   /** Git was stopped, by its checkout slot or its cancellation, and Git and every process it started have exited. */
   stopped?(): void
 }
@@ -141,7 +149,7 @@ export function runGitProcess(argv: string[], options: { cwd: string; env: NodeJ
       options.observer?.spawned(slot.pid, slot.startedAt)
       const file = gitFile()
       const { status, stdoutBytes, stderr, failure } = await timeGitRun(() => slot.run({
-        file, argv, cwd: options.cwd, env: gitEnvFor(options.env), input: options.input, limit
+        file, argv, cwd: options.cwd, env: gitEnvFor(options.env), input: options.input, limit, locks: options.observer?.locks ?? []
       }, signal, () => options.observer?.stopped?.()))
       signal?.throwIfAborted()
       const error = failure && Object.assign(new Error(failure.message), { code: failure.code })
@@ -216,7 +224,10 @@ export function runGitProcess(argv: string[], options: { cwd: string; env: NodeJ
       if (cancelQueuedGit(child)) return
       if (process.platform === 'win32') {
         stoppingTree = true
-        void stopWindowsGit(child).then(() => {
+        void gitChildSpawned(child).then(() => {
+          if (child.exitCode === null && child.signalCode === null) options.observer?.killing?.()
+          return stopWindowsGit(child)
+        }).then(() => {
           cleanLock()
           if (child.pid) options.observer?.stopped?.()
           for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.destroy()
@@ -231,7 +242,7 @@ export function runGitProcess(argv: string[], options: { cwd: string; env: NodeJ
       const deadline = Date.now() + GIT_STOP_TIMING.exitWaitMs
       // Kills once and notes what the command had; then only watches. Never rejects.
       // The process may still be starting on the Git worker: it is known (pid, and when it really started) once it has.
-      const stopping = gitChildSpawned(child).then(() => child.pid ? StoppedGitTree.stop(child, gitChildStartedAt(child, spawnedAt)).then(async (tree) => ({ tree, gone: await goneBy(tree, deadline) })) : undefined)
+      const stopping = gitChildSpawned(child).then(() => child.pid ? StoppedGitTree.stop(child, gitChildStartedAt(child, spawnedAt), options.observer?.locks && { waitMs: GIT_STOP_TIMING.endWaitMs, killing: () => options.observer?.killing?.() }).then(async (tree) => ({ tree, gone: await goneBy(tree, deadline) })) : undefined)
       const atDeadline = sleep(GIT_STOP_TIMING.exitWaitMs).then(() => 'deadline' as const)
       void (async () => {
         let watched: StoppedGitTree | undefined

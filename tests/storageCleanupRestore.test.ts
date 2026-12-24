@@ -5,6 +5,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { StorageCleanupReport, StoragePolicy, StorageWorktreeList, StorageWorktreeRow } from '../src/shared/storage'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -78,6 +79,28 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     if (!options.reuse) restored.push(metadata.worktreePath)
     return { threadId, worktreePath: metadata.worktreePath, generation: metadata.generation }
   }
+
+  it('a worktree made from a spare is retired, comes back with its files and is published', async () => {
+    const info = vi.spyOn(console, 'info')
+    const from = (threadId: string) => (info.mock.calls.find(([line, made]) => line === '[worktree] made' && (made as { threadId: string }).threadId === threadId)?.[1] as { files: string }).files
+    await gui.request('storage.setSpareWorktrees', { on: true })
+    const first = await liveThread('Leaves a spare')
+    const spare = join(f.home, 'repositories', new ThreadWorkspaceManager(mms.threads.getThreadDir(first.threadId)).load()!.repositoryId, 'worktrees', 'spare', 'ready')
+    await vi.waitFor(() => expect(existsSync(spare)).toBe(true), { timeout: 20_000 })
+    const { threadId, worktreePath } = await liveThread('From a spare')
+    expect(from(threadId)).toBe('spare')
+    writeFileSync(join(worktreePath, 'value.txt'), 'edited\n'); writeFileSync(join(worktreePath, 'new.txt'), 'new\n')
+    const status = git(worktreePath, 'status', '--porcelain')
+    await gui.request('storage.cleanup.run', {})
+    expect(existsSync(worktreePath)).toBe(false)
+    await gui.request('workspace.restore', { threadId })
+    expect([git(worktreePath, 'status', '--porcelain'), f.read(worktreePath), f.read(worktreePath, 'new.txt')]).toEqual([status, 'edited\n', 'new\n'])
+    const before = git(f.repo, 'rev-parse', 'HEAD')
+    try {
+      await gui.request('publish.start', { threadId, targetBranch: git(f.repo, 'branch', '--show-current') })
+      expect([git(f.repo, 'rev-parse', 'HEAD^'), git(f.repo, 'status', '--porcelain'), f.read(f.repo), f.read(f.repo, 'new.txt')]).toEqual([before, '', 'edited\n', 'new\n'])
+    } finally { git(f.repo, 'reset', '-q', '--hard', before) }
+  }, 60_000)
 
   it('a terminal opens at once while a turn runs, in the thread\'s worktree', async () => {
     const { threadId, worktreePath } = await liveThread('A turn runs')
