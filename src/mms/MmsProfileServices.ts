@@ -169,6 +169,7 @@ import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -468,6 +469,11 @@ export class MmsProfileServices {
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
+  /** What the other devices of this Mousse ID hear when this computer's Groups change. */
+  readonly groupsMark = new GroupsMark(
+    () => this.netEngine.plus.linked(),
+    () => this.netEngine.peerRows()
+  )
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
   private browserHostInstance?: BrowserHostTransport
@@ -2028,7 +2034,8 @@ export class MmsProfileServices {
       spacesTransport,
       this.groups,
       this.homeDir,
-      () => readIssuers(spacesTransport)
+      () => readIssuers(spacesTransport),
+      () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
@@ -4261,6 +4268,18 @@ export class MmsProfileServices {
     } catch {
       return false
     }
+  }
+
+  /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
+  groupsMovedOn(node: NodeId): boolean {
+    if (!this.groupsMark.shared(node)) return false
+    this.managedHosted?.heard()
+    return true
+  }
+
+  /** This profile deleted or left that Group. */
+  groupLeft(groupId: string): void {
+    this.managedHosted?.left(groupId)
   }
 
   /** What the bots keep from each chat Group, apart from their private memory. */

@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
 - A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
+- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID by itself, usually within seconds. A brand new one can take up to about 20 seconds.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - A chat no longer refuses Archive because of a queued message that nobody can see.
 - Antigravity chats take much less disk space on Windows. Leftover log files from chats that have ended are now folded back into the saved chat in the background, and your chats stay as they were.
