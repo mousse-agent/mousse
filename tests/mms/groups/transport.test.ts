@@ -66,7 +66,7 @@ function crowd() {
 function pieces(re: number, value: unknown, size = 100_000) {
   const text = JSON.stringify(value)
   return Array.from({ length: Math.ceil(text.length / size) }, (_, n) =>
-    frame({ re, part: text.slice(n * size, (n + 1) * size), more: (n + 1) * size < text.length })
+    frame({ re, part: text.slice(n * size, (n + 1) * size), n, more: (n + 1) * size < text.length })
   )
 }
 
@@ -98,11 +98,13 @@ describe('a reply too large for one frame', () => {
   })
 
   it.each([
-    ['a piece of another request', () => [frame({ re: 3, part: '{', more: true })]],
+    ['a piece of another request', () => [frame({ re: 3, part: '{', n: 0, more: true })]],
     ['a missing piece', () => pieces(2, crowd()).toSpliced(1, 1)],
+    ['a piece that came twice', () => pieces(2, crowd()).flatMap((piece, n) => (n === 1 ? [piece, piece] : [piece]))],
+    ['pieces with no number', () => [frame({ re: 2, part: JSON.stringify(crowd()), more: false })]],
     ['an error after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, error: 'limit' })]],
     ['a plain reply after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, result: { ...crowd(), members: crowd().members.slice(0, 1), bots: [] } })]],
-    ['an empty piece', () => [frame({ re: 2, part: '', more: true })]]
+    ['an empty piece', () => [frame({ re: 2, part: '', n: 0, more: true })]]
   ])('never shows part of a Group: %s', async (_what, frames) => {
     const { child, groups, info } = await asked()
     child.receive(Buffer.concat(frames()))
@@ -111,12 +113,26 @@ describe('a reply too large for one frame', () => {
     await groups.close()
   })
 
+  it('is refused when the text without a missing piece is still a valid, smaller Group', async () => {
+    const { child, groups, info } = await asked()
+    const members = Array.from({ length: 3000 }, (_, n) => ({ memberId: n.toString(16).padStart(32, '0'), name: 'Someone', role: 'member' }))
+    const large = { ...crowd(), myMemberId: members[0].memberId, role: 'member', members, bots: [] }
+    // Every person takes the same room, so pieces cut at a multiple of it line up.
+    const size = 1000 * (JSON.stringify(members[0]).length + 1)
+    const text = JSON.stringify(large)
+    const without = text.slice(0, size) + text.slice(2 * size)
+    expect(JSON.parse(without).members).toHaveLength(2000)
+    child.receive(Buffer.concat(pieces(2, large, size).toSpliced(1, 1)))
+    await expect(info).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
+
   it('is refused from a client that never offered parts', async () => {
     const { child, groups } = setup()
     const list = groups.call('groups.list', {})
     child.receive(hello)
     await vi.waitFor(() => expect(child.requests).toHaveLength(2))
-    child.receive(frame({ re: 2, part: '{"groups":[]}', more: false }))
+    child.receive(frame({ re: 2, part: '{"groups":[]}', n: 0, more: false }))
     await expect(list).rejects.toMatchObject({ code: 'unavailable' })
     await groups.close()
   })

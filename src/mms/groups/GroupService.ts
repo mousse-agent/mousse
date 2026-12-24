@@ -511,7 +511,9 @@ class Session {
       !this.timer ||
       !request ||
       request.id !== piece.re ||
-      Object.keys(piece).length !== 3 ||
+      Object.keys(piece).length !== 4 ||
+      // Text without one of its parts can still be valid JSON: a Group with people missing.
+      piece.n !== (request.parts?.length ?? 0) ||
       typeof piece.part !== 'string' ||
       !piece.part ||
       typeof piece.more !== 'boolean'
