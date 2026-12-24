@@ -168,6 +168,7 @@ it.each([
 // thread (an older Claude Code can name a new session that still holds the chat), nothing is sent again.
 it.each([
   { when: 'before the model did anything', bot: true, first: [], again: true },
+  { when: 'before the model did anything, after a notice of the plan\'s limits', bot: true, first: [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } }], again: true },
   { when: 'after the model wrote', bot: true, first: [textDelta('Working.')], again: false },
   { when: 'after the model called a tool', bot: true, first: [toolStart('t1', 'Read'), toolUse('t1', 'Read')], again: false },
   { when: 'in an ordinary thread', bot: false, first: [], again: false }

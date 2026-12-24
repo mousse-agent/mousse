@@ -4394,7 +4394,7 @@ export class ClaudeSubscriptionProviderService {
         // before the model writes or calls anything: another one than asked for holds none of the chat, so the turn ends
         // there and starts over in a new one. Once the model has begun, it is never sent again (`resumeLost`).
         if (mainTurnModelOutput(message)) modelBegan = true
-        if (!modelBegan && !frames.sessionId && resume && !branch && input.replacement &&
+        if (!modelBegan && resume && !branch && input.replacement &&
           message.type === 'system' && message.subtype === 'init' && message.session_id !== resume) {
           sessionLost = new SessionMissing(resume, 'substituted_session')
           loseSession(sessionLost)
@@ -4890,7 +4890,8 @@ export class ClaudeSubscriptionProviderService {
       input.signal?.removeEventListener('abort', cancel)
       const quota = (liveRun?.rateLimits ?? frames.rateLimits).planUse()
       // Asked to resume a session, Claude Code ran the turn in another one: the conversation it held is not there.
-      const resumeLost = resume !== undefined && frames.sessionId !== undefined && frames.sessionId !== resume
+      // Not of a turn that starts over (`sessionLost`): the new session is given the whole chat.
+      const resumeLost = !sessionLost && resume !== undefined && frames.sessionId !== undefined && frames.sessionId !== resume
       if (resumeLost) console.warn('[claude-subscription] Claude Code was asked to resume a session and started another one', { threadId: input.threadId })
       const report = { ...metrics.report(), ...(quota.length ? { quota } : {}), ...(resumeLost ? { resumeLost: true as const } : {}) }
       try {
