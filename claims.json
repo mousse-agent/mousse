@@ -14,6 +14,17 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "faster-bot-start",
+      "session": "pc-0db3bc-85a672",
+      "machine": "pc-0db3bc",
+      "branch": "faster-bot-start",
+      "paths": [
+        "src/mms/bots/memory/capture.ts"
+      ],
+      "claimedAt": "2026-12-24T22:55:06.140Z",
+      "expiresAt": "2026-12-25T00:55:06.140Z"
+    },
+    {
       "task": "faster-database-check",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
