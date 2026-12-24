@@ -76,7 +76,7 @@ function replaceAppImageInstall(autoUpdater: import('electron-updater').AppUpdat
         onReplaced: (next, previous) => syncLauncher(next, previous),
         ...(home ? { launcherHome: home } : {})
       })
-      if (isForceRunAfter) startAfterExit(process.pid, destination, process.argv.slice(1), process.env)
+      if (isForceRunAfter) startAfterExit(process.pid, destination, process.argv.slice(1), process.env, home)
     } catch (error) {
       autoUpdater.emit('error', error instanceof Error ? error : new Error(String(error)))
       return false
