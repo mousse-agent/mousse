@@ -3,7 +3,7 @@ import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } f
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
 import { onlineVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
-import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type SpeechJobInput } from '../src/shared/speechRelay'
+import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
@@ -74,6 +74,23 @@ describe('phone speech jobs', () => {
     const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
     expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
     expect(JSON.stringify(answer)).not.toContain('"can"')
+  })
+
+  // A phone uses the first of `providers` by itself when no dictation model is chosen, also one installed long ago.
+  it('keeps OpenRouter and added servers from being a phone\'s first dictation model by themselves', async () => {
+    const online = [{ ...LISTENS, providerId: 'local-server' }, { ...LISTENS, providerId: 'openrouter' }, LISTENS]
+    const fake = fakeDeps({ onlineModels: async () => online })
+    const lists = async (kind: SpeechJobInput['kind']) => {
+      const { providers, onlyWhenPicked } = (await runPhoneSpeechJob(job('options', kind), fake.deps, io().io)) as PhoneSpeechOptions
+      return [providers, onlyWhenPicked].map((models) => models?.map((model) => model.providerId))
+    }
+    expect(await lists('dictation')).toEqual([['openai'], ['local-server', 'openrouter']])
+    // For reading aloud a phone asks the person.
+    expect(await lists('readAloud')).toEqual([['local-server', 'openrouter', 'openai'], undefined])
+    // Picked by a person, on a computer or from a phone's list.
+    await runPhoneSpeechJob(job('choose', 'dictation', { selection: { source: 'provider', providerId: 'openrouter', modelId: 'whisper-1' } }), fake.deps, io().io)
+    expect(fake.current().dictation).toMatchObject({ providerId: 'openrouter' })
+    expect(await lists('dictation')).toEqual([['local-server', 'openrouter', 'openai'], undefined])
   })
 
   it('only stops following a download that was already running when the phone stops, leaving it to finish', async () => {

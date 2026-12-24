@@ -2,6 +2,7 @@ import { findLocalSttModel, type DictationSelection, type LocalSttModel } from '
 import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import type { SpeechProviderModel } from '../speechModels/SpeechModelPicker'
+import { recallVoiceAbility, saveVoiceAbility } from '../speechModels/savedAbility'
 
 const PREFERENCE_NAME = 'dictationModel'
 
@@ -39,7 +40,9 @@ export function parseDictationSelection(value: unknown): DictationSelection | nu
 export function loadDictationSelection(profileId: string): DictationSelection | null {
   try {
     const raw = localStorage.getItem(profilePreferenceKey(profileId, PREFERENCE_NAME))
-    return raw ? parseDictationSelection(JSON.parse(raw)) : null
+    const selection = raw ? parseDictationSelection(JSON.parse(raw)) : null
+    if (selection?.source === 'provider') recallVoiceAbility(profileId, PREFERENCE_NAME, selection)
+    return selection
   } catch {
     return null
   }
@@ -50,6 +53,7 @@ export function saveDictationSelection(profileId: string, selection: DictationSe
     const key = profilePreferenceKey(profileId, PREFERENCE_NAME)
     if (selection) localStorage.setItem(key, JSON.stringify(selection))
     else localStorage.removeItem(key)
+    saveVoiceAbility(profileId, PREFERENCE_NAME, selection?.source === 'provider' ? selection : null)
   } catch {
     /* ignore quota / private mode */
   }

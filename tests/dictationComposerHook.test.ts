@@ -29,6 +29,7 @@ vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPrefer
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
+const { firstDictationModel } = await import('../src/renderer/dictation/firstModel')
 const { RECOMMENDED_STT_MODEL_ID } = await import('../src/shared/dictation')
 const { useDictationStore } = await import('../src/renderer/dictation/dictationStore')
 
@@ -220,6 +221,17 @@ describe('the first microphone click, with no model chosen yet', () => {
     return { download, cancelDownload }
   }
   const settle = () => act(async () => { for (let round = 0; round < 6; round += 1) await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+  it.each([
+    ['openai', { source: 'provider', providerId: 'openai', modelId: 'whisper-1' }],
+    ['openrouter', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }],
+    ['local-server', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }]
+  ])('sends a voice to %s only as before, or once the person picked it', async (providerId, expected) => {
+    offer({ downloaded: true })
+    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }
+    window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
+    expect(await firstDictationModel(() => undefined)).toMatchObject(expected)
+  })
 
   it('Cancel download stops it: nothing records and no dialog opens', async () => {
     let finish!: (status: { modelId: string; state: { status: string } }) => void

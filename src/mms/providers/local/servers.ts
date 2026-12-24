@@ -1,4 +1,6 @@
 import type { LocalModelFacts, LocalRuntimeKind, LocalToolSupport } from '../../../shared/localServers'
+import type { VoiceAbility } from '../../../shared/voiceModels'
+import { saidVoiceAbility, voiceNames } from '../voice/saidVoiceAbility'
 import { localRequest, type LocalFetch, type LocalReply } from './http'
 
 /**
@@ -26,6 +28,8 @@ export interface LocalModelRead {
   id: string
   label: string
   facts: LocalModelFacts
+  /** What the server's list says the model does with voice; absent when it does not say. */
+  voice?: VoiceAbility
 }
 
 export type IdentifyOutcome =
@@ -168,6 +172,19 @@ function listedWindow(row: Record<string, unknown>): number | undefined {
   return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
 }
 
+function voiceOfRow(row: Record<string, unknown>): Pick<LocalModelRead, 'voice'> {
+  const voice = saidVoiceAbility(row)
+  return voice ? { voice } : {}
+}
+
+/** The voices a server offers, where it has the list many speech servers add to OpenAI's API; undefined when it has none. */
+export async function readServerVoices(root: string, options: ReadOptions): Promise<string[] | undefined> {
+  const reply = await get(root, (options.listPath ?? '/v1/models').replace(/models$/, 'audio/voices'), options).catch(() => undefined)
+  if (!reply || reply.status < 200 || reply.status >= 300) return undefined
+  const names = voiceNames(Array.isArray(reply.json) ? reply.json : (record(reply.json)?.voices ?? record(reply.json)?.data))
+  return names.length > 0 ? names : undefined
+}
+
 async function readGeneric(
   root: string,
   options: ReadOptions,
@@ -177,7 +194,7 @@ async function readGeneric(
   const reply = await get(root, options.listPath ?? '/v1/models', options)
   if (locked(reply)) return { ok: false, problem: 'needs_key' }
   if (reply.status < 200 || reply.status >= 300 || !Array.isArray(record(reply.json)?.data)) return { ok: false, problem: 'not_a_model_server' }
-  return { ok: true, models: openAiRows(reply.json).map((row) => ({ id: row.id, label: label(row) ?? row.id, facts: facts(row) })) }
+  return { ok: true, models: openAiRows(reply.json).map((row) => ({ id: row.id, label: label(row) ?? row.id, facts: facts(row), ...voiceOfRow(row) })) }
 }
 
 /**
@@ -285,7 +302,8 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
         loaded,
         ...(window ? { loadedWindow: window } : {}),
         ...(thinking !== undefined ? { thinking } : {})
-      }
+      },
+      ...voiceOfRow(row)
     })
   }
   return { ok: true, models }

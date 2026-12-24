@@ -23,8 +23,7 @@ function renderEmptyProviders(showLocal: () => void) {
     <>
       <p>No configured provider lists a speech-to-text model.</p>
       <p>
-        OpenAI&apos;s <code>whisper-1</code> and <code>gpt-4o-transcribe</code>, and Groq&apos;s <code>whisper-large-v3</code>, appear after you sign
-        in and refresh the provider&apos;s models under Providers.
+        Sign in to OpenAI, Groq or OpenRouter under Providers, or add your own server there.
       </p>
       <p>
         You can also{' '}

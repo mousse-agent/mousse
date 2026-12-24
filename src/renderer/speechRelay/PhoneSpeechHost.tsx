@@ -32,7 +32,8 @@ const windowDeps: PhoneSpeechDeps = {
   setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
   preferences: currentSpeechPreferences,
   voiceFor,
-  onlineModels: (kind) => onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak'),
+  // A device picks among models known to do this; which of the others do is decided on this computer.
+  onlineModels: async (kind) => (await onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak')).filter((model) => !model.unsaid),
   localModels: (kind) => (kind === 'dictation' ? window.mousse.dictation.localModels() : window.mousse.readAloud.localModels()),
   download: (kind, modelId) =>
     kind === 'dictation'
@@ -48,6 +49,7 @@ const windowDeps: PhoneSpeechDeps = {
       : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
   setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
+  setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
   transcribe: (...args) => {
