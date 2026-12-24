@@ -411,13 +411,14 @@ the prompt sizes the runtime reports.
 
 - a model or entry change; a failed, stopped or reloaded turn; `/clear`; a forget; a runtime compaction;
 - a lost resume: the runtime ran the turn in a new conversation instead of the epoch's (Claude Code wrote under another
-  session id, or Codex opened another thread or none). The turn reports `resumeLost`, and Codex puts the history in the
-  prompt for that turn;
+  session id after the turn was sent), so the turn reports `resumeLost`. One that was given the whole pack goes on (below);
 - full: the whole prompt reaches the point where a thread compacts under the same Compact context setting
   (`settingCompactionPoint`: the owner's size, or Auto's point of the model's window once the runtime reported it). With
   Compact context off, only the model window's own limit (`contextCompactionPoint` of the window) folds it. Like a thread,
   the check runs before a turn starts. The owner's setting is the one knob: a bot has no fold mark or cap of its own, and
   an idle conversation is not folded early.
+
+**A replaced conversation.** A runtime can open a new conversation for a turn that was to go on in the epoch's: its session is gone, or Codex must start one because the bot's system text changed. That turn's first input is then the whole pack, built at that moment (`chatReplaced`), with the full list of Mousse tools, in place of the update and the thread's transcript; a continuation also gets its own activation's messages. The epoch keeps its id and goes on from the new base, so later turns repeat and skip nothing. A Claude Code session that was asked for and started another one is only known once the prompt is sent, so there the next turn starts over (`resume_lost`).
 
 Sizes are what the runtime reported (`bot_turn_usage`: the last turn's last prompt); a runtime that reports none is
 measured by the pack's own estimate. A turn the runtime compacts mid-way is given the whole memory pack again,
