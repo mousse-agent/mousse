@@ -21,6 +21,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
   const kept: string[] = []
   const letGo: string[] = []
   const went: string[] = []
+  const keys: string[] = []
   let next = 0
   const page = { version: 1, onFocus: () => {} }
   const openers = new Map<string, string>()
@@ -59,6 +60,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     letGo: async (id: string) => { letGo.push(id) },
     navigate: async (id: string, url: string) => went.push(`${id} ${url}`) > 0,
     go: async (id: string, action: string) => went.push(`${id} ${action}`) > 0,
+    giveKeys: (id: string) => { keys.push(id) },
     downloads: () => undefined
   }
   const window = { isDestroyed: () => false, webContents: { id: 1 } }
@@ -76,7 +78,7 @@ function setup(answer: BrowserThreadFacts | null | 'deleting') {
     openers.set(id, openerId)
     events.popup!(openerId, id, { background: true })
   }
-  return { host, tabs, closedThreads, erased, kept, page, letGo, went, onScreen, popup, events: () => events, mayOpenPage: (id: string) => events.mayOpenPage!(id) }
+  return { host, tabs, closedThreads, erased, kept, page, letGo, went, keys, onScreen, popup, events: () => events, mayOpenPage: (id: string) => events.mayOpenPage!(id) }
 }
 
 describe('a thread the service no longer lists', () => {
@@ -314,9 +316,13 @@ describe('a person using a page on screen', () => {
     w.host.dispose()
   })
 
-  it("counts Mousse's own toolbar as using it", async () => {
+  it("counts Mousse's own toolbar as using it, and the page takes the keyboard for it alone", async () => {
     const w = await at()
+    await w.host.background.navigate({ threadId: 't-1', tabId: w.tabId, documentVersion: w.page.version, to: { url: 'https://example.org/agent' } }, context)
+    expect(w.keys).toEqual([])
+    w.went.length = 0
     w.host.navigate(w.caller, 't-1', w.tabId, 'https://example.org/')
+    expect(w.keys).toEqual([w.tabId])
     expect(w.told).toEqual([expect.objectContaining({ op: 'used', tabId: w.tabId })])
     expect(w.went).toEqual([`${w.tabId} https://example.org/`])
     w.host.dispose()

@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
+- In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
@@ -566,6 +568,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
+- A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

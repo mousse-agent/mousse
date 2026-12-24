@@ -10233,7 +10233,8 @@ export class OrchestratorService extends EventEmitter {
     const startSha = this.threadStore?.getThread(threadId)?.workspaceBinding?.startSha
     if (!startSha) return
     const manager = new ThreadWorkspaceManager(threadDir)
-    if (manager.load()) return
+    // A start stopped before its worktree was registered begins again, from the same commit.
+    if (manager.load() && !await manager.reconcileFailedProvision(projectPath, signal)) return
     onStep?.('worktree')
     await manager.provision(threadId, 'main', projectPath, signal, lease ?? undefined, startSha, { nameFrom })
   }
@@ -11108,7 +11109,8 @@ export class OrchestratorService extends EventEmitter {
     }
     let seed: Record<string, unknown>
     try {
-      const existing = manager.load()
+      // A start stopped before its worktree was registered begins again, from the same commit.
+      const existing = await manager.reconcileFailedProvision(projectPath, signal) ? undefined : manager.load()
       if (pinned) {
         const pin = readForkCheckpointPin(threadDir)
         if (!pin) {
@@ -11142,7 +11144,8 @@ export class OrchestratorService extends EventEmitter {
         })
       }
     } catch (error) {
-      if (pinned) throw error
+      // A Stop says nothing about the fork's start: the next message seeds it again.
+      if (pinned || signal?.aborted) throw error
       seed = { kind: 'failed', error: error instanceof Error ? error.message : String(error) }
       console.warn('fork workspace seed failed; the fork provisions from the primary checkout', { threadId, error: seed.error })
     }

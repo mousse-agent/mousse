@@ -299,6 +299,24 @@ function launchInXvfb(binary: string, outfile: string, env: NodeJS.ProcessEnv) {
   return spawn('xvfb-run', ['-a', binary, '--ozone-platform=x11', outfile], { env, timeout: 30000, killSignal: 'SIGTERM' })
 }
 
+it.skipIf(!desktopInput)('leaves the keyboard in the message box while an agent opens pages beside it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-composer-'))
+  try {
+    const outfile = join(root, 'composer.cjs')
+    await build({ entryPoints: ['tests/fixtures/native-tabs/composer.ts'], outfile, bundle: true, platform: 'node', external: ['electron'] })
+    const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: join(root, 'electron') }
+    delete env.ELECTRON_RUN_AS_NODE
+    const child = launchInXvfb(electron as unknown as string, outfile, env)
+    let said = ''
+    child.stdout.on('data', (data) => { said += data })
+    child.stderr.on('data', (data) => { said += data })
+    const code = await new Promise((resolve) => child.once('close', resolve))
+    expect(code, said).toBe(0)
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 35000)
+
 it.skipIf(!desktopInput)('blocks the desktop page while the agent or another device holds it, until a person there takes it over and hands it back', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')
