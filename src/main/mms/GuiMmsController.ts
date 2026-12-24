@@ -1,6 +1,7 @@
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { KEEP_AWAKE_CAPABILITY } from '../../shared/keepAwake'
 import { ERROR_INFO_CAPABILITY } from '../../shared/errors'
+import { GROUP_LARGE_REPLIES } from '../../shared/groupLargeReplies'
 import { connectGuiClient } from './guiDaemonCompatibility'
 /**
  * Production Electron-side MMS client lifecycle.
@@ -315,7 +316,8 @@ const GUI_PLATFORM_CAPABILITIES = [
   // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
   MESSAGE_APPEND_CAPABILITY,
   // A turn's end sends only its rows; the window, its side chats and the warm start file merge them.
-  PARTIAL_MESSAGES_CAPABILITY
+  PARTIAL_MESSAGES_CAPABILITY,
+  GROUP_LARGE_REPLIES
 ] as const
 
 export class GuiMmsController extends EventEmitter {

@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
+import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
 import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
+import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
 import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validWatchInput } from './validation'
@@ -55,6 +57,9 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.transfer.status': 'none'
 }
 
+/** The answers that grow with a Group. */
+const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending'])
+
 // These are local chat commands. Only the profile process negotiates Groups
 // operations. Registering this subset does not advertise a full Groups UI.
 export function registerGroupMethods(
@@ -62,7 +67,8 @@ export function registerGroupMethods(
   resolve: (profileId: string) => Promise<GroupService>,
   resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'> & Partial<Pick<HostedGroups, 'requestSync'>>>,
   /** The profile deleted or left that Group: the server said so. */
-  onLeft?: (profileId: string, groupId: string) => Promise<void> | void
+  onLeft?: (profileId: string, groupId: string) => Promise<void> | void,
+  large = new LargeReplies()
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
@@ -131,9 +137,27 @@ export function registerGroupMethods(
           }
         }
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
-        return result
+        return LISTS.has(method) ? large.answer(connection, result) : result
       }
     })
+  domains.register<{ id: string; n: number }>({
+    method: GROUP_REPLY_PART,
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'id,n' || typeof p.id !== 'string' || !Number.isSafeInteger(p.n) || (p.n as number) < 0)
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { id: p.id, n: p.n as number }
+    },
+    async handle(context, params) {
+      if (!connectionIsLocal(context.connection) || context.connection?.bridgeCaller || context.routedAgent)
+        throw new DomainRpcError('access_denied', 'A local connection is required')
+      return large.part(context.connection, params)
+    }
+  })
 }
 
 /**
@@ -337,7 +361,8 @@ export function registerGroupBotBindings(
     memory?: () => { account: string; keeps: boolean; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
     /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
     note?: (binding: GroupBotBindingRecord) => Promise<void>
-  }>
+  }>,
+  large = new LargeReplies()
 ) {
   const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
     const connection = context.connection
@@ -361,7 +386,7 @@ export function registerGroupBotBindings(
     async handle(context, _params, binding) {
       const { bindings, memory } = await local(context, binding?.profileId)
       const account = memory?.()?.account
-      return { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }) }
+      return large.answer(context.connection, { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }) })
     }
   })
   domains.register<GroupBotBindingRecord>({
@@ -385,7 +410,7 @@ export function registerGroupBotBindings(
       const kept = before?.mousseBotId === params.mousseBotId ? before.tools : undefined
       const binding = { ...params, ...(kept?.length ? { tools: kept } : {}) }
       bindings.set(binding)
-      return { binding }
+      return large.answer(context.connection, { binding })
     }
   })
   domains.register<{ mousseBotId: string }>({
@@ -429,7 +454,7 @@ export function registerGroupBotBindings(
       const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id) && !(off.includes(GROUP_TOOL_MEMORY) && isGroupMemoryChoice(id) && !on.some((choice) => isMemoryChoiceOf(id, choice))))
       const binding = { ...rest, ...(tools.length ? { tools } : {}) }
       bindings.set(binding)
-      return { binding }
+      return large.answer(context.connection, { binding })
     }
   })
   const memoryTarget = (params: unknown): GroupBotMemoryTarget => {

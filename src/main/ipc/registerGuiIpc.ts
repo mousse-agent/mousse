@@ -222,6 +222,7 @@ import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
+import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -706,6 +707,7 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
+        if (method.startsWith('groups.')) value = await wholeGroupReply(value, (input) => guiMms.request(GROUP_REPLY_PART, input))
       }
       return {
         ok: true,
