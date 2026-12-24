@@ -204,6 +204,7 @@ import { statusLineOf } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import type { AppletStore } from '../../applets/AppletStore'
+import { startupPhase } from '../../startup/startupTiming'
 import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
 
 /**
@@ -10743,7 +10744,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Capture first (bot-context.md §4): every bot thread is copied into the journal past its
       // cursor before any activation is admitted or the scheduler starts.
       try {
-        const caught = await this.host.journal?.catchUp()
+        const caught = await startupPhase('start.botReconcile.journal', () => this.host.journal?.catchUp())
         // A bot whose journal cannot be written is stuck until the owner tries again; the others go on.
         for (const botId of caught?.failedBots ?? []) this.journalFailedFor(botId)
       } catch (error) {
@@ -10751,14 +10752,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       // The supervisor's records: what it killed, and when the processes were gone (`exit_at`).
       try {
-        await this.host.supervision?.reconcile()
+        await startupPhase('start.botReconcile.supervision', () => this.host.supervision?.reconcile())
       } catch (error) {
         console.warn('bot supervisor records could not be read', { error: error instanceof Error ? error.message : String(error) })
       }
       this.alone.cleanPending()
       this.tryDropRemovedScheduleRuns()
-      await this.reconcileAll()
-      try { await this.actions.reconcile() } catch (error) {
+      await startupPhase('start.botReconcile.activations', () => this.reconcileAll())
+      try { await startupPhase('start.botReconcile.actions', () => this.actions.reconcile()) } catch (error) {
         console.warn('bot actions could not be reconciled at startup', error)
       }
       // The bot and request key committed together, but its first turn may still be missing.

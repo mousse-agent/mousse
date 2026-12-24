@@ -2819,9 +2819,12 @@ export class BotStore {
    * activation and lane of the latest dispatch that ran on it (a home or context thread serves many).
    */
   captureThreads(): Array<{ threadId: string; botId: string; role: BotThreadKind; activationId: string | null; lastActivation: { id: string; lane: BotLane } | null }> {
+    // Each thread's latest dispatch, found in one pass over them: `bot_dispatches` has no index by thread.
     return this.all(`SELECT t.*, a.id AS last_id, a.lane AS last_lane FROM bot_threads t
       JOIN bot_registry r ON r.bot_id = t.bot_id AND r.deleted_at IS NULL
-      LEFT JOIN bot_activations a ON a.id = (SELECT d.activation_id FROM bot_dispatches d WHERE d.thread_id = t.thread_id ORDER BY d.rowid DESC LIMIT 1)`)
+      LEFT JOIN (SELECT thread_id, MAX(rowid) AS last FROM bot_dispatches GROUP BY thread_id) l ON l.thread_id = t.thread_id
+      LEFT JOIN bot_dispatches d ON d.rowid = l.last
+      LEFT JOIN bot_activations a ON a.id = d.activation_id`)
       .map((row) => ({
         threadId: row.thread_id as string,
         botId: row.bot_id as string,

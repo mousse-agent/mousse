@@ -334,4 +334,13 @@ describe('the run lane', () => {
       ['activation', { id: run.id, lane: 'run' }]
     ]))
   })
+
+  it('startup capture looks through the dispatches once, not once for each thread', () => {
+    const all = f.store.all.bind(f.store)
+    let sql = ''
+    f.store.all = (query, ...params) => { sql = query; return all(query, ...params) }
+    f.store.captureThreads()
+    const plan = all(`EXPLAIN QUERY PLAN ${sql}`).map((row) => String(row.detail))
+    expect(plan.filter((step) => step.startsWith('CORRELATED'))).toEqual([])
+  })
 })
