@@ -2693,7 +2693,7 @@ it('creates another invite link, lists earlier session invites as pending, and r
 })
 
 it.each([
-  ['limit', 'too many active invites'],
+  ['limit', 'no room for another invite'],
   ['access_denied', "don't have permission"],
   ['timeout', 'timed out']
 ])('explains invite %s failures in plain words', async (code, expected) => {

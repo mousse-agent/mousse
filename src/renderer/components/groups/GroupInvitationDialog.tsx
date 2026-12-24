@@ -42,7 +42,7 @@ function inviteRetryMessage(code: string | undefined, revoking: boolean, waiting
 function inviteUnavailableMessage(code: string | undefined) {
   if (code === 'access_denied' || code === 'forbidden')
     return "You don't have permission to invite people to this Group."
-  if (code === 'limit') return 'This Group already has too many active invites. Revoke one first.'
+  if (code === 'limit') return 'This Group’s server has no room for another invite. Revoke one first.'
   return 'This invitation is unavailable.'
 }
 
