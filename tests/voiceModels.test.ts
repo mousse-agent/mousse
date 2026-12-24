@@ -17,7 +17,7 @@ import { onlineVoiceAbility, tellVoiceAbility, type VoiceAbility } from '../src/
  * still stands. Inputs that change the outcome: the provider, the model's family, a model the user added by id (it has
  * only an id and a label), a voice the model does not have, and a saved choice whose provider is signed out. For
  * OpenRouter: a key or its browser sign-in, batch models, models without voices or without a playable format, a restart,
- * no network, one list that fails or is empty, a damaged file. For a server the person added: a key or none, and whether
+ * no network, one list that fails, is empty or never answers, a damaged file. For a server the person added: a key or none, and whether
  * its list says what a model does, gives facts that fit its known name, only names it, or neither. For every address: a
  * redirect.
  */
@@ -202,7 +202,7 @@ describe('what is sent to the provider', () => {
 })
 
 describe('OpenRouter and addresses the person added', () => {
-  type Reply = unknown | ((init: RequestInit | undefined) => Response)
+  type Reply = unknown | ((init: RequestInit | undefined) => Response | Promise<Response>)
   let web: Record<string, Reply>
   let requests: Array<{ url: string; authorization: string | null; body: unknown }>
   const audio = () => new Response(new Uint8Array([7]), { headers: { 'content-type': 'audio/wav' } })
@@ -328,6 +328,26 @@ describe('OpenRouter and addresses the person added', () => {
     await service.refreshDynamicModels()
     expect(requests.map((request) => request.url).filter((url) => url.includes('/audio/'))).toEqual([lists[1]])
     expect(offeredNow()).toEqual([1, 3])
+  })
+
+  it.each([
+    ['speaking', [1, 0], '/audio/speech/models'],
+    ['listening', [0, 3], '/audio/transcriptions/models']
+  ])('offers one of OpenRouter\'s lists at once, and keeps it, when the %s one never answers', async (_what, offered, silent) => {
+    await signInToOpenRouter()
+    rmSync(voiceFile())
+    restart()
+    web[`${OR}${silent}`] = (init: RequestInit | undefined) => new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
+    const told = vi.fn()
+    service.onCatalogChanged(told)
+    const refreshing = service.refreshDynamicModels()
+    await vi.waitFor(() => expect(offeredNow()).toEqual(offered))
+    expect(told).toHaveBeenCalled()
+    // Ends the wait, as the time limit does.
+    service.stop()
+    await refreshing
+    restart()
+    expect(offeredNow()).toEqual(offered)
   })
 
   it('still speaks when the saved list is damaged in places, and reads that list again', async () => {

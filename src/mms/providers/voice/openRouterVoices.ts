@@ -89,29 +89,31 @@ export class OpenRouterVoices {
   }
 
   /**
-   * Reads each list again when its saved one is old. A list that cannot be read, or comes back empty, leaves its saved
-   * models as they are and is asked again at the next refresh, whatever became of the other list.
+   * Reads each list again when its saved one is old, and calls `changed` as soon as one is in: neither waits for the
+   * other, which may never answer. A list that cannot be read, or comes back empty, leaves its saved models as they are
+   * and is asked again at the next refresh.
    */
-  async refresh(baseUrl: string, signal: AbortSignal, now = Date.now()): Promise<void> {
+  async refresh(baseUrl: string, signal: AbortSignal, changed: () => void): Promise<void> {
     const saved = this.load()
+    const now = Date.now()
     const old = LISTS.filter((path) => {
       const readAt = saved[path]?.readAt ?? 0
       return now < readAt || now - readAt >= REFRESH_MS
     })
-    const read = await Promise.all(
+    await Promise.all(
       old.map(async (path) => {
         try {
           const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
-          return response.ok ? readRows(await response.json()) : []
+          const models = response.ok ? readRows(await response.json()) : []
+          if (signal.aborted || models.length === 0) return
+          this.lists = { ...this.lists, [path]: { readAt: now, models } }
         } catch {
-          return []
+          return
         }
+        this.join()
+        atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
+        changed()
       })
     )
-    const fresh = old.flatMap((path, index) => (read[index]!.length > 0 ? [[path, { readAt: now, models: read[index]! }] as const] : []))
-    if (signal.aborted || fresh.length === 0) return
-    this.lists = { ...this.lists, ...Object.fromEntries(fresh) }
-    this.join()
-    atomicWriteJsonSync(this.path, { version: 1, lists: this.lists } satisfies CacheFile)
   }
 }

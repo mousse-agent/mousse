@@ -234,7 +234,7 @@ export class ProviderAuthService {
   /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
   private async refreshOpenRouterVoices(signal: AbortSignal): Promise<void> {
     const baseUrl = this.openAiBaseUrl('openrouter')
-    if (baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, signal)
+    if (baseUrl && this.getStoredApiKey('openrouter')) await this.openRouterVoices.refresh(baseUrl, signal, () => this.localChanged())
   }
 
   private computeCatalogSignature(): string {
@@ -245,7 +245,7 @@ export class ProviderAuthService {
     ])
   }
 
-  /** A local connection was added, read again or changed: listeners see its catalogue at once. */
+  /** A local connection was added, read again or changed, or one of OpenRouter's voice lists came in: listeners see it at once. */
   localChanged(): void {
     if (!this.stopped) this.notifyIfCatalogChanged()
   }

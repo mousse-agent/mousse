@@ -285,10 +285,16 @@ describe('what a computer says about its models', () => {
     expect(own.modelVoices).toContain('bm_george')
     const named = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, TTS1.model)
     expect(named).toMatchObject({ selection: { modelId: 'kokoro-82m' }, voice: 'nova', modelVoices: expect.arrayContaining(['onyx']) })
+    // Asked about a model that is not ready, it names no voices: its own choice's would be taken for that model's.
+    const missing = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, { source: 'local', modelId: 'kitten-tts-nano' })
+    expect(missing).toMatchObject({ takesModel: true, selection: { modelId: 'kokoro-82m' } })
+    expect([missing.voice, missing.modelVoices]).toEqual([undefined, undefined])
   })
 
   it('shows the voices that computer named, and none for a server only it can ask', () => {
     const server = { source: 'provider', providerId: 'local-studio', modelId: 'speaker' } as const
+    // A server of this computer's own with the same name and model: its voices are not that computer's.
+    tellVoiceAbility('local-studio', 'speaker', speaks(['Mine']))
     expect(voicesThere(server, undefined)).toEqual([])
     expect(voicesThere(server, ['English (US): Ava'])).toEqual([{ id: 'English (US): Ava', label: 'English (US): Ava' }])
     expect(voicesThere({ source: 'local', modelId: 'kokoro-82m' }, undefined).length).toBeGreaterThan(1)
@@ -368,6 +374,29 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
     expect(await phone('choose', 'dictation', { selection: { source: 'local', modelId: 'parakeet-tdt-110m' } })).toMatchObject({ ok: false, code: 'invalid' })
     expect(setRemoteModel).toHaveBeenCalledTimes(1)
     for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
+  })
+
+  it('lists and picks the models used there only once a person picked one, but only while this computer asks for one', async () => {
+    await connect()
+    const online = [['openrouter', 'OpenRouter', 'scribe'], ['openai', 'OpenAI', 'whisper-1']].map(([providerId, providerLabel, modelId]) => ({ providerId: providerId!, providerLabel: providerLabel!, modelId: modelId!, label: modelId! }))
+    there.deps.dictationSelection = () => null
+    there.deps.onlineModels = async () => online
+    expect(await laptop({}).phone('options', 'dictation')).toMatchObject({ providers: [online[1]], onlyWhenPicked: [online[0]] })
+    const { phone, setRemoteModel } = laptop({ dictation: TINY })
+    const listed = (await phone('options', 'dictation')) as { providers: unknown[]; onlyWhenPicked?: unknown }
+    expect([listed.providers, listed.onlyWhenPicked]).toEqual([[online[1], online[0]], undefined])
+    const scribe = { source: 'provider', providerId: 'openrouter', modelId: 'scribe' }
+    expect(await phone('choose', 'dictation', { selection: scribe })).toMatchObject({ ok: true })
+    expect(setRemoteModel).toHaveBeenCalledWith(STUDIO, 'dictation', { model: scribe, label: 'OpenRouter · scribe' })
+  })
+
+  it('picks nothing when that computer refuses to say what it has', async () => {
+    await connect()
+    const { phone, setRemoteModel } = laptop({ readAloud: TTS1 })
+    const net = vi.spyOn(there, 'net').mockResolvedValue({ ok: false, code: 'no_host', error: 'No window' })
+    expect(await phone('choose', 'readAloud', { selection: { source: 'local', modelId: 'kokoro-82m' } })).toMatchObject({ ok: false, code: 'no_host', error: expect.stringContaining('not open on Studio') })
+    expect(net.mock.calls.map(([method]) => method)).toEqual(['speech.options'])
+    expect(setRemoteModel).not.toHaveBeenCalled()
   })
 
   it('is told, and nothing else runs or changes there, when the picked model cannot be used', async () => {
