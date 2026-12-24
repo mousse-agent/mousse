@@ -43,8 +43,18 @@ describe('another computer’s lists over a real link', () => {
     }
     const settle = () => new Promise((resolve) => setTimeout(resolve, 1_000))
     try {
-      t.owner.groupsMark.moved()
+      // Paired by hand only: nothing at all comes over the link, not even word that something changed.
       await settle()
+      const arrived = vi.spyOn(t.caller.bridge.lists as unknown as { take(...args: unknown[]): void }, 'take')
+      for (let i = 0; i < 3; i++) {
+        t.owner.groupsMark.moved()
+        await settle()
+      }
+      expect(arrived).not.toHaveBeenCalled()
+      // The link is live all the same.
+      t.owner.threads.createThread('Said after the Groups changed')
+      await vi.waitFor(() => expect(arrived).toHaveBeenCalled(), { timeout: 10_000 })
+      expect(JSON.stringify(arrived.mock.calls.map(([, batch]) => batch))).not.toContain(t.owner.groupsMark.revision())
       expect(heard).not.toHaveBeenCalled()
       // The other side alone says so: this one still does not listen.
       sides.owner = true
