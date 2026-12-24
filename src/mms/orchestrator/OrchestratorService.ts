@@ -16160,6 +16160,15 @@ export class OrchestratorService extends EventEmitter {
     this.persist()
   }
 
+  /** The person saved these files of the thread's replies, where they were handed: they open as saved (`HandedFile.edited`). */
+  noteHandedFilesEdited(threadId: string, ids: ReadonlySet<string>, edited: NonNullable<HandedFile['edited']>): void {
+    const session = this.getOrCreateSession(threadId)
+    session.messages = session.messages.map((message) => message.handedFiles?.some((file) => ids.has(file.id))
+      ? { ...message, handedFiles: message.handedFiles.map((file) => (ids.has(file.id) ? { ...file, edited } : file)) }
+      : message)
+    this.sessionAls.run(session, () => this.persist(true))
+  }
+
   /** Adds a row, saved by the timed save: a turn's end saves it with its own save, and a caller that needs it on disk now saves it. */
   private addMessage(
     role: 'user' | 'assistant',

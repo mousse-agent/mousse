@@ -24,7 +24,7 @@ The copy goes wherever the thread's folder goes: into the trash, back, or away f
 One pull request each, in this order.
 
 1. **A person's files last.** Pasted, picked, dropped, or sent from another device.
-2. **Handed files last.** `files_attach` answers once the copies are on disk, files in the project included, since worktrees go. A click opens the original while it is unchanged, and the kept copy after that, read-only and with no words about it. A file that was too large and is gone says so. Another device is refused what it was refused before: such a file has no copy.
+2. **Handed files last.** `files_attach` answers once the copies are on disk, files in the project included, since worktrees go. A click opens the original while it is unchanged, or as the person last saved it in Files, and the kept copy after that, read-only and with no words about it. A file that was too large and is gone says so. Another device is refused what it was refused before: such a file has no copy.
 3. **Pictures in replies last.** A picture is copied when its block of reply text is complete. It must be a picture by its bytes, up to 25 MB.
 4. **Forks.** A fork gets its own copies, so deleting the source takes nothing from it.
 5. **Storage page.** What these files take, and removing them from archived threads, which then say so.

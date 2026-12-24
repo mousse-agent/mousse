@@ -9,7 +9,7 @@ import { openPlain } from '../threadFiles/keepCopy'
 
 /**
  * Reading a file a reply hands the person (`thread.handedFile`, docs/plans/handed-files.md), only by its record. The file
- * is read where it was handed while it is unchanged there, so an edit reaches the real one; once it changed, is gone, or
+ * is read where it was handed while it is unchanged there, but for the person's own saves; once it changed, is gone, or
  * its path leads elsewhere (`realPath`), the copy kept with the thread is read instead. One with no copy is read as it is
  * now, or said to be gone.
  */
@@ -39,8 +39,9 @@ async function located(file: HandedFile): Promise<string | undefined> {
   return file.realPath && real !== file.realPath ? undefined : real
 }
 
-const changedSince = (file: HandedFile, size: number, mtime: Date): boolean =>
-  size !== file.size || mtime.toISOString() !== file.modifiedAt
+/** Whether the file is still a version of the record: the one handed over, or the person's own last save. */
+const unchanged = (file: HandedFile, size: number, mtime: Date): boolean =>
+  [file, file.edited].some((version) => version?.size === size && version.modifiedAt === mtime.toISOString())
 
 /**
  * Why `guard` (another computer's) refuses the file at `path`, when it is a place that computer may never read (a
@@ -111,7 +112,7 @@ async function openHanded(file: HandedFile, threadDir: string, guard?: PathGuard
   const real = await located(file)
   if (real) guard?.resolve(dirname(real), basename(real), 'read')
   const original = real ? await openReal(real) : undefined
-  if (original && !changedSince(file, original.size, original.mtime)) return original
+  if (original && unchanged(file, original.size, original.mtime)) return original
   // Said to be written when the original was, which its bytes are of: a read under way goes on from the copy.
   const copy = file.kept ? await openCopy(threadDir, file.kept) : undefined
   if (copy?.size === file.size) {

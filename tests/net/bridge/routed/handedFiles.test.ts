@@ -4,7 +4,8 @@
  * id, never by a path the caller sends. Inputs: the file as handed, in pieces; an id the reply does not hold; an id of
  * another reply; a person's message that carries the field; a reply that is not there; a path sent instead of an id;
  * the file changed since, deleted, its folder removed or swapped for a link to another folder, and the file itself
- * swapped for a link, each then read from the copy the thread kept; a file with no copy, changed and then deleted; a file
+ * swapped for a link, each then read from the copy the thread kept; the file saved by the person themselves, before and
+ * after its agent changed it; a file with no copy, changed and then deleted; a file
  * whose path came to lead into a credentials folder.
  */
 import { mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
@@ -106,6 +107,30 @@ describe('a file a reply hands over, read from another computer', () => {
     expect((await states())[0]).toEqual({ id: report.id, state: 'ready' })
     const here = (await dispatchMethod({ mms: f.mms, globalSequence: () => 0 } as never, 'thread.handedFileStates', { threadId: t.id, messageId: 'm-1' })) as { files: HandedFileNow[] }
     expect(here.files[0]).toEqual({ id: report.id, state: 'ready', path: join(await realpath(threadDir), 'shown-files', ...report.kept!.split('/')) })
+  }, 120_000)
+
+  it('is read as the person saved it in Files, until the agent changes it', async () => {
+    const { text, file, report, t, f } = await owner()
+    const as = (clientType: string) => ({ mms: f.mms, globalSequence: () => 0, connection: { id: 'c', capabilities: new Set(), clientType } }) as never
+    const at = { threadId: t.id, root: await realpath(file('out')), path: 'report.md' }
+    const save = async (content: string) => {
+      const opened = (await dispatchMethod(as('gui'), 'files.read', at)) as { folder: string; revision: string }
+      await dispatchMethod(as('gui'), 'files.save', { ...at, folder: opened.folder, revision: opened.revision, content })
+    }
+    const opens = async () => ((await dispatchMethod(as('gui'), 'thread.handedFileStates', { threadId: t.id, messageId: 'm-1' })) as { files: HandedFileNow[] }).files[0]!.path
+    await save('My numbers.\n')
+    expect(await text()).toBe('My numbers.\n')
+    await save('My numbers, again.\n')
+    // As stored, too: the next start reads it from the disk.
+    expect((await f.mms.threads.readMessage(t.id, 'm-1'))?.handedFiles?.[0]).toMatchObject({ size: REPORT.length, edited: { size: 19 } })
+    expect(await text()).toBe('My numbers, again.\n')
+    expect(await opens()).toBe(report.path)
+    await writeFile(file('out', 'report.md'), 'The next task\'s numbers.\n')
+    expect(await text()).toBe(REPORT.toString())
+    // A save of what the agent wrote since is not an edit of what was handed over.
+    await save('The next task\'s numbers, corrected.\n')
+    expect(await text()).toBe(REPORT.toString())
+    expect(await opens()).not.toBe(report.path)
   }, 120_000)
 
   it('with no copy is read as it is now, and said to be gone once it is', async () => {
