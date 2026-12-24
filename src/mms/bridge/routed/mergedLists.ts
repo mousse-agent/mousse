@@ -122,6 +122,8 @@ interface Computer {
   models?: string
   /** The revision of its Devices page, as its lists last carried it live (`ListsState.devices`). */
   devices?: string
+  /** What it last said of its Groups (`ListsState.groups`). */
+  groups?: string
 }
 
 export interface MergedListsOptions {
@@ -168,6 +170,8 @@ export interface MergedListsOptions {
    * reads its threads again.
    */
   botRowsChanged?(rows: ReadonlyArray<{ launcherThreadId: string; botId: string }>): void
+  /** Groups were made, joined, left or deleted on `node` since it last said, maybe while it was out of reach. */
+  groupsMoved?(node: NodeId): void
 }
 
 /** The shape the whole lists of a computer are checked against before any row is made from them. */
@@ -182,7 +186,8 @@ function listsState(value: unknown): ListsState | undefined {
     // The bots of other computers are listed elsewhere (`RemoteBotRegistry`).
     bots: [],
     models: text(value.models),
-    devices: text(value.devices)
+    devices: text(value.devices),
+    groups: text(value.groups)
   }
 }
 
@@ -674,6 +679,11 @@ export class MergedLists implements RemoteListsPort {
       c.devices = next.devices
     }
     if (projectsChanged || revisionsChanged) c.listRevision = ++this.revision
+
+    if (how !== 'copy' && next.groups && next.groups !== c.groups) {
+      c.groups = next.groups
+      this.safely(() => this.options.groupsMoved?.(c.node))
+    }
 
     // The rows that changed: an unchanged one is the same object as before (`applyLists`).
     const held = new Map(before?.threads.map((thread) => [thread.id, thread]))

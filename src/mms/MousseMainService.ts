@@ -308,7 +308,11 @@ export class MousseMainService extends MmsProfileServices {
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
       async (profileId) => (await profile(profileId)).hostedGroups,
-      async (profileId, groupId) => (await profile(profileId)).groupBotBindings.leave(groupId)
+      async (profileId, groupId) => {
+        const services = await profile(profileId)
+        services.groupsMark.moved()
+        await services.groupBotBindings.leave(groupId)
+      }
     )
     registerGroupCapabilities(
       this.domains,

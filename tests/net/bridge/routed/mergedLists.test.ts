@@ -68,6 +68,7 @@ function harness(
     botOf?: MergedListsOptions['botOf']
     launchedBotOf?: MergedListsOptions['launchedBotOf']
     botRowsChanged?: MergedListsOptions['botRowsChanged']
+    groupsMoved?: MergedListsOptions['groupsMoved']
   } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'merged-lists-')))
@@ -135,7 +136,8 @@ function harness(
       ...(options.saveMs ? { saveMs: options.saveMs } : {}),
       ...(options.botOf ? { botOf: options.botOf } : {}),
       ...(options.launchedBotOf ? { launchedBotOf: options.launchedBotOf } : {}),
-      ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {})
+      ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {}),
+      ...(options.groupsMoved ? { groupsMoved: options.groupsMoved } : {})
     } satisfies MergedListsOptions)
   let lists = make()
   cleanups.push(() => lists.close())
@@ -404,6 +406,28 @@ describe('a computer that is out of reach', () => {
     h.view()!.full(snapshot([{ id: 'restored', updatedAt: iso(20) }]))
     expect(h.lists.threads().map((row) => row.id)).toEqual([h.q('restored')])
     expect(h.lists.state()[0]).toMatchObject({ live: true })
+  })
+})
+
+describe('Groups changed on another computer', () => {
+  it('is told once, also when that happened while it was away, and never from the copy on disk', async () => {
+    const groupsMoved = vi.fn()
+    const h = harness({ groupsMoved })
+    await h.feed({ ...snapshot([]), groups: 'm1' })
+    expect(groupsMoved.mock.calls).toEqual([[h.node]])
+    await h.offline()
+    await h.back()
+    h.view()!.full({ ...snapshot([]), groups: 'm1' })
+    expect(groupsMoved).toHaveBeenCalledTimes(1)
+    await h.offline()
+    await h.back()
+    h.view()!.full({ ...snapshot([]), groups: 'm2' })
+    expect(groupsMoved).toHaveBeenCalledTimes(2)
+    await h.offline()
+    h.restart()
+    h.lists.reconcile()
+    await h.turn()
+    expect(groupsMoved).toHaveBeenCalledTimes(2)
   })
 })
 
