@@ -185,8 +185,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
         if (node !== 'n1') throw new NetError('bad_request', 'No such device.')
         return { identity: 'x1', name: 'Phone' }
       },
-      removeDevice: async () => undefined,
-      pairing: () => ({ refuseManaged: () => undefined }),
+      removeOwn: async (_node: string, _ask: () => void, before?: () => Promise<void>) => before?.(),
       status: () => ({ ...plus.view() })
     }
     registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)

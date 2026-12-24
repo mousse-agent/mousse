@@ -74,13 +74,12 @@ describe('a hand-made pairing the account lists too', () => {
     expect(['removed', undefined]).toContain(stored(owner, callerOnOwner)?.state)
   }, 60_000)
 
-  it('is the account’s to end when only the account links it: Remove here is refused, and nothing changes', async () => {
+  it('is gone with the account when only the account links it', async () => {
     const owner = await computer(fabric, 'back-owner'),
       caller = await computer(fabric, 'back-caller')
     takeOver(owner, caller, 9406)
     await eventually(() => expect(devices(owner)).toHaveLength(1))
     const [{ node }] = devices(owner) as [{ node: string }]
-    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(devices(owner)).toEqual([expect.objectContaining({ node, automaticComputer: true })])
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     fabric.network.revoke(owner.endpoint, 9406)
@@ -234,15 +233,26 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
     expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
   }, 60_000)
 
-  it('is gone with the account after a Remove', async () => {
-    const { owner, node, members, allow } = await signedIn('remove')
-    const grant = await allow()
-    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
-    expect(devices(owner)[0]?.fromAccount).toBe(true)
+  it('is off the account too after a Remove, and nothing lets it in again', async () => {
+    const { owner, phone, node, members, allow } = await signedIn('remove')
+    await allow()
+    await owner.dispatch('netEngine.remove', { node }, true)
+    expect(fabric.network.takenOff).toContain(phone.endpoint)
     members.splice(0)
-    fabric.network.revoke(owner.endpoint, grant)
     owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(devices(owner)).toEqual([]))
+    await sleep(300)
+    expect(devices(owner)).toEqual([])
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
+  }, 60_000)
+
+  it('stays as it was, paired by hand and on the account, when the server can’t be reached', async () => {
+    const { owner, node, allow } = await signedIn('stays')
+    const grant = await allow()
+    const before = stored(owner, node)
+    owner.fake!.refuse('account.device.remove', 'unreachable')
+    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'unreachable' } })
+    expect(stored(owner, node)).toEqual(before)
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ grant })])
   }, 60_000)
 })
 

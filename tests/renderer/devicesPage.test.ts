@@ -310,6 +310,32 @@ describe('Remove', () => {
     await click(button('Remove', part('Remove Pixel')))
     expect(e.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
   })
+
+  it('of a device of the Mousse ID unlinks it here, and says why when it could not', async () => {
+    const why = "Studio is still here: this computer can't reach your Mousse ID now. Try again when it is online."
+    let online = false
+    const d = daemon(
+      { devices: [device({ node: 'n1', name: 'Studio', fromAccount: true })] },
+      { 'netEngine.remove': () => { if (!online) throw new Error(why); return {} } }
+    )
+    await page()
+    await click(button('Unlink Studio…'))
+    expect(text(part('Unlink Studio'))).toContain('It leaves your Mousse ID, so every computer drops it.')
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
+    expect(document.body.textContent).toContain(why)
+    online = true
+    await click(button('Unlink Studio…'))
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(document.body.textContent).not.toContain(why)
+  })
+
+  it('says that one paired by hand leaves the Mousse ID too, when it is on it', async () => {
+    daemon({ devices: [device({ node: 'n1', name: 'Studio', onAccount: true })] }, plan([]))
+    await page()
+    await click(button('Remove Studio…'))
+    expect(text(part('Remove Studio'))).toContain('It leaves your Mousse ID too, so every computer drops it. To use it again, pair it again.')
+  })
 })
 
 describe('the ways to a device', () => {

@@ -2375,6 +2375,17 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.options.net.request('bridge.revoke', { node })
   }
 
+  /**
+   * Remove in this computer's own Devices: off the owner's Mousse ID as well (`leaveAccount`). Another computer that
+   * may manage the devices here ends only the pairing (`removeDevice`).
+   */
+  async removeOwn(node: NodeId, ask: () => void, before?: () => Promise<void>): Promise<void> {
+    const left = this.isEngine(node) && (await this.require().pairing.leaveAccount(node))
+    await before?.()
+    // Off the Mousse ID, it is removed whatever it runs here since.
+    await this.removeDevice(node, left ? undefined : ask)
+  }
+
   /** Its owner paired with `node` by hand: no block stays, nor one kept for when Mousse ID lists that computer again. */
   private unblock(node: NodeId): void {
     const started = this.started
@@ -2522,7 +2533,7 @@ export class NetEngineService implements EngineDirectoryPort {
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
           ...(row.computerBinding ? { automaticComputer: true as const } : {}),
-          ...(row.source !== 'account' && row.accountGrant && row.accountGrant !== ACCOUNT_PHONE ? { onAccount: true as const } : {}),
+          ...(row.source !== 'account' && (row.accountGrant || this.plus.account.lists(row.endpoint)) ? { onAccount: true as const } : {}),
           ...(row.deviceKind
             ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
             : {}),
