@@ -711,6 +711,52 @@ describe('its reply as it is written', () => {
     expect(live()?.textContent).toContain('Two invoices are overdue.')
     expect(live()?.textContent).not.toContain('Looking now.')
   })
+
+  it('its words stay above what the owner sends after them, and only the dots go on at the end', async () => {
+    /** The chat's words and the typing bubble, top to bottom. */
+    const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
+    const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false }))
+    const wrote = (seq: number, text: string) => act(async () => fake.emit.message('n_laptop:b_inbox', message(seq, { id: `o${seq}`, author: 'owner', text })))
+    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.' })])
+    await say('r1', 'Looking now. ')
+    await frame()
+    expect(order()).toEqual(['Find a flight.', 'Looking now.'])
+    const bubble = live()!.closest('article')
+    await wrote(2, 'Before noon.')
+    await wrote(3, 'And cheap.')
+    await frame()
+    expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
+    expect([...transcript().querySelectorAll('article')].map((node) => node.classList.contains('is-group-start'))).toEqual([true, true, true, false, true])
+    // The same bubble, not one drawn again.
+    expect(live()!.closest('article')).toBe(bubble)
+    // The turn's next words are written at the end, and its message lands there.
+    await say('r2', 'One leaves at nine. ')
+    await frame()
+    expect(order()).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(4, { id: 'b4', text: 'One leaves at nine.', activationId: 'act1' })))
+    await frame()
+    expect(live()).toBeNull()
+    expect(order().slice(0, 4)).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+  })
+
+  it('its words come under the message that asked for them, also while that message is still being sent', async () => {
+    let answer: ((row: ReturnType<typeof message>) => void) | undefined
+    await open(remote({ state: 'idle' }), [])
+    vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
+    await act(async () => { void useBotsStore.getState().send('n_laptop:b_inbox', 'Find a flight.') })
+    await frame()
+    fake.bots = [local, remote({ state: 'working', chat: { activationId: 'act1' } })]
+    await act(async () => fake.emit.remote())
+    await settle()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
+    await frame()
+    const above = () => Boolean(transcript().querySelector('.bot-you-bubble')!.compareDocumentPosition(live()!) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(above()).toBe(true)
+    await act(async () => answer!(message(1, { id: 'srv-1', author: 'owner', text: '' })))
+    await frame()
+    expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
+    expect(above()).toBe(true)
+  })
 })
 
 describe('a bot whose computer is offline', () => {
