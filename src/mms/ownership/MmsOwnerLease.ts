@@ -16,6 +16,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { logInfo } from '../log/diag'
 import { resolveLocalEndpoint } from '../protocol/endpoint'
 import { isProcessAlive } from '../queue/processLiveness'
+import { endLeftBehind, systemdRunId } from './leftBehind'
 
 export const MMS_OWNER_FILENAME = 'mms.owner.json'
 export const MMS_LOCK_FILENAME = 'mms.lock'
@@ -44,6 +45,8 @@ export interface MmsOwnerRecord {
   /** Where the service listens, and since when. Unset while it still starts. */
   endpoint?: string
   readyAt?: string
+  /** The run of the systemd unit that is this service (`systemdRunId`). */
+  systemdRun?: string
 }
 
 export interface MmsOwnerHandle {
@@ -117,6 +120,11 @@ export async function acquireMmsOwnerLease(
     await new Promise((resolve) => setTimeout(resolve, OWNER_LOCK_RETRY_MS))
   }
 
+  // A service that stopped as it should took its record with it.
+  const died = readOwnerRecord(home)?.systemdRun
+  const ended = died ? await endLeftBehind(died) : 0
+  if (ended) logInfo('startup', `ended ${ended} processes the last service left running`)
+
   const path = getMmsOwnerPath(home)
   let held = true
   let owner: MmsOwnerRecord = {
@@ -127,7 +135,8 @@ export async function acquireMmsOwnerLease(
     kind: opts.kind,
     version: opts.version,
     build: opts.build,
-    protocolVersion: MMS_OWNER_PROTOCOL_VERSION
+    protocolVersion: MMS_OWNER_PROTOCOL_VERSION,
+    systemdRun: systemdRunId()
   }
   // The token is a secret: only this user may read the file.
   const write = (): void => atomicWriteJsonSync(path, owner, { mode: 0o600 })
