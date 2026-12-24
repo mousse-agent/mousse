@@ -8,7 +8,6 @@ import type {
   GroupCreationAdapter,
   GroupJoinAdapter,
   GroupJoinRequest,
-  GroupCreateRequest,
   InviteRequest,
   InviteResult,
   PendingDecision,
@@ -195,6 +194,10 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'You are offline. Reconnect to open this channel.', retryable: true, denied: false, malformed: false }
   if (code === 'unavailable' || code === 'timeout')
     return { message: "Could not reach this Group's server right now.", retryable: true, denied: false, malformed: false }
+  if (code === 'no_capacity' || code === 'issuer_not_ready' || code === 'conflict' || code === 'internal')
+    return { message: "This Group's server is not ready right now.", retryable: true, denied: false, malformed: false }
+  if (code === 'not_plus')
+    return { message: 'This Group needs a Mousse Plus plan, and its owner has none right now.', retryable: true, denied: false, malformed: false }
   if (code === 'busy' || code === 'rate_limited')
     return { message: 'The Group server is busy right now.', retryable: true, denied: false, malformed: false }
   if (code === 'trust_failed')
@@ -213,6 +216,26 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (code === 'update_required')
     return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
   return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
+}
+
+const SHORT: Record<string, string> = {
+  not_plus: 'No Plus plan',
+  trust_failed: 'Not trusted',
+  pass_expired: 'Check the clock',
+  access_denied: 'No access',
+  update_required: 'Update Mousse',
+  unavailable: 'No answer',
+  timeout: 'No answer',
+  no_capacity: 'Not ready',
+  conflict: 'Not ready',
+  issuer_not_ready: 'Not ready',
+  internal: 'Not ready',
+  rate_limited: 'Not ready'
+}
+
+/** Why a Group cannot be read, in two or three words for its row. Opening it says the rest. */
+export function unreachableWords(code: string): string {
+  return SHORT[code] ?? 'Not reachable'
 }
 
 function uniqueIds(ids: string[]) {
@@ -235,7 +258,7 @@ const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
 })
 
 function checkSummary(group: GroupSummary) {
-  if (group.discovered) {
+  if (group.discovered || group.unreachable) {
     if (group.channels.length !== 0) throw new Error()
     return
   }
@@ -380,7 +403,12 @@ async function applyChange(
 }
 
 // A new connection always has a distinct identity, even when the port is reused.
-export type CreationSession = { port: GroupCreationAdapter; scope: string }
+export type CreationSession = {
+  port: GroupCreationAdapter
+  scope: string
+  /** The helper is away, so `scope` does not say who is signed in: only a private server can be used. */
+  away?: true
+}
 
 // One immutable request per Group in this connection. Never retain the
 // locator, the response or a roster in recovery state.
@@ -477,9 +505,6 @@ interface GroupsState {
   focused(groupId: string): void
   decide(view: GroupView, requestId: string, approve: boolean): Promise<void>
   join: JoinSession | null
-  joinOpen: boolean
-  openJoin(): void
-  closeJoin(): void
   pendingJoin: PendingJoin | null
   invitationOps: ReadonlyMap<string, InviteOperation>
   issuedInvites: ReadonlyMap<string, readonly IssuedInvite[]>
@@ -520,12 +545,13 @@ interface GroupsState {
     view: GroupView,
     input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }
   ): Promise<void>
-  pendingCreation: { request: GroupCreateRequest; host?: string } | null
+  /** Verifies a Group just made or joined and lists it. Opens it too, unless `shown` says the person is elsewhere. */
   openReceipt(
     groupId: string,
     channelId: string | undefined,
     current: () => boolean,
-    joinedMemberId?: string
+    joinedMemberId?: string,
+    shown?: () => boolean
   ): Promise<boolean>
   profile: string | null
   chat: ProfileChat | null
@@ -553,6 +579,11 @@ interface GroupsState {
   activate(profile: string | null): void
   connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
   refresh(): Promise<void>
+  /**
+   * Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is.
+   * False when it could not be read now: whoever asked asks again.
+   */
+  relist(): Promise<boolean>
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   show(panel: Panel): void
@@ -564,7 +595,6 @@ const initial = {
   memberBots: null,
   memberBotNotices: new Map<string, MemberBotNotice>(),
   join: null,
-  joinOpen: false,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
   issuedInvites: new Map<string, readonly IssuedInvite[]>(),
@@ -577,7 +607,6 @@ const initial = {
   transfer: null,
   transferSignal: 0,
   creation: null,
-  pendingCreation: null,
   chat: null,
   edits: null,
   sendMentions: false,
@@ -653,6 +682,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
+  let relists = 0
   let session = 0,
     navigation = 0,
     read = 0
@@ -896,8 +926,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const prevView = get().view
     if (list) {
       try {
-        const rows = await collectGroups(port, () => token === read, token)
-        if (!rows || token !== read) return
+        const collected = await collectGroups(port, () => token === read, token)
+        if (!collected || token !== read) return
+        // One that cannot be read right now keeps what was last read of it, unless this device was refused.
+        const rows = collected.map((row) => {
+          const known = row.unreachable && row.unreachable !== 'access_denied' && [...groups, carried].find((g) => g?.groupId === row.groupId && g.channels.length)
+          return known ? { ...known, unreachable: row.unreachable } : row
+        })
         const listed = target && groups.find((g) => g.groupId === target!.groupId)
         const before = listed ?? (carried?.groupId === target?.groupId ? carried : undefined)
         if (before && !before.discovered && !partialList && !rows.some((g) => g.groupId === before.groupId)) {
@@ -953,6 +988,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
+    if (list && group?.unreachable) return failedRead({ code: group.unreachable }, false)
     const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
     if (!group || !channel) {
@@ -1071,19 +1107,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async connect(profile, port) {
       if (profile !== get().profile) return
-      const previous = get().creation
       const creation = port?.creation
         ? { port: port.creation, scope: port.creation.recoveryScope }
         : null
-      // Reattaching retires callbacks even when the same authority can recover the receipt.
-      const pendingCreation =
-        port === api &&
-        creation?.scope &&
-        previous &&
-        previous.port === creation.port &&
-        previous.scope === creation.scope
-          ? get().pendingCreation
-          : null
       // The same attachment connecting again (another account scope) keeps the open Group selected: the refresh below
       // reads it again, and closes it when this account is not in it.
       const target = port && port === api ? get().target : null
@@ -1311,7 +1337,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         transfer: port && 'chat' in port ? (port.transfer ?? null) : null,
         connected: !!port,
         join,
-        joinOpen: false,
         pendingJoin,
         invitations: invite
           ? {
@@ -1328,7 +1353,6 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             }
           : null,
         creation,
-        pendingCreation,
         // An unconfirmed leave or delete survives a reconnect: only its receipt settles it.
         departure: get().departure?.stage === 'confirm' ? null : get().departure,
         expanded: new Set(prefs().expanded)
@@ -1518,7 +1542,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!api) return
       resetRetry()
       const { join } = get()
-      if (join && !join.current()) set({ join: null, pendingJoin: null, joinOpen: false })
+      if (join && !join.current()) set({ join: null, pendingJoin: null })
       const online = api.online()
       const { target, panel, busy } = get()
       if (!online && busy) navigation++
@@ -1537,16 +1561,43 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       await load(target, true)
     },
+    async relist() {
+      const port = api
+      const owner = session
+      // A read under way has a list from before: this one comes after it.
+      if (!port || get().refreshing) return false
+      const token = read
+      // The newest one counts: an older list that comes back after it would take away what it added.
+      const turn = ++relists
+      const rows: GroupSummary[] = []
+      try {
+        const seen = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await port['groups.list'](cursor ? { cursor } : {})
+          if (api !== port || owner !== session || token !== read || turn !== relists || page.chatUnavailable) return false
+          rows.push(...page.groups)
+          cursor = page.next
+          if (cursor && seen.has(cursor)) return false
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        uniqueIds(rows.map((g) => g.groupId))
+        rows.forEach(checkSummary)
+      } catch {
+        // Nothing the person asked for, so nothing is said: what is listed stays.
+        return false
+      }
+      const listed = new Set(rows.map((g) => g.groupId))
+      const { groups, target } = get()
+      const kept = groups.filter((g) => !g.discovered || listed.has(g.groupId) || g.groupId === target?.groupId)
+      const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
+      if (added.length || kept.length < groups.length) set({ groups: [...kept, ...added] })
+      return true
+    },
     toggle(id) {
       expand(id, !get().expanded.has(id))
     },
-    openJoin() {
-      if (get().join) set({ joinOpen: true })
-    },
-    closeJoin() {
-      set({ joinOpen: false })
-    },
-    async openReceipt(groupId, channelId, current, joinedMemberId) {
+    async openReceipt(groupId, channelId, current, joinedMemberId, shown = () => true) {
       const port = api
       if (!port || !current() || !groupId) return false
       const owner = session
@@ -1575,6 +1626,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const currentSummary = groups.find((g) => g.groupId === groupId)!
       const view = checkDetails(currentSummary, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
+      if (!shown()) {
+        expand(groupId, true)
+        set({ groups })
+        // A list already being read can be older than this Group: it would drop it again, or add it a second time under
+        // the id a discovery gave it. Whoever asked for a relist asks again.
+        relists++
+        if (get().refreshing) void get().refresh()
+        return true
+      }
       resetRetry()
       navigation++
       read++
@@ -1644,7 +1704,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelId ??
         group.channels.find((c) => c.channelId === remembered)?.channelId ??
         group.channels.find((c) => c.isGeneral)?.channelId
-      if (!id) return
+      if (!id && !group.unreachable) return
       const key = `${groupId}/${id}`
       if (
         inFlightOpen &&
@@ -1662,7 +1722,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       resetRetry()
       navigation++
       expand(groupId, true)
-      const target = { groupId, channelId: id }
+      const target = { groupId, channelId: id ?? '' }
       set({
         target,
         panel,
@@ -1678,7 +1738,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         nav: navigation,
         promise: Promise.resolve()
       }
-      flight.promise = load(target, false).finally(() => {
+      // One that could not be read is listed anew: that says whether it can be now, or why not.
+      flight.promise = load(target, !!group.unreachable).finally(() => {
         if (inFlightOpen === flight) inFlightOpen = null
       })
       inFlightOpen = flight

@@ -1366,7 +1366,7 @@ export function splitSpeechChunks(text: string, maxChars: number): string[] {
   return chunkBlocks(blocks, { maxChars: limit, fastStart: false }).map((c) => c.text)
 }
 
-/** Projects weighted `spans` proportionally across ordered sub-text lengths. */
+/** Projects weighted `spans` proportionally across ordered sub-text lengths; a span's weights still add up to its own. */
 export function projectSpansAcrossParts(
   spans: readonly SpeechHighlightSpan[] | undefined,
   partLengths: readonly number[]
@@ -1402,7 +1402,7 @@ export function projectSpansAcrossParts(
           partSpans.push({
             id: r.span.id,
             text: r.span.text,
-            weight: overlap * totalPartLen,
+            weight: overlap * totalSpanWeight,
             ...(r.span.targetKey ? { targetKey: r.span.targetKey } : {})
           })
         }

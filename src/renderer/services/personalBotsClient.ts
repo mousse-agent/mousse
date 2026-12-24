@@ -1,3 +1,4 @@
+import type { HeardPart } from '../../shared/heardReply'
 import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
 import type {
@@ -96,6 +97,8 @@ export interface PersonalBotsClient {
   markRead(botId: string, seq: number): Promise<void>
   /** The owner is typing to the bot: its messages wait until theirs lands, or a few seconds after they stop. */
   typing(botId: string): Promise<void>
+  /** What was not heard of the bot's replies in voice chat, for its next turn. An older service lacks it and rejects. */
+  noteHeard(botId: string, parts: HeardPart[]): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
   /** Undo on Mousse's line about settings the bot changed. The line as it is now. */
@@ -142,8 +145,12 @@ export interface PersonalBotsClient {
    */
   modelChoices(node?: string): Promise<BotsPersonalV2Result<'bots.model.choices'>>
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
+  /** Pause and Resume on an automation's row, for a bot here or on another computer. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<BotDetail>
   /** Cancels a waiting reminder; it never fires. */
   cancelReminder(botId: string, reminderId: string): Promise<BotDetail>
+  /** Undo on a reminder's row: one cancelled a moment ago waits again. */
+  restoreReminder(botId: string, reminderId: string): Promise<BotDetail>
   exportMemory(botId: string, dir: string): Promise<{ files: string[] }>
   /** What the bot remembers: the entries every turn carries. */
   memory(botId: string): Promise<BotMemoryListing>
@@ -254,6 +261,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     resumeBrowserAsk: async (botId, workId, askId) => { await call('bots.browser.resumeAsk', { botId, workId, askId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     typing: async (botId) => { await call('bots.chat.typing', { botId }) },
+    noteHeard: async (botId, parts) => { await call('bots.chat.heard', { botId, parts }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     undoSettings: async (botId, messageId) => (await call('bots.settings.undo', { botId, messageId })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,
@@ -277,7 +285,9 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     saveFacePicture: (botId, key, png) => call('bots.facePicture.save', { botId, key, png }),
     modelChoices: (node) => call('bots.model.choices', node ? { node } : {}),
     removeSchedule: (botId, scheduleId) => call('bots.schedules.remove', { botId, scheduleId }),
+    setSchedulePaused: (botId, scheduleId, paused) => call('bots.schedules.setPaused', { botId, scheduleId, paused }),
     cancelReminder: (botId, reminderId) => call('bots.reminders.cancel', { botId, reminderId }),
+    restoreReminder: (botId, reminderId) => call('bots.reminders.restore', { botId, reminderId }),
     exportMemory: (botId, dir) => call('bots.memory.export', { botId, dir }),
     memory: (botId) => call('bots.memory.list', { botId }),
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },

@@ -142,6 +142,7 @@ import { AgentMessageHeld, chainIdOf, chainNudgeNote, holdOutcomeNote, JOINED_SE
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import { modeFactsFor, prepareSkills, sessionInstructions, turnPreamble, turnToolEnabled, type SkillsContext } from '../run/mcp/appTools/assemble'
 import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
+import { HeardReplies } from '../run/heardReply'
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
@@ -794,6 +795,7 @@ export interface OrchestratorSendOptions extends TurnSender {
    * Daemon-only: a send bound to the settings its sender saw (`expect`) never waits in the queue, where it would run later
    * on whatever the thread has then. One that would queue is refused (`thread_busy`), as an edited prompt is: before its
    * run exists when the thread is busy at admission, and with its run cancelled when the turn could not start later.
+   * One a shutdown cut off does wait there, for the restart, still on the model and in at most the mode it was bound to.
    */
   refuseQueue?: boolean
   /**
@@ -1486,6 +1488,9 @@ function durableSendInput(input: OrchestratorSendInput): OrchestratorSendInput {
 }
 
 
+/** One turn's message on its way into the chat: whether it is there, and how to put it back in the queue until then. */
+interface TurnAdmission { rollback: AbortController; accepted: boolean; requeue?: () => OrchestratorResponse }
+
 /** What Retry sends its message as (`OrchestratorService.retrySetup`): when it must wait, it goes ahead of the queue, behind agents' messages only. */
 const SETUP_RETRY_SOURCE = 'setup-retry'
 /** How long a bot's or agent's `thread_create` / `thread_send` waits for the thread's worktree to be set up. */
@@ -1580,6 +1585,11 @@ export class OrchestratorService extends EventEmitter {
   /** A turn abort caused by the profile shutting down (worker stop or lifecycle), not by a user. */
   private isShutdownAbort(reason: unknown): boolean {
     return reason instanceof WorkerStoppedError || (this.lifecycle.stopping && reason === this.lifecycle.signal.reason)
+  }
+
+  /** The profile's shutdown (the orchestrator's or the effect worker's stop) cut the turn off. */
+  private cutByShutdown(opts: TurnExecutionOptions | undefined): boolean {
+    return this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)
   }
 
   async shutdown(timeoutMs = 30_000): Promise<void> {
@@ -3121,6 +3131,8 @@ export class OrchestratorService extends EventEmitter {
   readonly appToolTurns = new AppToolTurns()
   /** The capabilities a subagent's work was already reported lacking (`reportSubagentLacks`), by thread, work and capability. */
   private readonly reportedLacks = new Set<string>()
+  /** What was not heard of the threads' spoken replies, until their agents are told (`threads.noteHeard`, `bots.chat.heard`). */
+  readonly heardReplies = new HeardReplies()
   /** The threads' goals (`/goal`, issue #1207): set, continued, stopped, and decided after each turn. */
   readonly goals = new ThreadGoals({
     thread: (threadId) => this.threadStore?.getThread(threadId),
@@ -3434,27 +3446,31 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A subagent's takeaways go with the person's next message, so one steered into the running turn takes them too: they
    * are claimed under its batch's token as a turn claims them under its attempt, and the transcript says so as it does there.
+   * So does what they did not hear of a spoken reply (`HeardReplies`), a bot's owner's notes included; the transcript never says that.
    */
   private steerExtras(session: ThreadSession, runId: string, marks: { turnId: string; selection: { llmProvider: string; model: string } }): DeliveryExtras {
     const transfers = this.runEngine.transfers
     const claimed = new Map<string, TransferRecord[]>()
     return {
-      claim: (token) => {
-        const takeaways = transfers.claimPending({ targetThreadId: session.threadId, type: 'merge_back', attemptId: token, only: isTakeawayTransfer })
-        if (!takeaways.length) return ''
+      claim: (token, typed) => {
+        const takeaways = typed ? transfers.claimPending({ targetThreadId: session.threadId, type: 'merge_back', attemptId: token, only: isTakeawayTransfer }) : []
+        const unheard = this.heardReplies.claim(session.threadId, token)
+        if (!takeaways.length) return unheard
         claimed.set(token, takeaways)
         const blocks = takeaways.map((takeaway) => takeawayBlock(takeaway, this.titleOf(takeaway.sourceThreadId)))
-        return sliceRecentExchanges({ messages: [], budgetChars: 0, transfers: blocks }).promptBlock
+        return [sliceRecentExchanges({ messages: [], budgetChars: 0, transfers: blocks }).promptBlock, unheard].filter(Boolean).join('\n\n')
       },
       delivered: (token) => {
-        const takeaways = claimed.get(token) ?? []
+        this.heardReplies.delivered(session.threadId, token)
+        const takeaways = claimed.get(token)
+        if (!takeaways) return
         claimed.delete(token)
         transfers.acknowledgeClaimed({ transferIds: takeaways.map((takeaway) => takeaway.transferId), attemptId: token, runId })
         this.sessionAls.run(session, () => this.recordTransferMarkers(session, takeaways.map(takeawayMarker), undefined, marks.turnId, marks.selection))
       },
       release: (token) => {
-        claimed.delete(token)
-        transfers.releaseClaimsForAttempt(token)
+        this.heardReplies.release(session.threadId, token)
+        if (claimed.delete(token)) transfers.releaseClaimsForAttempt(token)
       }
     }
   }
@@ -4193,19 +4209,18 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
-   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed.
+   * gone closes the request made there): nothing would act on their answers. The thread keeps which were closed, but for
+   * a tab that closed while Mousse ran: its agent is told, and says how it goes on.
    */
   closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {
       const closed = this.questions.closeOpen(only ?? threadId, reason)
-      if (closed.length === 0 || reason === 'thread_deleted') return
-      // A request whose page went away by itself is said to the person too; a Stop or an archive is their own doing.
-      const lost = reason === 'tab_closed' || reason === 'restarted'
+      if (closed.length === 0 || reason === 'thread_deleted' || reason === 'tab_closed') return
+      // Mousse closing under a request is said to the person too; a Stop or an archive is their own doing.
+      const lost = reason === 'restarted'
       const noun = lost ? 'request' : 'open question'
       const what = closed.length === 1 ? `The ${noun} "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} ${noun}s were`
-      const why = reason === 'tab_closed' ? 'its browser tab closed'
-        : reason === 'restarted' ? 'Mousse closed or restarted. Send a message to go on'
-          : `the thread was ${reason}`
+      const why = lost ? 'Mousse closed or restarted. Send a message to go on' : `the thread was ${reason}`
       this.noteProviderNotice(threadId, `${what} closed because ${why}.`, lost ? 'warning' : undefined)
     } catch (error) {
       console.warn('open questions could not be closed', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -4875,8 +4890,8 @@ export class OrchestratorService extends EventEmitter {
    */
   private routeSubagentQuestions(engine: RunEngine): () => void {
     const onPending = (event: PendingUserQuestions & { threadId: string }): void => {
-      // A step in the subagent's browser: only a person can do it, so its parent has nothing to answer.
-      if (event.questions[0]?.browser) return
+      // A step in the subagent's browser, or of its workflow: only a person answers it, so its parent has nothing to do.
+      if (event.questions[0]?.browser || event.questions[0]?.workflow) return
       try {
         const lineage = engine.delegations.getLineage(event.threadId)
         if (!lineage || lineage.relationship !== 'subagent' || this.titleOf(lineage.parentThreadId) === undefined) return
@@ -6005,7 +6020,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string> }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -6097,7 +6112,7 @@ export class OrchestratorService extends EventEmitter {
           ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
           running,
           ...(mcpAttached && relayAttached ? { relay: true } : {})
-        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
+        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined, input.unheard].filter(Boolean).join('\n\n')
       })
     }
   }
@@ -8619,7 +8634,9 @@ export class OrchestratorService extends EventEmitter {
       }
       // A person's queued message has both a queue item and a queued run; a queued wake has only the run.
       try {
-        queued += Math.max(listPendingQueue(this.readQueue(id)).length, queuedRuns.get(id) ?? 0)
+        // A held notice starts no turn by itself and shows in no queue, so an archive stops nothing there.
+        const waiting = listPendingQueue(this.readQueue(id)).filter((item) => !item.heldNotice)
+        queued += Math.max(waiting.length, queuedRuns.get(id) ?? 0)
       } catch {
         unreadQueue = true
         queued += queuedRuns.get(id) ?? 0
@@ -9450,6 +9467,14 @@ export class OrchestratorService extends EventEmitter {
   private hasLocalTurn(threadId: string): boolean {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     return Boolean(session?.activeTurn || session?.turnAdmitted)
+  }
+
+  /**
+   * Whether a message is accepted for the thread and may not have started: one being sent, one whose run is committed or
+   * whose turn is setting up, or one in its queue (held after a Stop, or left there by a restart).
+   */
+  hasAcceptedMessage(threadId: string): boolean {
+    return this.sendsInFlight.has(threadId) || this.hasLocalTurn(threadId) || this.runEngine.getActiveRun(threadId) !== null || this.queuedCount(threadId) > 0
   }
 
   /**
@@ -17819,7 +17844,7 @@ export class OrchestratorService extends EventEmitter {
     opts?: Parameters<OrchestratorService['executeTurnBody']>[4]
   ): Promise<OrchestratorResponse> {
     const runId = opts?.runId
-    const admission = { rollback: new AbortController(), accepted: false }
+    const admission: TurnAdmission = { rollback: new AbortController(), accepted: false }
     const threadId = this.session.threadId
     // Where the turn's start and end spend their time, logged for every thread (`turnBoundary.ts`).
     let requestedAt: string | undefined
@@ -17835,6 +17860,13 @@ export class OrchestratorService extends EventEmitter {
       }
       try {
         return await this.executeTurnBody(admission, input, reuseLastUser, displayUserMessage, opts)
+      } catch (error) {
+        // The profile's shutdown cut the setup off while it made the worktree or took the snapshot: the message goes back
+        // to the queue, as at the setup's waits, and runs after the restart. A wake's notices are delivered again by
+        // themselves, a bot's dispatch ends here, and a turn on a message the chat already has would add it twice.
+        if (this.cutByShutdown(opts) && admission.requeue && !admission.accepted && !reuseLastUser && !opts?.bot && opts?.source !== 'wake' &&
+            runId && this.runEngine.getRun(runId)?.status === 'queued') return admission.requeue()
+        throw error
       } finally {
         if (!admission.accepted) admission.rollback.abort()
         // A turn that ended before it started (a setup failure, a Stop, a requeue) shows no setup step any more.
@@ -17884,7 +17916,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private async executeTurnBody(
-    admission: { rollback: AbortController; accepted: boolean },
+    admission: TurnAdmission,
     input: OrchestratorSendInput,
     reuseLastUser: boolean,
     displayUserMessage: boolean,
@@ -17984,8 +18016,9 @@ export class OrchestratorService extends EventEmitter {
         return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
-      // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted.
-      if (opts?.refuseQueue) {
+      // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted. A shutdown
+      // alone puts it back: it runs after the restart on what it was bound to (its item's mode, `ownStartModel`).
+      if (opts?.refuseQueue && (reuseLastUser || !this.cutByShutdown(opts))) {
         if (opts.runId) this.markRun(opts.runId, (engine, id) => {
           const current = engine.getRun(id)
           if (current && !TERMINAL_RUN_STATUSES.has(current.status)) engine.markTerminal(id, 'cancelled', { error: 'cancelled_before_start' })
@@ -18027,6 +18060,7 @@ export class OrchestratorService extends EventEmitter {
       this.notifyUserInputAccepted(session.threadId, opts?.onUserInputAccepted)
       return { message: '', actions: [], queued: true, queueItem: item }
     }
+    admission.requeue = requeueUnstarted
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
     // workspace and its snapshots are prepared below, instead of after them.
     this.warmTurnProvider(session, input, opts)
@@ -18483,6 +18517,8 @@ export class OrchestratorService extends EventEmitter {
     this.deliverContinuationNote(engineRunId)
     let conversationToolsUsed = false
     let providerProgress = false
+    // The model wrote text, a thought or a tool call: it has read what this turn was told.
+    let modelWrote = false
     const conversationDirectory = !checkpointEnabled && !reuseLastUser && displayUserMessage && session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
     if (conversationDirectory && session.executionLease) {
       new ConversationActionService(conversationDirectory).begin(turnId, conversationBranchId, turnPresentationStart, turnStartBoundary, session.executionLease)
@@ -18873,6 +18909,7 @@ export class OrchestratorService extends EventEmitter {
       // got through. A tool's result or progress is made on this computer and never does.
       const botReceived = opts?.bot?.received
       const heardFromProvider = (): void => {
+        modelWrote = true
         if (!botReceived) return
         try { botReceived() } catch { /* the monitor never fails a turn */ }
       }
@@ -19058,11 +19095,14 @@ export class OrchestratorService extends EventEmitter {
       if (answeredAs && !botPack && !turnInput.continuation)
         this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
       const botPreamble = opts?.bot?.preamble ?? botPack
+      // The turn a provider started by itself takes no word of the person's, nor what goes with it.
+      const unheard = turnInput.continuation ? '' : this.heardReplies.claim(session.threadId, engineRunId)
       const app = await this.completeAppTurn(appTurn.turn, { onPublishApplet, onReadApplet, onPrepareApplet, onAttachFiles,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
         ...(spokenTurn ? { spoken: true } : {}),
+        ...(unheard ? { unheard } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
@@ -19194,6 +19234,7 @@ export class OrchestratorService extends EventEmitter {
           this.runEngine.transfers.releaseClaimsForAttempt(activeAttemptId)
         }
       }
+      if (!result.aborted && !turn.abort.signal.aborted) modelWrote = true
       assistantText = result.text
       aborted = Boolean(result.aborted)
       noReply = Boolean(result.noReply)
@@ -19253,6 +19294,9 @@ export class OrchestratorService extends EventEmitter {
       // The provider's turn is over: a batch it never settled is uncertain, and a steer still queued for the run is an
       // unread one, which the turn's end handles like any other (a follow-up turn, or held after a Stop).
       turnDelivery?.close()
+      // Told once: a turn stopped or failed after the model wrote had read the note; before that, the next turn gets it.
+      if (modelWrote || conversationToolsUsed) this.heardReplies.delivered(session.threadId, engineRunId)
+      else this.heardReplies.release(session.threadId, engineRunId)
       if (turn.delivery === turnDelivery) turn.delivery = undefined
       appTurn.drop()
       // A helper whose end the runtime never reported reads unknown, never done.
@@ -19908,8 +19952,7 @@ export class OrchestratorService extends EventEmitter {
           : {}),
         // An agent's message drains as that agent's, whenever it runs.
         ...(queued.origin?.kind === 'agent' ? { agent: agentOriginOf(queued.origin) } : {}),
-        // A restart's continuation keeps the model its own start carried (the cut-off turn's).
-        ...(queued.source === RESTART_SOURCE ? this.restartContinuationModel(runId) : {})
+        ...this.ownStartModel(queued, runId)
       })
     }
     let started: Promise<OrchestratorResponse | undefined>
@@ -19979,10 +20022,13 @@ export class OrchestratorService extends EventEmitter {
     return !next || next.id !== paused.outcome?.pause?.resumeItemId
   }
 
-  /** The model a restart's continuation was written with (its first `turn.start`), for when it runs from the queue. */
-  private restartContinuationModel(runId: string): { modelOverride?: ModelOverride } {
-    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride } | undefined
-    return payload?.modelOverride ? { modelOverride: payload.modelOverride } : {}
+  /**
+   * The model a run was first started with (its first `turn.start`), for when it runs from the queue: a restart's
+   * continuation (the cut-off turn's) and a bound send a shutdown put back (the one its sender saw).
+   */
+  private ownStartModel(item: QueuedMessage, runId: string): { modelOverride?: ModelOverride } {
+    const payload = this.runEngine.outbox.listForRun(runId).find((effect) => effect.kind === 'turn.start')?.payload as { modelOverride?: ModelOverride; refuseQueue?: boolean } | undefined
+    return payload?.modelOverride && (item.source === RESTART_SOURCE || payload.refuseQueue) ? { modelOverride: payload.modelOverride } : {}
   }
 
   /**

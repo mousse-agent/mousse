@@ -10,6 +10,18 @@ support all five operations (`groups.list`, `groups.info`, `groups.channels.info
 Enrollment, invitations, Group settings changes and bot commands are outside
 this adapter.
 
+## Groups from your other devices
+
+- Plus says which Groups an account has, and lets another device of the account in only while
+  `PLUS_SPACES_AUTO_BIND_DEVICES` is on there. Without that, nothing here shows them.
+- A window on screen asks Plus every 30 seconds, and when it comes back to the front.
+- A device that made, joined, left or deleted a Group tells the connected devices of its Mousse ID at once, and they
+  ask Plus, a few times over half a minute: Plus lists a new Group only once its host settled it, which can take 15
+  seconds. The word travels in the lists a computer already shares (`ListsState.groups`, `GroupsMark`). It is random,
+  names no Group and gives no access. A paired device outside the Mousse ID is neither told nor heard.
+- A device that was away learns of it from the mark when it connects again. One that isn't connected, or may not use
+  the other computer, finds it at its next look.
+
 ## Reading and sending
 
 - A channel opened for the first time shows the latest page of up to 12 messages.

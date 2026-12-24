@@ -3,19 +3,21 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
-import type { HostedGroupsState } from '../../src/shared/groups'
+import { GROUP_CHAT_METHODS, type HostedGroupsState } from '../../src/shared/groups'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
+const { ChatDialogsHost } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { CHAT_JOIN_METHODS } = await import('../../src/renderer/stores/chatGroupJoin')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
 const { hostedCreation } = await import('../../src/renderer/stores/hostedGroupCreation')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
-const { createGroupTurningNetworkingOn, useGroupsNetworking } = await import('../../src/renderer/stores/groupsNetworking')
+const { turnNetworkingOnForGroups, useGroupsNetworking } = await import('../../src/renderer/stores/groupsNetworking')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
@@ -84,13 +86,13 @@ async function mount(initial: HostedGroupsState | 'older', answer?: (method: str
     const id = 'profile-' + ++profile
     useAppStore.setState({ profileId: id, profileReady: true })
     useChatsStore.getState().activate(id)
-    root.render(createElement('div', null, createElement(Link, { id }), createElement(ChatsSidebar)))
+    root.render(createElement('div', null, createElement(Link, { id }), createElement(ChatsSidebar), createElement(ChatDialogsHost)))
   })
   await act(async () => undefined)
   return request
 }
 
-const plus = () => host.querySelector('button[aria-label="Create a new Group"]')
+const plus = () => host.querySelector('button[aria-label="Create or Join"]')
 
 it('shows the Groups + when hosted creation is available', async () => {
   await mount(state(true))
@@ -237,17 +239,142 @@ function freshProfile(enable: 'on' | 'refused' | 'slow' = 'on') {
   return { answer, enabled, turnOn: () => act(async () => turnOn()) }
 }
 
-it('with networking off, Create a new Group turns on networking alone and opens creation', async () => {
+const field = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+const press = async (label: string) => {
+  await act(async () => [...host.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === label)!.click())
+  await act(async () => undefined)
+}
+
+it('with networking off, + asks first, turns on networking alone, then goes on to creating', async () => {
   const fresh = freshProfile()
   await mount(state(false), fresh.answer)
-  expect(useGroupsStore.getState().creation).toBeNull()
-  await act(async () => (plus() as HTMLButtonElement).click())
-  await act(async () => undefined)
+  expect(useGroupsStore.getState()).toMatchObject({ creation: null, join: null })
+  await press('Create or Join')
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Networking is off')
+  await press('Close')
+  expect(fresh.enabled).toEqual([])
+  await press('Create or Join')
+  await press('Turn on networking')
   // Only the engine: the older Bridge stays as the owner left it.
   expect(fresh.enabled).toEqual([{ leaveBridge: true }])
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
-  expect(useChatsStore.getState()).toMatchObject({ newChatOpen: true })
+  expect(field('Group name')).toBeTruthy()
   expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('with networking on but Groups not ready in time, says that, can wait again, and ends when Plus is switched off', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const engine = { on: false, plusOff: false }
+    const asked = { enable: 0, reading: Promise.resolve() }
+    await mount(state(false), async (method) => {
+      if (method === 'netEngine.enable') {
+        engine.on = true
+        asked.enable++
+      }
+      if (method === 'netEngine.status') await asked.reading
+      if (method.startsWith('netEngine.')) return { ...engine, enabled: engine.on, helper: { state: engine.on ? 'running' : 'stopped' } }
+      if (method === 'groups.hosted.state') return state(false)
+      throw Object.assign(new Error(), { code: 'unavailable' })
+    })
+    const heard = () => act(async () => signals.engine.forEach((fn) => fn({})))
+    const dialog = () => host.querySelector('[role="dialog"]')
+    const late = () => act(async () => void (await vi.advanceTimersByTimeAsync(30_000)))
+    await press('Create or Join')
+    await press('Turn on networking')
+    await heard()
+    expect(dialog()?.textContent).not.toContain('Networking is off')
+    await late()
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("Groups aren't ready yet")
+    expect(dialog()?.textContent).not.toMatch(/Networking is off|Turn on networking/)
+    await press('Try again')
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull()
+    await late()
+    expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy()
+    // Opened again, nothing can be pressed or is said to be off until the dialog knows how networking is.
+    await press('Close')
+    const known = Promise.withResolvers<void>()
+    asked.reading = known.promise
+    await press('Create or Join')
+    expect(dialog()?.textContent).not.toMatch(/Networking is off|Turn on networking/)
+    expect(dialog()?.querySelector<HTMLButtonElement>('.ui-btn-primary')?.disabled).toBe(true)
+    await act(async () => known.resolve())
+    await press('Try again')
+    await late()
+    expect(asked.enable).toBe(1)
+    // Nothing is left to try, so neither the dialog, the + nor the reason stays.
+    engine.plusOff = true
+    await heard()
+    expect(dialog()).toBeNull()
+    expect(plus()).toBeNull()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('shows no + where networking would not bring Groups', async () => {
+  const fresh = freshProfile()
+  const answer = async (method: string, input: unknown) =>
+    method === 'netEngine.status' ? { on: false, enabled: false, plusOff: true, helper: { state: 'stopped' } } : fresh.answer(method, input)
+  await mount(state(false), answer)
+  expect(plus()).toBeNull()
+})
+
+/** Create or Join with networking off, on Create. `join`: a Group client that joins without it. */
+async function openWithoutNetworking(offers: 'join' | 'nothing', enable?: 'refused' | 'slow') {
+  const fresh = freshProfile(enable)
+  await mount(state(false), async (method, input) => {
+    if (offers === 'join' && method === 'groups.list') return { groups: [] }
+    if (offers === 'join' && method === 'groups.capabilities') return { capabilities: [...GROUP_CHAT_METHODS, ...CHAT_JOIN_METHODS] }
+    return fresh.answer(method, input)
+  })
+  expect(useGroupsStore.getState()).toMatchObject({ creation: null, join: offers === 'join' ? expect.anything() : null })
+  await press('Create or Join')
+  if (offers === 'join') await press('Create a Group')
+  return fresh
+}
+it.each(['a click', 'the arrow keys'])('going to Create with %s leaves networking off until its button is pressed', async (how) => {
+  const fresh = await openWithoutNetworking('join')
+  await press('Join a Group')
+  field('Group invitation')!.value = 'pasted'
+  if (how === 'a click') await press('Create a Group')
+  else
+    await act(async () => {
+      host.querySelector('[role="tab"][aria-selected="true"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    })
+  await act(async () => undefined)
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Create a Group')
+  expect(fresh.enabled).toEqual([])
+  await press('Join a Group')
+  expect(field('Group invitation')!.value).toBe('pasted')
+  await press('Create a Group')
+  await press('Turn on networking')
+  expect(fresh.enabled).toEqual([{ leaveBridge: true }])
+  expect(field('Group name')).toBeTruthy()
+})
+
+it.each(['join', 'nothing'] as const)('says why networking could not be turned on, and can try again (offers %s)', async (offers) => {
+  const fresh = await openWithoutNetworking(offers, 'refused')
+  await press('Turn on networking')
+  await press('Turn on networking')
+  expect(fresh.enabled).toHaveLength(2)
+  expect(host.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('Turn Networking on in Settings first.')
+  if (offers === 'nothing') return
+  await press('Join a Group')
+  expect(field('Group invitation')).toBeTruthy()
+})
+
+it.each(['join', 'nothing'] as const)('does not come back when it was closed while networking turned on (offers %s)', async (offers) => {
+  const fresh = await openWithoutNetworking(offers, 'slow')
+  await press('Turn on networking')
+  await press('Close')
+  await fresh.turnOn()
+  await act(async () => undefined)
+  expect(useGroupsStore.getState().creation).toBeTruthy()
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  await press('Create or Join')
+  expect(field('Group name')).toBeTruthy()
 })
 
 const alert = () => host.querySelector('[role="alert"]')?.textContent ?? null
@@ -259,7 +386,7 @@ it.each([
 ] as const)('the Groups list stops saying why it could not create a Group once %s', async (_case, enable, then) => {
   const fresh = freshProfile(enable)
   await mount(state(false), fresh.answer)
-  await act(async () => (enable === 'slow' ? createGroupTurningNetworkingOn(1) : (plus() as HTMLButtonElement).click()))
+  await act(async () => void (await turnNetworkingOnForGroups({ wait: 1 })))
   await act(async () => undefined)
   expect(alert()).toBeTruthy()
   if (then === 'turned on') {

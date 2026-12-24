@@ -111,6 +111,9 @@ export class ViewStream implements ViewReader {
     check()
     if (this.ended) return false
     this.at = batch.at
+    // Nothing of it is for this device: it is not told either that something changed, such as a bot hidden from it or
+    // the Groups of a Mousse ID it is not on.
+    if (this.started && 'changes' in batch && !batch.changes.length) return false
     this.started = true
     this.lastSentAt = Date.now()
     await this.write({ t: 'batch', ...batch.at, ...('full' in batch ? { full: true } : {}) }, json)

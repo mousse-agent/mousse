@@ -166,8 +166,8 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * Methods added after the required Bot UI set (docs/plans/bot-always-free.md, #673): the app calls them when they are
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
-export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
+export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.reminders.restore', 'bots.schedules.setPaused', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
+  'bots.actions.answer', 'bots.chat.heard', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
   'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
@@ -327,6 +327,7 @@ export interface BotsPersonalV2Api {
   'bots.reminders.snooze': { params: { botId: string; messageId: string; choice: import('./chat').BotSnoozeChoice }; result: BotChatMessage }
   /** Cancels one waiting reminder; it is never said or started. One already said leaves the detail as it is. */
   'bots.reminders.cancel': { params: { botId: string; reminderId: string }; result: BotDetail }
+  'bots.reminders.restore': { params: { botId: string; reminderId: string }; result: BotDetail }
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /**
    * The owner is typing in the bot's message box, sent at most every `BOT_TYPING_SIGNAL_MS` while they type: the bot's
@@ -334,6 +335,8 @@ export interface BotsPersonalV2Api {
    * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
    */
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
+  /** What the owner did not hear of the bot's replies in voice chat: the bot is told with its next turn, never in the chat. */
+  'bots.chat.heard': { params: { botId: string; parts: import('../../heardReply').HeardPart[] }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
   /** Puts back what a bot changed in Mousse's settings (`BotSettingsCard`). The line as it is now. */
@@ -431,6 +434,7 @@ export interface BotsPersonalV2Api {
    */
   'bots.facePicture.save': { params: { botId: string; key: string; png: string }; result: { path: string } }
   'bots.schedules.remove': { params: { botId: string; scheduleId: string }; result: BotDetail }
+  'bots.schedules.setPaused': { params: { botId: string; scheduleId: string; paused: boolean }; result: BotDetail }
   'bots.memory.list': { params: { botId: string; history?: boolean }; result: BotMemoryListing }
   'bots.memory.forget': { params: { botId: string; id: string }; result: BotMemoryForgetResult }
   /**

@@ -192,6 +192,8 @@ export const BOT_METHODS = {
   // `model`: a model by name, which the bot's computer saves as a pick on an entry of its own that offers it.
   'bots.schedules.add': { level: 'full', local: chat(['botId', 'when', 'prompt', 'model']), remote: writes(['botId', 'when', 'prompt'], ['model']), refs: BY_BOT },
   'bots.schedules.remove': { level: 'full', local: chat(['botId', 'scheduleId']), remote: writes(['botId', 'scheduleId']), refs: BY_BOT },
+  // Pause and Resume on an automation's row. `scheduled.pause` never answers another device for a bot's automation.
+  'bots.schedules.setPaused': { level: 'full', local: chat(['botId', 'scheduleId', 'paused']), remote: writes(['botId', 'scheduleId', 'paused']), refs: BY_BOT },
   // Runs on: the bot's models and the entries they are on, as the bot's computer has them.
   'bots.model.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']), refs: BY_BOT },
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']), refs: BY_BOT },
@@ -205,6 +207,8 @@ export const BOT_METHODS = {
   'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']), refs: BY_BOT },
   'bots.work.stop': { level: 'use', local: chat(['botId', 'workId']), remote: chats(['botId', 'workId']), refs: BY_BOT },
   'bots.reminders.cancel': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']), refs: BY_BOT },
+  // Undo on a reminder's row: one the owner cancelled a moment ago waits again (`BotEngine.restoreReminder`).
+  'bots.reminders.restore': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']), refs: BY_BOT },
   // New bot's choices on the computer it will live on: its models, and its devices for the Devices step.
   'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]), refs: BOT_KEYS },
   // Names of bots of other computers this one knows: never offered to another device.
@@ -213,6 +217,9 @@ export const BOT_METHODS = {
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']), refs: BY_BOT },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']), refs: BY_BOT },
+  // What the owner did not hear of its replies in voice chat (`HeardPart`); the bot is told with its next turn. Kept only
+  // in memory, and a send waits for it, so it is not kept in the request ledger.
+  'bots.chat.heard': { level: 'use', local: chat(['botId', 'parts']), remote: { capability: 'chat', mutating: false, required: ['botId', 'parts'] }, refs: BY_BOT },
   // The owner's Undo on Mousse's line about settings the bot changed: a person's at a Mousse window, here or on another
   // device, as for `bots.chainHold.answer`.
   'bots.settings.undo': {

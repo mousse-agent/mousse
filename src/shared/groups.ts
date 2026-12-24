@@ -19,6 +19,8 @@ export type GroupSummary = {
   hosted?: true
   // Read-only discovered hosted Space row from /v1/spaces/list before enrolling on this device.
   discovered?: true
+  /** Why the Group cannot be read right now (a code). From the client it then has no more than its last known name. */
+  unreachable?: string
   spaceId?: string
   owned?: boolean
   epoch?: number
@@ -601,6 +603,10 @@ export interface GroupCreationAdapter {
   displayName: string
   /** The profile's chat Group client can pair with its own server and create there (D4). */
   servers?: boolean
+  /** False while creating a hosted Group needs a sign-in first. */
+  signedIn?: boolean
+  /** The service can add the chosen agents to the new Group after a separate yes (`add_agents`). Not offered otherwise. */
+  addsAgents?: boolean
   // Consume private input once. Only the resulting one-use handle enters a request.
   protectInput(value: string): string
   'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>

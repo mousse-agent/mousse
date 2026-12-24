@@ -1,5 +1,6 @@
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
+import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
 /**
  * An open edit of a queued message. It is kept by thread in the app store, outside the conversation drawn for one
@@ -83,16 +84,23 @@ export function queuedWords(content: string, origin: QueuedMessage['origin']): s
   return agentMessageWords(content, origin)
 }
 
-/** A queued message's content split into the text a person typed and the composer markers after it. */
+/**
+ * A queued message's content split into the text a person typed and the composer markers after it. The text that
+ * stands for images sent without words (`IMAGE_ONLY_TEXT`) was not typed, so it is not part of either.
+ */
 export function splitQueuedContent(content: string): { text: string; markers: string } {
   const at = content.search(MARKER_START)
-  if (at < 0) return { text: content.trim(), markers: '' }
-  return { text: content.slice(0, at).trim(), markers: content.slice(at).trim() }
+  const text = (at < 0 ? content : content.slice(0, at)).trim()
+  return { text: text === IMAGE_ONLY_TEXT ? '' : text, markers: at < 0 ? '' : content.slice(at).trim() }
 }
 
-/** `content` with its typed text replaced by `text`; the markers are kept as they are. */
+/**
+ * `content` with its typed text replaced by `text`; the markers are kept as they are, and so is what the agent reads
+ * for images sent without words when `text` adds none.
+ */
 export function queuedContentWithText(content: string, text: string): string {
-  return [text.trim(), splitQueuedContent(content).markers].filter(Boolean).join('\n\n')
+  const unsaid = content.trim().startsWith(IMAGE_ONLY_TEXT) && !splitQueuedContent(content).text ? IMAGE_ONLY_TEXT : ''
+  return [text.trim() || unsaid, splitQueuedContent(content).markers].filter(Boolean).join('\n\n')
 }
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */

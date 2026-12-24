@@ -41,6 +41,7 @@ export function serverCreation(
     recoveryScope: hosted?.recoveryScope ?? scope.recoveryScope,
     displayName: hosted?.displayName ?? scope.displayName,
     servers: true,
+    signedIn: hosted?.signedIn,
     usage: hosted?.usage,
     protectInput(value) {
       const handle = crypto.randomUUID()

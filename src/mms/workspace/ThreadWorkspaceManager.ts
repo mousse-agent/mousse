@@ -15,7 +15,8 @@ import { movedFilesNotice, moveFilesToSnapshotAsync, snapshotOriginAsync, takeSn
 import { waitForFolderAccess } from '../files/folderAccess'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { runIsolatedCheckout } from './isolatedCheckout'
-import { addWorktree, checkoutInputsKey, checkoutLayoutKey, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
+import { addWorktree, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, LONG_PATHS, populateWorktree, registerWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from '../worktree/worktreeCheckout'
+import { writeWorktreeFiles } from '../worktree/spareWorktree'
 import { loadSnapshotWorkspaceMetadataAsync } from './SnapshotWorkspace'
 import { recordWorktreeMade, threadWorktreeMade, worktreeListFor, type WorktreeRecord } from '../worktree/WorktreeList'
 import { bringBackSavedAsync, releaseUnusedWorktreeAsync } from '../worktree/worktreeSave'
@@ -23,7 +24,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
 import { getMousseHomeDir } from '../data/paths'
-import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf } from '../worktree/worktreeLayout'
+import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, spareWorktreeBase, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseHandle } from '../git/RepositoryLease'
 import { resolveRepositoryIdentity, resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireForkCheckpoint, readForkCheckpointPin } from './forkCheckpointPin'
@@ -51,17 +52,10 @@ import { settlesItself } from '../../shared/resourceLifecycle'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { branchOfHeadRef, forgetRepositoryFacts, repositoryFacts } from '../git/repositoryFacts'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
-import { readRepoTrustAtAsync, repoTrustPathAsync } from '../git/repoTrust'
 import { checkoutProcessRecordAbsent, checkoutRegistrationIdentity, checkoutWriterGone, clearUnindexedCheckoutFiles, readCheckoutProcess, recoverCheckoutIndex, saveCheckoutProcess, trackCheckoutGit, type CheckoutProcessRecord } from './checkoutProcess'
 
 /** A worktree prepared for a new thread and never claimed was removed (`ThreadWorkspaceManager.releasePrepared`). */
 export const PREPARED_RELEASE_OPERATION = 'workspace-prepared-release'
-
-/** Identifies the trusted Git filter settings used for a prepared checkout. */
-async function checkoutTrustKey(commonDir: string): Promise<string> {
-  const trust = await readRepoTrustAtAsync(await repoTrustPathAsync(commonDir))
-  return createHash('sha256').update(JSON.stringify(trust)).digest('hex')
-}
 
 /** True for a pending journal record that a live writer is still finishing (`liveCheckpointTest`), so it waits on nothing yet. */
 export type InFlightTest = (entry: Pick<ThreadJournalRecord, 'operationType' | 'state'>) => boolean
@@ -78,12 +72,6 @@ async function git(cwd: string, args: string[], userRequested?: UserAction): Pro
   if (ran.error || ran.status !== 0) throw gitRunError(argv, ran)
   return ran.stdout.trim()
 }
-
-/**
- * For this one command only, on Windows: Git may check out files past the 260-character path limit. The person's own Git
- * settings are never changed.
- */
-const LONG_PATHS: readonly string[] = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
 
 /** `Thread.worktreeStartSha` from the thread folder's meta.json, when it holds a full commit id. */
 function threadFolderWorktreeStart(location: string): string | undefined {
@@ -507,6 +495,7 @@ export class ThreadWorkspaceManager {
     let repositoryLease: RepositoryLeaseHandle | undefined
     const operationId = crypto.randomUUID()
     const preparedAt = new Date().toISOString()
+    const startedAt = performance.now()
     let registered = false
     try {
       if (heldThreadLease) assertHeldThreadLease(this.threadDirectory, heldThreadLease)
@@ -626,15 +615,28 @@ export class ThreadWorkspaceManager {
       // In the worktree list as soon as Git registers it, before its files are written.
       await this.recordInWorktreeList(threadId, worktreePath, repository.repositoryId, branch)
       let effectiveCheckout: string | undefined
-      await populateWorktree({
-        worktreePath, plan: checkoutPlan, ...writer, signal,
+      const registeredAt = performance.now()
+      const files = await writeWorktreeFiles({
+        worktreePath, commit: head, plan: checkoutPlan, ...writer, signal,
         beforeCheckout: async () => {
           if (registration.identity !== await checkoutRegistrationIdentity(await this.assertRegisteredAt(provisioning))) {
             throw new Error('The worktree registration changed before checkout.')
           }
         },
-        beforeWorktreeFiles: options.prepared ? async () => { effectiveCheckout = await checkoutInputsKey(worktreePath) } : undefined
+        beforeWorktreeFiles: options.prepared ? async () => { effectiveCheckout = await checkoutInputsKey(worktreePath) } : undefined,
+        // A pull request's files are never written with the settings a spare is made with.
+        spare: options.untrusted ? undefined : {
+          home: getMousseHomeDir(),
+          base: spareWorktreeBase(worktreePath, { home: getMousseHomeDir(), repositoryId: repository.repositoryId }),
+          repositoryId: repository.repositoryId,
+          commonDir: repository.gitCommonDirectory,
+          checkout: repository.primaryCheckoutPath,
+          top: repository.gitTopLevel,
+          adminDir,
+          clearStopped: () => clearUnindexedCheckoutFiles(worktreePath, adminDir, async (args, input) => String(await worktreeGit(worktreePath, [...LONG_PATHS, ...args], input)))
+        }
       })
+      const filesAt = performance.now()
       if (registration.identity !== await checkoutRegistrationIdentity(await this.assertRegisteredAt(provisioning))) {
         throw new Error('The worktree registration changed during checkout.')
       }
@@ -685,6 +687,9 @@ export class ThreadWorkspaceManager {
         details: { intentSequence: intent.sequence, head, branch, retainedRef, effectiveCheckout }
       })
       atomicWriteJsonSync(this.workspacePath, metadata)
+      const ms = (from: number, to: number): number => Math.round(to - from)
+      // `ms` counts from the thread's lease on; `filesMs` includes `waitedMs`, spent on a spare that was being written.
+      console.info('[worktree] made', { threadId, files: files.from, ms: ms(startedAt, performance.now()), registerMs: ms(startedAt, registeredAt), filesMs: ms(registeredAt, filesAt), waitedMs: files.waitedMs })
       if (baseline) await recordCheckoutIdentity(this.threadDirectory, worktreePath, snapshotSha!)
       noteThreadBranchChanged(threadId)
       if (nameFrom) this.nameBranchLater(threadId, branch, nameFrom, signal)

@@ -1,4 +1,5 @@
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import { heardPartsOf } from '../../shared/heardReply'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../shared/bots/personal/fileAccess'
 import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../shared/bots/personal/localServers'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
@@ -164,6 +165,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!text(p.messageId, 200) || !['10m', '1h', 'tomorrow'].includes(p.choice as string)) throw new DomainRpcError('invalid_params', 'Choose a reminder and snooze time.')
       break
     case 'bots.reminders.cancel':
+    case 'bots.reminders.restore':
       if (typeof p.reminderId !== 'string' || !/^rem_[0-9a-f-]{36}$/.test(p.reminderId)) throw new DomainRpcError('invalid_params', 'A reminder id is required')
       break
     case 'bots.chat.markRead':
@@ -179,6 +181,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       // One emoji (a flag or a family is several code points), or null to remove it.
       if (p.emoji !== null && !isReaction(p.emoji)) throw new DomainRpcError('invalid_params', 'The reaction is one emoji, or null')
+      break
+    case 'bots.chat.heard':
+      if (!heardPartsOf(p.parts)) throw new DomainRpcError('invalid_params', 'parts say what was not heard of a reply')
       break
     case 'bots.settings.undo':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
@@ -218,6 +223,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.model !== undefined && !text(p.model, MAX_BOT_MODEL_CHARS)) throw new DomainRpcError('invalid_params', MODEL_NAME_TEXT)
       break
     }
+    case 'bots.schedules.setPaused':
+      if (typeof p.paused !== 'boolean') throw new DomainRpcError('invalid_params', 'paused must be true or false')
+    // falls through: it names a schedule too
     case 'bots.schedules.remove':
       if (typeof p.scheduleId !== 'string' || !SCHEDULE_ID.test(p.scheduleId)) throw new DomainRpcError('invalid_params', 'A schedule id is required')
       break
@@ -324,9 +332,11 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.browser.resumeAsk': return bots.resumeBrowserAsk(botId, p.workId as string, p.askId as string)
     case 'bots.reminders.snooze': return bots.reminderSnooze(botId, p.messageId as string, p.choice as import('../../shared/bots/personal/chat').BotSnoozeChoice)
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
+    case 'bots.reminders.restore': return bots.reminderRestore(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.typing': return bots.typing(botId)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.chat.heard': return bots.noteHeard(botId, heardPartsOf(p.parts)!)
     case 'bots.settings.undo': return bots.undoSettings(botId, p.messageId as string)
     case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
@@ -348,6 +358,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reset': return bots.reset(botId)
     case 'bots.facePicture.save': return bots.facePictureSave(botId, p.key as string, Buffer.from(p.png as string, 'base64'))
     case 'bots.schedules.remove': return bots.removeSchedule(botId, p.scheduleId as string)
+    case 'bots.schedules.setPaused': return bots.setSchedulePaused(botId, p.scheduleId as string, p.paused as boolean)
     // WP6's handlers, over the profile's memory (their own checks: an entry id like m12, a folder that exists).
     case 'bots.memory.list':
     case 'bots.memory.forget':

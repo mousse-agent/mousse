@@ -133,4 +133,38 @@ describe('ComposerQuestionModal', () => {
     expect(sendFromComposer('', [screen])).toBeNull()
     expect(sendFromComposer('Small')).toEqual({ answers: { constructor: '', size: 'Small' }, attachments: { constructor: [screen] } })
   })
+
+  // Refusing ends the workflow, so only its own button does it: no Skip, no Escape, no message of the composer's.
+  it('a workflow step is allowed or refused with its two buttons', () => {
+    const step: UserQuestion = { id: 'step', prompt: 'Workflow “N” wants to run a script (step s).', options: [{ id: 'allow', label: 'Allow' }, { id: 'refuse', label: 'Refuse' }], workflow: 'allow' }
+    open([step], { composerHasMessage: true })
+    expect(host.querySelector('[role=dialog]')!.getAttribute('aria-label')).toBe('A workflow waits for you')
+    expect(footer()).toEqual(['Refuse', 'Allow'])
+    key(host.querySelector('.composer-question-modal')!, 'Escape')
+    expect(dismissed).toBe(0)
+    click(button('Refuse'))
+    click(button('Allow'))
+    expect(submitted).toEqual([{ step: 'refuse' }, { step: 'allow' }])
+  })
+
+  it('a workflow question takes one of its choices, or typed text when it has none', () => {
+    const step: UserQuestion = { id: 'step', prompt: 'Workflow “N” asks (step q): Which?', options: [{ id: '0', label: 'May' }, { id: '1', label: 'June' }], workflow: 'ask' }
+    open([step])
+    expect([...host.querySelectorAll('.composer-question-option')].map((node) => node.textContent)).toEqual(['May', 'June'])
+    click(option('June'))
+    click(button('Submit'))
+    act(() => root.unmount())
+    root = createRoot(host)
+    open([{ ...step, options: [] }])
+    const field = host.querySelector<HTMLInputElement>('input')!
+    expect(document.activeElement).not.toBe(field)
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'July')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    click(button('Submit'))
+    expect(submitted).toEqual([{ step: '1' }, { step: 'July' }])
+    click(button('Stop workflow'))
+    expect(dismissed).toBe(1)
+  })
 })

@@ -12,6 +12,7 @@ import {
   type LegacySent,
   type LegacyTabRequest
 } from './legacyBotBrowser'
+import { heardPartsOf } from '../../../shared/heardReply'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
@@ -589,6 +590,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // One emoji, or null to take the reaction off.
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
       break
+    case 'bots.chat.heard':
+      ok(heardPartsOf(p.parts) !== null)
+      break
     // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
     case 'bots.settings.undo':
       ok(text(p.messageId, 200))
@@ -596,8 +600,11 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
         throw new NetError('forbidden', 'Only a person at a Mousse window undoes this.', { details: { reason: 'person_only' } })
       break
     case 'bots.reminders.cancel':
+    case 'bots.reminders.restore':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
       break
+    case 'bots.schedules.setPaused':
+      ok(typeof p.paused === 'boolean')
     case 'bots.schedules.remove':
       ok(typeof p.scheduleId === 'string' && SCHEDULE_ID.test(p.scheduleId))
       break
@@ -1812,6 +1819,7 @@ export function remoteBotMethods(options: {
     }),
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
     method('bots.chat.typing', async (p, port) => port.typing(botId(p))),
+    method('bots.chat.heard', async (p, port) => port.noteHeard(botId(p), heardPartsOf(p.parts)!)),
     method(
       'bots.asks.answer',
       async (p, port, context) => {
@@ -2061,9 +2069,18 @@ export function remoteBotMethods(options: {
         if (!port.get(botId(p)).reminders?.some((item) => item.id === p.reminderId)) gone('This reminder')
       })
     ),
+    // Undo on its row: the reminder was cancelled a moment ago, so it is no longer among the waiting ones.
+    method('bots.reminders.restore', async (p, port) => remoteBotDetail(port.reminderRestore(botId(p), p.reminderId as string))),
     method(
       'bots.schedules.remove',
       async (p, port) => remoteBotDetail(port.removeSchedule(botId(p), p.scheduleId as string)),
+      first((p, port) => {
+        if (!port.get(botId(p)).runs.some((item) => item.id === p.scheduleId)) gone('This schedule')
+      })
+    ),
+    method(
+      'bots.schedules.setPaused',
+      async (p, port) => remoteBotDetail(port.setSchedulePaused(botId(p), p.scheduleId as string, p.paused as boolean)),
       first((p, port) => {
         if (!port.get(botId(p)).runs.some((item) => item.id === p.scheduleId)) gone('This schedule')
       })

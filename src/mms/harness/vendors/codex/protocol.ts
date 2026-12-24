@@ -342,6 +342,8 @@ export interface CodexRequestMap {
   'thread/resume': { params: ThreadResumeParams; result: ThreadResumeResponse }
   'thread/fork': { params: ThreadForkParams; result: ThreadForkResponse }
   'thread/unsubscribe': { params: { threadId: string }; result: ThreadUnsubscribeResponse }
+  /** Deletes a thread for good: its session file and what Codex records of it (Codex 0.177 and later). */
+  'thread/delete': { params: { threadId: string }; result: Record<string, never> }
   /** Compacts the thread's context now; it runs as a turn and ends with that turn's `turn/completed`. */
   'thread/compact/start': { params: { threadId: string }; result: Record<string, never> }
   'turn/start': { params: TurnStartParams; result: TurnStartResponse }

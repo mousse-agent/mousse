@@ -84,6 +84,8 @@ describe('the bot method table', () => {
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',
       'bots.chat.typing': 'use',
+      // What the owner did not hear of the bot's reply in voice chat: about its chat, as chat is.
+      'bots.chat.heard': 'use',
       'bots.questions.answer': 'use',
       'bots.questions.skip': 'use',
       'bots.reminders.snooze': 'use',
@@ -130,7 +132,9 @@ describe('the bot method table', () => {
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',
+      'bots.reminders.restore': 'full',
       'bots.schedules.remove': 'full',
+      'bots.schedules.setPaused': 'full',
       'bots.permissions.set': 'full',
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',

@@ -16,6 +16,7 @@ import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
+import type { HeardPart } from '../../../shared/heardReply'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -564,7 +565,7 @@ export interface BotEngineHost {
    * The bots' schedules, in the shared scheduled-job store (`BotScheduleBook`): automations whose Who is the bot. The
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
    */
-  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'removeAll'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
+  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'setPaused' | 'removeAll'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
   /** Per-schedule progress in bot memory; pending reports are published only on successful completion. */
   progress?: Pick<BotMemoryStore, 'stageProgress' | 'finishProgress' | 'progress'>
   ownerAskMemory?: BotMemoryStore
@@ -654,6 +655,10 @@ export interface BotEngineHost {
   offerAccess?: Pick<BotOfferAccessStore, 'open'>
   /** The owner's other devices, for New bot's Devices step (`BotReachPort.devices`); undefined while Bridge is off. */
   devices?(): Promise<BotDeviceChoice[] | undefined>
+  /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */
+  noteHeard?(threadId: string, parts: HeardPart[]): void
+  /** Drops those notes: the owner removed the replies they are about. */
+  forgetHeard?(threadId: string): void
   /** The secrets a thread's agents may use (the bot's home thread: the bot's), by name and label, never a value. */
   secretsHeld?(threadId: string): Array<{ name: string; label?: string }>
   /**
@@ -764,6 +769,18 @@ export const BOT_JOURNAL_ERROR: BotError = { text: 'I can\'t save my work. Free 
 /** Work and reminders (docs/plans/bot-always-free.md). */
 const MAX_WORK_TITLE_CHARS = 80
 const MAX_REMINDER_TEXT_CHARS = 2_000
+/** A reminder a row shows (`reminder` card): the bot's own one-off reminder, not a wake, work's own, or a snoozed copy. */
+export const rowReminder = (reminder: Pick<BotReminderRow, 'wake' | 'workId' | 'snoozedFrom'>): boolean => !reminder.wake && !reminder.workId && !reminder.snoozedFrom
+
+/**
+ * An automation's card: its name and line (`label`), and its said words and its time apart (`say`, `time`), whole, so a
+ * row never has to take them back out of a line that may be cut.
+ */
+const automationCard = (schedule: Pick<BotScheduleEntry, 'jobId' | 'name' | 'label' | 'say' | 'cadence'>): BotCard =>
+  ({ type: 'automation', jobId: schedule.jobId, name: schedule.name, label: schedule.label, ...(schedule.say !== undefined ? { say: schedule.say } : {}), time: schedule.cadence })
+
+/** How long after the owner cancels a reminder from its row Undo can bring it back (the row offers it for 5 s). */
+const REMINDER_UNDO_MS = 60_000
 /** The longest the reminder timer waits before it looks again (a far timer would overflow, and clocks move). */
 const REMINDER_REARM_MS = 6 * 60 * 60_000
 /** A delayed watchdog callback detects sleep without an app-process resume event. */
@@ -1436,7 +1453,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return tellingClass({ message, scheduleLine: input.scheduleLine, ownerTurn: !!activation && memoryLaneOf(activation) === 'chat',
           reminder: !!reminder, reminderOwner: reminder?.ownerSet, quiet: this.quietReport(this.store.message(message.id)!.botId, message) })
       },
-      schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt })),
+      schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt,
+        ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}), createdBy: schedule.createdBy })),
       // The threads it started that still work: it is busy while it manages them.
       launched: (botId) => this.launchedThreads(botId),
       watchers: (botId) => this.watchers.list(botId).map((view) => ({ id: view.id, title: view.title, command: view.command, startedAt: view.startedAt, until: view.until, ...(view.lastLine ? { lastLine: view.lastLine } : {}) })),
@@ -1815,9 +1833,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The 30-day purge of deleted bots (§5.3.3): their memory (`BotMemoryAdmin.purge`), threads
    * (deleted for good; the home thread takes the threads it owns along), chat, schedules,
-   * definition and files folder. Run history in the run database and the runtimes' session files
-   * are not purged by this build; the log says so rather than claim they are gone. Each bot is
-   * purged on its own: a failure is retried at the next sweep.
+   * definition and files folder. Run history in the run database is not purged by this build; the
+   * log says so rather than claim it is gone. Each bot is purged on its own: a failure is retried
+   * at the next sweep.
    */
   sweepDeleted(now: number = this.now()): Promise<string[]> {
     // One sweep at a time: a second caller gets the one that runs.
@@ -1877,7 +1895,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.markCleaned(botId)
     })
     for (const thread of threads) this.known.delete(thread.threadId)
-    console.info('a deleted bot was purged; its run history and runtime session files are kept by their own stores', { botId })
+    console.info('a deleted bot was purged; the run database keeps its run history', { botId })
   }
 
   /** Purges deleted bots past their 30 days (after the profile has started). */
@@ -13659,6 +13677,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     // Deleted once the turns stopped, so a turn ending meanwhile adds no row to the cleared chat.
     this.store.db.transaction(() => this.store.deleteMessages(botId))
+    this.forgetHeard(botId)
     this.dropWebPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
@@ -13736,6 +13755,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const instanceId of new Set(limited)) {
       try { this.host.models?.clearLimited?.(instanceId) } catch { /* the next limit marks it again */ }
     }
+    this.forgetHeard(botId)
     this.host.memory?.reset(botId)
     this.armDue()
     this.changed({ botId })
@@ -13751,6 +13771,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   ownerTyping(botId: string): void {
     this.entry(botId)
     this.typing.signal(botId)
+  }
+
+  /** `bots.chat.heard`: its chat's agent, on its home thread, is told what the owner did not hear of its replies. */
+  ownerHeard(botId: string, parts: HeardPart[]): void {
+    this.entry(botId)
+    const home = this.store.registry(botId)?.homeThreadId
+    if (home) this.host.noteHeard?.(home, parts)
+  }
+
+  /** The chat's replies are gone, so what was not heard of them is no longer told. A turn that only starts over keeps it. */
+  private forgetHeard(botId: string): void {
+    const home = this.store.registry(botId)?.homeThreadId
+    if (home) this.host.forgetHeard?.(home)
   }
 
   /** `bots.chat.markRead`: the unread count drops to what follows `seq`. */
@@ -13774,12 +13807,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // keeps that device: its runs are held to it too.
       add: (botId, schedule, from) => {
         const added = this.addSchedule(botId, schedule, 'bot', from ? this.timerOwnerSet(botId, from) : false, this.deviceOfId(botId, from), this.ownerBegan(from))
-        if (from) keepMousseCard(from, { type: 'automation', jobId: added.jobId, name: added.name, label: added.label })
-        return { scheduleId: added.scheduleId, label: added.label, ...(from ? { card: true as const } : {}) }
+        // Shown as a row when the message has room for it; else its chip says it.
+        const shown = from ? keepMousseCard(from, automationCard(added)) : false
+        return { scheduleId: added.scheduleId, label: added.label, ...(shown ? { card: true as const } : {}) }
       },
       remove: (botId, scheduleId) => this.removeSchedule(botId, scheduleId),
       done: (threadId, why) => this.completeSchedule(threadId, why),
-      list: (botId) => this.listSchedules(botId)
+      // Listed in the chat, each shows on the turn's message as the same row a new one does: live, with Pause and Cancel.
+      list: (botId, from) => {
+        const listed = this.listSchedules(botId)
+        // Only the bot's own: one the owner made in Automations is theirs to change there, not from the bot's reply.
+        if (from) for (const schedule of this.schedulesOf(botId)) if (schedule.createdBy === 'bot') keepMousseCard(from, automationCard(schedule))
+        return listed
+      }
     },
     // A look the bot changes merges into the one it has, then goes the owner's way (`setProfile`), so the app's face
     // changes at once.
@@ -13887,13 +13927,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       output: (botId, watcherId) => this.watchers.output(botId, watcherId)
     },
     reminders: {
-      add: (botId, from, input) => this.addReminder(botId, from, input),
-      // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up.
-      list: (botId) => this.store.waitingReminders(botId).filter((reminder) => !reminder.workId).map((reminder) => ({
-        reminderId: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet,
-        ...(reminder.work ? { work: reminder.work.title } : {}),
-        ...(reminder.wake ? { wake: reminder.event ? (reminder.fired ? 'happened; you wake soon' : wakeEventLabel(reminder.event)) : 'at its time' } : {})
-      })),
+      // The turn's message shows it as a row, live, with Cancel (as a new automation's card does).
+      add: (botId, from, input) => {
+        const added = this.addReminder(botId, from, input)
+        // Shown as a row when the message has room for it; else its chip says it. Never a snoozed copy or a wake.
+        const reminder = this.store.reminder(added.reminderId)
+        const shown = !!reminder && rowReminder(reminder) && keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: reminder.text, dueAt: added.dueAt })
+        return { ...added, ...(shown ? { card: true as const } : {}) }
+      },
+      // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up. Listed
+      // in the chat, each reminder (not a wake: the bot's own follow-up) shows on the turn's message as a row too.
+      list: (botId, from) => {
+        const waiting = this.store.waitingReminders(botId).filter((reminder) => !reminder.workId)
+        // Only the bot's own reminders: not a wake (its follow-up), nor one the owner snoozed (theirs, on its message).
+        if (from) for (const reminder of waiting) if (rowReminder(reminder)) keepMousseCard(from, { type: 'reminder', reminderId: reminder.id, text: reminder.text, dueAt: reminder.dueAt })
+        return waiting.map((reminder) => ({
+          reminderId: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet,
+          ...(reminder.work ? { work: reminder.work.title } : {}),
+          ...(reminder.wake ? { wake: reminder.event ? (reminder.fired ? 'happened; you wake soon' : wakeEventLabel(reminder.event)) : 'at its time' } : {})
+        }))
+      },
       cancel: (botId, reminderId) => {
         const reminder = this.store.reminder(reminderId)
         if (!reminder || reminder.botId !== botId) return false
@@ -14942,6 +14995,38 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const wake = row.idempotencyKey.startsWith(`${RESUME_KEY_PREFIX}wake:`) ? row.idempotencyKey.slice(RESUME_KEY_PREFIX.length + 5)
       : row.idempotencyKey.startsWith('wake:') ? row.idempotencyKey.slice(5) : undefined
     return wake ? this.store.reminder(wake)?.replyTo ?? undefined : undefined
+  }
+
+  /** Reminders the owner cancelled from their rows, and when: Undo may bring one back for a moment (`restoreReminder`). */
+  private readonly ownerCancels = new Map<string, number>()
+
+  /**
+   * The owner cancels a reminder (`bots.reminders.cancel`, from its row or About): it is cancelled at once, so it is
+   * never said meanwhile, and for `REMINDER_UNDO_MS` its row's Undo can bring it back.
+   */
+  cancelReminderForOwner(botId: string, reminderId: string): boolean {
+    const cancelled = this.tools.reminders.cancel(botId, reminderId)
+    if (!cancelled) return false
+    const now = this.now()
+    for (const [id, at] of this.ownerCancels) if (now - at > REMINDER_UNDO_MS) this.ownerCancels.delete(id)
+    this.ownerCancels.set(reminderId, now)
+    return true
+  }
+
+  /**
+   * Undo on a reminder row (`bots.reminders.restore`): a reminder the owner cancelled within `REMINDER_UNDO_MS` waits
+   * again, and is said at its time (at once, if that passed meanwhile). Only a row's kind of reminder (`rowReminder`):
+   * never a wake, work's own, or a snoozed copy. False when it can't come back.
+   */
+  restoreReminder(botId: string, reminderId: string): boolean {
+    const at = this.ownerCancels.get(reminderId)
+    this.ownerCancels.delete(reminderId)
+    const reminder = this.store.reminder(reminderId)
+    if (at === undefined || this.now() - at > REMINDER_UNDO_MS || reminder?.botId !== botId || !rowReminder(reminder)) return false
+    if (!this.store.restoreReminder(reminderId)) return false
+    this.armDue()
+    this.changed({ botId })
+    return true
   }
 
   /** `remind`: a one-off reminder of this bot, said (or its work started) at `dueAt`. */
@@ -16804,7 +16889,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   schedulesOf(botId: string): BotScheduleEntry[] {
     return (this.host.schedules?.list(botId) ?? []).map(schedule => {
       const page = new PageChecks(this.store).read(botId, schedule.scheduleId)
-      return page ? { ...schedule, label: `${schedule.label} · runs when ${new URL(page.url).host} changes` } : schedule
+      const watch = page ? ` · runs when ${new URL(page.url).host} changes` : ''
+      return page ? { ...schedule, label: `${schedule.label}${watch}`, cadence: `${schedule.cadence}${watch}` } : schedule
     })
   }
 
@@ -17011,6 +17097,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.dropRemovedScheduleRuns(botId)
     if (removed) this.changed({ botId })
     return removed
+  }
+
+  /** The owner pauses or resumes one of the bot's schedules from its row (`bots.schedules.setPaused`). */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): boolean {
+    this.entry(botId)
+    const found = this.host.schedules?.setPaused(botId, scheduleId, paused) ?? false
+    if (found) this.changed({ botId })
+    return found
   }
 
   listSchedules(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; leftOff?: string }> {

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
+import { readRepoTrustAtAsync, repoTrustPathAsync } from '../git/repoTrust'
 import { withGitDiskAdmission } from '../git/gitSpawn'
 import { gitRunError, LISTING_MAX_BUFFER, runGitProcess, type GitProcessObserver } from '../git/runGitProcess'
 
@@ -21,9 +22,15 @@ export { CHECKOUTS_PER_DISK_DEFAULT, withCheckoutSlot } from './checkoutSlots'
  *   (`extensions.worktreeConfig`), which Mousse never turns on by itself; without them, or without the file, the
  *   worktree is refused before anything is made.
  *
- * A copy-on-write clone of a cached checkout (#765) can replace the writing here; the plan stays the same.
+ * A thread's worktree can also take its files from the repository's spare worktree (`spareWorktree.ts`).
  */
 export const SPARSE_CHECKOUT_SETTING = 'mousse.sparseCheckout'
+
+/**
+ * For one command only, on Windows: Git may check out files past the 260-character path limit. The person's own Git
+ * settings are never changed.
+ */
+export const LONG_PATHS: readonly string[] = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
 
 export interface WorktreeCheckoutPlan {
   /** Global `-c` options for the commands that write the worktree's files. */
@@ -44,7 +51,8 @@ export type WorktreeGit = (cwd: string, args: string[], input?: string, observer
 
 const CHECKOUT_CONFIGURATION = 'checkout\\.|filter\\.|lfs\\.|submodule\\.|extensions\\.|core\\.(autocrlf|eol|safecrlf|symlinks|ignorecase|precomposeunicode|protecthfs|protectntfs|checkroundtripencoding|attributesfile|sparsecheckout|sparsecheckoutcone)$|index\\.sparse$'
 
-async function checkoutConfig(cwd: string, run: WorktreeGit, args: string[]): Promise<string> {
+/** What a Git command that reads settings prints; nothing when none is set. */
+export async function checkoutConfig(cwd: string, run: WorktreeGit, args: string[]): Promise<string> {
   try {
     return String(await run(cwd, args))
   } catch (error) {
@@ -55,8 +63,14 @@ async function checkoutConfig(cwd: string, run: WorktreeGit, args: string[]): Pr
   }
 }
 
-/** Checkout config and attribute/sparse files outside HEAD that can change the bytes or layout written by Git. */
-export async function checkoutInputsKey(cwd: string): Promise<string> {
+/**
+ * Checkout config and attribute/sparse files outside HEAD that can change the bytes or layout written by Git.
+ *
+ * `anyWorktree`: a key that two worktrees of one repository share when Git writes the same files in both. The sparse
+ * patterns are a file of each worktree, so they count by their content only. Attributes read from a commit named in the
+ * settings (`attr.tree`) can change while the settings stay the same, so there is no such key then and this throws.
+ */
+export async function checkoutInputsKey(cwd: string, options: { anyWorktree?: boolean } = {}): Promise<string> {
   const config = (args: string[]) => checkoutConfig(cwd, worktreeGit, args)
   const [settings, locations, global, system, configured] = await Promise.all([
     config(['config', '-z', '--get-regexp', '^(' + CHECKOUT_CONFIGURATION + ')']),
@@ -66,23 +80,32 @@ export async function checkoutInputsKey(cwd: string): Promise<string> {
     config(['config', '--path', '--get', 'core.attributesFile'])
   ])
   const files = String(locations).trimEnd().split(/\r?\n/)
+  const sparse = files[1]
+  if (options.anyWorktree && (process.env.GIT_ATTR_SOURCE || await config(['config', '--get', 'attr.tree']))) throw new Error('Git reads attributes from a commit named in its settings.')
   const home = process.env.HOME || homedir()
   files.push(global.trimEnd() || configured.trimEnd() || resolve(process.env.XDG_CONFIG_HOME || resolve(home, '.config'), 'git', 'attributes'))
   if (system.trimEnd()) files.push(system.trimEnd())
   const contents = await Promise.all(files.map(async (path) => {
-    if (path === '/dev/null' || process.platform === 'win32' && /^nul:?$/i.test(path)) return [path, null]
+    const name = options.anyWorktree && path === sparse ? 'info/sparse-checkout' : path
+    if (path === '/dev/null' || process.platform === 'win32' && /^nul:?$/i.test(path)) return [name, null]
     try {
       const file = resolve(cwd, path)
       if (!(await stat(file)).isFile()) throw new Error('The Git checkout settings refer to a non-file: ' + file)
       const hash = createHash('sha256')
       for await (const chunk of createReadStream(file)) hash.update(chunk)
-      return [path, hash.digest('hex')]
+      return [name, hash.digest('hex')]
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      return [path, null]
+      return [name, null]
     }
   }))
   return createHash('sha256').update(JSON.stringify([settings, contents, process.env.GIT_ATTR_SOURCE, process.env.GIT_ATTR_NOSYSTEM])).digest('hex')
+}
+
+/** Identifies the repository's Git filters the person trusted, which write files as they check them out. */
+export async function checkoutTrustKey(commonDir: string): Promise<string> {
+  const trust = await readRepoTrustAtAsync(await repoTrustPathAsync(commonDir))
+  return createHash('sha256').update(JSON.stringify(trust)).digest('hex')
 }
 
 /** Git for these commands: the repository's own programs never run (`withoutRepoProgramsAsync`). */

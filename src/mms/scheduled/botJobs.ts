@@ -125,6 +125,10 @@ export interface BotScheduleEntry {
   name: string
   /** "every weekday · 09:00". */
   label: string
+  /** The fixed line it says with no model run (`say`). */
+  say?: string
+  /** Its time alone, as `label` says it after the said line: "every weekday · 09:00 · until Fri 21 Nov". */
+  cadence: string
   createdBy: 'owner' | 'bot'
   createdAt: string
   /** A model picked by hand for its runs, by name; absent: the bot's Work rows. */
@@ -145,6 +149,8 @@ export interface BotScheduleJobs {
   createJob(input: Parameters<import('./ScheduledJobStore').ScheduledJobStore['createJob']>[0], options?: Parameters<import('./ScheduledJobStore').ScheduledJobStore['createJob']>[1]): ScheduledJob
   updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   deleteJob(id: string): boolean
+  pauseJob(id: string): ScheduledJob | null
+  resumeJob(id: string): ScheduledJob | null
   wake(): void
 }
 
@@ -221,6 +227,8 @@ export class BotScheduleBook {
       prompt: job.prompt,
       name: job.name,
       label: `${job.bot.say !== undefined ? `Says “${job.bot.say}” · ` : ''}${this.jobLabelOf(when, job)}${scheduleEndLabel(job.expiresAt)}`,
+      ...(job.bot.say !== undefined ? { say: job.bot.say } : {}),
+      cadence: `${this.jobLabelOf(when, job)}${scheduleEndLabel(job.expiresAt)}`,
       createdBy: job.bot.createdBy,
       createdAt: job.createdAt,
       ...(job.bot.model ? { model: job.bot.model } : {}),
@@ -327,6 +335,13 @@ export class BotScheduleBook {
     const removed = this.options.jobs.deleteJob(entry.jobId)
     if (removed) this.options.jobs.wake()
     return removed
+  }
+
+  /** Pauses or resumes one schedule, as Automations' Pause does; false when the bot has none with that id. */
+  setPaused(botId: string, scheduleId: string, paused: boolean): boolean {
+    const entry = this.get(botId, scheduleId)
+    if (!entry) return false
+    return Boolean(paused ? this.options.jobs.pauseJob(entry.jobId) : this.options.jobs.resumeJob(entry.jobId))
   }
 
   /** Every schedule of a bot goes (its purge). */

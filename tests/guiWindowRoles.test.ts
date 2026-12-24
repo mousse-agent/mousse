@@ -70,6 +70,7 @@ const senderContext = new AsyncLocalStorage<number>()
 const oldThreads = [{ id: 't1', name: 'First thread' }]
 const request = vi.fn(async (method: string, _params: unknown) => {
   if (method === 'threads.list') return { threads: oldThreads }
+  if (method === 'orchestrator.answerQuestions') return { ok: true }
   if (method === 'meetings.active') return { active: senderContext.getStore() === 2 }
   return { connection: senderContext.getStore() }
 })
@@ -540,6 +541,21 @@ it('refuses pill calls from main and refuses selection calls from the pill', asy
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
   expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
+})
+
+it('tells of a workflow step that asks on a thread at rest, once', () => {
+  const ask = () => deliver([main, pill], 'activity', { state: 'awaiting_input' }, 't2')
+  ask()
+  ask()
+  expect(electron.banners).toHaveLength(1)
+})
+
+it('an answer to a workflow step leaves a thread whose turn is over at rest', async () => {
+  await invoke('orchestrator:sendToThread', main, 't3', { content: '/invoices' })
+  deliver([main, pill], 'activity', { state: 'completed' }, 't3')
+  main.webContents.send.mockClear()
+  await invoke('orchestrator:answerQuestions', main, 'wf_1', { step: 'allow' }, 't3')
+  expect(main.webContents.send.mock.calls.filter(([channel]) => String(channel).startsWith('threads:activity'))).toEqual([])
 })
 
 describe('a voice chat speaks its replies instead of alerting', () => {

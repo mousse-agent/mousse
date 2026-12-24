@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { type StorageUsageEntry, type StorageUsagePart, type StorageUsageSnapshot } from '../src/shared/storage'
+import { usageParts, type StorageUsageEntry, type StorageUsagePart, type StorageUsageSnapshot } from '../src/shared/storage'
 import type { WorktreeOwner, WorktreeRecord } from '../src/mms/worktree/WorktreeList'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
@@ -170,6 +170,25 @@ describe('StorageUsageService', () => {
     const after = await w.service().measure({ refresh: true })
     about(only(after, 'worktrees', 't2'), 200)
     expect(only(after, 'worktrees', undefined)).toBeUndefined()
+  })
+
+  it('counts spare worktrees once, apart from the threads\' own', async () => {
+    const w = world({ minimal: true })
+    const id = 'ab'.repeat(16)
+    const base = join(w.root, 'repositories', id, 'worktrees')
+    file(join(base, 'threads', 't1', 'src.bin'), 256)
+    w.worktrees.push({ schemaVersion: 1, id: 'one', path: join(base, 'threads', 't1'), repositoryId: id, branch: 'b', owner: { kind: 'thread', profileId: 'test', threadId: 't1' }, lastUsedAt: at, keepReady: false, state: { kind: 'live' } })
+    file(join(base, 'threads', 'orphan', 'x.bin'), 100)
+    file(join(base, 'spare', 'ready', 'files', 'a.bin'), 512)
+    file(join(w.root, 'repositories', 'cd'.repeat(16), 'worktrees', 'spare', 'ready', 'files', 'b.bin'), 300)
+    const snapshot = await w.service().measure()
+    about(only(snapshot, 'worktrees', undefined, 'spare'), 512 + 300)
+    about(only(snapshot, 'worktrees', 't1'), 256)
+    about(only(snapshot, 'worktrees'), 100)
+    const parts = usageParts(snapshot.entries.map((entry) => ({ ...entry, machineId: 'local' })) as never, 'worktrees')
+    expect(parts.map(({ label }) => label)).toEqual(['Spare worktrees', 'Other worktrees'])
+    const disk = await measureTree(join(w.root, 'repositories'), { mode: 'usage', budgetMs: 10_000 })
+    expect(parts.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(disk.bytes)
   })
 
   it('splits Other into its parts, which with the rest add up to what the profile holds', async () => {

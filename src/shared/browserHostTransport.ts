@@ -424,13 +424,14 @@ export interface BrowserHostDetachParams {
  * `lease` names the surface for this host session; `epoch` is the control epoch the person's surface last showed.
  * `open` comes before the surface opens a tab of `threadId`: an erase still waiting for its browser session runs first,
  * and a failed one refuses the open. `used` says the person pressed or typed on a page nobody else's hold kept them off:
- * it takes a free tab for them, and never changes who has any other.
+ * it takes a free tab for them, and never changes who has any other. `gone` is no person's: a page closed its own tab.
  */
 export type BrowserHostControlParams =
   | { hostSessionId: string; lease: string; op: 'take' | 'release'; threadId: string; tabId: string; epoch: number; documentVersion: number }
   | { hostSessionId: string; lease: string; op: 'used'; threadId: string; tabId: string; documentVersion: number }
   | { hostSessionId: string; lease: string; op: 'closed'; threadId: string; tabId: string }
   | { hostSessionId: string; lease: string; op: 'open'; threadId: string }
+  | { hostSessionId: string; op: 'gone' }
   | { hostSessionId: string; lease: string; op: 'end' }
 
 export interface BrowserHostControlResult {
@@ -664,7 +665,9 @@ export function parseBrowserHostTabControl(value: unknown): BrowserHostTabContro
 
 /** `browser.host.control` params from main, checked field by field. */
 export function parseBrowserHostControlParams(value: unknown): BrowserHostControlParams | null {
-  if (!isPlainRecord(value) || !isValidHostSessionId(value.hostSessionId) || !isValidBrowserLease(value.lease)) return null
+  if (!isPlainRecord(value) || !isValidHostSessionId(value.hostSessionId)) return null
+  if (value.op === 'gone') return hasOnlyKeys(value, ['profileId', 'hostSessionId', 'op']) ? { hostSessionId: value.hostSessionId, op: 'gone' } : null
+  if (!isValidBrowserLease(value.lease)) return null
   if (value.op === 'end') {
     if (!hasOnlyKeys(value, ['profileId', 'hostSessionId', 'lease', 'op'])) return null
     return { hostSessionId: value.hostSessionId, lease: value.lease, op: 'end' }

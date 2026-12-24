@@ -35,6 +35,7 @@ import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile, webImageAddress } from '../../../shared/replyImages'
+import type { HeardPart } from '../../../shared/heardReply'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -1626,7 +1627,18 @@ export class BotChatService {
   reminderCancel(botId: string, reminderId: string): BotDetail {
     this.engine.definitionOf(botId)
     if (this.store.reminder(reminderId)?.botId !== botId) throw new BotEngineError('reminder_not_found', 'This bot has no such reminder.')
-    this.engine.tools.reminders.cancel(botId, reminderId)
+    this.engine.cancelReminderForOwner(botId, reminderId)
+    return this.detailOf(botId)
+  }
+
+  /**
+   * `bots.reminders.restore`: Undo on a reminder's row. A reminder the owner cancelled a moment ago waits again
+   * (`BotEngine.restoreReminder`); one that can't come back (too late, said, or not a row's kind) is an error.
+   */
+  reminderRestore(botId: string, reminderId: string): BotDetail {
+    this.engine.definitionOf(botId)
+    if (this.store.reminder(reminderId)?.botId !== botId) throw new BotEngineError('reminder_not_found', 'This bot has no such reminder.')
+    if (!this.engine.restoreReminder(botId, reminderId)) throw new BotEngineError('reminder_not_restored', 'This reminder can no longer be brought back.')
     return this.detailOf(botId)
   }
 
@@ -1668,6 +1680,12 @@ export class BotChatService {
   /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)
+    return {}
+  }
+
+  /** `bots.chat.heard`: what the owner did not hear of the bot's replies in voice chat; it is told with its next turn. */
+  noteHeard(botId: string, parts: HeardPart[]): Record<string, never> {
+    this.engine.ownerHeard(botId, parts)
     return {}
   }
 
@@ -2240,6 +2258,12 @@ export class BotChatService {
 
   removeSchedule(botId: string, scheduleId: string): BotDetail {
     if (!this.engine.removeSchedule(botId, scheduleId)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
+    return this.detailOf(botId)
+  }
+
+  /** `bots.schedules.setPaused`: Pause and Resume on an automation's row, from this computer or another device. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): BotDetail {
+    if (!this.engine.setSchedulePaused(botId, scheduleId, paused)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
     return this.detailOf(botId)
   }
 

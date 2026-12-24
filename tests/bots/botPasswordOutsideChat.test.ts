@@ -109,7 +109,9 @@ it('Forget leaves it nowhere in what is kept of the bot, and the rest of its wor
   expect(holding()).toEqual(expect.arrayContaining(['bot_memories.secret', 'bot_messages.text', 'bot_activations.trigger_json', 'bot_reminders.text']))
   expect(memory.forget(botId, { id: 'm1', by: 'owner_ui' })).not.toHaveProperty('error')
   expect(holding()).toEqual([])
-  expect(chatOf(f, botId).at(-1)!.text).toBe('Saved [removed at your request].')
+  const reply = chatOf(f, botId).at(-1)!
+  expect(reply.text.slice(0, reply.plainFrom)).toBe('Saved [removed at your request].')
+  expect(reply.cards).toMatchObject([{ type: 'reminder', text: 'Change [removed at your request] today' }])
   expect(f.store.waitingReminders(botId)[0]!.text).toBe('Change [removed at your request] today')
   // What was cut still runs: the work it was handed starts with the rest of its brief.
   const work = f.store.listActivations(botId).find((row) => row.trigger.kind === 'work')!

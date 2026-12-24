@@ -1,6 +1,6 @@
 import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -201,6 +201,16 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(post.mock.calls.map(([,body]) => (decodeCbor(body) as CborMap).get(2))).toEqual(['cancel','cancel'])
   })
 
+  it('makes nothing when a cancel arrives before its create, also after a restart', async () => {
+    const { managed, plus, groups, dir } = setup(creationChild())
+    const hosted = (creator: ManagedHosted) => new HostedGroups('p', plus.transport, () => 'Mina', creator)
+    expect(await hosted(managed).cancel(OP)).toEqual({state:'cancelled'})
+    const reopened = hosted(new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir))
+    expect(await reopened.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(await reopened.status(OP)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(plus.posted.filter(({route}) => route === 'reserve')).toEqual([])
+  })
+
   it('replays only cancellation after both reserve and cancel lose their replies', async () => {
     const { managed, plus, groups, dir } = setup(creationChild(), {
       reserve: () => { throw new Error('offline') }, status: () => 'proxy'
@@ -214,9 +224,40 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect((decodeCbor(post.mock.calls[0][1]) as CborMap).get(2)).toBe('cancel')
   })
 
-  it('continues past an inaccessible Group', async () => {
-    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
-    await expect(groups.call('groups.list', {})).resolves.toEqual({groups: [], next: GROUP})
+  // The client's list with one hosted Group it has no pass for, as mousse-spaces answers it.
+  const listing = (req: Req) => {
+    if (req.op === 'groups.pass.supply') return { result: {} }
+    const { unreachable } = req.input as { unreachable?: { groupId: string; code: string } }
+    if (!unreachable)
+      return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], error: 'pass_required' }
+    const row = { groupId: GROUP, name: 'Atlas', unreachable: unreachable.code, channels: [] }
+    return { result: { groups: unreachable.code === 'not_found' ? [] : [row], next: GROUP } }
+  }
+  it.each([
+    [404, 'not_found', []],
+    [503, 'no_capacity', ['no_capacity']],
+    [503, 'issuer_not_ready', ['issuer_not_ready']],
+    [409, 'conflict', ['conflict']],
+    [402, 'not_plus', ['not_plus']],
+    [500, 'internal', ['internal']],
+    // Plus gives a pass and the node refuses it.
+    [200, '', ['access_denied']]
+  ])('goes on to the other Groups when Plus answers %s %s for one', async (status, code, listed) => {
+    const { groups, plus, dir } = setup(listing)
+    if (status !== 200) vi.spyOn(plus.transport, 'post').mockResolvedValue({ status, body: encodeCbor(new Map([[1, code]])) })
+    const page = await groups.call('groups.list', {})
+    expect(page.next).toBe(GROUP)
+    expect(page.groups.map((g) => g.unreachable)).toEqual(listed)
+    // What cannot be read does not show that this device joined it.
+    expect(existsSync(join(dir, 'managed.json')) ? readFileSync(join(dir, 'managed.json'), 'utf8') : '').not.toContain('joined')
+  })
+  it.each([
+    ['no answer', () => Promise.reject(new SpacesTransportError('unreachable')), 'pass_required'],
+    ['a refused sign-in', async () => ({ status: 401, body: encodeCbor(new Map([[1, 'unauthorized']])) }), 'access_denied']
+  ])('fails the list on %s, which concerns every Group', async (_what, post, code) => {
+    const { groups, plus } = setup(listing)
+    vi.spyOn(plus.transport, 'post').mockImplementation(post)
+    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code })
   })
 
   it('retries initialization when the node has not loaded its assignment', async () => {
@@ -1694,6 +1735,214 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.managed.sync()
     expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
     await run.stop()
+  })
+
+  it('has the windows read their Groups again once for each Group another device made, or that is gone', async () => {
+    const own = 'a'.repeat(32)
+    const made = 'b'.repeat(32)
+    let listed = [own]
+    let enrollment: CborValue | undefined = 1
+    let reachable = true
+    let gen = 1
+    let during: (() => void) | undefined
+    let asked = 0
+    let stored: string[] = []
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-told-'))
+    dirs.push(dir)
+    const row = (space: string) => ({ groupId: space, spaceId: space, name: `Group ${space.slice(0, 6)}`, discovered: true, owned: true, epoch: 0, channels: [] })
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.list') return { result: { groups: stored.map(row) } }
+      if (req.op !== 'groups.hosted.sync') return { error: 'unsupported' }
+      const next = (req.input.spaces as { spaceId: string }[]).map((space) => space.spaceId)
+      const pruned = stored.filter((space) => !next.includes(space)).length
+      stored = next
+      return { result: { active: next.length, pruned } }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => {
+        asked++
+        during?.()
+        if (!reachable) throw new SpacesTransportError('unavailable')
+        const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        const reply = new Map<number, CborValue>([[1, items]])
+        if (enrollment !== undefined) reply.set(3, enrollment)
+        return { status: 200, body: encodeCbor(reply) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const told = async () => {
+      changed.mockClear()
+      await managed.sync()
+      // Only the list: a window that has to connect again would close what the person has open.
+      expect(changed.mock.calls.every(([reason]) => reason === 'list')).toBe(true)
+      return changed.mock.calls.length
+    }
+    const names = async () => (await groups.call('groups.list', {})).groups.map((group) => group.name)
+    try {
+      await told()
+      expect(await told()).toBe(0)
+      // Another device makes a Group while Plus can't be reached: nothing yet, then once.
+      listed = [own, made]
+      reachable = false
+      expect(await told()).toBe(0)
+      reachable = true
+      // An answer that belongs to an earlier sign-in says nothing.
+      during = () => void gen++
+      expect(await told()).toBe(0)
+      during = undefined
+      expect(await told()).toBe(1)
+      expect(await names()).toEqual(['Group aaaaaa', 'Group bbbbbb'])
+      expect(await told()).toBe(0)
+      // Deleted there, and made again.
+      listed = [own]
+      expect(await told()).toBe(1)
+      listed = [own, made]
+      expect(await told()).toBe(1)
+      // Plus stops letting devices in: what was only discovered goes, once.
+      enrollment = undefined
+      expect(await told()).toBe(1)
+      expect(await names()).toEqual([])
+      expect(await told()).toBe(0)
+      // Several windows that ask one after another share one answer. After an account switch it is asked anew.
+      asked = 0
+      await managed.syncShared()
+      await managed.syncShared()
+      expect(asked).toBe(0)
+      gen++
+      enrollment = 1
+      changed.mockClear()
+      await managed.onLinkChanged(gen, true, 'another account')
+      expect(asked).toBe(1)
+      expect(changed).toHaveBeenCalledWith('list')
+      // A window that got a shared answer does not wait for its own next turn: Plus is asked once that answer is old.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      await managed.sync()
+      changed.mockClear()
+      asked = 0
+      await vi.advanceTimersByTimeAsync(20_000)
+      await managed.syncShared()
+      await managed.syncShared()
+      listed = [own, made, 'c'.repeat(32)]
+      expect(asked).toBe(0)
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(asked).toBe(1)
+      expect(changed).toHaveBeenCalledWith('list')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
+  it('told by another device of a Group, asks Plus until it shows, a few times at most, and not after an account switch', async () => {
+    let listed: string[] = []
+    let gen = 1
+    let asked = 0
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
+    dirs.push(dir)
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.hosted.sync') return { result: { active: listed.length, pruned: 0 } }
+      return { error: 'unsupported' }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => {
+        asked++
+        const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    try {
+      await managed.sync()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      asked = 0
+      // Plus hears of it a little later than the device that made it does.
+      managed.heard()
+      managed.heard()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(asked).toBe(1)
+      expect(changed).not.toHaveBeenCalledWith('list')
+      const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(told()).toBe(0)
+      // Two were made. Its host settles a new one every 15 seconds, so they can show one after the other.
+      listed = ['a'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(told()).toBe(1)
+      await vi.advanceTimersByTimeAsync(6_000)
+      listed = ['a'.repeat(32), 'b'.repeat(32)]
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(told()).toBe(2)
+      // It is not asked for without end.
+      await vi.advanceTimersByTimeAsync(120_000)
+      const all = asked
+      expect(all).toBeLessThanOrEqual(6)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(all)
+      managed.heard()
+      gen++
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(all)
+    } finally {
+      vi.useRealTimers()
+      managed.dispose()
+      await groups.close()
+    }
+  })
+
+  it('speaks to the other devices of a hosted Group it joins, leaves and joins again, and not of a private one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-moved-'))
+    dirs.push(dir)
+    const row = {
+      groupId: GROUP, name: 'Trip', revision: '1', myMemberId: '7'.repeat(32), role: 'member', membersCanAddChannels: true,
+      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const open = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
+    let inside = true
+    const child = new Child((req) => {
+      if (req.op === 'groups.list') return inside ? { events: [open], result: { groups: [row] } } : { result: { groups: [] } }
+      if (req.op === 'groups.pass.supply') return { result: { accepted: true } }
+      return { error: 'unsupported' }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child, () => true, () => true)
+    const moved = vi.fn()
+    const managed = new ManagedHosted(join(dir, 'managed.json'), helper().transport, groups, dir, undefined, moved)
+    const list = async () => {
+      // The pass is supplied after the first answer, and the Group is noted as this device's own at the next one.
+      for (let i = 0; i < 3; i++) await groups.call('groups.list', {})
+    }
+    try {
+      await list()
+      expect(moved).toHaveBeenCalledTimes(1)
+      managed.left('9'.repeat(32))
+      expect(moved).toHaveBeenCalledTimes(1)
+      inside = false
+      managed.left(GROUP)
+      expect(moved).toHaveBeenCalledTimes(2)
+      await list()
+      inside = true
+      await list()
+      expect(moved).toHaveBeenCalledTimes(3)
+    } finally {
+      managed.dispose()
+      await groups.close()
+    }
   })
 
   /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */

@@ -8,7 +8,7 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existingSqliteFileUri, sqliteFilePath } from '../sqliteFilePath'
 import { compose, rowFields, type StoredThreadData } from './collections'
 import { formatCursor, parseCursor } from '../../../shared/pageCursor'
@@ -18,9 +18,17 @@ import { latestModelHeadEntryId } from '../../orchestrator/sliceRecentExchanges'
 import type { ChatMessage } from '../../../shared/types'
 import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 import { skeletonOf } from './jsonSkeleton'
+import { COMPRESS_MIN_BYTES, encodePayload, PAYLOAD_TEXT, registerPayloadText } from './payloadCodec'
 
 export const THREAD_DB_FILE = 'thread.db'
+/** The format new databases have. */
 export const THREAD_DB_FORMAT = 2
+/**
+ * Format 2 whose large payloads may be compressed (`payloadCodec.ts`). Only `convertPayloads` makes one.
+ * Not 3: `docs/plans/binary-attachments.md` reserves that for rows whose blobs this build would not know to keep, so a
+ * format-3 database is refused here.
+ */
+export const THREAD_DB_FORMAT_COMPRESSED = 4
 /** Rows are spaced this far apart, so a message inserted between two others rarely moves anything. */
 export const ORD_STEP = 1024
 
@@ -44,6 +52,9 @@ export interface SaveRequest {
   state: Array<{ key: string; payload: string | null }>
 }
 export type SaveResult = { ok: true; info: DbInfo; rids: number[] } | { ok: false; conflict: true; info: DbInfo }
+
+/** What `convertPayloads` did: rows rewritten, the file's size around it, and whether the freed space was given back. */
+export interface PayloadConversion { changed: number; bytesBefore: number; bytesAfter: number; rebuilt: boolean }
 
 export interface ThreadDbSummary { seq: number; messages: number }
 /** See `ThreadDbEngine.gauge`. */
@@ -111,7 +122,7 @@ export class ThreadDbError extends Error {
 /** How long a statement waits for a lock another connection holds. */
 const LOCK_WAIT_MS = 5_000
 
-interface Connection { db: DatabaseSync; ino: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
+interface Connection { db: DatabaseSync; ino: number; format: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
 
 /** Flushes a file. Opened for writing: Windows flushes only a handle that may write. */
 function fsyncFile(path: string): void {
@@ -137,9 +148,23 @@ function createSchema(db: DatabaseSync): void {
   db.exec(`PRAGMA user_version=${THREAD_DB_FORMAT}`)
 }
 
-function assertThreadDbFormat(db: DatabaseSync, path: string): void {
+/** The database's format; throws for one this build does not know, before anything in it changes. */
+function threadDbFormat(db: DatabaseSync, path: string): number {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-  if (version !== THREAD_DB_FORMAT) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+  if (version !== THREAD_DB_FORMAT && version !== THREAD_DB_FORMAT_COMPRESSED) throw new ThreadDbError('format', `Unsupported thread database format ${version} at ${path}`)
+  return version
+}
+
+/** A file's size, 0 when there is none. */
+const fileBytes = (path: string): number => statSync(path, { throwIfNoEntry: false })?.size ?? 0
+
+/** One hash over every row's identity and JSON, however the payload is stored. */
+function payloadDigest(db: DatabaseSync): string {
+  const hash = createHash('sha256')
+  for (const row of db.prepare(`SELECT rid, ${PAYLOAD_TEXT} AS payload FROM items ORDER BY rid`).iterate() as Iterable<{ rid: number; payload: string }>) {
+    hash.update(`${row.rid}:${Buffer.byteLength(row.payload)}:`).update(row.payload)
+  }
+  return hash.digest('hex')
 }
 
 /** Adds `items_visible_order` once to existing format-2 databases so `page()` counts stay index-only. */
@@ -186,7 +211,7 @@ function loadFrom(db: DatabaseSync, dir: string): DbLoad {
   db.exec('BEGIN')
   try {
     const info = readInfo(db)
-    const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all() as never)
+    const rows = hydrateRows(dir, db.prepare(`SELECT rid, coll, ord, changed_seq AS seq, ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid`).all() as never)
     const state = db.prepare("SELECT key, payload FROM state WHERE key != 'context'").all() as unknown as DbStateRow[]
     return { info, rows, state }
   } finally {
@@ -258,18 +283,28 @@ export class ThreadDbEngine {
       this.close(dir)
       connection = undefined
     }
+    // Another build may have changed the format since this connection opened: it is refused, or opened again as it is now.
+    if (connection) {
+      let same = false
+      try { same = threadDbFormat(connection.db, path) === connection.format } finally { if (!same) this.close(dir, false) }
+      if (!same) connection = undefined
+    }
     if (!connection) {
       const db = new DatabaseSync(sqliteFilePath(path))
+      let format: number
       try {
         db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}`)
-        assertThreadDbFormat(db, path)
+        threadDbFormat(db, path)
+        registerPayloadText(db)
         db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
+        // Read again now that the open WAL keeps `convertPayloads` out: it may have run since the first look.
+        format = threadDbFormat(db, path)
         ensureVisibleOrderIndex(db)
       } catch (error) {
         db.close()
         throw error
       }
-      connection = { db, ino: stat.ino, statements: new Map() }
+      connection = { db, ino: stat.ino, format, statements: new Map() }
       this.connections.set(dir, connection)
       this.options.onOpenCount?.(this.connections.size)
       const max = this.options.maxOpen
@@ -427,7 +462,7 @@ export class ThreadDbEngine {
       let headEntryId: string | null = null
       const pageSize = 64
       for (let offset = 0; ; offset += pageSize) {
-        const recent = db.prepare("SELECT payload FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ? OFFSET ?").all(pageSize, offset) as Array<{ payload: string }>
+        const recent = db.prepare(`SELECT ${PAYLOAD_TEXT} AS payload FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ? OFFSET ?`).all(pageSize, offset) as Array<{ payload: string }>
         if (recent.length === 0) break
         const parsed = recent.map((row) => JSON.parse(row.payload) as ChatMessage).reverse()
         headEntryId = latestModelHeadEntryId(parsed)
@@ -435,7 +470,7 @@ export class ThreadDbEngine {
       }
       // Only the newest messages are looked at: a runtime that never reports tokens would otherwise walk the whole
       // transcript.
-      const latest = db.prepare(`SELECT rid, coll, ord, payload, blob_paths FROM (SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ${GAUGE_TOKEN_LOOKBACK}) WHERE json_extract(payload, '$.responseMetadata.tokensUsed') IS NOT NULL ORDER BY ord DESC, rid DESC LIMIT 1`).get() as (DbRow & { blob_paths: string | null }) | undefined
+      const latest = db.prepare(`SELECT rid, coll, ord, payload, blob_paths FROM (SELECT rid, coll, ord, ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord DESC, rid DESC LIMIT ${GAUGE_TOKEN_LOOKBACK}) WHERE json_extract(payload, '$.responseMetadata.tokensUsed') IS NOT NULL ORDER BY ord DESC, rid DESC LIMIT 1`).get() as (DbRow & { blob_paths: string | null }) | undefined
       return {
         contextState: header.payload,
         headEntryId,
@@ -464,7 +499,7 @@ export class ThreadDbEngine {
         const full = loadFrom(db, dir)
         return { ...full, removed: [], removedState: [], reset: true }
       }
-      const rows = hydrateRows(dir, db.prepare("SELECT rid, coll, ord, changed_seq AS seq, payload, blob_paths FROM items WHERE changed_seq > ? AND coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid").all(since) as never)
+      const rows = hydrateRows(dir, db.prepare(`SELECT rid, coll, ord, changed_seq AS seq, ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE changed_seq > ? AND coll NOT IN ('c:a', 'c:r') ORDER BY coll, ord, rid`).all(since) as never)
       const state = db.prepare("SELECT key, payload FROM state WHERE changed_seq > ? AND key != 'context'").all(since) as unknown as DbStateRow[]
       const removedRows = db.prepare('SELECT rid, coll FROM removed WHERE changed_seq > ?').all(since) as Array<{ rid: number; coll: string }>
       const removed = removedRows.filter((row) => !row.coll.startsWith('$state:'))
@@ -489,6 +524,7 @@ export class ThreadDbEngine {
         return { ok: false, conflict: true, info }
       }
       const seq = info.seq + 1
+      const stored = connection.format === THREAD_DB_FORMAT_COMPRESSED ? encodePayload : (payload: string) => payload
       const remove = this.statement(connection, 'DELETE FROM items WHERE rid = ? AND coll = ?')
       const tombstone = this.statement(connection, 'INSERT INTO removed(rid, coll, changed_seq, msg_id) VALUES (?, ?, ?, ?)')
       const removedId = this.statement(connection, 'SELECT msg_id FROM items WHERE rid = ?')
@@ -505,13 +541,13 @@ export class ThreadDbEngine {
           continue
         }
         const fields = rowFields(entry.coll, JSON.parse(entry.payload))
-        update.run(entry.ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, entry.payload, entry.blobPaths ?? null, seq, entry.rid)
+        update.run(entry.ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, stored(entry.payload), entry.blobPaths ?? null, seq, entry.rid)
       }
       const insert = this.statement(connection, 'INSERT INTO items(coll, ord, msg_id, role, kind, ts, hidden, changed_seq, payload, blob_paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       const rids: number[] = []
       for (const entry of request.inserts) {
         const fields = rowFields(entry.coll, JSON.parse(entry.payload))
-        const result = insert.run(entry.coll, entry.ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, entry.payload, entry.blobPaths ?? null)
+        const result = insert.run(entry.coll, entry.ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, stored(entry.payload), entry.blobPaths ?? null)
         rids[entry.tmp] = Number(result.lastInsertRowid)
       }
       const upsertState = this.statement(connection, 'INSERT INTO state(key, changed_seq, payload) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload = excluded.payload, changed_seq = excluded.changed_seq, rev = rev + 1')
@@ -579,7 +615,7 @@ export class ThreadDbEngine {
       const where = cursor ? (forward ? 'AND (ord, rid) > (?, ?)' : 'AND (ord, rid) < (?, ?)') : ''
       const order = forward ? 'ORDER BY ord ASC, rid ASC' : 'ORDER BY ord DESC, rid DESC'
       const args = cursor ? [cursor.ord, cursor.rid] : []
-      const statement = db.prepare(`SELECT rid, coll, ord, msg_id, payload, blob_paths FROM items WHERE coll = 'm' AND hidden = 0 ${where} ${order} LIMIT ?`)
+      const statement = db.prepare(`SELECT rid, coll, ord, msg_id, ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE coll = 'm' AND hidden = 0 ${where} ${order} LIMIT ?`)
       const kept: Array<DbRow & { msg_id: string | null }> = []
       let bytes = 0
       let imageChars = request.images === true && !cursor ? request.imageBudget : undefined
@@ -639,7 +675,7 @@ export class ThreadDbEngine {
         const fields = rowFields('m', value)
         const encoded = encodeRow(skeletonOf(value) ?? null)
         for (const blob of encoded.blobs) writeBlob(dir, blob)
-        insert.run('m', ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
+        insert.run('m', ord, fields.msgId, fields.role, fields.kind, fields.ts, fields.hidden, seq, connection.format === THREAD_DB_FORMAT_COMPRESSED ? encodePayload(encoded.payload) : encoded.payload, encoded.paths ? JSON.stringify(encoded.paths) : null)
       }
       this.statement(connection, 'INSERT INTO info(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('seq', String(seq))
       db.exec('COMMIT')
@@ -653,7 +689,7 @@ export class ThreadDbEngine {
   /** One transcript message, whole (images included), by id; its last occurrence when an id repeats. */
   messageById(dir: string, id: string): string | undefined {
     const connection = this.open(dir)
-    const row = this.statement(connection, "SELECT rid, coll, ord, payload, blob_paths FROM items WHERE coll = 'm' AND msg_id = ? ORDER BY ord DESC, rid DESC LIMIT 1").get(id) as (DbRow & { blob_paths: string | null }) | undefined
+    const row = this.statement(connection, `SELECT rid, coll, ord, ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE coll = 'm' AND msg_id = ? ORDER BY ord DESC, rid DESC LIMIT 1`).get(id) as (DbRow & { blob_paths: string | null }) | undefined
     if (!row) return undefined
     return hydrateRows(dir, [row], { images: true })[0]!.payload
   }
@@ -671,7 +707,7 @@ export class ThreadDbEngine {
     const out: Array<{ id: string; content: string }> = []
     const seenWords = crossMessage && words.length > 1 ? new Set<string>() : null
     let fallback: { id: string; content: string } | undefined
-    for (const row of this.statement(connection, "SELECT payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord, rid").iterate() as Iterable<{ payload: string; blob_paths: string | null }>) {
+    for (const row of this.statement(connection, `SELECT ${PAYLOAD_TEXT} AS payload, blob_paths FROM items WHERE coll = 'm' ORDER BY ord, rid`).iterate() as Iterable<{ payload: string; blob_paths: string | null }>) {
       // Long text lives in blobs; it is put back (image data is not) before the text is compared.
       const payload = row.blob_paths ? hydratePayload(dir, row.payload, row.blob_paths, { images: false }).payload : row.payload
       const message = JSON.parse(payload) as { id?: unknown; content?: unknown }
@@ -712,7 +748,8 @@ export class ThreadDbEngine {
     try {
       ro = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
       ro.exec('PRAGMA busy_timeout=5000; PRAGMA cache_size=64;')
-      assertThreadDbFormat(ro, path)
+      threadDbFormat(ro, path)
+      registerPayloadText(ro)
       return fn(ro)
     } catch (error) {
       if (error instanceof ThreadDbError) throw error
@@ -735,8 +772,8 @@ export class ThreadDbEngine {
   readRecord(dir: string, name: string, needles: string[] = []): unknown {
     return this.withRecordDb(dir, (db) => {
       if (name === 'messages.json') {
-        const where = needles.map(() => 'instr(payload, ?) > 0').join(' OR ') || '1'
-        const rows = db.prepare(`SELECT payload FROM items WHERE coll = 'm' AND (${where}) ORDER BY ord, rid`).all(...needles) as Array<{ payload: string }>
+        const where = needles.map(() => `instr(${PAYLOAD_TEXT}, ?) > 0`).join(' OR ') || '1'
+        const rows = db.prepare(`SELECT ${PAYLOAD_TEXT} AS payload FROM items WHERE coll = 'm' AND (${where}) ORDER BY ord, rid`).all(...needles) as Array<{ payload: string }>
         return rows.map((row) => JSON.parse(row.payload))
       }
       const key = name === 'agents.json' ? 'agents' : name === 'mousse-agent-sessions.json' ? 'sessions' : undefined
@@ -823,6 +860,73 @@ export class ThreadDbEngine {
 
   indexStatus(profileHome: string): Array<{ threadId: string; seq: number }> {
     return this.index().status(profileHome)
+  }
+
+  /**
+   * Compresses the large payloads of an existing database and marks it format 4 (`compress`), or writes them back as
+   * text and marks it format 2 again (`restore`), then rebuilds the file so the space is given back. Nothing else
+   * changes: rows, order, sequence and identity stay, so readers and the search index need no catching up.
+   *
+   * It needs the database to itself: every other connection, also an older build's, would go on reading in the format
+   * it saw when it opened. In WAL mode a connection that has read anything holds a lock until it closes, so taking the
+   * exclusive lock fails while one is open, and nobody can read the database until this one closes. A database in
+   * another journal mode gives no such lock and is refused; `open` puts every database in WAL mode, and this never
+   * leaves it. All rows are read back and compared before the one transaction commits, so a crash or an error leaves
+   * the database as it was.
+   */
+  convertPayloads(dir: string, to: 'compress' | 'restore'): PayloadConversion {
+    this.close(dir)
+    const path = this.path(dir)
+    if (!existsSync(path)) throw new ThreadDbError('missing', `No thread database at ${path}`)
+    const bytesBefore = fileBytes(path) + fileBytes(`${path}-wal`)
+    const db = new DatabaseSync(existingSqliteFileUri(path))
+    let changed = 0
+    let rebuilt = false
+    try {
+      // The locking mode comes before the first read, which then takes the exclusive lock and keeps it until the close.
+      db.exec('PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL')
+      db.exec('BEGIN EXCLUSIVE')
+      const format = threadDbFormat(db, path)
+      registerPayloadText(db)
+      const target = to === 'compress' ? THREAD_DB_FORMAT_COMPRESSED : THREAD_DB_FORMAT
+      const pending = to === 'compress'
+        ? `typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) >= ${COMPRESS_MIN_BYTES}`
+        : "typeof(payload) = 'blob'"
+      const rids = (db.prepare(`SELECT rid FROM items WHERE ${pending}`).all() as Array<{ rid: number }>).map((row) => row.rid)
+      // Nothing to gain: a small thread stays readable by older builds.
+      if (rids.length || (to === 'restore' && format !== target)) {
+        const { journal_mode: mode } = db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }
+        if (mode !== 'wal') throw new Error(`Cannot convert a thread database in ${mode} journal mode at ${path}: open the thread in Mousse once first`)
+        const before = payloadDigest(db)
+        const read = db.prepare(`SELECT ${PAYLOAD_TEXT} AS payload FROM items WHERE rid = ?`)
+        const write = db.prepare('UPDATE items SET payload = ? WHERE rid = ?')
+        for (const rid of rids) {
+          const { payload } = read.get(rid) as { payload: string }
+          const stored = to === 'compress' ? encodePayload(payload) : payload
+          if (to === 'compress' && typeof stored === 'string') continue
+          write.run(stored, rid)
+          changed += 1
+        }
+        if (payloadDigest(db) !== before) throw new ThreadDbError('corrupt', `Converted payloads differ at ${path}`)
+        if (changed || to === 'restore') {
+          db.prepare("UPDATE info SET value = ? WHERE key = 'formatVersion'").run(String(target))
+          db.exec(`PRAGMA user_version=${target}`)
+        }
+      }
+      db.exec('COMMIT')
+      // An earlier run may have been stopped before its rebuild: running it again gives that space back.
+      const unfinished = !changed && to === 'compress' && format === target
+        && (db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count > 0
+      if (changed || unfinished) try {
+        db.exec('VACUUM')
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        rebuilt = true
+      } catch { /* no room for the copy: the rows are converted, and the free space is reused */ }
+    } finally {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      db.close()
+    }
+    return { changed, bytesBefore, bytesAfter: fileBytes(path), rebuilt }
   }
 
   /** Checkpoints and closes the thread's database before its folder is moved or purged. */

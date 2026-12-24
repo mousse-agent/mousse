@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
 import { useChatsStore } from '../../stores/chatsStore'
-import { GroupCreationDialog } from '../groups/GroupCreationDialog'
+import { CreateOrJoinDialog } from '../groups/CreateOrJoinDialog'
+import { PendingGroupWorkspace } from '../groups/PendingGroupWorkspace'
 import { GroupWorkspace } from '../groups/GroupWorkspace'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { useBotsPolling, useBotsStore } from '../../stores/botsStore'
@@ -16,12 +17,14 @@ const FIRST_BOT_LOOK: BotLook = { colour: 'coral', accessory: 'headphones' }
 
 export function ChatWorkspace() {
   const inGroup = useGroupsStore((s) => s.connected && !!s.target)
+  const pendingGroup = useGroupCreations((s) => s.items.find((item) => item.request.opId === s.shown))
   const activeBotId = useChatsStore((s) => s.activeBotId)
   const bots = useBotsStore((s) => s.bots)
   const bot = activeBotId ? bots.find((entry) => entry.id === activeBotId) : undefined
   useBotsPolling()
   const newBot = () => useBotsStore.getState().openNewBot()
   if (inGroup) return <GroupWorkspace />
+  if (pendingGroup) return <PendingGroupWorkspace item={pendingGroup} />
   if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   return <main className="chat-workspace" aria-label="Chats workspace">
     <section className="chat-conversation">
@@ -37,23 +40,11 @@ export function ChatWorkspace() {
   </main>
 }
 
-/** Create a new Group, for the creation offered when it opened: another one, or none, closes it. */
-function GroupCreationHost() {
-  const session = useGroupsStore((s) => s.creation)
-  const [initial] = useState(session)
-  const close = () => useChatsStore.setState({ newChatOpen: false })
-  const expired = !session || session !== initial
-  useEffect(() => {
-    if (expired) close()
-  }, [expired])
-  return expired ? null : <GroupCreationDialog session={session} close={close} />
-}
-
 /**
- * Create a new Group and a bot's Rename, Change look and Delete. They open from the Chats sidebar too, which can show
- * beside a thread, so App keeps them whichever workspace shows (as `NewBotDialogHost` does for New bot).
+ * Create or join a Group, and a bot's Rename, Change look and Delete. They open from the Chats sidebar too, which can
+ * show beside a thread, so App keeps them whichever workspace shows (as `NewBotDialogHost` does for New bot).
  */
 export function ChatDialogsHost() {
   const newChatOpen = useChatsStore((s) => s.newChatOpen)
-  return <>{newChatOpen && <GroupCreationHost />}<BotDialogs /></>
+  return <>{newChatOpen && <CreateOrJoinDialog />}<BotDialogs /></>
 }
