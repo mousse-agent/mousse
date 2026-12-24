@@ -214,6 +214,18 @@ describe('a command that went on in the background', () => {
       await takesOver(w, 'also the README')
     })
 
+    it('a message held for the person ends nothing: only they send it', async () => {
+      const w = await start()
+      w.d.engine.queue.mutate(w.id, (items) => [...items, { id: 'held', threadId: w.id, content: 'also the README', intent: 'normal', state: 'pending', heldAfterStop: true, enqueuedAt: new Date().toISOString(), order: 0 }])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.d.engine.queue.list(w.id)).toMatchObject([{ id: 'held', heldAfterStop: true }])
+      expect(w.waits()).toBe(true)
+      w.write('\n[exited with code 1]\n')
+      w.end()
+      await w.done
+      expect(w.replies()).toEqual(['The tests still run.\n\nOne test failed.'])
+    })
+
     it('a scheduled turn gets the thread at its next try', async () => {
       const w = await start()
       const occurrence = { jobId: 'job', occurrenceKey: 'job:1', threadId: w.id } as never
@@ -247,8 +259,8 @@ describe('a command that went on in the background', () => {
       w.d.cli.reply = answer
       answered()
       read(2, textDelta('Second.'), resultFrame({ uuids: [String(w.d.cli.last.inputs[2]!.uuid)] }))
-      await queue(w, 'fourth')
       await w.done
+      await queue(w, 'fourth')
       await waitFor(() => turnOf(w, 'fourth') !== undefined, 'the later message to run')
       const order = w.d.orch.getMessages(w.id).filter((message) => message.role === 'user').map((message) => message.content)
       expect(order).toEqual(['run the tests', 'first', 'second', 'third', 'fourth'])
@@ -428,6 +440,12 @@ describe('a command that went on in the background', () => {
       await tellsItself(w, apart)
       undo(w)
       expect(await next(w.d, w.id)).toContain(line('finished with exit code 3', w.output))
+      expect(await next(w.d, w.id)).toBe('next')
+    })
+
+    it.each([['before Mousse has a turn for it', false], ['while its turn runs', true]])("Claude Code's own turn told it %s: Mousse does not tell it again", async (_name, apart) => {
+      const w = await start()
+      await tellsItself(w, apart)
       expect(await next(w.d, w.id)).toBe('next')
     })
 

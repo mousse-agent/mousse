@@ -4999,8 +4999,7 @@ export class OrchestratorService extends EventEmitter {
     if (!session || !turn?.endWait) return
     try {
       if (this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) return
-      // A steer the turn takes goes into the reply, and the wait with it.
-      turn.delivery?.wake()
+      // A steer the turn takes goes into the reply instead.
       const refused = turn.delivery?.refusesSteers === true && turn.runId !== undefined && this.runEngine.queue.steersOf(threadId, turn.runId).some((row) => row.state === 'queued')
       const items = this.pendingQueueOf(threadId)
       if (refused || (listTurnMessages(items).length > 0 && !this.queueIsHeld(session, items))) turn.endWait?.()
