@@ -51,7 +51,7 @@ export interface HostedCreator {
   owns(opId: string): boolean
   create(request: GroupCreateRequest): Promise<CreationResult>
   status(opId: string): Promise<CreationResult>
-  sync?(): Promise<HostedSyncResult>
+  syncShared?(): Promise<HostedSyncResult>
   requestSync?(): void
   /** Whose Groups the client holds; undefined while that can't be told. */
   groupsOwner?(): string | undefined
@@ -133,8 +133,8 @@ export class HostedGroups {
   }
 
   async sync(): Promise<HostedSyncResult> {
-    if (!this.creator?.sync) return { synced: false, active: 0, pruned: 0 }
-    return this.creator.sync()
+    if (!this.creator?.syncShared) return { synced: false, active: 0, pruned: 0 }
+    return this.creator.syncShared()
   }
 
   requestSync(): void {
