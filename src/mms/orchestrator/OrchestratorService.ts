@@ -392,6 +392,7 @@ import {
   editQueuedMessage,
   editRefusal,
   enqueueMessage,
+  holdForChangedHistory,
   holdQueueAfterStop,
   liftStopHold,
   orderAfterStop,
@@ -404,6 +405,7 @@ import {
   promoteQueuedMessageToSteer,
   QueueAccessError,
   QueueConflictError,
+  queueGoesOn,
   queueRevision,
   QueueValidationError,
   releaseClaim,
@@ -16470,10 +16472,28 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * Whether the thread's conversation cannot change now: a turn runs, or a waiting message starts one by itself. A
+   * message that waits for the person (held by a Stop, or behind one kept for Retry) blocks nothing, and stays held for
+   * them when the conversation changes (`keepHeldForPerson`).
+   */
   isConversationHistoryBusy(threadId: string): boolean {
     const session = this.getOrCreateSession(threadId)
     this.refreshSessionQueueFromDisk(session)
-    return session.isTurnRunning() || listPendingQueue(session.queue).length > 0
+    return session.isTurnRunning() || queueGoesOn(listPendingQueue(session.queue), this.threadStore?.getThread(threadId)?.setupFailure)
+  }
+
+  /**
+   * The thread's conversation is about to change: what waits for the person was written for the one it leaves, so no turn
+   * that starts sends it any more, only they do. Saved first; a queue that cannot be saved leaves the conversation as it is.
+   */
+  private keepHeldForPerson(session: ThreadSession): void {
+    const failure = this.threadStore?.getThread(session.threadId)?.setupFailure
+    const keep = (items: QueuedMessage[]): QueuedMessage[] => holdForChangedHistory(items, failure)
+    this.refreshSessionQueueFromDisk(session)
+    if (keep(session.queue) === session.queue) return
+    session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, keep) : keep(session.queue)
+    this.emitQueueUpdated(session.threadId, session.queue)
   }
 
   /**
@@ -20502,6 +20522,7 @@ export class OrchestratorService extends EventEmitter {
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot restore conversation context while a turn is running.')
+    this.keepHeldForPerson(session)
     this.sessionAls.run(session, () => {
       const undoneTurns = new Set<string>()
       for (let index = Math.max(0, presentationMessageStart); index < session.messages.length; index += 1) {
@@ -20538,6 +20559,7 @@ export class OrchestratorService extends EventEmitter {
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot redo conversation context while a turn is running.')
+    this.keepHeldForPerson(session)
     this.sessionAls.run(session, () => {
       for (
         let index = Math.max(0, presentationMessageStart);
@@ -20747,6 +20769,7 @@ export class OrchestratorService extends EventEmitter {
   ): void {
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning()) throw new Error('Cannot activate a conversation branch while a turn is running.')
+    this.keepHeldForPerson(session)
     this.sessionAls.run(session, () => {
       session.messages = structuredClone(messages)
       // Another history: any earlier measurement or prompt cache record no longer applies.

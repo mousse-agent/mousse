@@ -29,6 +29,9 @@ export function skipCompactionLabel(historyTokens?: number): string {
 /** A message a Stop held, and what sends it: the reply to the person's next message ends, or they send it now. */
 export const HELD_AFTER_STOP_LABEL = 'Not sent: the reply was stopped'
 export const HELD_AFTER_STOP_TITLE = 'Sends after the reply to your next message, or send it now'
+/** A held message whose conversation changed since (an edited prompt, another version, Undo): no reply sends it. */
+export const HELD_FOR_PERSON_LABEL = 'Not sent: the conversation changed'
+export const HELD_FOR_PERSON_TITLE = 'Sends only when you send it. You can also edit or remove it'
 /** Why the queue waits while no reply runs (`QueuedMessage.waitsFor`): the row's label and its title. */
 export const QUEUE_WAIT_LABELS = {
   finish: { label: 'Waits for the last turn to finish', title: 'The reply is complete; the turn is still saving its checkpoint' },
@@ -427,7 +430,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         items={agents.first}
         queue={queue}
         sendLabel={agentSendLabel}
-        state={shown.length > 0 ? null : <span className="queued-message-state">{agents.first[0]?.heldAfterStop ? HELD_AFTER_STOP_LABEL : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
+        state={shown.length > 0 ? null : <span className="queued-message-state">{agents.first[0]?.heldForPerson ? HELD_FOR_PERSON_LABEL : agents.first[0]?.heldAfterStop ? HELD_AFTER_STOP_LABEL : wait ? QUEUE_WAIT_LABELS[wait].label : 'Queued'}</span>}
       />
       <div className={pinnedHeight !== null ? 'queued-messages-fold is-pinned' : 'queued-messages-fold'} style={pinnedHeight !== null ? { height: pinnedHeight } : undefined}>
       <div ref={listRefCallback} id={listId} className="queued-messages-list" role="list" aria-label="Queued messages" onFocus={onListFocus}>
@@ -450,7 +453,9 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const label = unanswered
           ? <span className="queued-message-state" title={`${unanswered.computer} hasn’t said whether it got this message. Mousse keeps asking.`}>No answer from {unanswered.computer} yet</span>
           : isOnItsWay(item) ? <span className="queued-message-sending" title="Sending"><Clock size={10} strokeWidth={1.5} aria-hidden="true" /></span>
-          : !last ? null : item.heldAfterStop
+          : !last ? null : item.heldForPerson
+          ? <span className="queued-message-state" title={HELD_FOR_PERSON_TITLE}>{HELD_FOR_PERSON_LABEL}</span>
+          : item.heldAfterStop
           ? <span className="queued-message-state" title={HELD_AFTER_STOP_TITLE}>{HELD_AFTER_STOP_LABEL}</span>
           : hold
           ? <span className="queued-message-state is-held" title="Sends after compacting"><Loader2 size={12} className="animate-spin" aria-hidden="true" />Queued</span>

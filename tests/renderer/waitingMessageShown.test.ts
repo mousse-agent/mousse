@@ -138,6 +138,17 @@ describe('a chat with no messages yet', () => {
     expect(greeting()).toBe(true)
   })
 
+  it('says why a held message is not sent, and when it goes', async () => {
+    const state = () => { const label = host.querySelector<HTMLElement>('.an-message-list-wrap .queued-message-state'); return [label?.textContent, label?.title] }
+    await open({ startedAt: now })
+    await update([held])
+    expect(state()).toEqual(['Not sent: the reply was stopped', 'Sends after the reply to your next message, or send it now'])
+    // The conversation it was written for has changed: no reply sends it any more, and its buttons stay.
+    await update([waiting({ heldAfterStop: true, heldForPerson: true })])
+    expect(state()).toEqual(['Not sent: the conversation changed', 'Sends only when you send it. You can also edit or remove it'])
+    for (const label of ['Send the queued message now', 'Edit queued message', 'Remove queued message']) expect(button(label)).toBeDefined()
+  })
+
   it('never shows the greeting while a waiting message is read, or as it is taken for its turn', async () => {
     let answer!: (items: QueuedMessage[]) => void
     list = () => new Promise((resolve) => { answer = resolve })
