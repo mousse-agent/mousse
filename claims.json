@@ -90,6 +90,20 @@
       "expiresAt": "2026-12-24T21:09:55.581Z"
     },
     {
+      "task": "profile-keys",
+      "session": "pc-0db3bc-7e56f7",
+      "machine": "pc-0db3bc",
+      "branch": "profile-keys",
+      "paths": [
+        "src/mms/providers",
+        "src/mms/profiles",
+        "src/mms/harness/instanceMap.ts",
+        "src/mms/MousseMainService.ts"
+      ],
+      "claimedAt": "2026-12-24T21:50:55.355Z",
+      "expiresAt": "2026-12-24T23:50:55.355Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
