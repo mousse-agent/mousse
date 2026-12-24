@@ -899,6 +899,13 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
+  /** A device is gone: its owner's answers about its relays go too, so a new pairing with it starts without them. */
+  private forgetRelayAnswers(identity: string): void {
+    const ofDevice = dismissKey(identity, '')
+    for (const key of [...this.autoAllowed.keys()]) if (key.startsWith(ofDevice)) this.autoAllowed.delete(key)
+    for (const key of [...this.dismissed()]) if (key.startsWith(ofDevice)) this.setDismissed(identity, key.slice(ofDevice.length), false)
+  }
+
   // ---------------------------------------------------------------- a lost network key
 
   /**
@@ -3052,6 +3059,7 @@ export class NetEngineService implements EngineDirectoryPort {
         if (!peers.pairings(key).some((node) => node !== row.localId)) this.options.botDeviceAccess?.forgetDevice(key)
       },
       removed: async (row) => {
+        if (!peers.byEndpoint(row.endpoint)) this.forgetRelayAnswers(row.endpoint)
         const host = this.sshHost
         const helper = this.helper
         if (!host || !helper || !row.endpoint) return
