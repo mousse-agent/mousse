@@ -549,6 +549,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Typing, streaming replies and switching chats are smoother.
 - The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
+- Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

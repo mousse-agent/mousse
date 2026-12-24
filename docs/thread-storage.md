@@ -53,6 +53,7 @@ A thread database is format 2 (`PRAGMA user_version`): every `items.payload` is 
 - **Reading.** SQL that needs the JSON selects `PAYLOAD_TEXT`, never `payload` itself. Everything outside the engine (search, sync, paging, the phone, other computers) gets the same JSON as before, so the format of a database never leaves the computer it is on. Only a copied thread folder or a backup carries it.
 - **Writing.** A save compresses large payloads only in a database that is already format 4. New databases are format 2, and nothing converts one by itself.
 - **Converting.** `convertPayloads(dir, 'compress' | 'restore')` goes either way, in one transaction that is committed only after every row was read back and compared. It needs the database to itself and fails, changing nothing, while another connection is open (the engine closes its own first). That relies on WAL mode, in which an open connection keeps a lock while it is idle, so a database in another journal mode is refused (Mousse sets WAL whenever it opens a thread). A thread with no large payload stays format 2. Sequence, row ids and order stay the same.
+- **The commands.** With Mousse and its service stopped, `mousse-cli engine compress-threads` converts every thread of a profile, those in the trash too, and `mousse-cli engine restore-threads` converts them back. They hold the home folder as the service does, so neither can run beside it. A thread that fails is left as it was and named. Stopping a command halfway leaves each thread in one format or the other, whole; running it again finishes.
 - **Older builds.** A build that knows only format 2 refuses a format-4 database (`Unsupported thread database format 4`) and leaves its data as it was (SQLite may still fold a leftover write-ahead log into the file): the thread does not open there until it is restored. Builds should therefore read format 4 for a while before anything writes it.
 
 ## Saving only what changed
@@ -123,9 +124,16 @@ The lifecycle code that reads agents, subagent sessions and artifact references 
 
 ## Going back to an older version
 
-Run `mousse-cli storage export-json` (or `--thread <id>`) first. It writes each thread's data back as the JSON files older versions read, sets the generation pointer aside, and renames `thread.db` to `thread.db.exported-<time>`. The thread is not imported again by itself.
+If threads were compressed:
 
-If an older version writes a thread anyway, the next newer run keeps `thread.db` as the record and copies the changed JSON files to `legacy-json/after-downgrade-<time>/`. Nothing is merged without someone choosing it.
+1. Keep the newer version installed. Quit Mousse and stop its service.
+2. Make room: restored threads take the space they took before compressing, which can be many times their size now, and converting one needs free space of about twice its larger size on top.
+3. Run `mousse-cli --profile <profile> engine restore-threads` for every profile. A deleted profile that is still in the trash has to be put back first.
+4. Go on only when each run exits 0 and names no thread. A thread it names is still compressed: it keeps its data and opens in the newer version, not in an older one. Fix what the message says and run it again.
+5. The run database is separate. If the older version is from before compressed run events (schema 41), also run `mousse-cli --profile <profile> engine prepare-downgrade` for every profile.
+6. Install the older version before starting Mousse again.
+
+An older version refuses a thread that is still compressed and leaves its database as it was. The thread stays in the list but opening it shows only a general error, and search can still show text it indexed earlier. Going forward again, or restoring from the newer version, brings it back. A backup made while threads were compressed holds them compressed too, and needs the same steps after it is put back.
 
 ## Measuring
 
