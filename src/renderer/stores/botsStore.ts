@@ -457,7 +457,7 @@ const failedSends = new Map<string, { text: string; replyToId?: string; clientRe
 /** Each failed message's Retry, by its id: the request id it sends with, so a second press is the same send. */
 const retrySends = new Map<string, string>()
 /** The id of the bubble shown while the message sent with `clientRequestId` is on its way. */
-const pendingId = (clientRequestId: string) => `pending:${clientRequestId}`
+export const pendingId = (clientRequestId: string) => `pending:${clientRequestId}`
 /** The owner's messages among `incoming` that carry the request id they were sent with. */
 const ownSent = (incoming: readonly BotChatMessage[]) => incoming.filter((message): message is BotChatMessage & { clientRequestId: string } => message.author === 'owner' && Boolean(message.clientRequestId))
 /**
@@ -1917,7 +1917,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 })
 
 // A live reply follows its bot's chat turn and its chat's messages: it goes once its message is posted.
-setBotLiveReplySources({ bots: () => useBotsStore.getState().bots, messages: (botId) => useBotsStore.getState().chats[botId]?.messages ?? [] })
+setBotLiveReplySources({ bots: () => useBotsStore.getState().bots, messages: (botId) => useBotsStore.getState().chats[botId]?.messages ?? [], sending: (botId) => useBotsStore.getState().pending[botId] ?? [] })
 useBotsStore.subscribe((state, previous) => { if (state.bots !== previous.bots || state.chats !== previous.chats) noteBots() })
 // A bot of another computer that leaves the list takes what this window kept of its files with it.
 useBotsStore.subscribe((state, previous) => {
