@@ -1290,11 +1290,15 @@ function backgroundNoticeOf(info: ContinuationInfo): BackgroundTaskNoticeItem[] 
 
 /**
  * The row of a call whose task ended after its turn settled: done, failed or stopped, with the task's own
- * summary and duration. Undefined unless the row is one a settled turn left "in the background".
+ * summary and duration. Undefined unless the row is one a settled turn left "in the background", or a command's whose
+ * end was not known until now.
  */
 function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd): AgentActivityItem | undefined {
   if (activity.kind !== 'subagent' && activity.kind !== 'command' && activity.kind !== 'agent_workflow') return undefined
-  if (activity.status !== 'done' || activity.summary !== BACKGROUND_SUMMARY) return undefined
+  const inBackground = activity.status === 'done' && activity.summary === BACKGROUND_SUMMARY
+  // "No result reported" was all that was known: a command's real end still replaces it.
+  const unknownEnd = activity.kind === 'command' && activity.status === 'interrupted' && activity.interruptedBy === 'no_result' && end.status !== 'unknown'
+  if (!inBackground && !unknownEnd) return undefined
   if (activity.nativeId && activity.nativeId !== end.taskId) return undefined
   const summary = taskEndSummary(end.summary, activity.kind)
   const { summary: _summary, interruptedBy: _by, ...rest } = activity as AgentActivityItem & { interruptedBy?: unknown }
@@ -4358,14 +4362,15 @@ export class OrchestratorService extends EventEmitter {
     try {
       const commands = this.runEngine.movedCommands
       if (event.kind === 'moved') return commands.record(threadId, event)
-      if (event.kind === 'told') return commands.told(threadId, [event.taskId])
-      commands.owe(threadId, event.taskId)
-      const command = commands.get(threadId, event.taskId)
+      if (event.kind === 'told') return commands.told(threadId, event.callId)
+      if (event.kind === 'survived') return commands.stopFailed(threadId)
+      commands.owe(threadId, event.callId)
+      const command = commands.get(threadId, event.callId)
       // Its process ended with it: the row says so now. After a shutdown the next turn's note does.
       if (!command || !event.stopped || this.lifecycle.stopping) return
       const end = readCommandOutput(command.outputFile)?.end ?? { killed: true as const }
-      commands.ended(threadId, event.taskId, end)
-      this.noteProviderTaskEnded(threadId, { toolUseId: command.callId, taskId: command.taskId, status: commandEndStatus(end), outputFile: command.outputFile })
+      commands.ended(threadId, event.callId, end)
+      this.noteProviderTaskEnded(threadId, { toolUseId: command.callId, taskId: command.taskId, status: commandEndStatus(end), ...(command.outputFile ? { outputFile: command.outputFile } : {}) })
     } catch (error) {
       console.warn('a moved command could not be recorded', { threadId, event: event.kind, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4373,9 +4378,9 @@ export class OrchestratorService extends EventEmitter {
 
   private recordMovedCommandEnd(threadId: string, info: ProviderTaskEnd): void {
     try {
-      const command = this.runEngine.movedCommands.get(threadId, info.taskId)
+      const command = this.runEngine.movedCommands.get(threadId, info.toolUseId)
       const end = command && (readCommandOutput(command.outputFile)?.end ?? (info.status === 'stopped' ? { killed: true as const } : undefined))
-      if (end) this.runEngine.movedCommands.ended(threadId, info.taskId, end)
+      if (end) this.runEngine.movedCommands.ended(threadId, info.toolUseId, end)
     } catch (error) {
       console.warn('the end of a moved command could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4384,18 +4389,21 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The ends the provider could not tell the agent (it closed, crashed or restarted, or its notice was dropped), for the
    * turn's prompt. Each is read from the command's output file again: a command that outlived its provider may have ended
-   * since. The rows learn it too. The records go once the model answers (`taskIds`).
+   * since. The rows learn it too. The records go once the model answers (`callIds`).
    */
-  private movedCommandNote(threadId: string): { text: string; taskIds: string[] } | undefined {
+  private movedCommandNote(threadId: string): { text: string; callIds: string[] } | undefined {
     try {
       const commands = this.runEngine.movedCommands.owed(threadId).map((command) => {
         const end = readCommandOutput(command.outputFile)?.end ?? command.end
+        // Kept at once: the file may be gone by the time another prompt has to tell it.
+        if (end) this.runEngine.movedCommands.ended(threadId, command.callId, end)
         return { ...command, end }
       })
       if (!commands.length) return undefined
       for (const { callId, taskId, end, outputFile } of commands)
-        this.noteProviderTaskEnded(threadId, { toolUseId: callId, taskId, status: commandEndStatus(end), outputFile })
-      return { text: formatMovedCommandNote(commands), taskIds: commands.map((command) => command.taskId) }
+        this.noteProviderTaskEnded(threadId, { toolUseId: callId, taskId, status: commandEndStatus(end), ...(outputFile ? { outputFile } : {}) })
+      const text = formatMovedCommandNote(commands)
+      return { text: this.secretMaskerFor?.(threadId)?.(text) ?? text, callIds: commands.map((command) => command.callId) }
     } catch (error) {
       console.warn('the ends of moved commands could not be read', { threadId, error: error instanceof Error ? error.message : String(error) })
       return undefined
@@ -18922,7 +18930,7 @@ export class OrchestratorService extends EventEmitter {
         progress: () => {
           providerProgress = true
           // The model answers a prompt that held them: now the agent knows.
-          for (const taskId of movedNote?.taskIds ?? []) this.noteMovedCommand(session.threadId, { kind: 'told', taskId })
+          for (const callId of movedNote?.callIds ?? []) this.noteMovedCommand(session.threadId, { kind: 'told', callId })
           movedNote = undefined
           answeredAt = Date.now()
           runtimeRetried = false

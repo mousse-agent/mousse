@@ -1223,7 +1223,7 @@ un_time_limits). */
       this.movedCommands.oweAll()
       for (const { threadId, tasks } of this.backgroundWork.takeAll()) {
         const note = noteFor(threadId)
-        const cut = tasks.filter((task) => !this.movedCommands.has(threadId, task.id))
+        const cut = tasks.filter((task) => !this.movedCommands.hasTask(threadId, task.id))
         if (cut.length || !tasks.length) note.backgroundTasks = cut
         if (continues && !continuations.has(threadId) && !notContinued.has(threadId) && !elsewhere(threadId) && this.takesBackgroundContinuation(threadId))
           continuations.set(threadId, this.startRestartContinuation(threadId, null, cause, epoch))

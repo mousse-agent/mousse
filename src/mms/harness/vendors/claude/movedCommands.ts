@@ -1,8 +1,10 @@
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { providerTaskCommand } from '../../../../shared/backgroundWork'
 import type { MovedCommandEvent } from '../../driver'
 
 /** A command that started in the foreground and went on in the background. */
 interface Moved {
+  callId: string
   /** Its end was reported; `runId` names that end in the result of the turn Claude Code starts for it. */
   end?: { status: string; runId?: string }
   /** The run whose next request holds the end (`carry`). */
@@ -23,6 +25,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
  */
 export class MovedCommands {
   private readonly commands = new Map<string, Moved>()
+  /** The main turn's foreground commands without a result yet, by call id. Never cut short: a lost one is never told. */
+  private readonly calls = new Map<string, string>()
   private timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
@@ -33,18 +37,26 @@ export class MovedCommands {
     private readonly deadlineMs: number
   ) {}
 
-  /** The result of a main-turn call: the command it answers went on in the background, unless it was started there. */
-  observe(message: SDKMessage, commandOf: (callId: string) => { command?: string; background: boolean } | undefined): void {
-    if (message.type !== 'user' || message.parent_tool_use_id != null || !Array.isArray(message.message.content)) return
+  /** A main-turn call, and its result: the command it answers went on in the background, unless it was started there. */
+  observe(message: SDKMessage): void {
+    if ((message.type !== 'user' && message.type !== 'assistant') || message.parent_tool_use_id != null) return
+    if (!Array.isArray(message.message.content)) return
+    if (message.type === 'assistant') {
+      for (const block of message.message.content) {
+        if (block.type !== 'tool_use' || !isRecord(block.input) || typeof block.input.command !== 'string') continue
+        if (block.input.run_in_background !== true) this.calls.set(block.id, providerTaskCommand(block.input.command) ?? '')
+      }
+      return
+    }
+    const calls = message.message.content.flatMap((block) => (block.type === 'tool_result' ? [block.tool_use_id] : []))
+    const command = calls.length === 1 ? this.calls.get(calls[0]!) : undefined
+    for (const callId of calls) this.calls.delete(callId)
     const result = (message as { tool_use_result?: unknown }).tool_use_result
     if (!isRecord(result) || typeof result.backgroundTaskId !== 'string' || typeof result.backgroundOutputPath !== 'string') return
-    const calls = message.message.content.flatMap((block) => (block.type === 'tool_result' ? [block.tool_use_id] : []))
     // `tool_use_result` belongs to one call: with several results in the message nothing says which.
-    if (calls.length !== 1 || this.commands.has(result.backgroundTaskId)) return
-    const call = commandOf(calls[0]!)
-    if (!call || call.background) return
-    this.commands.set(result.backgroundTaskId, {})
-    this.report({ kind: 'moved', taskId: result.backgroundTaskId, callId: calls[0]!, command: call.command ?? '', outputFile: result.backgroundOutputPath })
+    if (command === undefined || this.commands.has(result.backgroundTaskId)) return
+    this.commands.set(result.backgroundTaskId, { callId: calls[0]! })
+    this.report({ kind: 'moved', taskId: result.backgroundTaskId, callId: calls[0]!, command, outputFile: result.backgroundOutputPath })
   }
 
   ended(taskId: string, status: string, runId?: string): void {
@@ -72,6 +84,8 @@ export class MovedCommands {
 
   /** A turn Claude Code started for an end finished: its result names that end's run, and the model answered. */
   turnEnded(result: SDKResultMessage): void {
+    // A turn is over only once its calls have their results: one left here never gets any.
+    this.calls.clear()
     if (result.subtype !== 'success' || result.is_error || !(result.num_turns > 0)) return
     const origin = (result as { origin?: unknown }).origin
     const runId = isRecord(origin) && origin.kind === 'task-notification' ? origin.runId : undefined
@@ -94,7 +108,7 @@ export class MovedCommands {
     for (const [taskId, moved] of this.commands)
       if (which(moved)) {
         this.commands.delete(taskId)
-        this.report({ kind: 'told', taskId })
+        this.report({ kind: 'told', callId: moved.callId })
       }
   }
 
@@ -102,7 +116,7 @@ export class MovedCommands {
     for (const [taskId, moved] of this.commands)
       if (which(moved)) {
         this.commands.delete(taskId)
-        this.report({ kind: 'left', taskId, ...(stopped && !moved.end ? { stopped: true as const } : {}) })
+        this.report({ kind: 'left', callId: moved.callId, ...(stopped && !moved.end ? { stopped: true as const } : {}) })
       }
   }
 

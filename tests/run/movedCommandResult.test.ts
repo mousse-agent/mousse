@@ -29,9 +29,11 @@ describe('a command that went on in the background', () => {
   })
 
   /** A daemon whose Claude answers every prompt but the first: that one runs `npm test`, which moves, and the reply ends. */
-  const daemon = (dir: string, pid: number) => {
+  const daemon = (dir: string, pid: number, reap: () => Promise<'ended' | 'killed' | 'survived'> = async () => 'ended') => {
     const binary = join(dir, 'claude')
     const cli = new FakeClaudeCli()
+    // Without a process there is nothing to end (`reap`); never a real one's id, since `reap` is replaced.
+    cli.pid = 999_999
     const output = join(dir, 'task.output')
     cli.reply = (message, claude) => {
       const uuid = String(message.uuid)
@@ -53,7 +55,7 @@ describe('a command that went on in the background', () => {
       query: cli.query,
       // A native session is resumed only when the account the turn runs as is known: a fake key set here.
       baseEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local' }),
-      reap: async () => 'ended',
+      reap,
       runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })
     })
     // The `claude` instance runs on this service through the real driver, live host included.
@@ -64,7 +66,7 @@ describe('a command that went on in the background', () => {
     return { ...d, cli, service }
   }
 
-  const start = async () => {
+  const start = async (reap?: Parameters<typeof daemon>[2]) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-moved-command-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -74,7 +76,7 @@ describe('a command that went on in the background', () => {
     writeFileSync(join(home, 'providers', 'claude-subscription', 'settings.json'), JSON.stringify({ loginPolicy: 'cli', binaryPath: join(home, 'claude'), models: [{ id: 'sonnet', label: 'Sonnet' }] }))
     const output = join(home, 'task.output')
     writeFileSync(output, 'test 1 ok\n')
-    const d = daemon(home, 1)
+    const d = daemon(home, 1, reap)
     const thread = d.store.createThread('Tests')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
     await d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
@@ -152,5 +154,69 @@ describe('a command that went on in the background', () => {
     await w.d.orch.send('next', false, { threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
     w.d.cli.reply = reply
     expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
+  })
+
+  /** Sends a prompt the model does not answer. */
+  const refused = async (d: Daemon, id: string) => {
+    const reply = d.cli.reply
+    d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
+    await d.orch.send('next', false, { threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
+    d.cli.reply = reply
+  }
+  const crashed = async (w: Awaited<ReturnType<typeof start>>) => {
+    w.d.store.saveThreadData(w.id, { messages: w.d.orch.getMessages(w.id), agents: [], tasks: [], contextState: w.d.orch.getContextStateForSave(w.id) })
+    await w.d.crash()
+    return daemon(home!, 2)
+  }
+
+  it('Stop cannot end Claude Code: the next prompt does not claim that the command was stopped', async () => {
+    const w = await start(async () => 'survived')
+    await w.d.orch.stopThread(w.id, 'user').catch(() => undefined)
+    await waitFor(() => w.d.cli.last.closed, 'Claude Code to close')
+    expect(await next(w.d, w.id)).toContain(line('no end was recorded, so it may have been cut off or still run', w.output))
+  })
+
+  it('an end read for a prompt the model never answered is kept, also when the output file is gone', async () => {
+    const w = await start()
+    const second = await crashed(w)
+    w.write('\n[exited with code 3]\n')
+    await refused(second, w.id)
+    rmSync(w.output)
+    expect(await next(second, w.id)).toContain(line('finished with exit code 3', w.output))
+  })
+
+  it('a row that had no result yet takes the end that comes later', async () => {
+    const w = await start()
+    const second = await crashed(w)
+    await refused(second, w.id)
+    expect(row(second, w.id)).toMatchObject({ status: 'interrupted', summary: 'No result reported' })
+    w.write('test 2 ok\n\n[exited with code 0]\n')
+    expect(await next(second, w.id)).toContain(line('finished with exit code 0', w.output))
+    expect(row(second, w.id)).toEqual({ status: 'done', summary: 'Finished', exitCode: 0, output: 'test 1 ok\ntest 2 ok\n', interruptedBy: undefined })
+  })
+
+  it('commands of an agent that uses a task id again and writes no output file are each told', async () => {
+    const w = await start()
+    await w.d.orch.stopThread(w.id, 'user')
+    await next(w.d, w.id)
+    const commands = w.d.engine.movedCommands
+    commands.record(w.id, { callId: 'a', taskId: '1', command: 'make lint' })
+    commands.ended(w.id, 'a', { exitCode: 2 })
+    commands.record(w.id, { callId: 'b', taskId: '1', command: 'make docs' })
+    commands.owe(w.id, 'a')
+    commands.owe(w.id, 'b')
+    const prompt = await next(w.d, w.id)
+    expect(prompt).toContain('- make lint: finished with exit code 2.\n- make docs: no end was recorded, so it may have been cut off or still run.\n')
+    expect(prompt).not.toMatch(/output file|Output:/)
+    expect(await next(w.d, w.id)).toBe('next')
+  })
+
+  it("the prompt hides the thread's secrets in the command it names", async () => {
+    const w = await start()
+    await w.d.orch.stopThread(w.id, 'user')
+    w.d.orch.setSecrets({ tools: {} as never, masker: () => (text) => text.replaceAll('npm test', '[secret]') })
+    const prompt = await next(w.d, w.id)
+    expect(prompt).toContain('- [secret]: was stopped before it finished')
+    expect(prompt).not.toContain('npm test')
   })
 })

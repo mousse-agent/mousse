@@ -4,11 +4,12 @@ import { noteLabel } from './restartNote'
 
 /** A command the agent waited for that went on in the background, whose end the agent has not been told. */
 export interface MovedCommand {
-  taskId: string
+  /** Names it in the thread's rows and here: an agent may use a task id again. */
   callId: string
+  taskId: string
   command: string
-  /** The file its whole output goes to. */
-  outputFile: string
+  /** The file its whole output goes to, if the agent writes one. */
+  outputFile?: string
   end?: CommandEnd
 }
 
@@ -23,28 +24,33 @@ export class MovedCommands {
 
   record(threadId: string, command: MovedCommand): void {
     this.store.db
-      .statement('INSERT OR REPLACE INTO moved_commands(thread_id, task_id, call_id, command, output_file, owed) VALUES(?, ?, ?, ?, ?, 0)')
-      .run(threadId, command.taskId, command.callId, command.command, command.outputFile)
+      .statement('INSERT OR REPLACE INTO moved_commands(thread_id, call_id, task_id, command, output_file, owed) VALUES(?, ?, ?, ?, ?, 0)')
+      .run(threadId, command.callId, command.taskId, command.command, command.outputFile ?? null)
   }
 
   /** How the command ended; the first word stands. */
-  ended(threadId: string, taskId: string, end: CommandEnd): void {
+  ended(threadId: string, callId: string, end: CommandEnd): void {
     this.store.db
-      .statement('UPDATE moved_commands SET ended = ? WHERE thread_id = ? AND task_id = ? AND ended IS NULL')
-      .run('killed' in end ? 'killed' : String(end.exitCode), threadId, taskId)
+      .statement('UPDATE moved_commands SET ended = ? WHERE thread_id = ? AND call_id = ? AND ended IS NULL')
+      .run('killed' in end ? 'killed' : String(end.exitCode), threadId, callId)
+  }
+
+  /** A Stop could not end the provider's process: a command it took for stopped may still run. */
+  stopFailed(threadId: string): void {
+    this.store.db.statement("UPDATE moved_commands SET ended = NULL WHERE thread_id = ? AND ended = 'killed'").run(threadId)
   }
 
   /** The provider will not tell the agent any more: the next prompt does. */
-  owe(threadId: string, taskId: string): void {
-    this.store.db.statement('UPDATE moved_commands SET owed = 1 WHERE thread_id = ? AND task_id = ?').run(threadId, taskId)
+  owe(threadId: string, callId: string): void {
+    this.store.db.statement('UPDATE moved_commands SET owed = 1 WHERE thread_id = ? AND call_id = ?').run(threadId, callId)
   }
 
-  told(threadId: string, taskIds: readonly string[]): void {
-    for (const taskId of taskIds) this.store.db.statement('DELETE FROM moved_commands WHERE thread_id = ? AND task_id = ?').run(threadId, taskId)
+  told(threadId: string, callId: string): void {
+    this.store.db.statement('DELETE FROM moved_commands WHERE thread_id = ? AND call_id = ?').run(threadId, callId)
   }
 
-  get(threadId: string, taskId: string): MovedCommand | undefined {
-    const row = this.store.db.statement('SELECT * FROM moved_commands WHERE thread_id = ? AND task_id = ?').get(threadId, taskId)
+  get(threadId: string, callId: string): MovedCommand | undefined {
+    const row = this.store.db.statement('SELECT * FROM moved_commands WHERE thread_id = ? AND call_id = ?').get(threadId, callId)
     return row ? commandOf(row) : undefined
   }
 
@@ -58,8 +64,9 @@ export class MovedCommands {
     this.store.db.statement('UPDATE moved_commands SET owed = 1 WHERE owed = 0').run()
   }
 
-  has(threadId: string, taskId: string): boolean {
-    return this.get(threadId, taskId) !== undefined
+  /** Whether the background task the provider calls `taskId` is one of these. */
+  hasTask(threadId: string, taskId: string): boolean {
+    return this.store.db.statement('SELECT 1 FROM moved_commands WHERE thread_id = ? AND task_id = ?').get(threadId, taskId) !== undefined
   }
 
   forgetThread(threadId: string): void {
@@ -70,10 +77,10 @@ export class MovedCommands {
 function commandOf(row: Record<string, unknown>): MovedCommand {
   const ended = row.ended === null ? undefined : String(row.ended)
   return {
-    taskId: String(row.task_id),
     callId: String(row.call_id),
+    taskId: String(row.task_id),
     command: String(row.command),
-    outputFile: String(row.output_file),
+    ...(row.output_file === null ? {} : { outputFile: String(row.output_file) }),
     ...(ended === undefined ? {} : { end: ended === 'killed' ? { killed: true as const } : { exitCode: Number(ended) } })
   }
 }
@@ -86,10 +93,13 @@ export function formatMovedCommandNote(commands: readonly MovedCommand[]): strin
       : 'killed' in end
         ? 'was stopped before it finished'
         : `finished with exit code ${end.exitCode}`
-    return `- ${noteLabel(command) || 'command'}: ${how}. Output: ${outputFile}`
+    return `- ${noteLabel(command) || 'command'}: ${how}.${outputFile ? ` Output: ${outputFile}` : ''}`
   }
+  const files = commands.some((command) => command.outputFile)
   return [
-    'How commands of yours that went on in the background ended. This is what really happened, also where something else says a command did not finish. Read the output file before you rely on a result, and do not run a command again only to learn how it ended.',
+    'How commands of yours that went on in the background ended. This is what really happened, also where something else says a command did not finish. '
+      + (files ? 'Read the output file before you rely on a result, and do not' : 'Do not')
+      + ' run a command again only to learn how it ended.',
     ...commands.map(line)
   ].join('\n')
 }

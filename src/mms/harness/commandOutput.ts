@@ -22,9 +22,10 @@ const END_LINE_ROOM = 64
 /**
  * Reads the end of the file a provider writes a background command's output to. The file is the proof of how the command
  * ended: it holds the whole output and, last, the exit code, also when the provider's own notice of the end was lost.
- * Undefined when there is no such file, or it is not a regular one (never followed into a pipe or a device).
+ * Undefined when no file is named, there is no such file, or it is not a regular one (never followed into a pipe or a device).
  */
-export function readCommandOutput(path: string): CommandOutput | undefined {
+export function readCommandOutput(path: string | undefined): CommandOutput | undefined {
+  if (path === undefined) return undefined
   let fd: number | undefined
   try {
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))

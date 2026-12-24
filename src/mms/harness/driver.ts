@@ -190,14 +190,17 @@ export interface LiveProcessHost {
 }
 
 /**
- * - `moved`: the command goes on in the background; its whole output goes to `outputFile`.
+ * - `moved`: the command goes on in the background; its whole output goes to `outputFile`, if the runtime writes one. The
+ *   other events name it by its call.
  * - `told`: the agent answered with the command's end in front of it.
  * - `left`: the runtime will not tell the agent any more, so Mousse must. `stopped`: it still ran, and was stopped.
+ * - `survived`: the runtime's process could not be ended, so nothing `stopped` said is certain.
  */
 export type MovedCommandEvent =
-  | { kind: 'moved'; taskId: string; callId: string; command: string; outputFile: string }
-  | { kind: 'told'; taskId: string }
-  | { kind: 'left'; taskId: string; stopped?: true }
+  | { kind: 'moved'; taskId: string; callId: string; command: string; outputFile?: string }
+  | { kind: 'told'; callId: string }
+  | { kind: 'left'; callId: string; stopped?: true }
+  | { kind: 'survived' }
 
 /** A turn the runtime started on its own because background tasks finished: the tasks, and what they said. */
 export interface ContinuationInfo {

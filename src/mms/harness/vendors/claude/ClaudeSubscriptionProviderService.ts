@@ -3093,6 +3093,7 @@ export class ClaudeSubscriptionProviderService {
     const reaping: Promise<boolean> = reap(pid, root).then(
       (outcome) => {
         if (outcome === 'killed') console.warn('[claude-subscription] Claude Code did not exit after Stop; its processes were killed', { threadId, pid })
+        if (outcome === 'survived') this.notifyHost(() => this.liveHost?.movedCommand?.(threadId, { kind: 'survived' }))
         if (outcome === 'survived')
           this.notifyHost(() => this.liveHost?.notice?.(threadId, `Stop could not end Claude Code's process for this chat (process ${pid}). It, or a command it started, may still be running.`))
         return outcome !== 'survived'

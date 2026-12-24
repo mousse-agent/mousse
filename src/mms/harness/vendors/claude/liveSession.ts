@@ -949,7 +949,7 @@ export class LiveSession<Turn = unknown> {
   /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
   private reportedTasks = '[]'
   /** The latest tool calls that carry a command (Bash, Monitor), by call id, with when Claude asked for them; bounded. */
-  private readonly callCommands = new Map<string, { command: string | undefined; at: number; background: boolean }>()
+  private readonly callCommands = new Map<string, { command: string | undefined; at: number }>()
   /**
    * What started each task (`task_started` names its call): the call's command and when it began. Every task's, a
    * foreground one's too, since Claude may move a running command to the background later. Bounded, keeping the tasks
@@ -1800,7 +1800,7 @@ export class LiveSession<Turn = unknown> {
     // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
     if (message.type === 'assistant') this.noteCalls(message)
     // Whoever owns the frame: a command that goes on after its turn was cut off is owed all the same.
-    this.moved.observe(message, (callId) => this.callCommands.get(callId))
+    this.moved.observe(message)
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -1966,7 +1966,7 @@ export class LiveSession<Turn = unknown> {
     for (const block of content) {
       if (!isRecord(block) || block.type !== 'tool_use' || typeof block.id !== 'string' || !isRecord(block.input)) continue
       if (typeof block.input.command !== 'string' || this.callCommands.has(block.id)) continue
-      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now(), background: block.input.run_in_background === true })
+      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now() })
       for (const id of this.callCommands.keys()) {
         if (this.callCommands.size <= LAUNCH_MEMORY) break
         this.callCommands.delete(id)

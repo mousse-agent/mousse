@@ -140,16 +140,12 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     }
     const first = send(`start ${name}`)
     first.catch(() => undefined)
-    await waitFor(() => d.engine.movedCommands.get(thread.id, taskId()) !== undefined, 'the command to move', 60_000)
+    await waitFor(() => d.engine.movedCommands.get(thread.id, `toolu_${name}`) !== undefined, 'the command to move', 60_000)
     if (!longReply) await first
     const [pid, claude] = readFileSync(started, 'utf8').trim().split(' ').map(Number) as [number, number]
-    function taskId(): string {
-      const row = d.engine.store.db.statement('SELECT task_id FROM moved_commands WHERE thread_id = ?').get(thread.id)
-      return row ? String(row.task_id) : ''
-    }
-    const record = d.engine.movedCommands.get(thread.id, taskId())!
+    const record = d.engine.movedCommands.get(thread.id, `toolu_${name}`)!
     return {
-      d, id: thread.id, next, pid, claude, output: record.outputFile,
+      d, id: thread.id, next, pid, claude, output: record.outputFile!,
       starts: () => readFileSync(started, 'utf8').trim().split('\n').length,
       records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands').get()!.n),
       row: () => d.orch.getMessages(thread.id).find((message) => message.activity?.callId === `toolu_${name}`)!.activity as unknown as Record<string, unknown>

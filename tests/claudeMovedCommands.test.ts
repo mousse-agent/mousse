@@ -20,8 +20,8 @@ const wakeResult = (extra: Frame = {}, runId = 'run-t1'): Frame => ({ ...resultF
 const nextTool = (id: string): Frame[] => [toolUse(id, 'Bash', { command: 'true' }), toolResult(id)]
 
 const MOVED = { kind: 'moved', taskId: 't1', callId: 'c1', command: 'npm test', outputFile: FILE }
-const TOLD = { kind: 'told', taskId: 't1' }
-const LEFT = { kind: 'left', taskId: 't1' }
+const TOLD = { kind: 'told', callId: 'c1' }
+const LEFT = { kind: 'left', callId: 'c1' }
 
 describe('a command moved to the background', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
@@ -66,6 +66,13 @@ describe('a command moved to the background', () => {
     expect(w.events).toEqual([MOVED])
     await w.say(messageStart())
     expect(w.events).toEqual([MOVED, TOLD])
+  })
+
+  it('is recorded also when a helper ran a hundred commands meanwhile', async () => {
+    const w = await open()
+    for (let i = 0; i < 100; i++) await w.say({ ...toolUse(`h${i}`, 'Bash', { command: 'true' }), parent_tool_use_id: 'agent' })
+    await w.say(roster({ id: 't1' }), movedResult())
+    expect(w.events).toEqual([MOVED])
   })
 
   it.each<[string, Record<string, unknown>, Frame]>([
