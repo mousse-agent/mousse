@@ -2044,8 +2044,10 @@ export class MmsProfileServices {
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account)
     })
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
+      offGroups()
       managedHosted.dispose()
     })
     // Hosted Groups are created only through the chat Group client (D3d).
