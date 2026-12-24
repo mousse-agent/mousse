@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
 - A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.

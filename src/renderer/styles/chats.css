@@ -23,7 +23,6 @@
 .chat-list-name { font-size: 13px; font-weight: 500; }
 .chat-empty-hint { font-size: 11px; line-height: 1.6; color: var(--text-secondary); margin: 0 8px 14px; }
 .chat-section-actions { display: flex; align-items: center; gap: 2px; }
-.chat-section-actions button.chat-section-join { display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 6px; font-size: 11px; font-weight: 500; }
 /* The empty roster's one action: a neutral settings button sized like "Add project" under the first-launch composer. */
 /* Outside .settings-page it carries the spacing tokens of its anatomy (glyph gap, padding). */
 /* Shares its size with Add project (.chat-empty-action in app.css). */
