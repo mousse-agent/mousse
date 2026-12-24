@@ -27,17 +27,6 @@
       "expiresAt": "2026-12-24T10:16:58.469Z"
     },
     {
-      "task": "nightly-test-fixes",
-      "session": "pc-0db3bc-2d0434",
-      "machine": "pc-0db3bc",
-      "branch": "nightly-test-fixes",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-24T06:09:13.449Z",
-      "expiresAt": "2026-12-24T08:09:13.449Z"
-    },
-    {
       "task": "online-voice-models",
       "session": "pc-aa00cb-6",
       "machine": "pc-aa00cb",
