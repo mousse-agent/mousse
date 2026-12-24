@@ -14751,11 +14751,6 @@ export class OrchestratorService extends EventEmitter {
       for (const row of queue.listConsumed()) this.finishConsumedRow(row.threadId, row.messageId)
       const uncertain = queue.recoverInFlight()
       if (uncertain.length) console.warn('queued messages a stopped daemon had handed to a provider wait for a person to resend or dismiss them', { count: uncertain.length })
-      // Image files no row names (a crash between a file's write and its row's commit, a removal whose cleanup failed).
-      for (const thread of store.listAllThreads()) {
-        const dir = this.resolveThreadDir(thread.id)
-        if (dir && existsSync(join(dir, QUEUE_IMAGES_DIR))) queue.sweepImages(thread.id, dir)
-      }
     } catch (error) {
       console.warn('the queue could not be recovered at boot', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -20294,6 +20289,11 @@ export class OrchestratorService extends EventEmitter {
       this.considerStartupDrain(thread.id)
     }
     this.pumpStartupDrainQueue()
+    // Image files no row names (a crash between a file's write and its row's commit, a removal whose cleanup failed).
+    await forEachYielding(store.listAllThreads(), (thread) => {
+      const dir = this.resolveThreadDir(thread.id)
+      if (dir && existsSync(join(dir, QUEUE_IMAGES_DIR))) this.queueStore?.sweepImages(thread.id, dir)
+    }, stopping)
   }
 
   private hasPendingNormalQueueItem(threadId: string): boolean {
