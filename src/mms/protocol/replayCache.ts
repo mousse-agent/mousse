@@ -4,13 +4,12 @@
  * again and returns current state, so its answer (an image, a thread snapshot) is not kept.
  */
 import { ROUTED_METHODS } from '../../shared/bridge/routed'
+import { REMOTE_BROWSER_METHODS } from '../../shared/browserView'
 import { SHARED_READ_METHODS } from './client'
 import type { ProtocolResponse } from './types'
 
 /** Local reads that are neither routed reads nor shared by the client, but only return state. */
 const LOCAL_READ_METHODS = ['health', 'meetings.audio.read', 'meetings.get', 'meetings.list'] as const
-/** Ephemeral remote browser calls: neither pictures nor control results are ever cached or replayed. */
-const EPHEMERAL_METHODS = ['bots.remote.browserView', 'bots.remote.browserControl', 'threads.remote.browserView', 'threads.remote.browserControl'] as const
 
 /**
  * Methods whose answer is not kept for a repeated id. Everything else is kept, so a new method that
@@ -22,7 +21,8 @@ export const NON_REPLAYED_METHODS: ReadonlySet<string> = new Set([
     .map(([method]) => method),
   ...SHARED_READ_METHODS,
   ...LOCAL_READ_METHODS,
-  ...EPHEMERAL_METHODS
+  // Neither a picture nor what was done in a page is ever kept or done again.
+  ...REMOTE_BROWSER_METHODS
 ])
 
 /** The largest answer kept whole; a larger one is not kept, and its id answers `alreadyCompleted`. */

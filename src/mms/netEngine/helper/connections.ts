@@ -2,7 +2,8 @@ import { NetError } from '../../../shared/net/errors'
 import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
 import { logBusy } from '../../log/busy'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_LARGE_READS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../../shared/bridge/routed'
+import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
+import { BROWSER_WATCH } from '../../../shared/browserView'
 import { relayDestination } from '../../../shared/netEngine/routes'
 import { engineLimits } from '../limits'
 import {
@@ -20,14 +21,13 @@ import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
- * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
- * the helper counts as bulk whatever it is told), a thread's (`THREAD_VIEW_STREAM_METHOD`) and loopback tunnels, else
- * interactive.
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a browser's pictures (a stream
+ * opened for `BROWSER_WATCH`) and loopback tunnels, else interactive.
  */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
-  if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
+  if (label === 'mousse.blob' || label === 'mousse.put' || method === BROWSER_WATCH) return 'bulk'
   if (label === 'mousse.tunnel' && method === 'loopback') return 'bulk'
-  if (label === 'mousse.rpc' && method && (LARGE.has(method) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
+  if (label === 'mousse.rpc' && method && LARGE.has(method)) return 'bulk'
   return 'interactive'
 }
 const LARGE = new Set(ROUTED_LARGE_READS.map(routedNetMethod))
@@ -69,6 +69,8 @@ class HelperStream implements EngineStream {
   ) {}
   /** A person's answer (`isUserActionMethod`), set when this computer opens it: it may take the answers' places. */
   userAction = false
+  /** It stays open as long as it is read (`LONG_LIVED`, or a browser's live view this computer opened). */
+  lasting = false
   /** The other side reset it, with its reason; heard after its reader (`HelperConnection.onRevoked`). */
   onReset?: (code: string) => void
 
@@ -251,10 +253,10 @@ class SlotPool {
    * Whether `stream` may take a place now. `incoming`: the other computer opened it, and decided itself which of its
    * calls may use the places kept for answers, so only the long-lived share is held back from it.
    */
-  hasRoom(stream: { label: EngineLabel; userAction: boolean }, incoming = false): boolean {
+  hasRoom(stream: { lasting: boolean; userAction: boolean }, incoming = false): boolean {
     if (this.live >= this.cap()) return false
     if (!stream.userAction && !incoming && this.live >= this.callCap()) return false
-    return !LONG_LIVED.has(stream.label) || this.lasting < this.lastingCap()
+    return !stream.lasting || this.lasting < this.lastingCap()
   }
   /** The places streams other than a person's answers may take: all but the answers' reserve, at most an eighth. */
   callCap(): number {
@@ -295,7 +297,7 @@ class ConnectionSlots {
     return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
   }
 
-  hasRoom(stream: { label: EngineLabel; userAction: boolean }, incoming = false): boolean {
+  hasRoom(stream: { label: EngineLabel; lasting: boolean; userAction: boolean }, incoming = false): boolean {
     return this.pool(stream.label).hasRoom(stream, incoming)
   }
   /** The limit a label's places are counted against, its value and how many are held and waiting now, for a log line. */
@@ -315,7 +317,7 @@ class ConnectionSlots {
     const pool = this.pool(stream.label)
     pool.started.add(stream)
     pool.live += 1
-    if (LONG_LIVED.has(stream.label)) pool.lasting += 1
+    if (stream.lasting) pool.lasting += 1
   }
   enqueue(stream: HelperStream, start: () => void): void {
     this.pool(stream.label).enqueue(stream, start)
@@ -336,7 +338,7 @@ class ConnectionSlots {
       return
     }
     pool.live = Math.max(0, pool.live - 1)
-    if (LONG_LIVED.has(stream.label)) pool.lasting = Math.max(0, pool.lasting - 1)
+    if (stream.lasting) pool.lasting = Math.max(0, pool.lasting - 1)
     // The first one waiting that the freed place may take: a call may take any, a long-lived stream not a reserved one,
     // and only a person's answer one of the answers' places. Answers wait at the front.
     const at = pool.waiting.findIndex((entry) => pool.hasRoom(entry.stream))
@@ -393,6 +395,7 @@ export class HelperConnection implements EngineConnection {
       this.released(stream)
     })
     stream.userAction = isUserActionMethod(method)
+    stream.lasting = LONG_LIVED.has(label) || method === BROWSER_WATCH
     stream.onReset = (code) => {
       if (code === 'grant_revoked') this.onRevoked?.()
     }
@@ -435,7 +438,7 @@ export class HelperConnection implements EngineConnection {
 
   /** A stream the other side opened (`stream.incoming`), accepted, with the role of the grant it is served under. */
   incoming(handle: number, label: EngineLabel, cls: StreamClass, role?: string): void {
-    if (!this.open_ || !this.slots.hasRoom({ label, userAction: false }, true)) {
+    if (!this.open_ || !this.slots.hasRoom({ label, lasting: LONG_LIVED.has(label), userAction: false }, true)) {
       if (this.open_)
         logBusy(
           `there:${this.peer}:${label}`,
@@ -445,6 +448,7 @@ export class HelperConnection implements EngineConnection {
       return
     }
     const stream: HelperStream = new HelperStream(label, cls, this.channel, () => this.released(stream), role)
+    stream.lasting = LONG_LIVED.has(label)
     this.slots.admit(stream)
     this.streams.add(stream)
     this.channel.bind(handle, cls, stream.sink)

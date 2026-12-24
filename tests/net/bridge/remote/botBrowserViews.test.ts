@@ -1,212 +1,57 @@
 /**
- * The phone apps released before the native browser (mousse-client `src/connection/botBrowser.ts`,
- * `src/net/engine/threadView.ts`, `src/connection/browserControl.ts`) watch and use a bot's browser through the rows
- * `bots.browser.get`, `hold`, `send` (version 2) and `tab`, and a `mousse.botview` stream. These run that contract
- * against the layer over the native browser host, with the wire shapes those phones read.
+ * A bot's browser as the user's phones and other computers watch and use it: the calls `browser.get`, `hold`, `send`,
+ * `tab` and `resume`, and its live view, a `mousse.botview` stream whose first message is a `browser.watch`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { newId, NetError, type NodeId } from '../../../../src/shared/net'
-import type { BotLevel } from '../../../../src/shared/net/local'
-import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
-import { TabControls } from '../../../../src/mms/browser/TabControl'
-import { BotBrowserViews } from '../../../../src/mms/bridge/remote/browserViews'
-import { BOT, OTHER_BOT, nativeHost } from './browserViewFakes'
-import { remoteBotMethods, remoteBotVersions, validateRemoteBotParams, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
-import { EngineHost } from '../../../../src/mms/netEngine/session/host'
-import { Channel } from '../../../../src/mms/netEngine/session/transport'
-import type { EngineMessage } from '../../../../src/mms/netEngine/session/frame'
-import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
-import { releaseUnservedViews } from '../../../../src/mms/netEngine/NetEngineService'
-import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
-
-
-/** A computer serving the layer on its engine host, and two devices (a phone and another) reaching it. */
-function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
-  const host = nativeHost()
-  const access = { level: options.level ?? 'full' as BotLevel, reach: true }
-  const listeners = new Set<() => void>()
-  const clock = { now: Date.now(), offset: 0 }
-  const views = new BotBrowserViews({
-    source: () => host.source,
-    bot: (botId) => {
-      if (botId !== BOT && botId !== OTHER_BOT) throw new Error('gone')
-    },
-    reach: {
-      level: () => access.level,
-      canReach: () => access.reach,
-      onChange: (listener) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      }
-    },
-    computer: () => 'Desk',
-    now: () => Date.now() + clock.offset,
-    lingerMs: 50,
-    ...(options.framesKept ? { framesKept: options.framesKept } : {})
-  })
-  const changed = (): void => {
-    for (const listener of listeners) listener()
-  }
-  const device = (): ReturnType<typeof devicePair> => devicePair(views)
-  const methods = remoteBotMethods({
-    bots: () => ({ get: (botId: string) => ({ summary: { id: botId } }) } as unknown as RemoteBotsPort),
-    reach: { level: () => access.level, canReach: () => access.reach, isPhone: () => true },
-    browserViews: views
-  })
-  return { host, views, access, changed, device, methods, clock }
-}
-
-/** One device's link to the computer: its engine host serves `mousse.botview` with the layer. */
-function devicePair(views: BotBrowserViews) {
-  const node = newId('node') as NodeId
-  const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
-  new EngineHost(link.inbound, {
-    caller: () => ({ node, grant: '1' }),
-    revoked: () => new AbortController().signal,
-    now: () => Date.now(),
-    name: () => 'Desk',
-    rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
-    botview: (_connection: unknown, stream: never) => views.accept(node, stream)
-  } as never)
-  helloFirst(link.outbound)
-  return { node, link }
-}
-
-interface Heard {
-  header: EngineMessage['header']
-  picture?: Buffer
-}
-
-/** A view as the phone's `ThreadViewStream` reads one: answers, updates, whole pictures (acked when `acks`), the end. */
-function phoneView(link: ReturnType<typeof fakeLink>, options: { botId?: string; viewId?: string; acks?: boolean } = {}) {
-  const channel = new Channel(link.outbound.open('mousse.botview'))
-  const heard: Heard[] = []
-  let assembling: { header: EngineMessage['header']; left: number; parts: Uint8Array[] } | undefined
-  let ended: string | undefined
-  const unacked: number[] = []
-  channel.onMessage((message) => {
-    const header = message.header
-    if (header.t !== 'part') assembling = undefined
-    if (header.t === 'update' && typeof header.pieces === 'number') {
-      assembling = { header, left: header.pieces, parts: [] }
-    } else if (header.t !== 'part') {
-      heard.push({ header })
-      return
-    }
-    if (!assembling) return
-    assembling.parts.push(message.parts[0]!)
-    assembling.left -= 1
-    if (assembling.left > 0) return
-    const whole = assembling
-    assembling = undefined
-    heard.push({ header: whole.header, picture: Buffer.concat(whole.parts) })
-    if (options.acks === false) unacked.push(whole.header.n as number)
-    else if (channel.isOpen()) channel.send({ t: 'ack', n: whole.header.n })
-  })
-  channel.onEnd((reason) => {
-    ended = reason ?? 'fin'
-  })
-  const watch = (extra: Record<string, unknown> = {}): void =>
-    channel.send({ t: 'watch', botId: options.botId ?? BOT, watchId: 'w1', width: 1280, fps: 10, acks: 1, ...(options.viewId ? { viewId: options.viewId } : {}), ...extra })
-  const answers = () => heard.filter((entry) => entry.header.t === 'view')
-  const pictures = () => heard.filter((entry) => entry.picture)
-  const updates = () => heard.filter((entry) => entry.header.t === 'update').map((entry) => entry.header.event as Record<string, unknown>)
-  return {
-    channel, heard, watch, answers, pictures, updates, unacked,
-    ack: (n: number) => channel.send({ t: 'ack', n }),
-    get ended() {
-      return ended
-    },
-    close: () => channel.end()
-  }
-}
-
-async function call(methods: RpcMethod[], name: string, params: unknown, node: string): Promise<unknown> {
-  const context = { caller: { node, user: 'u' }, signal: new AbortController().signal, progress: () => undefined } as unknown as RpcContext
-  const method = methods.find((entry) => entry.method === name)!
-  const valid = method.validate ? method.validate(params) : params
-  method.authorize?.(valid, context)
-  await method.authorizeNew?.(valid, context)
-  return method.handle(valid, context)
-}
-
-async function refusal(work: Promise<unknown>): Promise<NetError> {
-  try {
-    await work
-  } catch (error) {
-    expect(error).toBeInstanceOf(NetError)
-    return error as NetError
-  }
-  throw new Error('expected a refusal')
-}
+import { NetError } from '../../../../src/shared/net'
+import { BrowserHostTransportError, type BrowserHostFocus } from '../../../../src/shared/browserHostTransport'
+import { browserMethods } from '../../../../src/mms/bridge/remote/browserCalls'
+import { BOT, computer, liveView, refusal } from './browserViewFakes'
 
 const open: Array<{ close(): void }> = []
 afterEach(() => {
   for (const view of open.splice(0)) view.close()
 })
 
-describe('the rows of the phone apps released before the native browser', () => {
-  it('names get, hold and tab at version 1 and send at version 2 (focus-checked typing) in net.info.bots', () => {
-    const versions = remoteBotVersions() as Record<string, number>
-    expect(versions['bots.browser.get']).toBe(1)
-    expect(versions['bots.browser.hold']).toBe(1)
-    expect(versions['bots.browser.send']).toBe(2)
-    expect(versions['bots.browser.tab']).toBe(1)
-    expect(versions['bots.browser.resume']).toBe(1)
-    // The rows of today's viewer stay.
-    expect(versions['bots.browser.view']).toBe(1)
-    expect(versions['bots.browser.control']).toBe(1)
-  })
-
-  it('checks each row as the old desktop did', () => {
-    const bad = (method: string, params: unknown) => expect(() => validateRemoteBotParams(method as never, params)).toThrow(NetError)
-    expect(validateRemoteBotParams('bots.browser.get', { botId: BOT })).toEqual({ botId: BOT })
-    bad('bots.browser.get', { botId: BOT, viewId: 'not an id!' })
-    bad('bots.browser.get', { botId: BOT, frame: true })
-    expect(validateRemoteBotParams('bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take', platform: 'other' } }).request).toEqual({ op: 'take' })
-    bad('bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: 'h1' } })
-    bad('bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'grab' } })
+describe('the calls on a bot’s browser', () => {
+  it('check every value before anything runs', () => {
+    const rows = browserMethods(computer().views)
+    const valid = (method: string, params: unknown) => (rows.find((row) => row.method === method)!.validate!(params) as { params: unknown }).params
+    const bad = (method: string, params: unknown) => expect(() => valid(method, params), JSON.stringify(params)).toThrow(NetError)
+    bad('browser.get', { botId: BOT, viewId: 'not an id!' })
+    bad('browser.get', { botId: BOT, frame: true })
+    expect(valid('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } })).toEqual({ viewId: 'v1', request: { op: 'take' } })
+    bad('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: 'h1' } })
+    bad('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'grab' } })
     const sent = { seq: 1, picture: 4, focus: 9, input: { kind: 'type', text: 'hi' } }
-    expect(validateRemoteBotParams('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [sent, { seq: 2, skip: true }] }).inputs).toEqual([sent, { seq: 2, skip: true }])
-    bad('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [] })
-    bad('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 0, input: { kind: 'click', x: 1, y: 1 } }] })
+    expect(valid('browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [sent, { seq: 2, skip: true }] })).toMatchObject({ inputs: [sent, { seq: 2, skip: true }] })
+    bad('browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [] })
+    bad('browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 0, input: { kind: 'click', x: 1, y: 1 } }] })
     // Files come from the computer's own file dialog alone.
-    bad('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] })
-    expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }).request).toEqual({ op: 'show', tabId: 'tab-a' })
-    expect(validateRemoteBotParams('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'ask_1' })).toEqual({ botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'ask_1' })
-    bad('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'bad', requestId: 'ask_1' })
-    bad('bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'bad id' })
-    expect(validateRemoteBotParams('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-a' } }).request).toEqual({ op: 'close', tabId: 'tab-a' })
-    bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'steal', tabId: 'tab-a' } })
-    bad('bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', url: 'javascript:alert(1)' } })
+    bad('browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_12', inputs: [{ seq: 1, input: { kind: 'files', token: 'files_abcdefgh' } }] })
+    bad('browser.resume', { botId: BOT, viewId: 'v1', holdId: 'bad', requestId: 'ask_1' })
+    bad('browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_12', requestId: 'bad id' })
+    bad('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'steal', tabId: 'tab-a' } })
+    bad('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', url: 'javascript:alert(1)' } })
   })
 
-  it('answers get with the bot’s own tabs only, in the old view’s shape', async () => {
-    const { methods } = computer()
-    const { browser } = await call(methods, 'bots.browser.get', { botId: BOT }, 'phone') as { browser: Record<string, unknown> }
+  it('get answers with the bot’s own tabs only', async () => {
+    const c = computer()
+    const { browser } = await c.call('browser.get', { botId: BOT }, c.device()) as { browser: Record<string, unknown> }
     expect(browser).toEqual({
-      open: true, control: 'bot', holder: 'bot', tabId: 'tab-a',
+      open: true, holder: 'bot', canUse: true, tabId: 'tab-a',
       tab: { url: 'https://example.org/a', title: 'A', pageKey: 'tab-a.3' },
       tabs: [{ id: 'tab-a', url: 'https://example.org/a', title: 'A' }],
-      tabOperations: ['show', 'close'], loading: false, windowed: false, activations: []
+      tabOperations: ['show', 'close'], loading: false
     })
-  })
-
-  it('refuses holds and input to a device at Use, and every row once the bot is out of its reach', async () => {
-    const use = computer({ level: 'use' })
-    expect((await refusal(call(use.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, 'phone'))).code).toBe('forbidden')
-    expect((await refusal(call(use.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] }, 'phone'))).code).toBe('forbidden')
-    await call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone')
-    use.access.reach = false
-    expect((await refusal(call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone'))).code).toBe('stream_unknown')
   })
 })
 
-describe('mousse.botview over the native browser', () => {
+describe('a bot’s live view', () => {
   it('answers a watch, then pushes pictures in parts with their number, page key, viewport and size, each after the last was acked', async () => {
     const { device, host } = computer()
     const { link } = device()
-    const view = phoneView(link, { acks: false })
+    const view = liveView(link, { acks: false })
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
@@ -229,7 +74,7 @@ describe('mousse.botview over the native browser', () => {
 
   it('sends a picture again only when the page changed, and renews on each watch', async () => {
     const { device, host } = computer()
-    const view = phoneView(device().link)
+    const view = liveView(device().link)
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
@@ -246,7 +91,7 @@ describe('mousse.botview over the native browser', () => {
 
   it('ends a view whose watch is not renewed, and refuses a watch of a bot out of reach, at Off, or malformed', async () => {
     const c = computer()
-    const view = phoneView(c.device().link)
+    const view = liveView(c.device().link)
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
@@ -256,26 +101,26 @@ describe('mousse.botview over the native browser', () => {
 
     c.clock.offset = 0
     c.access.reach = false
-    const unreachable = phoneView(c.device().link)
+    const unreachable = liveView(c.device().link)
     unreachable.watch()
     // The refusal is the stream's reset reason, which the phone reads as the view's end (`ThreadViewStream.errorOf`).
     await vi.waitFor(() => expect(unreachable.ended).toBe('stream_unknown'))
 
     c.access.reach = true
     c.access.level = 'off'
-    const off = phoneView(c.device().link)
+    const off = liveView(c.device().link)
     off.watch()
     await vi.waitFor(() => expect(off.ended).toBe('forbidden'))
 
     c.access.level = 'full'
-    const malformed = phoneView(c.device().link)
+    const malformed = liveView(c.device().link)
     malformed.watch({ width: 0 })
     await vi.waitFor(() => expect(malformed.ended).toBe('bad_request'))
   })
 
   it('ends a view at once when the device loses its reach (forbidden)', async () => {
     const c = computer()
-    const view = phoneView(c.device().link)
+    const view = liveView(c.device().link)
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
@@ -290,16 +135,16 @@ describe('a hold and its input', () => {
   /** A phone that watches with view `v1` and takes control: its picture, hold and focus. */
   async function held(c = computer(), options: { acks?: boolean } = {}) {
     const phone = c.device()
-    const view = phoneView(phone.link, { viewId: 'v1', ...(options.acks === false ? { acks: false } : {}) })
+    const view = liveView(phone.link, { viewId: 'v1', ...(options.acks === false ? { acks: false } : {}) })
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
-    const taken = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take', platform: 'other' } }, phone.node) as {
+    const taken = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone) as {
       browser: Record<string, unknown>
       hold: { id: string; lastSeq: number; computer: string }
     }
     const picture = view.pictures()[0]!.header.n as number
-    const send = (inputs: unknown[]) => call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: taken.hold.id, inputs }, phone.node) as Promise<{ acks: Array<Record<string, unknown>>; lastSeq: number }>
+    const send = (inputs: unknown[]) => c.call('browser.send', { botId: BOT, viewId: 'v1', holdId: taken.hold.id, inputs }, phone) as Promise<{ acks: Array<Record<string, unknown>>; lastSeq: number }>
     return { c, phone, view, taken, picture, send }
   }
 
@@ -308,8 +153,8 @@ describe('a hold and its input', () => {
     const control = c.host.controls.get('tab-a')!.current
     expect(control.kind).toBe('human')
     expect(taken.hold).toEqual({ id: `hold_${control.epoch}`, lastSeq: 0, computer: 'Desk' })
-    expect(taken.browser).toMatchObject({ control: 'owner', holder: 'this-view', hold: taken.hold })
-    await vi.waitFor(() => expect(view.updates().some((event) => event.holder === 'this-view' && event.control === 'owner')).toBe(true))
+    expect(taken.browser).toMatchObject({ holder: 'this-view', hold: taken.hold })
+    await vi.waitFor(() => expect(view.updates().some((event) => event.holder === 'this-view')).toBe(true))
     // Where the keyboard is goes to the view that holds the tab.
     await vi.waitFor(() => expect(view.updates().some((event) => (event.focus as BrowserHostFocus | undefined)?.generation === 7)).toBe(true))
   })
@@ -374,7 +219,7 @@ describe('a hold and its input', () => {
     const last = await send([{ seq: 2, picture: fresh, input: { kind: 'type', text: 'x' } }])
     expect(last.acks[0]).toMatchObject({ seq: 2, status: 'refused', reason: 'page-changed' })
     // The hold is still the device's.
-    const renewed = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node) as { hold?: { id: string } }
+    const renewed = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone) as { hold?: { id: string } }
     expect(renewed.hold?.id).toBe(taken.hold.id)
   })
 
@@ -390,7 +235,7 @@ describe('a hold and its input', () => {
     c.host.gate.navigates = true
     await send([{ seq: 1, picture, input: { kind: 'click', x: 100, y: 150 } }])
     c.host.hold()
-    const { browser } = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v1' }, phone.node) as { browser: Record<string, unknown> }
+    const { browser } = await c.call('browser.get', { botId: BOT, viewId: 'v1' }, phone) as { browser: Record<string, unknown> }
     expect(browser.focus).toEqual({ kind: 'text', generation: 107 })
     c.host.gate.release!()
   })
@@ -406,7 +251,7 @@ describe('a hold and its input', () => {
     ])
     expect(pointed.acks.map((ack) => ack.reason)).toEqual(['page-changed', 'page-changed', 'page-changed'])
     // Another device's view sees a newer page; this view was never sent it, so a key is not aimed at it.
-    const laptop = phoneView(c.device().link, { viewId: 'v2' })
+    const laptop = liveView(c.device().link, { viewId: 'v2' })
     open.push(laptop)
     c.host.pages[0]!.documentVersion = 4
     c.host.pages[0]!.picture = 'newer'
@@ -420,7 +265,7 @@ describe('a hold and its input', () => {
   it('keeps each view its own pictures, and forgets what it knew of a tab once it closed', async () => {
     const c = computer({ framesKept: 2 })
     const { picture, send } = await held(c, { acks: false })
-    const laptop = phoneView(c.device().link, { viewId: 'v2' })
+    const laptop = liveView(c.device().link, { viewId: 'v2' })
     open.push(laptop)
     laptop.watch()
     for (const next of ['b', 'c', 'd']) {
@@ -432,7 +277,7 @@ describe('a hold and its input', () => {
     const internals = c.views as unknown as { focused: Map<string, unknown>; viewports: Map<string, unknown> }
     expect(internals.focused.has('tab-a')).toBe(true)
     c.host.pages.splice(0, 1)
-    await call(c.methods, 'bots.browser.get', { botId: BOT }, 'phone')
+    await c.call('browser.get', { botId: BOT }, c.device())
     expect(internals.focused.has('tab-a')).toBe(false)
     expect(internals.viewports.has('tab-a')).toBe(false)
   })
@@ -487,13 +332,13 @@ describe('a hold and its input', () => {
   it('refuses another view’s take (held_elsewhere) unless forced; a forced take ends the first hold and its view hears why', async () => {
     const { c, phone, view, taken, send } = await held()
     const laptop = c.device()
-    const other = await refusal(call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take' } }, laptop.node))
+    const other = await refusal(c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take' } }, laptop))
     expect(other).toMatchObject({ code: 'conflict', details: { reason: 'held_elsewhere' } })
-    const forced = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop.node) as { hold: { id: string } }
+    const forced = await c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop) as { hold: { id: string } }
     expect(forced.hold.id).not.toBe(taken.hold.id)
     await vi.waitFor(() => expect(view.updates().some((event) => event.holdEnded === 'taken')).toBe(true))
     expect((await send([{ seq: 1, input: { kind: 'type', text: 'x' } }]).catch((error) => error))).toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
-    const renew = await refusal(call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node))
+    const renew = await refusal(c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone))
     expect(renew.details).toMatchObject({ reason: 'hold_ended' })
   })
 
@@ -508,7 +353,7 @@ describe('a hold and its input', () => {
     const { c, picture, send } = await held()
     await send([{ seq: 1, picture, input: { kind: 'pointer', type: 'down', x: 100, y: 150, button: 'left', buttons: 1, clicks: 1 } }])
     const laptop = c.device()
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop.node)
+    await c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop)
     // The release went in under the first view's control, before the second took over.
     expect(c.host.typed.at(-1)).toEqual({ tabId: 'tab-a', version: expect.any(Number), input: { kind: 'pointer', type: 'up', x: 0.25, y: 0.5 } })
     expect(c.host.typed.map((entry) => entry.input.kind === 'pointer' ? entry.input.type : entry.input.kind)).toEqual(['down', 'up'])
@@ -521,7 +366,7 @@ describe('a hold and its input', () => {
     const moving = send([{ seq: 2, picture, input: { kind: 'pointer', type: 'move', x: 200, y: 150, button: 'left', buttons: 1 } }])
     await vi.waitFor(() => expect(c.host.typing.inFlight).toBe(1))
     const laptop = c.device()
-    const taking = call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop.node)
+    const taking = c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop)
     await new Promise((resolve) => setTimeout(resolve, 20))
     c.host.typing.through!()
     await Promise.all([moving, taking])
@@ -538,7 +383,7 @@ describe('a hold and its input', () => {
     const pressing = send([{ seq: 1, picture, input: { kind: 'pointer', type: 'down', x: 100, y: 150, button: 'left', buttons: 1, clicks: 1 } }])
     await vi.waitFor(() => expect(c.host.typing.inFlight).toBe(1))
     const laptop = c.device()
-    const taking = call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop.node)
+    const taking = c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', force: true } }, laptop)
     await new Promise((resolve) => setTimeout(resolve, 20))
     c.host.typing.through!()
     await Promise.all([pressing, taking])
@@ -549,24 +394,24 @@ describe('a hold and its input', () => {
     const { c, phone, view, taken, picture, send } = await held()
     expect((await send([{ seq: 1, picture, input: { kind: 'click', x: 100, y: 150 } }])).acks[0]).toMatchObject({ status: 'applied' })
     // The keyboard opens: rc.10 watches again from a new view, takes again (no force), and the old view gives back as it closes.
-    const restarted = phoneView(phone.link, { viewId: 'v2' })
+    const restarted = liveView(phone.link, { viewId: 'v2' })
     open.push(restarted)
     restarted.watch()
     await vi.waitFor(() => expect(restarted.pictures().length).toBeGreaterThan(0))
-    const again = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take', platform: 'other' } }, phone.node) as { hold: { id: string; lastSeq: number } }
+    const again = await c.call('browser.hold', { botId: BOT, viewId: 'v2', request: { op: 'take' } }, phone) as { hold: { id: string; lastSeq: number } }
     expect(again.hold).toMatchObject({ id: taken.hold.id, lastSeq: 1 })
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken.hold.id } }, phone.node)
+    await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken.hold.id } }, phone)
     expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
     view.close()
     // The old view's input still on its way is the same number: a duplicate, never applied twice.
     expect((await send([{ seq: 1, picture, input: { kind: 'click', x: 100, y: 150 } }])).acks).toEqual([{ seq: 1, status: 'duplicate' }])
     // Typing from the new view lands, on the hold's id.
-    const typed = await call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 2, focus: 7, input: { kind: 'type', text: 'hi' } }] }, phone.node) as { acks: Array<Record<string, unknown>> }
+    const typed = await c.call('browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 2, focus: 7, input: { kind: 'type', text: 'hi' } }] }, phone) as { acks: Array<Record<string, unknown>> }
     expect(typed.acks[0]).toMatchObject({ seq: 2, status: 'applied' })
     expect(c.host.typed.map((entry) => entry.input)).toEqual([{ kind: 'click', x: 0.25, y: 0.5 }, { kind: 'text', text: 'hi' }])
     // Another device never carries it, even with its id.
     const laptop = c.device()
-    expect(await refusal(call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 3, input: { kind: 'type', text: 'x' } }] }, laptop.node)))
+    expect(await refusal(c.call('browser.send', { botId: BOT, viewId: 'v2', holdId: taken.hold.id, inputs: [{ seq: 3, input: { kind: 'type', text: 'x' } }] }, laptop)))
       .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
     expect(c.host.typed).toHaveLength(2)
   })
@@ -574,26 +419,26 @@ describe('a hold and its input', () => {
   it('keeps the hold when the phone watches again after its view stream dropped, and types on with it', async () => {
     const { c, phone, view, taken } = await held()
     view.close()
-    const back = phoneView(phone.link, { viewId: 'v3' })
+    const back = liveView(phone.link, { viewId: 'v3' })
     open.push(back)
     back.watch()
     await vi.waitFor(() => expect(back.pictures().length).toBeGreaterThan(0))
-    const again = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v3', request: { op: 'take', platform: 'other' } }, phone.node) as { hold: { id: string } }
+    const again = await c.call('browser.hold', { botId: BOT, viewId: 'v3', request: { op: 'take' } }, phone) as { hold: { id: string } }
     expect(again.hold.id).toBe(taken.hold.id)
-    const typed = await call(c.methods, 'bots.browser.send', { botId: BOT, viewId: 'v3', holdId: again.hold.id, inputs: [{ seq: 1, focus: 7, input: { kind: 'type', text: 'ok' } }] }, phone.node) as { acks: Array<Record<string, unknown>> }
+    const typed = await c.call('browser.send', { botId: BOT, viewId: 'v3', holdId: again.hold.id, inputs: [{ seq: 1, focus: 7, input: { kind: 'type', text: 'ok' } }] }, phone) as { acks: Array<Record<string, unknown>> }
     expect(typed.acks[0]).toMatchObject({ status: 'applied' })
     expect(c.host.typed.map((entry) => entry.input)).toEqual([{ kind: 'text', text: 'ok' }])
   })
 
   it('refuses a stale hold: renew and send after release answer hold_ended, and the tab is the bot’s again', async () => {
     const { c, phone, taken, send } = await held()
-    const renewed = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node) as { hold: { id: string } }
+    const renewed = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone) as { hold: { id: string } }
     expect(renewed.hold.id).toBe(taken.hold.id)
-    const released = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken.hold.id } }, phone.node) as { browser: Record<string, unknown> }
-    expect(released.browser).toMatchObject({ control: 'bot', holder: 'bot' })
+    const released = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken.hold.id } }, phone) as { browser: Record<string, unknown> }
+    expect(released.browser).toMatchObject({ holder: 'bot' })
     expect(c.host.controls.get('tab-a')!.current.kind).toBe('idle')
     for (const work of [
-      call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone.node),
+      c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'renew', holdId: taken.hold.id } }, phone),
       send([{ seq: 1, input: { kind: 'type', text: 'x' } }])
     ]) expect(await refusal(work)).toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
   })
@@ -607,31 +452,29 @@ describe('a hold and its input', () => {
     c.changed()
     expect(c.host.controls.get('tab-a')!.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
     c.access.level = 'full'
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v9', request: { op: 'take' } }, phone.node)
-    // Another connection of the device still serves it: its hold stays. Its last one gone, the run has the tab back.
-    releaseUnservedViews(phone.node, true, { botViews: c.views, threadViews: { releaseNode: () => undefined } } as never)
-    expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
-    releaseUnservedViews(phone.node, false, { botViews: c.views, threadViews: { releaseNode: () => undefined } } as never)
+    await c.call('browser.hold', { botId: BOT, viewId: 'v9', request: { op: 'take' } }, phone)
+    // The device no longer reaches this computer.
+    c.views.releaseNode(phone.node)
     expect(c.host.controls.get('tab-a')!.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
   })
 
   it('closes one of the bot’s tabs from another device (#3170), never another bot’s, and opens none', async () => {
     const c = computer()
     c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', url: 'https://example.org/b', picture: 'bbb' })
-    const closed = await call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-b' } }, 'phone') as { browser: Record<string, unknown> }
+    const closed = await c.call('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-b' } }, c.device()) as { browser: Record<string, unknown> }
     expect(c.host.done).toEqual(['close tab-b'])
     expect(closed.browser).toMatchObject({ tabs: [{ id: 'tab-a' }], tabOperations: ['show', 'close'] })
-    expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-x' } }, 'phone'))).toMatchObject({ code: 'conflict' })
-    expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new', platform: 'other' } }, 'phone'))).toMatchObject({ code: 'conflict' })
+    expect(await refusal(c.call('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'close', tabId: 'tab-x' } }, c.device()))).toMatchObject({ code: 'conflict' })
+    expect(await refusal(c.call('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'new' } }, c.device()))).toMatchObject({ code: 'conflict' })
     expect(c.host.done).toEqual(['close tab-b'])
   })
 
   it('shows another of the bot’s tabs only: never another bot’s', async () => {
     const c = computer()
     c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', url: 'https://example.org/b', picture: 'bbb' })
-    const shown = await call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }, 'phone') as { browser: Record<string, unknown> }
+    const shown = await c.call('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-a' } }, c.device()) as { browser: Record<string, unknown> }
     expect(shown.browser).toMatchObject({ tabId: 'tab-a', tabs: [{ id: 'tab-a' }, { id: 'tab-b' }] })
-    expect(await refusal(call(c.methods, 'bots.browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-x' } }, 'phone'))).toMatchObject({ code: 'conflict' })
+    expect(await refusal(c.call('browser.tab', { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'tab-x' } }, c.device()))).toMatchObject({ code: 'conflict' })
   })
 
   it('resumes an agent ask under the device’s hold, refuses stale/other/view-only callers, and keeps the ask open on hand-back without Resume', async () => {
@@ -644,40 +487,40 @@ describe('a hold and its input', () => {
     const other = c.device()
 
     // Full device sees the ask and hostAsks; view-only device does not.
-    const seen = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v1' }, phone.node) as { browser: Record<string, unknown> }
+    const seen = await c.call('browser.get', { botId: BOT, viewId: 'v1' }, phone) as { browser: Record<string, unknown> }
     expect(seen.browser.ask).toEqual({ tabId: 'tab-a', requestId: askId })
     expect(seen.browser.hostAsks).toEqual([{ requestId: askId, tabId: 'tab-a', reason: 'Solve the captcha' }])
     c.access.level = 'use'
-    const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
+    const viewOnly = await c.call('browser.get', { botId: BOT, viewId: 'v2' }, other) as { browser: Record<string, unknown> }
     expect(viewOnly.browser.ask).toBeUndefined()
     expect(viewOnly.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node))).toMatchObject({ code: 'forbidden' })
+    expect(await refusal(c.call('browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other))).toMatchObject({ code: 'forbidden' })
     c.access.level = 'full'
 
     // Resume without holding is refused with hold_ended.
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: askId }, phone.node)))
+    expect(await refusal(c.call('browser.resume', { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: askId }, phone)))
       .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
 
     // Take control and hand back without Resume: the ask stays open.
-    const taken1 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone.node) as { hold: { id: string } }
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken1.hold.id } }, phone.node)
+    const taken1 = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone) as { hold: { id: string } }
+    await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken1.hold.id } }, phone)
     expect(control.current).toMatchObject({ kind: 'asked', runId: 'run-1', askId })
 
     // Take control again; another device or a wrong ask id is refused.
-    const taken2 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone.node) as { hold: { id: string } }
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, other.node)))
+    const taken2 = await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone) as { hold: { id: string } }
+    expect(await refusal(c.call('browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, other)))
       .toMatchObject({ code: 'conflict', details: { reason: 'hold_ended' } })
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: 'ask_wrong' }, phone.node)))
+    expect(await refusal(c.call('browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: 'ask_wrong' }, phone)))
       .toMatchObject({ code: 'conflict', details: { reason: 'stale_ask' } })
 
     // Valid Resume clears the ask and keeps the hold; second Resume fails stale_ask; hand-back wakes the agent.
-    const resumed = await call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone.node) as { browser: Record<string, unknown> }
+    const resumed = await c.call('browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone) as { browser: Record<string, unknown> }
     expect(resumed.browser.holder).toBe('this-view')
     expect(resumed.browser.ask).toBeUndefined()
     expect(resumed.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone.node)))
+    expect(await refusal(c.call('browser.resume', { botId: BOT, viewId: 'v1', holdId: taken2.hold.id, requestId: askId }, phone)))
       .toMatchObject({ code: 'conflict', details: { reason: 'stale_ask' } })
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken2.hold.id } }, phone.node)
+    await c.call('browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'release', holdId: taken2.hold.id } }, phone)
     expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' })
   })
 
@@ -685,8 +528,8 @@ describe('a hold and its input', () => {
     const c = computer()
     const phoneA = c.device()
     const phoneB = c.device()
-    const viewA = phoneView(phoneA.link, { viewId: 'va' })
-    const viewB = phoneView(phoneB.link, { viewId: 'vb' })
+    const viewA = liveView(phoneA.link, { viewId: 'va' })
+    const viewB = liveView(phoneB.link, { viewId: 'vb' })
     open.push(viewA, viewB)
 
     // Watching alone never changes the page size.
@@ -695,7 +538,7 @@ describe('a hold and its input', () => {
     expect(c.host.pageSizes).toEqual([])
 
     // Phone A takes control -> clamped to maxScale 2.
-    const heldA = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node) as { hold: { id: string } }
+    const heldA = await c.call('browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA) as { hold: { id: string } }
     expect(c.host.pageSizes).toEqual([{ threadId: 'home', tabId: 'tab-a', page: { width: 390, height: 700, scale: 2 } }])
 
     // Phone B watching with a different size changes nothing.
@@ -709,15 +552,15 @@ describe('a hold and its input', () => {
     expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
 
     // Phone B force-takes over -> switches to Phone B's size without flashing null.
-    const heldB = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'take', force: true } }, phoneB.node) as { hold: { id: string } }
+    const heldB = await c.call('browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'take', force: true } }, phoneB) as { hold: { id: string } }
     await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 412, height: 915, scale: 2 } }))
 
     // Phone B hands back -> desktop layout restored (null).
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'release', holdId: heldB.hold.id } }, phoneB.node)
+    await c.call('browser.hold', { botId: BOT, viewId: 'vb', request: { op: 'release', holdId: heldB.hold.id } }, phoneB)
     expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null })
 
     // Lost hold (desktop takes over) -> desktop layout restored (null).
-    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node)
+    await c.call('browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA)
     expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
     const control = c.host.controls.get('tab-a')!
     const desktop = new AbortController()
@@ -727,7 +570,7 @@ describe('a hold and its input', () => {
     control.handBack(desktop.signal, control.current.epoch)
 
     // Re-watching without `page` clears the held view's requested page and restores desktop layout.
-    const heldA2 = await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA.node) as { hold: { id: string } }
+    const heldA2 = await c.call('browser.hold', { botId: BOT, viewId: 'va', request: { op: 'take' } }, phoneA) as { hold: { id: string } }
     expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: { width: 700, height: 390, scale: 2 } })
     viewA.watch({ page: undefined })
     await vi.waitFor(() => expect(c.host.pageSizes.at(-1)).toEqual({ threadId: 'home', tabId: 'tab-a', page: null }))
@@ -759,7 +602,7 @@ describe('a hold and its input', () => {
       if (next) throw next
       return origCapture(threadId, tabId, signal)
     }
-    const view = phoneView(c.device().link)
+    const view = liveView(c.device().link)
     open.push(view)
     view.watch()
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1), { timeout: 3000 })

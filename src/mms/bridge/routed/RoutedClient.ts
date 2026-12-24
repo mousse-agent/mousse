@@ -1,3 +1,4 @@
+import { BROWSER_VERSION, BROWSER_WATCH, type BrowserMethod } from '../../../shared/browserView'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import {
   ROUTED_AGENT_KEY,
@@ -62,6 +63,8 @@ const BUSY_RETRY_FIRST_MS = 250
 const RECONNECT_WINDOW_MS = 30_000
 /** Deadlines of a call: most are quick, a Git action or a publish can run for minutes. */
 const DEFAULT_DEADLINE_MS = 60_000
+/** A call to a browser is a person's tap: it is answered soon, or it failed. */
+const BROWSER_DEADLINE_MS = 15_000
 const LONG_DEADLINE_MS = 10 * 60_000
 const LONG_METHODS = new Set([
   'git.push',
@@ -119,8 +122,6 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
-  /** Send at most once: no busy retry and no reconnect retry (a thread browser's hold and input from a window here). */
-  noRetry?: boolean
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -177,15 +178,13 @@ interface Wire {
   durable: boolean
   deadlineMs: number
   enveloped: boolean
-  /** Send at most once: no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
+  /** Send at most once: no busy retry and no reconnect retry (a call to a browser, `callBrowser`). */
   noRetry?: boolean
 }
 
 export interface BotCallOptions extends RoutedCallOptions {
   /** Whether the call changes something: sent once, and found again by its request id after a lost reply. */
   write: boolean
-  /** Send at most once with no busy retry and no reconnect retry (ephemeral calls such as browser view/control). */
-  noRetry?: boolean
   /** The call's own deadline; a lost link adds its wait for the link to come back. Default one minute. */
   deadlineMs?: number
 }
@@ -200,6 +199,8 @@ export interface BotCallOptions extends RoutedCallOptions {
 interface PeerVersions {
   routed: Record<string, number>
   bots?: Record<string, number>
+  /** The version of the calls on a browser there (`BROWSER_VERSION`). */
+  browser?: unknown
   /** A paged reply may be read whole on the bulk lane (`replyBlob`). */
   replyBlob?: boolean
 }
@@ -261,12 +262,13 @@ export class RoutedClient {
             id: newId('rpc'),
             deadlineMs: 10_000,
             signal: this.deps.signal
-          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
+          })) as { routed?: unknown; bots?: unknown; browser?: unknown; replyBlob?: unknown } | null
           const routed = versionsIn(info?.routed)
           return routed
             ? {
                 routed,
                 bots: versionsIn(info?.bots),
+                browser: info?.browser,
                 ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {})
               }
             : undefined
@@ -315,6 +317,25 @@ export class RoutedClient {
       const session = await this.sessionFor(node, computer, signal)
       return this.guard(node, session, computer, () => this.versions(node, session))
     })
+  }
+
+  /** Refuses a computer whose browsers can't be watched from here: one from before these calls, or not to be asked now. */
+  async requireBrowsers(node: NodeId, signal?: AbortSignal): Promise<void> {
+    const computer = this.deps.computer(node)
+    const session = await this.sessionFor(node, computer, signal)
+    const info = await this.guard(node, session, computer, () => this.info(node, session))
+    if (info?.browser !== BROWSER_VERSION)
+      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to use its browsers here.`, { node, name: computer.name, method: BROWSER_WATCH })
+  }
+
+  /** One call to a browser of `node`, sent at most once: a lost reply is never followed by the same input again. */
+  async callBrowser(node: NodeId, method: BrowserMethod, params: Record<string, unknown>, asked?: AbortSignal): Promise<unknown> {
+    const signal = AbortSignal.any([this.deps.signal, ...(asked ? [asked] : []), AbortSignal.timeout(BROWSER_DEADLINE_MS)])
+    const wire: Wire = { net: method, durable: false, deadlineMs: BROWSER_DEADLINE_MS, enveloped: true, noRetry: true }
+    const reply = await timeRemoteCall({ to: node, method, threadId: params.threadId, botId: params.botId, write: false }, () =>
+      this.invoke(node, this.deps.computer(node), method, wire, params, { signal }))
+    if (!reply.ok) throw refusalError(reply.error)
+    return reply.result
   }
 
   /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */
@@ -399,7 +420,7 @@ export class RoutedClient {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
     const release = ROUTED_LARGE_READS.includes(method) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
     try {
-      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
+      const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
     } catch (error) {
       // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
@@ -614,18 +635,16 @@ export class RoutedClient {
     if (sizeOf(params) > ROUTED_INLINE_MAX_BYTES)
       throw new DomainRpcError('too_large', `This is too large to send to a bot on ${computer.name}.`, { node, name: computer.name, method })
     const deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS
-    const noRetry = options.noRetry === true
     const signal = AbortSignal.any([
       this.deps.signal,
       ...(options.signal ? [options.signal] : []),
-      AbortSignal.timeout(noRetry ? deadlineMs : deadlineMs + RECONNECT_WINDOW_MS)
+      AbortSignal.timeout(deadlineMs + RECONNECT_WINDOW_MS)
     ])
     const wire: Wire = {
       net: method,
-      durable: !noRetry && options.write,
+      durable: options.write,
       deadlineMs,
-      enveloped: false,
-      ...(noRetry ? { noRetry: true } : {})
+      enveloped: false
     }
     const reply = await this.invoke(node, computer, method, wire, params, { ...options, signal })
     return reply.ok ? reply.result : undefined

@@ -1,4 +1,4 @@
-/* Remote bot browser panel: frames from the bot's computer, explicit control bar below. */
+/* A browser of another computer: its pictures, explicit control bar below. */
 
 .remote-browser {
   display: flex;

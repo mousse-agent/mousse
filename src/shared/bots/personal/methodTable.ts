@@ -1,3 +1,4 @@
+import { BROWSER_METHODS } from '../../browserView'
 import type { NodeCapability } from '../../net/capabilities'
 import type { AccessClass } from '../../net/accessClasses'
 import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
@@ -92,7 +93,7 @@ const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices
 const reads = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
-const acts = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
+const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
 /**
  * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
  * bot's computer takes the answer only with it; a window never sets it itself. A phone sets it on its own calls: it
@@ -146,17 +147,6 @@ export const BOT_METHODS = {
   'bots.personal.pause': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.personal.resume': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input', 'requestId']), refs: BY_BOT },
-  'bots.browser.view': { level: 'use', remote: reads(['botId'], ['tabId']), refs: BY_BOT },
-  // The phone apps released before the native browser (`browserViews.ts`): the state of a bot's browser, a hold of
-  // the tab a view follows, the hold's numbered input and Show of a tab. Version 2 of `send`: typed text carries the
-  // focus generation it was typed for and is refused as `focus-changed` once that moved on. Pictures come on a
-  // `mousse.botview` stream of their own, never in a call.
-  'bots.browser.get': { level: 'use', remote: reads(['botId'], ['viewId']), refs: BY_BOT },
-  'bots.browser.hold': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
-  'bots.browser.send': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
-  'bots.browser.tab': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
-  'bots.browser.resume': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   'bots.browser.resumeAsk': { level: 'full', local: chat(['botId', 'workId', 'askId']), refs: BY_BOT },
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },
   'bots.chat.send': {
@@ -429,9 +419,9 @@ export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
 const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>(REMOTE_BOT_METHOD_NAMES)
 
 /**
- * Whether a Net call is a bot's (one of the remote rows). Bot calls ride on the engine's bot label
+ * Whether a Net call is a bot's (one of the remote rows, or a call to a bot's browser). Bot calls ride on the engine's bot label
  * (`mousse.botrpc`) and no other call does, so a bot call never waits for a thread's place and threads can't take bot places.
  */
-export function isBotNetMethod(method: string): boolean {
-  return BOT_NET_METHODS.has(method)
+export function isBotNetCall(method: string, params?: unknown): boolean {
+  return BOT_NET_METHODS.has(method) || ((BROWSER_METHODS as readonly string[]).includes(method) && (params as { botId?: unknown } | undefined)?.botId !== undefined)
 }

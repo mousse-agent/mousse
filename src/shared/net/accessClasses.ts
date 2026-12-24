@@ -1,4 +1,5 @@
 import { botMethodAccess } from '../bots/personal/methodTable'
+import { BROWSER_METHODS } from '../browserView'
 import { ACCESS_LOWER_METHOD } from './local'
 
 /**
@@ -123,6 +124,11 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'bridge.artifacts.open': 'view',
   'bridge.dispatch': 'work',
 
+  // ---------------------------------------------------------------- the browser of a thread or a bot here
+  // Whose browser it is decides who may (`BrowserScope.admit`): a thread's is watched as the thread is read and used as
+  // it is worked on; a bot's is watched at Use and used at Full. So no switch of the threads keeps a device from a bot's.
+  ...Object.fromEntries(BROWSER_METHODS.map((method) => [method, 'view' as const])),
+
   // ---------------------------------------------------------------- personal bots: `BOT_METHODS`' remote rows
   ...botMethodAccess(),
 
@@ -242,12 +248,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
-    // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
-    'browser.view.get': 'view',
-    'browser.view.hold': 'work',
-    'browser.view.resume': 'work',
-    'browser.view.send': 'work',
-    'browser.view.tab': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),

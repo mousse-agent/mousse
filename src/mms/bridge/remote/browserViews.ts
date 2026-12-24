@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { NetError } from '../../../shared/net'
-import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import {
   BROWSER_HOST_INPUT_KEYS,
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
@@ -18,33 +17,32 @@ import {
 } from '../../../shared/browserHostTransport'
 import { isWebUrl } from '../../../shared/nativeBrowser'
 import {
-  isCount, isRecord, isWatchId, only,
-  type BrowserViewState, type HoldEnd, type InputAck, type InputRefusal, type SentInput, type ViewAskRef, type ViewHold,
+  BROWSER_WATCH, browserTarget, isCount, isRecord, isWatchId, only,
+  type BrowserTarget, type BrowserViewState, type HoldEnd, type InputAck, type InputRefusal, type SentInput, type ViewAskRef, type ViewHold,
   type ViewHolder, type ViewHoldRequest, type ViewHostAsk, type ViewInput, type ViewTabOp, type ViewTabRequest
 } from '../../../shared/browserView'
 import type { TabControl, TabControls } from '../../browser/TabControl'
-import { isBotId } from '../../bots/definitions/BotDefinitionStore'
-import type { BotReachPort } from '../../protocol/botReachPort'
-import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
+import { toWireError, type Channel } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { engineLimits } from '../../netEngine/limits'
+import type { RpcCaller } from '../../net/contracts'
 
 /**
- * The phone apps released before the native browser watch and use a bot's browser through the rows `bots.browser.get`,
- * `hold`, `send` (version 2, focus-checked typing) and `tab`, and its pictures on a `mousse.botview` stream of their
- * own. This keeps that contract over the native browser host, with the wire shapes the old bot browser had
- * (`WatchedBrowserView`, `WatchedBrowserUpdate`, holds and numbered input):
+ * The browsers of this computer's threads and bots, as the user's other computers and phones watch and use them: one
+ * set of calls (`browser.get`, `hold`, `send`, `tab`, `resume`) and one live view each, whichever browser they name.
  *
- * - The browser is the bot's own tabs (`owns`): its threads' tabs in its session. Nothing else is listed or reached.
- * - A view follows one tab: the one its hold is on, else the one it chose (`show`), else the bot's newest.
+ * - What differs between a thread's browser and a bot's is its `BrowserScope`: whose tabs they are, who may watch and
+ *   use it, and what it offers. Everything else (holds, input, pictures, the stream) is the same for both.
+ * - The browser is the target's own tabs (`owns`). Nothing else is listed or reached.
+ * - A view follows one tab: the one its hold is on, else the one it chose (`show`), else the newest.
  * - Pictures are taken here on a timer, one capture at a time per view and at most `VIEW_MAX_FPS` a second, and
  *   sent only when they differ from the last; the next waits for the viewer's ack of the one before and for the stream.
  * - A hold is a person's control of that tab (`TabControl`): its id names the control epoch it began at, and a picture's
  *   page key names the tab and its document version. Input lands only while the hold's control is still this device's,
  *   on the document the person saw (`page-changed` otherwise), and typed text only into the field it was typed for
  *   (`focus-changed`).
- * - Watching needs Use and the bot within the device's reach; holds and input need Full. Both are read again on each
- *   watch and call, and a device that loses them loses its views and holds at once (`reconcile`).
+ * - Access is read again on each watch and call, and a device that loses it loses its views and holds at once
+ *   (`reconcile`).
  */
 
 /** The most pictures a second a view is sent: each is a fresh capture of the page. */
@@ -64,12 +62,11 @@ const RETRY_MS = 1_000
 /** Picture numbers each view remembers, so input names the page the person saw there. */
 const FRAMES_KEPT = 64
 
-
 /** A release the tab answers busy is asked again this often, this many times. */
 const RELEASE_TRIES = 20
 const RELEASE_RETRY_MS = 50
 
-/** A watch, sent first on a view's stream and again to renew it; its scope names whose browser (`BrowserScope.watch`). */
+/** A `browser.watch`, sent first on a view's stream and again to renew it; it names whose browser (`BrowserTarget`). */
 interface Watch {
   t: string
   watchId: string
@@ -88,6 +85,15 @@ function parseWatchPage(value: unknown): BrowserHostPageSize | undefined {
   return clampBrowserHostPageSize(value) ?? undefined
 }
 
+/** What `work` reads of a device's words; `bad_request` when they make no sense. */
+export function readAs<T>(work: () => T): T {
+  try {
+    return work()
+  } catch (error) {
+    throw new NetError('bad_request', error instanceof Error ? error.message : undefined)
+  }
+}
+
 const samePageSize = (a: BrowserHostPageSize | null | undefined, b: BrowserHostPageSize | null | undefined): boolean =>
   (a ?? null) === (b ?? null) || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
@@ -97,39 +103,24 @@ export interface BrowserSource {
   controls: TabControls
   latestTarget?(owned: BrowserHostLiveTab[]): string | undefined
   list(signal: AbortSignal): Promise<BrowserHostLiveTab[]>
-  owns(botId: string, threadId: string): boolean
   capture(threadId: string, tabId: string, signal: AbortSignal): Promise<BrowserHostFrame>
   input(threadId: string, tabId: string, version: number, input: BrowserHostInput, signal: AbortSignal, focus?: number): Promise<{ documentVersion?: number; focus?: BrowserHostFocus }>
   /** Opens a tab of `threadId`, at `url` when given. */
   open?(threadId: string, url: string | undefined, signal: AbortSignal): Promise<BrowserHostLiveTab>
-  /** Closes a tab. */
-  close?(threadId: string, tabId: string, signal: AbortSignal): Promise<void>
-  /** Notifies the host that a person closed a tab remotely so waiting runs wake up immediately. */
-  personClosed?(threadId: string, tabId: string, runId: string | null): void
+  /** Closes a tab for a person, and tells the agents that used it; `runId` is the run it was taken from or at work in it. */
+  close?(threadId: string, tabId: string, runId: string | null, signal: AbortSignal): Promise<void>
   /** Goes to an address in a tab, or back, forward or reloads it, on the page of `version`. */
   navigate?(threadId: string, tabId: string, version: number, to: BrowserHostNavigateParams['to'], signal: AbortSignal): Promise<void>
   /** Lays a tab out at a holding phone's CSS size and scale, or restores the desktop layout (`page: null`). */
   setPageSize?(threadId: string, tabId: string, page: BrowserHostPageSize | null, signal: AbortSignal): Promise<void>
 }
 
-/** Who calls: a device's node, with the caller it called as where its scope checks access by caller (a thread's). */
-export type ViewCaller = string | { node: string; caller: unknown }
-
-/**
- * Whose browser the views see: a bot's (`BotBrowserViews`) or a thread's (`ThreadBrowserViews`). Everything else,
- * holds, input, pictures and the stream, is the same for both.
- */
+/** A thread's browser or a bot's: whose tabs, who may watch and use them, and what a view is offered. */
 export interface BrowserScope {
-  /** The watch that opens and renews a view's stream: its type, and the key that names whose browser. */
-  watch: { t: string; key: string; isId(value: unknown): value is string }
-  /** Whether a tab of `threadId` is this scope's own. */
-  owns(source: BrowserSource, scopeId: string, threadId: string): boolean
-  /** Throws unless the device may watch now (`forbidden`, or `stream_unknown` for one that is gone or not shared). */
-  admit(node: string, caller: unknown, scopeId: string): void
-  /** Whether the device may watch (`use`), or hold and use (`full`), now. */
-  allowed(node: string, caller: unknown, scopeId: string, level: 'use' | 'full'): boolean
-  /** Whether it is still there. */
-  present(scopeId: string): boolean
+  /** Whether a tab of `threadId` is one of its own. */
+  owns(id: string, threadId: string): boolean
+  /** Throws unless `caller` may watch it (or take and use it) now: `stream_unknown` for one that is gone or not shared. */
+  admit(caller: RpcCaller, id: string, to: 'watch' | 'use'): void
   /** Hears every change of access, so views and holds end at once (`reconcile`); answers how to stop. */
   onChange?(listener: () => void): () => void
   /** What a take of a browser with no page says. */
@@ -137,15 +128,21 @@ export interface BrowserScope {
   /** The tab operations it offers a view. */
   tabOps: ViewTabOp[]
   /** The thread a new tab of it opens in; none where it opens none. */
-  opensIn?(scopeId: string): string | undefined
+  opensIn?(id: string): string
+}
+
+/** One browser: its scope, its id there, and a key that names it among all of them. */
+interface Whose {
+  key: string
+  id: string
+  scope: BrowserScope
 }
 
 interface Hold {
   id: string
-  node: string
-  /** The device and person that took it (`BrowserViews.who`): only they carry it to another view of theirs. */
-  who: string
-  scopeId: string
+  /** The device and person that has it: only they carry it to another view of theirs (`same`). */
+  caller: RpcCaller
+  on: Whose
   viewId: string
   tabId: string
   threadId: string
@@ -171,8 +168,8 @@ interface Told {
   tabId?: string
   tab?: string
   tabs?: string
-  control?: string
   holder?: string
+  canUse?: boolean
   loading?: boolean
   focus?: string
   viewport?: string
@@ -184,9 +181,9 @@ interface Told {
 }
 
 interface View {
-  node: string
+  caller: RpcCaller
   channel: Channel
-  scopeId?: string
+  on?: Whose
   watchId?: string
   viewId?: string
   page?: BrowserHostPageSize
@@ -226,6 +223,9 @@ const ENDED_TEXT: Record<InputRefusal, string> = {
   'focus-changed': 'The focused field changed: check it, then type again'
 }
 
+/** One device and person: a hold passes between their views alone. */
+const same = (a: RpcCaller, b: RpcCaller): boolean => a.node === b.node && a.user === b.user
+
 const refused = (seq: number, reason: InputRefusal, focus?: BrowserHostFocus): InputAck => ({ seq, status: 'refused', reason, text: ENDED_TEXT[reason], ...(focus ? { focus } : {}) })
 
 const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
@@ -233,6 +233,8 @@ const KEYS: ReadonlySet<string> = new Set(BROWSER_HOST_INPUT_KEYS)
 const POINTED: ReadonlySet<string> = new Set(['click', 'scroll', 'pointer'])
 const pageKey = (tabId: string, documentVersion: number): string => `${tabId}.${documentVersion}`
 const focusKey = (focus: BrowserHostFocus | undefined): string | undefined => (focus ? `${focus.kind}:${focus.generation}` : undefined)
+/** Who has it and by which hold: a hold that moved to another tab is a new one. */
+const holderKey = (state: BrowserViewState): string => `${state.holder}:${state.hold?.id ?? ''}`
 /** Why a hold ended on its own: the tab closed, a message to the agent gave it back, or someone else took it. */
 const lostTo = (state: TabControl['current'] | undefined): HoldEnd =>
   !state || state.kind === 'closed' ? 'tab-closed' : state.kind === 'idle' ? 'expired' : 'taken'
@@ -261,19 +263,17 @@ export class BrowserViews {
   /** Where the keyboard last was in each tab, as a capture or an input read it. */
   private readonly focused = new Map<string, { documentVersion: number; focus: BrowserHostFocus }>()
   private readonly viewports = new Map<string, BrowserHostViewport>()
-  /** Last `page` size each view sent on `watch`, keyed by `BrowserViews.key(node, scopeId, viewId)`. */
+  /** Last `page` size each view sent on `watch`, keyed by `BrowserViews.key(caller, on, viewId)`. */
   private readonly viewPages = new Map<string, BrowserHostPageSize>()
   /** Last page size sent via `source.setPageSize` per tab (absent means desktop default). */
   private readonly appliedPages = new Map<string, BrowserHostPageSize>()
   private pictures = 0
-  private readonly offScope?: () => void
-  /** The caller each device last called or watched as, for a scope that checks access by caller. */
-  private readonly callers = new Map<string, unknown>()
+  private readonly offScopes: Array<() => void>
 
   constructor(private readonly options: {
-    source(): BrowserSource | undefined
-    /** Whose browser: a bot's or a thread's, with its access and the tabs that are its own. */
-    scope: BrowserScope
+    source(): BrowserSource
+    thread: BrowserScope
+    bot: BrowserScope
     /** This computer's name, as a hold tells it. */
     computer?(): string
     now?(): number
@@ -281,44 +281,43 @@ export class BrowserViews {
     /** Pictures each view remembers (tests); `FRAMES_KEPT` by default. */
     framesKept?: number
   }) {
-    this.offScope = options.scope.onChange?.(() => this.reconcile())
+    this.offScopes = [options.thread, options.bot].flatMap((scope) => scope.onChange?.(() => this.reconcile()) ?? [])
   }
 
   // ---------------------------------------------------------------- access
 
-  /** The device as a node, noting the caller it called as. */
-  private seen(device: ViewCaller): string {
-    if (typeof device === 'string') return device
-    this.callers.set(device.node, device.caller)
-    return device.node
+  private whose(target: BrowserTarget): Whose {
+    return target.botId !== undefined
+      ? { key: `bot:${target.botId}`, id: target.botId, scope: this.options.bot }
+      : { key: `thread:${target.threadId}`, id: target.threadId, scope: this.options.thread }
   }
 
-  private allowed(node: string, scopeId: string, level: 'use' | 'full'): boolean {
-    return this.options.scope.allowed(node, this.callers.get(node), scopeId, level)
+  /** The browser a call names, once `caller` may watch it (or take and use it) now; throws otherwise. */
+  private admitted(caller: RpcCaller, target: BrowserTarget, to: 'watch' | 'use'): Whose {
+    const on = this.whose(target)
+    on.scope.admit(caller, on.id, to)
+    return on
   }
 
-  private present(scopeId: string): boolean {
-    return this.options.scope.present(scopeId)
-  }
-
-  private admit(node: string, scopeId: string): void {
-    this.options.scope.admit(node, this.callers.get(node), scopeId)
-  }
-
-  /** The device and person behind a call: its node and the user it called as (a bot's rows name the node only). */
-  private who(node: string): string {
-    const caller = this.callers.get(node) as { user?: unknown } | undefined
-    return `${node}\n${typeof caller?.user === 'string' ? caller.user : ''}`
+  /** Why `caller` may not watch it (or use it) now, as its view is told; undefined when it may. */
+  private refusal(caller: RpcCaller, on: Whose, to: 'watch' | 'use'): 'forbidden' | 'stream_unknown' | undefined {
+    try {
+      on.scope.admit(caller, on.id, to)
+      return undefined
+    } catch (error) {
+      return error instanceof NetError && error.code === 'stream_unknown' ? 'stream_unknown' : 'forbidden'
+    }
   }
 
   /**
    * The hold `holdId` of this device and person on this browser, whichever of their views it is on now: a view the phone
    * restarted (its keyboard opened, it turned, it watched again) names the same hold from a new view id.
    */
-  private holdOfDevice(node: string, scopeId: string, holdId?: string): Hold | undefined {
-    const who = this.who(node)
+  private holdOfDevice(caller: RpcCaller, on: Whose, holdId?: string): Hold | undefined {
     for (const hold of this.holds.values()) {
-      if (hold.node !== node || hold.scopeId !== scopeId || hold.who !== who || (holdId !== undefined && hold.id !== holdId)) continue
+      if (hold.on.key !== on.key || !same(hold.caller, caller) || (holdId !== undefined && hold.id !== holdId)) continue
+      // As it calls now: its access may have been given anew since the hold began.
+      hold.caller = caller
       return this.live(hold) ? hold : undefined
     }
     return undefined
@@ -327,10 +326,10 @@ export class BrowserViews {
   /** The hold goes on in view `viewId` of the same device and person: same id, same numbers, same tab. */
   private moveHold(hold: Hold, viewId: string): void {
     if (hold.viewId === viewId) return
-    const before = BrowserViews.key(hold.node, hold.scopeId, hold.viewId)
+    const before = BrowserViews.key(hold.caller, hold.on, hold.viewId)
     if (this.holds.get(before) === hold) this.holds.delete(before)
     hold.viewId = viewId
-    const next = BrowserViews.key(hold.node, hold.scopeId, viewId)
+    const next = BrowserViews.key(hold.caller, hold.on, viewId)
     this.holds.set(next, hold)
     const viewPage = this.viewPages.get(next)
     if (viewPage && !samePageSize(viewPage, hold.page)) {
@@ -345,7 +344,7 @@ export class BrowserViews {
    */
   private async syncTabPage(tabId: string, threadId?: string): Promise<void> {
     const source = this.options.source()
-    if (!source?.setPageSize) return
+    if (!source.setPageSize) return
     let wanted: BrowserHostPageSize | null = null
     let ownerThread = threadId
     const control = source.controls.get(tabId)
@@ -398,52 +397,42 @@ export class BrowserViews {
   }
 
   /** The tab operations this browser offers, as far as the browser underneath can carry them out. */
-  private tabOps(): ViewTabOp[] {
+  private tabOps(on: Whose): ViewTabOp[] {
     const source = this.options.source()
-    return this.options.scope.tabOps.filter((op) => op === 'show' || (op === 'new' ? !!source?.open : !!source?.close))
-  }
-
-  private owns(scopeId: string, threadId: string): boolean {
-    return this.options.scope.owns(this.source(), scopeId, threadId)
-  }
-
-  private source(): BrowserSource {
-    const source = this.options.source()
-    if (!source) throw new NetError('conflict', 'The browser is unavailable on this computer.')
-    return source
+    return on.scope.tabOps.filter((op) => op === 'show' || (op === 'new' ? !!source.open : !!source.close))
   }
 
   // ---------------------------------------------------------------- state
 
-  private static key(node: string, scopeId: string, viewId: string): string {
-    return JSON.stringify([node, scopeId, viewId])
+  private static key(caller: RpcCaller, on: Whose, viewId: string): string {
+    return JSON.stringify([caller.node, on.key, viewId])
   }
 
   /** The hold still has the tab: its control is this device's. Ends it (and says why) when it no longer is. */
   private live(hold: Hold): TabControl | undefined {
     if (hold.ended) return undefined
-    const control = this.options.source()?.controls.get(hold.tabId)
+    const control = this.options.source().controls.get(hold.tabId)
     const state = control?.current
     if (state?.kind === 'human' && state.connection === hold.owner.signal) return control
     this.endHold(hold, lostTo(state), false)
     return undefined
   }
 
-  private holdOf(node: string, scopeId: string, viewId: string | undefined): Hold | undefined {
+  private holdOf(caller: RpcCaller, on: Whose, viewId: string | undefined): Hold | undefined {
     if (!viewId) return undefined
-    const hold = this.holds.get(BrowserViews.key(node, scopeId, viewId))
+    const hold = this.holds.get(BrowserViews.key(caller, on, viewId))
     return hold && this.live(hold) ? hold : undefined
   }
 
-  private async state(node: string, scopeId: string, viewId: string | undefined, signal: AbortSignal): Promise<State> {
-    const source = this.source()
+  private async state(caller: RpcCaller, on: Whose, viewId: string | undefined, signal: AbortSignal): Promise<State> {
+    const source = this.options.source()
     const all = await source.list(signal)
     signal.throwIfAborted()
-    const owned = all.filter((tab) => this.owns(scopeId, tab.threadId))
+    const owned = all.filter((tab) => on.scope.owns(on.id, tab.threadId))
     // What was known of tabs that closed goes with them.
     for (const map of [this.focused, this.viewports, this.appliedPages]) for (const id of map.keys()) if (!all.some((tab) => tab.id === id)) map.delete(id)
-    const hold = this.holdOf(node, scopeId, viewId)
-    const choiceKey = viewId ? BrowserViews.key(node, scopeId, viewId) : undefined
+    const hold = this.holdOf(caller, on, viewId)
+    const choiceKey = viewId ? BrowserViews.key(caller, on, viewId) : undefined
     let chosen = choiceKey ? this.chosen.get(choiceKey) : undefined
     if (chosen && !owned.some((tab) => tab.id === chosen)) {
       this.chosen.delete(choiceKey!)
@@ -459,29 +448,27 @@ export class BrowserViews {
     const known = page ? this.focused.get(page.id) : undefined
     const focus = holder === 'this-view' && known && known.documentVersion === page!.documentVersion ? known.focus : undefined
     const viewport = page ? this.viewports.get(page.id) : undefined
-    const canControl = this.allowed(node, scopeId, 'full')
+    const canUse = !this.refusal(caller, on, 'use')
     const hostAsks: ViewHostAsk[] = []
-    if (canControl) {
+    if (canUse) {
       for (const tab of owned) {
         const openAsk = source.controls.get(tab.id)?.openAsk
         if (openAsk) hostAsks.push({ requestId: openAsk.askId, tabId: tab.id, reason: openAsk.reason })
       }
     }
-    const pageAsk = canControl ? control?.openAsk : undefined
+    const pageAsk = canUse ? control?.openAsk : undefined
     const ask: ViewAskRef | undefined = page && pageAsk ? { tabId: page.id, requestId: pageAsk.askId } : undefined
     return {
       page,
       ...(hold ? { hold } : {}),
       view: {
         open: owned.length > 0,
-        control: holder === 'bot' ? 'bot' : 'owner',
         holder,
+        canUse,
         ...(page ? { tabId: page.id, tab: { url: page.url, title: page.title, pageKey: pageKey(page.id, page.documentVersion) } } : {}),
         tabs: listed.map(({ id, url, title }) => ({ id, url, title })),
-        tabOperations: this.tabOps(),
+        tabOperations: this.tabOps(on),
         loading: page?.loading ?? false,
-        windowed: false,
-        activations: [],
         ...(viewport ? { viewport } : {}),
         ...(hold && holder === 'this-view' ? { hold: this.told(hold) } : {}),
         ...(focus ? { focus } : {}),
@@ -499,21 +486,21 @@ export class BrowserViews {
     return signal ?? new AbortController().signal
   }
 
-  // ---------------------------------------------------------------- the rows (after `remoteBotMethods`' gate)
+  // ---------------------------------------------------------------- the calls
 
-  /** `bots.browser.get`: the browser's state, as this device's view sees it. */
-  async get(device: ViewCaller, scopeId: string, viewId?: string, signal?: AbortSignal): Promise<{ browser: BrowserViewState }> {
-    const node = this.seen(device)
-    return { browser: (await this.state(node, scopeId, viewId, BrowserViews.within(signal))).view }
+  /** `browser.get`: the browser's state, as this device's view sees it. */
+  async get(caller: RpcCaller, target: BrowserTarget, viewId?: string, signal?: AbortSignal): Promise<{ browser: BrowserViewState }> {
+    const on = this.admitted(caller, target, 'watch')
+    return { browser: (await this.state(caller, on, viewId, BrowserViews.within(signal))).view }
   }
 
-  /** `bots.browser.hold`: take the followed tab (refused when someone else has it, unless `force`), keep the hold, or give it back. */
-  async hold(device: ViewCaller, scopeId: string, viewId: string, request: ViewHoldRequest, signal?: AbortSignal): Promise<{ browser: BrowserViewState; hold?: ViewHold }> {
-    const node = this.seen(device)
+  /** `browser.hold`: take the followed tab (refused when someone else has it, unless `force`), keep the hold, or give it back. */
+  async hold(caller: RpcCaller, target: BrowserTarget, viewId: string, request: ViewHoldRequest, signal?: AbortSignal): Promise<{ browser: BrowserViewState; hold?: ViewHold }> {
+    const on = this.admitted(caller, target, 'use')
     const within = BrowserViews.within(signal)
     if (request.op !== 'take') {
       // The device's hold by its id, from whichever of its views: it may have moved to a newer one.
-      const hold = this.holdOfDevice(node, scopeId, request.holdId)
+      const hold = this.holdOfDevice(caller, on, request.holdId)
       if (!hold) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
       if (request.op === 'renew') this.lease(hold)
       // A give-back from a view the hold has left (a restarted view's old one, sent as it closed) gives nothing back.
@@ -521,21 +508,21 @@ export class BrowserViews {
         this.endHold(hold, 'released', true)
         await this.syncTabPage(hold.tabId, hold.threadId)
       }
-      const { view } = await this.state(node, scopeId, viewId, within)
+      const { view } = await this.state(caller, on, viewId, within)
       return { browser: view, ...(request.op === 'renew' && !hold.ended && hold.viewId === viewId ? { hold: this.told(hold) } : {}) }
     }
     // This view's own hold is picked up again where it was; one of this device and person's other views passes it here.
-    const mine = this.holdOf(node, scopeId, viewId) ?? this.holdOfDevice(node, scopeId)
+    const mine = this.holdOf(caller, on, viewId) ?? this.holdOfDevice(caller, on)
     if (mine) {
       this.moveHold(mine, viewId)
       this.lease(mine)
       await this.syncTabPage(mine.tabId, mine.threadId)
-      this.wakeViews(node, scopeId)
-      const { view } = await this.state(node, scopeId, viewId, within)
+      this.wakeViews(caller, on)
+      const { view } = await this.state(caller, on, viewId, within)
       return { browser: view, hold: this.told(mine) }
     }
-    const { page } = await this.state(node, scopeId, viewId, within)
-    if (!page) throw new NetError('conflict', this.options.scope.empty, { details: { reason: 'browser_tab_not_ready' } })
+    const { page } = await this.state(caller, on, viewId, within)
+    if (!page) throw new NetError('conflict', on.scope.empty, { details: { reason: 'browser_tab_not_ready' } })
     // Taken from another view mid long-press: its button is let go first, while that view still has the tab, after the
     // input it still has on its way (a drag's move, or the press itself).
     if (request.force === true) {
@@ -543,22 +530,22 @@ export class BrowserViews {
         if (other.tabId === page.id) await this.inTurn(other, () => this.release(other, within)).catch(() => undefined)
       }
     }
-    this.take(node, scopeId, viewId, page, request.force === true)
+    this.take(caller, on, viewId, page, request.force === true)
     await this.syncTabPage(page.id, page.threadId)
-    this.wakeScope(scopeId)
-    const { view, hold } = await this.state(node, scopeId, viewId, within)
+    this.wakeAll(on)
+    const { view, hold } = await this.state(caller, on, viewId, within)
     return { browser: view, ...(hold ? { hold: this.told(hold) } : {}) }
   }
 
   /**
-   * `bots.browser.resume` / `browser.view.resume`: answers the agent's open ask `requestId` on the tab this device's
-   * hold `holdId` owns. Matches master's exact semantics: keeps the hold until the person hands back (giving the tab
-   * back after Resume hands it to the waiting run; giving it back without Resume leaves the ask open).
+   * `browser.resume`: answers the agent's open ask `requestId` on the tab this device's hold
+   * `holdId` owns. The hold stays until the person hands back: that gives the tab to the waiting
+   * run after a Resume, and leaves the ask open without one.
    */
-  async resume(device: ViewCaller, scopeId: string, viewId: string, holdId: string, requestId: string, signal?: AbortSignal): Promise<{ browser: BrowserViewState }> {
-    const node = this.seen(device)
+  async resume(caller: RpcCaller, target: BrowserTarget, viewId: string, holdId: string, requestId: string, signal?: AbortSignal): Promise<{ browser: BrowserViewState }> {
+    const on = this.admitted(caller, target, 'use')
     const within = BrowserViews.within(signal)
-    const hold = this.holdOfDevice(node, scopeId, holdId)
+    const hold = this.holdOfDevice(caller, on, holdId)
     const control = hold && this.live(hold)
     if (!hold || !control) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
     if (control.openAsk?.askId !== requestId) {
@@ -569,17 +556,18 @@ export class BrowserViews {
     } catch {
       throw new NetError('conflict', 'The agent no longer asks on this page.', { details: { reason: 'stale_ask' } })
     }
-    this.wakeScope(scopeId)
-    const { view } = await this.state(node, scopeId, viewId, within)
+    this.wakeAll(on)
+    const { view } = await this.state(caller, on, viewId, within)
     return { browser: view }
   }
 
-  private take(node: string, scopeId: string, viewId: string, page: BrowserHostLiveTab, force: boolean): Hold {
-    const control = this.source().controls.observe(page.id, page.documentVersion)
+  private take(caller: RpcCaller, on: Whose, viewId: string, page: BrowserHostLiveTab, force: boolean): Hold {
+    on.scope.admit(caller, on.id, 'use')
+    const control = this.options.source().controls.observe(page.id, page.documentVersion)
     const now = control.current
     if (now.kind === 'closed') throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
     if (now.kind === 'human' && !force) throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
-    const key = BrowserViews.key(node, scopeId, viewId)
+    const key = BrowserViews.key(caller, on, viewId)
     const before = this.holds.get(key)
     if (before) this.endHold(before, 'released', true)
     const owner = new AbortController()
@@ -591,7 +579,7 @@ export class BrowserViews {
     const holdPage = this.viewPages.get(key)
     // The hold's id is the control epoch it began at.
     const hold: Hold = {
-      id: `hold_${control.current.epoch}`, node, who: this.who(node), scopeId, viewId, tabId: page.id, threadId: page.threadId,
+      id: `hold_${control.current.epoch}`, caller, on, viewId, tabId: page.id, threadId: page.threadId,
       owner, lastSeq: 0, queue: Promise.resolve(), ...(holdPage ? { page: holdPage } : {})
     }
     this.holds.set(key, hold)
@@ -616,9 +604,9 @@ export class BrowserViews {
     hold.stopWatching?.()
     hold.stopWatching = undefined
     clearTimeout(hold.lease)
-    const key = BrowserViews.key(hold.node, hold.scopeId, hold.viewId)
+    const key = BrowserViews.key(hold.caller, hold.on, hold.viewId)
     if (this.holds.get(key) === hold) this.holds.delete(key)
-    const control = this.options.source()?.controls.get(hold.tabId)
+    const control = this.options.source().controls.get(hold.tabId)
     const state = control?.current
     if (giveBack && control && state?.kind === 'human' && state.connection === hold.owner.signal) {
       try {
@@ -635,68 +623,73 @@ export class BrowserViews {
     else void this.syncTabPage(hold.tabId, hold.threadId)
     if (why !== 'released') {
       for (const view of this.views) {
-        if (view.node !== hold.node || view.scopeId !== hold.scopeId || view.viewId !== hold.viewId) continue
+        if (view.caller.node !== hold.caller.node || view.on?.key !== hold.on.key || view.viewId !== hold.viewId) continue
         view.holdEnded = why
         view.wake?.()
       }
     }
-    this.wakeScope(hold.scopeId)
+    this.wakeAll(hold.on)
   }
 
-  /** `bots.browser.tab`: show a tab in this view. A hold moves with it, unless someone else has the tab. */
-  async tab(device: ViewCaller, scopeId: string, viewId: string, request: ViewTabRequest, signal?: AbortSignal): Promise<{ browser: BrowserViewState; hold?: ViewHold }> {
-    const node = this.seen(device)
+  /** `browser.tab`: show a tab in this view. A hold moves with it, unless someone else has the tab. */
+  async tab(caller: RpcCaller, target: BrowserTarget, viewId: string, request: ViewTabRequest, signal?: AbortSignal): Promise<{ browser: BrowserViewState; hold?: ViewHold }> {
+    // Which tab a view shows is its own: a device that may only watch chooses it too.
+    const on = this.admitted(caller, target, request.op === 'show' ? 'watch' : 'use')
     const within = BrowserViews.within(signal)
-    const source = this.source()
-    if (!this.tabOps().includes(request.op)) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
-    const choice = BrowserViews.key(node, scopeId, viewId)
+    const source = this.options.source()
+    if (!this.tabOps(on).includes(request.op)) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
+    const choice = BrowserViews.key(caller, on, viewId)
     if (request.op === 'new') {
       // A new tab is this view's to follow, and its hold goes with it as a shown one would.
-      const threadId = this.options.scope.opensIn?.(scopeId)
+      const threadId = on.scope.opensIn?.(on.id)
       if (!threadId) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
       const opened = await source.open!(threadId, request.url, within)
-      const held = this.holdOf(node, scopeId, viewId)
+      const held = this.holdOf(caller, on, viewId)
       if (held) {
-        this.take(node, scopeId, viewId, opened, false)
+        this.take(caller, on, viewId, opened, false)
         await this.syncTabPage(opened.id, opened.threadId)
       }
       this.chosen.set(choice, opened.id)
+    } else if (request.tabId === undefined) {
+      this.chosen.delete(choice)
     } else {
       const all = await source.list(within)
-      const page = all.find((tab) => tab.id === request.tabId && this.owns(scopeId, tab.threadId))
+      const page = all.find((tab) => tab.id === request.tabId && on.scope.owns(on.id, tab.threadId))
       if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
       if (request.op === 'show') {
-        const held = this.holdOf(node, scopeId, viewId)
+        const held = this.holdOf(caller, on, viewId)
         if (held && held.tabId !== page.id) {
-          this.take(node, scopeId, viewId, page, false)
+          this.take(caller, on, viewId, page, false)
           await this.syncTabPage(page.id, page.threadId)
         }
         this.chosen.set(choice, page.id)
-      } else if (request.answer?.leave !== false) {
+      } else {
         // A tab someone else holds is theirs: closing it from here is refused as taking it would be.
         const now = source.controls.get(page.id)?.current
-        const mine = this.holdOfDevice(node, scopeId)
+        const mine = this.holdOfDevice(caller, on)
         if (now?.kind === 'human' && !(mine && mine.tabId === page.id && now.connection === mine.owner.signal))
           throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
-        await source.close!(page.threadId, page.id, within)
+        // The agent at work there hears of it, as it does when a person closes the tab on this computer.
+        const runId = !now ? null : 'runId' in now ? now.runId : 'interrupted' in now ? now.interrupted : null
+        await source.close!(page.threadId, page.id, runId, within)
         if (this.chosen.get(choice) === page.id) this.chosen.delete(choice)
       }
     }
-    this.wakeViews(node, scopeId)
-    const { view, hold } = await this.state(node, scopeId, viewId, within)
+    this.wakeViews(caller, on)
+    const { view, hold } = await this.state(caller, on, viewId, within)
     return { browser: view, ...(hold ? { hold: this.told(hold) } : {}) }
   }
 
   /**
-   * `bots.browser.send`: a hold's numbered inputs, each applied once and in number order. A number already taken is a
+   * `browser.send`: a hold's numbered inputs, each applied once and in number order. A number already taken is a
    * duplicate; one past the next is a gap (its number is not used); `busy` leaves its number unused too.
    */
-  send(device: ViewCaller, scopeId: string, viewId: string, holdId: string, inputs: SentInput[], signal?: AbortSignal): Promise<{ acks: InputAck[]; lastSeq: number }> {
-    const node = this.seen(device)
+  async send(caller: RpcCaller, target: BrowserTarget, viewId: string, holdId: string, inputs: SentInput[], signal?: AbortSignal): Promise<{ acks: InputAck[]; lastSeq: number }> {
+    const on = this.admitted(caller, target, 'use')
     // The hold by its id, from any view of the device and person that has it: a restarted view sends on with it. Its
     // numbers go on across views, so an input the old view still had on its way is applied once.
-    const hold = this.holdOfDevice(node, scopeId, holdId)
-    if (!hold) return Promise.reject(new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } }))
+    const hold = this.holdOfDevice(caller, on, holdId)
+    if (!hold) throw new NetError('conflict', "You don't hold this page now.", { details: { reason: 'hold_ended' } })
     return this.inTurn(hold, () => this.apply(hold, inputs, BrowserViews.within(signal)))
   }
 
@@ -710,7 +703,7 @@ export class BrowserViews {
       const left = (this.typing.get(hold.tabId) ?? 1) - 1
       if (left > 0) this.typing.set(hold.tabId, left)
       else this.typing.delete(hold.tabId)
-      this.wakeViews(hold.node, hold.scopeId)
+      this.wakeViews(hold.caller, hold.on)
     })
     hold.queue = run.catch(() => undefined)
     return run
@@ -764,7 +757,7 @@ export class BrowserViews {
         return
       }
       try {
-        const source = this.source()
+        const source = this.options.source()
         const live = (await source.list(signal)).find((tab) => tab.id === hold.tabId)
         if (!live || !this.live(hold)) break
         const ownership = control.humanInput(hold.owner.signal, control.current.epoch)
@@ -805,7 +798,7 @@ export class BrowserViews {
     const { seq } = sent
     const control = this.live(hold)
     if (!control) return refused(seq, hold.ended === 'tab-closed' ? 'tab-closed' : 'not-held')
-    const source = this.source()
+    const source = this.options.source()
     const known = this.focused.get(hold.tabId)
     // The page the person saw: the picture they acted on, which this view was sent, of this tab. An input at a point
     // needs one; keys and text are fenced by the last picture this view was sent, never a newer capture it never saw.
@@ -851,7 +844,6 @@ export class BrowserViews {
     }
   }
 
-  /** The pictures the views of a hold's device and view were sent. */
   /**
    * The pictures the hold's device was sent of this browser, in any of its views: a hold that moved to a restarted view
    * still knows what the old one showed, and each is checked against the page as it is now. Another device's never.
@@ -859,7 +851,7 @@ export class BrowserViews {
   private picturesOf(hold: Hold): Map<number, Shown> {
     const pictures = new Map<number, Shown>()
     for (const view of this.views) {
-      if (view.node !== hold.node || view.scopeId !== hold.scopeId) continue
+      if (view.caller.node !== hold.caller.node || view.on?.key !== hold.on.key) continue
       for (const [id, shown] of view.frames) pictures.set(id, shown)
     }
     return new Map([...pictures].sort(([a], [b]) => a - b))
@@ -911,11 +903,11 @@ export class BrowserViews {
       // The address bar: an address of the web, or back, forward and reload, on the page the person saw.
       case 'navigate':
         if (typeof input.url !== 'string' || input.url.length > 8192 || !isWebUrl(input.url)) return { refusal: 'invalid' }
-        return this.options.source()?.navigate ? { navigate: { url: input.url } } : { refusal: 'failed' }
+        return this.options.source().navigate ? { navigate: { url: input.url } } : { refusal: 'failed' }
       case 'back':
       case 'forward':
       case 'reload':
-        return this.options.source()?.navigate ? { navigate: { history: input.kind } } : { refusal: 'failed' }
+        return this.options.source().navigate ? { navigate: { history: input.kind } } : { refusal: 'failed' }
       case 'key':
       case 'keys': {
         if (typeof input.key !== 'string') return { refusal: 'invalid' }
@@ -929,30 +921,21 @@ export class BrowserViews {
     }
   }
 
-  private wakeViews(node: string, scopeId: string): void {
-    for (const view of this.views) if (view.node === node && view.scopeId === scopeId) view.wake?.()
+  /** The device's own views of a browser, then every device's. */
+  private wakeViews(caller: RpcCaller, on: Whose): void {
+    for (const view of this.views) if (view.caller.node === caller.node && view.on?.key === on.key) view.wake?.()
   }
 
-  private wakeScope(scopeId: string): void {
-    for (const view of this.views) if (view.scopeId === scopeId) view.wake?.()
+  private wakeAll(on: Whose): void {
+    for (const view of this.views) if (view.on?.key === on.key) view.wake?.()
   }
 
-  // ---------------------------------------------------------------- the live view (`mousse.botview`)
+  // ---------------------------------------------------------------- the live view
 
-  /** A view's stream another device opened (the engine checked its pairing; each watch checks the scope's access). */
-  accept(device: ViewCaller, stream: EngineStream): void {
-    const channel = new Channel(stream)
-    channel.onMessage(this.attach(device, channel))
-  }
-
-  /**
-   * A view's stream whose first message the engine already read (a thread's watch rides a `mousse.rpc` stream): answers
-   * the listener for its messages, that first one included.
-   */
-  attach(device: ViewCaller, channel: Channel): (message: EngineMessage) => void {
-    const node = this.seen(device)
+  /** A live view's stream, whose first message the engine already read: answers the listener for its messages, that one included. */
+  attach(caller: RpcCaller, channel: Channel): (message: EngineMessage) => void {
     const view: View = {
-      node,
+      caller,
       channel,
       fps: 1,
       acks: false,
@@ -987,28 +970,27 @@ export class BrowserViews {
   private async watch(view: View, message: EngineMessage): Promise<void> {
     if (view.ended) return
     const watch = message.header as Partial<Watch> & Record<string, unknown>
-    const named = this.options.scope.watch
-    const scopeId = watch[named.key]
     try {
       if (
-        watch.t !== named.t ||
-        !named.isId(scopeId) ||
+        watch.t !== BROWSER_WATCH ||
         !isWatchId(watch.watchId) ||
         !isCount(watch.width, 1, 10_000) ||
         !isCount(watch.fps, 1, 60) ||
-        (watch.viewId !== undefined && !isWatchId(watch.viewId)) ||
-        (view.scopeId !== undefined && (view.scopeId !== scopeId || view.watchId !== watch.watchId))
+        (watch.viewId !== undefined && !isWatchId(watch.viewId))
       )
         throw new NetError('bad_request')
-      const requestedPage = parseWatchPage(watch.page)
-      this.admit(view.node, scopeId)
-      view.scopeId = scopeId
+      const target = readAs(() => browserTarget(watch))
+      const requestedPage = readAs(() => parseWatchPage(watch.page))
+      if (view.on && (view.on.key !== this.whose(target).key || view.watchId !== watch.watchId)) throw new NetError('bad_request')
+      const { caller } = view
+      const on = this.admitted(caller, target, 'watch')
+      view.on = on
       view.watchId = watch.watchId
       view.viewId = watch.viewId
       view.page = requestedPage
       if (watch.viewId) {
-        const viewKey = BrowserViews.key(view.node, scopeId, watch.viewId)
-        const held = this.holdOf(view.node, scopeId, watch.viewId)
+        const viewKey = BrowserViews.key(caller, on, watch.viewId)
+        const held = this.holdOf(caller, on, watch.viewId)
         if (requestedPage) {
           this.viewPages.set(viewKey, requestedPage)
           // If this view already holds a tab (e.g. phone rotated), update only the holder's size.
@@ -1027,7 +1009,7 @@ export class BrowserViews {
       view.fps = Math.min(VIEW_MAX_FPS, Math.max(1, Math.round(watch.fps)))
       view.acks ||= watch.acks === 1
       view.renewedAt = this.now()
-      const { view: browser } = await this.state(view.node, scopeId, watch.viewId, view.lifetime.signal)
+      const { view: browser } = await this.state(caller, on, watch.viewId, view.lifetime.signal)
       if (view.ended) return
       // The answer is the viewer's whole state: updates go on from it. The picture it has stays the one it has.
       view.told = {
@@ -1036,8 +1018,8 @@ export class BrowserViews {
         ...(browser.focus ? { focus: focusKey(browser.focus) } : {}),
         open: browser.open,
         tabs: JSON.stringify(browser.tabs),
-        control: browser.control,
-        holder: browser.holder,
+        holder: holderKey(browser),
+        canUse: browser.canUse,
         loading: browser.loading,
         ...(browser.tabId ? { tabId: browser.tabId, tab: JSON.stringify(browser.tab) } : {}),
         ...(browser.viewport ? { viewport: JSON.stringify(browser.viewport) } : {}),
@@ -1077,12 +1059,16 @@ export class BrowserViews {
       // Focus is of a tab: the new one's is told afresh.
       told.focus = undefined
     }
-    if (state.control !== told.control || state.holder !== told.holder) {
-      event.control = state.control
+    if (state.canUse !== told.canUse) {
+      event.canUse = state.canUse
+      told.canUse = state.canUse
+    }
+    const holder = holderKey(state)
+    if (holder !== told.holder) {
       event.holder = state.holder
-      if (state.holder === 'this-view' && told.holder !== 'this-view') told.focus = undefined
-      told.control = state.control
-      told.holder = state.holder
+      if (state.hold) event.hold = state.hold
+      if (state.holder === 'this-view') told.focus = undefined
+      told.holder = holder
     }
     if (state.loading !== told.loading) {
       event.loading = state.loading
@@ -1122,8 +1108,9 @@ export class BrowserViews {
     while (!view.ended) {
       const started = this.now()
       if (started - view.renewedAt > WATCH_LEASE_MS) return this.finish(view, 'cancelled')
-      const scopeId = view.scopeId!
-      if (!this.allowed(view.node, scopeId, 'use') || !this.present(scopeId)) return this.finish(view, this.present(scopeId) ? 'forbidden' : 'stream_unknown')
+      const { caller, on } = view as View & { on: Whose }
+      const refused = this.refusal(caller, on, 'watch')
+      if (refused) return this.finish(view, refused)
       if (view.acks && view.unacked !== undefined) {
         const sentAt = this.now()
         await sleep(ACK_WAIT_MS, signal, wake)
@@ -1132,7 +1119,7 @@ export class BrowserViews {
       }
       let pause = 1000 / view.fps
       try {
-        const { view: browser, page } = await this.state(view.node, scopeId, view.viewId, signal)
+        const { view: browser, page } = await this.state(caller, on, view.viewId, signal)
         if (view.ended) return
         let event = this.changes(view, browser)
         if (!page) {
@@ -1143,7 +1130,7 @@ export class BrowserViews {
           let frame: BrowserHostFrame | undefined
           try {
             if (this.typing.has(page.id)) throw new BrowserHostTransportError('busy', 'Input is on its way')
-            const capture = this.source().capture(page.threadId, page.id, signal)
+            const capture = this.options.source().capture(page.threadId, page.id, signal)
             this.capturing.set(page.id, capture)
             try {
               frame = await capture
@@ -1234,9 +1221,10 @@ export class BrowserViews {
     if (view.ended) return
     view.ended = true
     this.views.delete(view)
-    if (view.scopeId && view.viewId) {
-      const stillWatched = [...this.views].some((other) => other.node === view.node && other.scopeId === view.scopeId && other.viewId === view.viewId)
-      if (!stillWatched) this.viewPages.delete(BrowserViews.key(view.node, view.scopeId, view.viewId))
+    if (view.on && view.viewId) {
+      const key = BrowserViews.key(view.caller, view.on, view.viewId)
+      const stillWatched = [...this.views].some((other) => other.on && other.viewId && BrowserViews.key(other.caller, other.on, other.viewId) === key)
+      if (!stillWatched) this.viewPages.delete(key)
     }
     view.lifetime.abort()
     view.wake?.()
@@ -1258,7 +1246,7 @@ export class BrowserViews {
   private finish(view: View, reason: string): void {
     if (view.ended) return
     try {
-      if (view.holdEnded && view.watchId) view.channel.send({ t: 'update', event: { watchId: view.watchId, holdEnded: view.holdEnded, control: 'bot', holder: 'bot' } })
+      if (view.holdEnded && view.watchId) view.channel.send({ t: 'update', event: { watchId: view.watchId, holdEnded: view.holdEnded, holder: 'bot' } })
       view.channel.send({ t: 'end', reason })
     } catch {
       this.reset(view, reason)
@@ -1268,27 +1256,27 @@ export class BrowserViews {
   }
 
   /**
-   * A device's reach changed, or a bot went: each view it may no longer watch ends at once, and each hold it may no
-   * longer have ends (the tab goes back to its bot).
+   * A device's access changed, or a thread or bot went: each view it may no longer watch ends at once, and each hold it
+   * may no longer have ends (the tab goes back to its agent).
    */
   reconcile(): void {
     for (const hold of [...this.holds.values()]) {
-      if (!this.allowed(hold.node, hold.scopeId, 'full') || !this.present(hold.scopeId)) this.endHold(hold, 'expired', true)
+      if (this.refusal(hold.caller, hold.on, 'use')) this.endHold(hold, 'expired', true)
     }
     for (const view of [...this.views]) {
-      if (view.scopeId === undefined) continue
-      const reason = !this.present(view.scopeId) ? 'stream_unknown' : !this.allowed(view.node, view.scopeId, 'use') ? 'forbidden' : undefined
+      const reason = view.on && this.refusal(view.caller, view.on, 'watch')
       if (reason) this.finish(view, reason)
+      // What it may do there now is told at once.
+      else view.wake?.()
     }
   }
 
   /** A device no longer reaches this computer: its views end and its holds end at once. */
   releaseNode(node: string): void {
-    for (const hold of [...this.holds.values()]) if (hold.node === node) this.endHold(hold, 'expired', true)
-    for (const view of [...this.views]) if (view.node === node) this.finish(view, 'forbidden')
+    for (const hold of [...this.holds.values()]) if (hold.caller.node === node) this.endHold(hold, 'expired', true)
+    for (const view of [...this.views]) if (view.caller.node === node) this.finish(view, 'forbidden')
     for (const key of [...this.chosen.keys()]) if ((JSON.parse(key) as string[])[0] === node) this.chosen.delete(key)
     for (const key of [...this.viewPages.keys()]) if ((JSON.parse(key) as string[])[0] === node) this.viewPages.delete(key)
-    this.callers.delete(node)
   }
 
   /** The views open now (tests). */
@@ -1297,128 +1285,12 @@ export class BrowserViews {
   }
 
   close(): void {
-    this.offScope?.()
+    for (const off of this.offScopes) off()
     for (const hold of [...this.holds.values()]) this.endHold(hold, 'closed', true)
     for (const view of [...this.views]) this.reset(view, 'closed')
   }
 
   private now(): number {
     return this.options.now?.() ?? Date.now()
-  }
-}
-
-/** A bot's browser, as the released phones watch and use it (`bots.browser.*` and `mousse.botview`). */
-export class BotBrowserViews extends BrowserViews {
-  constructor(options: {
-    source(): BrowserSource | undefined
-    /** Whether the bot is there; throws when it is not. */
-    bot(botId: string): void
-    reach?: Pick<BotReachPort, 'level' | 'canReach'> & Partial<Pick<BotReachPort, 'onChange'>>
-    /** A device this computer blocked: Off here, whatever its bot level says. */
-    blocked?(node: string): boolean
-    computer?(): string
-    now?(): number
-    lingerMs?: number
-    framesKept?: number
-  }) {
-    const { bot, reach, blocked, ...rest } = options
-    super({ ...rest, scope: botScope({ bot, ...(reach ? { reach } : {}), ...(blocked ? { blocked } : {}) }) })
-  }
-}
-
-/** Watching needs Use and the bot within the device's reach, holds Full; a bot that is not there answers alike. */
-function botScope(options: Pick<ConstructorParameters<typeof BotBrowserViews>[0], 'bot' | 'reach' | 'blocked'>): BrowserScope {
-  const level = (node: string): BotLevel => {
-    try {
-      if (options.blocked?.(node)) return 'off'
-      return options.reach?.level(node) ?? 'full'
-    } catch {
-      return 'off'
-    }
-  }
-  const allowed = (node: string, botId: string, wanted: 'use' | 'full'): boolean => {
-    if (!options.reach) return !options.blocked?.(node)
-    return botLevelReaches(level(node), wanted) && options.reach.canReach(botId, node)
-  }
-  const present = (botId: string): boolean => {
-    try {
-      options.bot(botId)
-      return true
-    } catch {
-      return false
-    }
-  }
-  return {
-    watch: { t: 'watch', key: 'botId', isId: isBotId },
-    owns: (source, botId, threadId) => source.owns(botId, threadId),
-    admit: (node, _caller, botId) => {
-      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
-      if (!allowed(node, botId, 'use') || !present(botId)) throw new NetError('stream_unknown', 'This bot is gone.')
-    },
-    allowed: (node, _caller, botId, wanted) => allowed(node, botId, wanted),
-    present,
-    ...(options.reach?.onChange ? { onChange: (listener: () => void) => options.reach!.onChange!(listener) } : {}),
-    empty: 'The bot has no page open.',
-    // A bot's tabs are its own runs': a device shows one, or closes one (#3170); it opens none of its own.
-    tabOps: ['show', 'close']
-  }
-}
-
-/** The watch type of a thread view's stream (`routed.browser.view.stream`). */
-export const THREAD_VIEW_WATCH = 'browser.watch'
-const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
-
-/**
- * A thread's browser, as the user's other computers and its released phones watch and use it (issue #2706): the routed
- * rows `browser.view.get`, `hold`, `send` (version 2) and `tab`, and a view stream that is a `mousse.rpc` stream of the
- * thread's lane whose first message is a `browser.watch`. Its tabs are that thread's own native tabs. Access is the
- * routed family's: watching as a `browser.view.get` call would be checked (and only a thread this computer shares),
- * holding and input as `browser.view.hold`; both read again on every watch and on each change of a device's access.
- */
-export class ThreadBrowserViews extends BrowserViews {
-  constructor(options: {
-    source(): BrowserSource | undefined
-    /** Throws unless `caller` may watch `threadId` here now (`forbidden`, or `stream_unknown` for a thread not shared). */
-    admit(caller: unknown, threadId: string): void
-    /** Throws unless `caller` may still take and use a thread's browser here. */
-    mayUse(caller: unknown): void
-    /** Whether this computer still shares the thread with the user's other devices. */
-    shared(threadId: string): boolean
-    /** Hears every change of a device's access. */
-    onChange?(listener: () => void): () => void
-    computer?(): string
-    now?(): number
-    lingerMs?: number
-    framesKept?: number
-  }) {
-    const { admit, mayUse, shared, onChange, ...rest } = options
-    const passes = (check: () => void): boolean => {
-      try {
-        check()
-        return true
-      } catch {
-        return false
-      }
-    }
-    const admitted = (caller: unknown, threadId: string): void => {
-      if (caller === undefined) throw new NetError('forbidden', 'This device has not called this computer.')
-      admit(caller, threadId)
-    }
-    super({
-      ...rest,
-      scope: {
-        watch: { t: THREAD_VIEW_WATCH, key: 'threadId', isId: isThreadId },
-        owns: (_source, threadId, tabThreadId) => tabThreadId === threadId,
-        admit: (_node, caller, threadId) => admitted(caller, threadId),
-        allowed: (_node, caller, threadId, level) =>
-          passes(() => admitted(caller, threadId)) && (level === 'use' || passes(() => mayUse(caller))),
-        present: shared,
-        ...(onChange ? { onChange } : {}),
-        empty: 'The thread has no page open.',
-        // A thread's tabs: show one, open one (at an address), close one, as its released phones offer them.
-        tabOps: ['show', 'new', 'close'],
-        opensIn: (threadId) => threadId
-      }
-    })
   }
 }

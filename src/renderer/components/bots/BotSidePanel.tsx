@@ -18,7 +18,7 @@ import { PanelTabStrip, type PanelStripTab } from '../PanelTabStrip'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import { BotRemoteFiles } from './BotRemoteFiles'
-import { BotRemoteBrowser } from '../RemoteBrowser'
+import { RemoteBrowser } from '../RemoteBrowser'
 import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
 import { ExtensionPanelView } from '../extensions/ExtensionPanelView'
 import { Puzzle } from '../extensions/extensionIcons'
@@ -540,7 +540,7 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
   else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   else if (view === 'browser') body = bot.lives
-    ? <BotRemoteBrowser bot={bot} visible={open && panelShowing} />
+    ? <RemoteBrowser on={{ botId: bot.id }} follow="Follow bot" name={bot.name} computer={bot.lives.name} visible={open && panelShowing} />
     : browserThread ? <NativeBrowserPanel threadId={browserThread} showing={open && panelShowing} /> : null
   else if (view === 'terminal') {
     const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal

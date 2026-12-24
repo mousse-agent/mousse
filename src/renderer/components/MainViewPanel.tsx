@@ -17,7 +17,7 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
 import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
 import { NativeBrowserPanel } from './NativeBrowserPanel'
-import { RemoteThreadBrowser } from './RemoteBrowser'
+import { RemoteBrowser } from './RemoteBrowser'
 import { threadComputerName } from '../chat/components/agent-elements/remote-attachments'
 import { useBrowserThread, useNativeBrowserStore, useNativeBrowserTabs } from '../stores/nativeBrowserStore'
 
@@ -143,7 +143,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
       {mainView === 'browser' && browserThread && <NativeBrowserPanel threadId={browserThread} showing={visible && !closing} />}
       {/* A thread of another computer: that computer's browser of it, as a bot's remote browser shows. */}
       {mainView === 'browser' && threadRemote && activeThreadId && (
-        <RemoteThreadBrowser threadId={activeThreadId} name={remoteThreadName} computer={threadComputerName(activeThreadId)} visible={visible && !closing} />
+        <RemoteBrowser on={{ threadId: activeThreadId }} follow="Follow agent" name={remoteThreadName} computer={threadComputerName(activeThreadId)} visible={visible && !closing} />
       )}
       {/* An extension panel mounts while in front; one that keeps running (`keepAlive`) stays mounted behind the others. */}
       {activeThreadId && extensionPanels.map((panel) => {

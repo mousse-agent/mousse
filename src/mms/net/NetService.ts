@@ -163,6 +163,7 @@ import { SyncSupervisor } from './sync/supervisor'
 import { DurableRpcDispatcher } from './sync/rpcDispatcher'
 import { canonicalJson, parseProtocolJson } from './sync/codec'
 import { compileProtocolValidators } from '../../shared/net/schemas'
+import { BROWSER_VERSION } from '../../shared/browserView'
 import {
   EnrollmentService,
   EnrollmentGateway,
@@ -697,6 +698,8 @@ export class NetService {
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
           // of reach for a bot it makes). Absent: an older computer.
           bots: remoteBotVersions(),
+          // The browsers of its threads and bots can be watched and used from another device. Absent: an older computer.
+          browser: BROWSER_VERSION,
           // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11, videos from version
           // 12): how many, how large together, and of which types. Absent: an older computer, whose threads take images only.
           threadFiles: threadFilesInfo(),

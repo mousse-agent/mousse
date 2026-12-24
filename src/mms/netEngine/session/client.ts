@@ -22,7 +22,7 @@ import {
   type ProofTranscript
 } from '../computerProof'
 import type { ComputerId } from '../../../shared/ref'
-import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
+import { isBotNetCall } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
   Channel,
@@ -82,8 +82,8 @@ export interface EngineClientPort {
 }
 
 /** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
-const rpcLabel = (method: string | undefined): EngineLabel =>
-  method !== undefined && isBotNetMethod(method) ? 'mousse.botrpc' : 'mousse.rpc'
+const rpcLabel = (method: string | undefined, params?: unknown): EngineLabel =>
+  method !== undefined && isBotNetCall(method, params) ? 'mousse.botrpc' : 'mousse.rpc'
 
 /**
  * This computer's side of one outbound engine connection: the calls, live views, blob reads and staged
@@ -310,7 +310,7 @@ export class EngineClient implements BridgeClient {
     }
   ): Promise<unknown> {
     return this.exchange(
-      rpcLabel(method),
+      rpcLabel(method, params),
       {
         t: 'call',
         id: options.id,

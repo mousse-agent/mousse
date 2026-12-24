@@ -1,11 +1,22 @@
 /**
- * The native browser host as the layer for released phones (`browserViews.ts`) sees it, for its tests: a bot's
- * tabs (and another bot's), pictures, focus and input, with gates that hold a capture or an input on its way.
+ * For the tests of `browserViews.ts`: the native browser host as it sees it (the tabs of a bot, another bot and two
+ * threads, their pictures, focus and input, with gates that hold a capture or an input on its way), a computer that
+ * serves them, and the devices that reach it.
  */
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
+import { newId, NetError, type NodeId } from '../../../../src/shared/net'
+import type { BotLevel } from '../../../../src/shared/net/local'
+import type { RoutedReply } from '../../../../src/shared/bridge/routed'
+import type { BrowserMethod, BrowserTarget } from '../../../../src/shared/browserView'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab, type BrowserHostPageSize } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
-import type { BrowserSource } from '../../../../src/mms/bridge/remote/browserViews'
+import { BrowserViews, type BrowserSource } from '../../../../src/mms/bridge/remote/browserViews'
+import { botBrowserScope, browserMethods } from '../../../../src/mms/bridge/remote/browserCalls'
+import { EngineHost } from '../../../../src/mms/netEngine/session/host'
+import { Channel } from '../../../../src/mms/netEngine/session/transport'
+import type { EngineMessage } from '../../../../src/mms/netEngine/session/frame'
+import type { RpcCaller, RpcContext } from '../../../../src/mms/net/contracts'
+import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
 export const BOT = 'bot-0123456789ab'
 export const OTHER_BOT = 'bot-ba9876543210'
@@ -42,10 +53,10 @@ export function nativeHost() {
       const { picture: _picture, focus: _focus, ...tab } = page
       return tab
     },
-    close: async (threadId, tabId) => {
+    close: async (threadId, tabId, runId) => {
       const at = pages.findIndex((page) => page.id === tabId && page.threadId === threadId)
       if (at >= 0) pages.splice(at, 1)
-      done.push(`close ${tabId}`)
+      done.push(`close ${tabId}${runId ? ` of ${runId}` : ''}`)
     },
     navigate: async (threadId, tabId, version, to) => {
       const page = pages.find((tab) => tab.id === tabId && tab.threadId === threadId)!
@@ -62,7 +73,6 @@ export function nativeHost() {
       controls.reconcile(live)
       return live
     },
-    owns: (botId, threadId) => (botId === BOT && threadId === 'home') || (botId === OTHER_BOT && threadId === 'other-bot'),
     capture: async (threadId, tabId) => {
       captures(tabId)
       const page = pages.find((tab) => tab.id === tabId && tab.threadId === threadId)
@@ -118,3 +128,164 @@ export function nativeHost() {
   return { pages, controls, typed, captures, source, gate, hold, holdInput, typing, done, pageSizes }
 }
 
+export const THREAD = 'thread-1'
+export const OTHER_THREAD = 'thread-2'
+
+/** A device's link: its engine host hands a stream whose first message is a watch to the views. */
+function deviceOf(views: BrowserViews) {
+  const node = newId('node') as NodeId
+  const caller = { node, user: 'owner', grant: '1' } as unknown as RpcCaller
+  const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
+  new EngineHost(link.inbound, {
+    caller: () => caller,
+    revoked: () => new AbortController().signal,
+    now: () => Date.now(),
+    name: () => 'Desk',
+    rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
+    browserview: (engineCaller: unknown, channel: Channel) => views.attach(engineCaller as RpcCaller, channel)
+  } as never)
+  helloFirst(link.outbound)
+  return { node, caller, link }
+}
+
+/** A computer with those tabs, serving them to its devices; `access` is what a device may do there now. */
+export function computer(options: { level?: BotLevel; framesKept?: number } = {}) {
+  const host = nativeHost()
+  const access = {
+    level: options.level ?? 'full' as BotLevel, reach: true, blocked: false,
+    view: true, use: true, shared: new Set([THREAD, OTHER_THREAD])
+  }
+  const listeners = new Set<() => void>()
+  const onChange = (listener: () => void) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  const clock = { offset: 0 }
+  const views = new BrowserViews({
+    source: () => host.source,
+    thread: {
+      owns: (threadId, tabThreadId) => tabThreadId === threadId,
+      admit: (_caller, threadId, to) => {
+        if (access.blocked || !access.view || (to === 'use' && !access.use)) throw new NetError('forbidden')
+        if (!access.shared.has(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+      },
+      onChange,
+      empty: 'The thread has no page open.',
+      tabOps: ['show', 'new', 'close'],
+      opensIn: (threadId) => threadId
+    },
+    bot: botBrowserScope({
+      bot: (botId) => {
+        if (botId !== BOT && botId !== OTHER_BOT) throw new Error('gone')
+      },
+      owns: (botId, threadId) => (botId === BOT && threadId === 'home') || (botId === OTHER_BOT && threadId === 'other-bot'),
+      reach: { level: () => access.level, canReach: () => access.reach, onChange } as never,
+      blocked: () => access.blocked
+    }),
+    computer: () => 'Desk',
+    now: () => Date.now() + clock.offset,
+    lingerMs: 50,
+    ...(options.framesKept ? { framesKept: options.framesKept } : {})
+  })
+  const methods = browserMethods(views)
+  const changed = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
+
+  const device = () => deviceOf(views)
+
+  /** One call as a device makes it; a refusal it is told as a reply is thrown as the conflict it was here. */
+  const call = async (method: BrowserMethod, params: unknown, from: { caller: RpcCaller }): Promise<unknown> => {
+    const row = methods.find((entry) => entry.method === method)!
+    const context = { caller: from.caller, signal: new AbortController().signal, progress: () => undefined } as unknown as RpcContext
+    const reply = await row.handle(row.validate!(params), context) as RoutedReply
+    if (!reply.ok) throw new NetError('conflict', reply.error.message, { details: { reason: reply.error.code } })
+    return reply.result
+  }
+  return { host, views, access, changed, device, call, clock }
+}
+
+export type Device = ReturnType<typeof deviceOf>
+
+/** A live view as a viewer reads one: answers, updates, whole pictures (acked unless `acks` is false), the end. */
+export function liveView(link: Device['link'], options: { on?: BrowserTarget; viewId?: string; acks?: boolean } = {}) {
+  const on = options.on ?? { botId: BOT }
+  const channel = new Channel(link.outbound.open(on.botId === undefined ? 'mousse.rpc' : 'mousse.botview'))
+  const heard: Array<{ header: EngineMessage['header']; picture?: Buffer }> = []
+  let assembling: { header: EngineMessage['header']; left: number; parts: Uint8Array[] } | undefined
+  let ended: string | undefined
+  const unacked: number[] = []
+  const ack = (n: number): void => channel.send({ t: 'ack', n })
+  channel.onMessage((message) => {
+    const header = message.header
+    if (header.t !== 'part') assembling = undefined
+    if (header.t === 'update' && typeof header.pieces === 'number') assembling = { header, left: header.pieces, parts: [] }
+    else if (header.t !== 'part') return void heard.push({ header })
+    if (!assembling) return
+    assembling.parts.push(message.parts[0]!)
+    if (--assembling.left > 0) return
+    const whole = assembling
+    assembling = undefined
+    heard.push({ header: whole.header, picture: Buffer.concat(whole.parts) })
+    if (options.acks === false) unacked.push(whole.header.n as number)
+    else if (channel.isOpen()) ack(whole.header.n as number)
+  })
+  channel.onEnd((reason) => {
+    ended = reason ?? 'fin'
+  })
+  return {
+    channel, heard, unacked, ack,
+    watch: (extra: Record<string, unknown> = {}): void =>
+      channel.send({ t: 'browser.watch', ...on, watchId: 'w1', width: 1280, fps: 10, acks: 1, ...(options.viewId ? { viewId: options.viewId } : {}), ...extra }),
+    answers: () => heard.filter((entry) => entry.header.t === 'view'),
+    pictures: () => heard.filter((entry) => entry.picture),
+    updates: () => heard.filter((entry) => entry.header.t === 'update').map((entry) => entry.header.event as Record<string, unknown>),
+    errors: () => heard.filter((entry) => entry.header.t === 'error' || entry.header.t === 'end'),
+    get ended() {
+      return ended
+    },
+    close: () => channel.end()
+  }
+}
+
+export async function refusal(work: Promise<unknown>): Promise<NetError> {
+  try {
+    await work
+  } catch (error) {
+    expect(error).toBeInstanceOf(NetError)
+    return error as NetError
+  }
+  throw new Error('expected a refusal')
+}
+
+/** A person on another device, using one browser made of the tabs `owns` accepts, over the real `BrowserViews`. */
+export function person(source: BrowserSource, owns: (threadId: string) => boolean) {
+  const scope = { owns: (_id: string, threadId: string) => owns(threadId), admit: () => {}, empty: 'No page open.', tabOps: ['show' as const, 'close' as const] }
+  const views = new BrowserViews({ source: () => source, thread: scope, bot: scope })
+  const { node, caller, link } = deviceOf(views)
+  const on = { botId: 'bot' }
+  let held: string | undefined
+  let seq = 0
+  return {
+    get: async () => (await views.get(caller, on, 'v1')).browser,
+    take: async (tabId: string) => {
+      await views.tab(caller, on, 'v1', { op: 'show', tabId })
+      const { hold, browser } = await views.hold(caller, on, 'v1', { op: 'take' })
+      held = hold!.id
+      return browser.holder
+    },
+    /** Types on the page as this device's own live view of it last showed it. */
+    type: async (text: string) => {
+      const view = liveView(link, { on, viewId: 'v1' })
+      view.watch()
+      await vi.waitFor(() => expect(view.pictures().length).toBeGreaterThan(0), { timeout: 5_000 })
+      const { acks } = await views.send(caller, on, 'v1', held!, [{ seq: ++seq, input: { kind: 'type', text } }])
+      view.close()
+      return acks[0]!.status
+    },
+    release: async () => (await views.hold(caller, on, 'v1', { op: 'release', holdId: held! })).browser.holder,
+    close: async (tabId: string) => (await views.tab(caller, on, 'v1', { op: 'close', tabId })).browser.tabs.map((tab) => tab.id),
+    /** The device goes out of reach. */
+    leave: () => views.releaseNode(node)
+  }
+}

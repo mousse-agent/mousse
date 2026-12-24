@@ -8,11 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBrowser, AgentBrowserError } from '../../src/mms/browser/AgentBrowser'
 import { BrowserHostTransport } from '../../src/mms/browser/BrowserHostTransport'
 import { MmsWorkflowBrowser } from '../../src/mms/platform/MmsWorkflowBrowser'
-import { botBrowserControl, botBrowserView, type BotBrowserSource } from '../../src/mms/bridge/remote/botBrowser'
 import { parseBrowserHostControlParams, type BrowserHostDownstreamMessage, type BrowserHostInput, type BrowserHostLiveTab } from '../../src/shared/browserHostTransport'
 import type { BrowserThreadFacts } from '../../src/shared/nativeBrowser'
-import type { RpcContext } from '../../src/mms/net/contracts'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
+import { person } from '../net/bridge/remote/browserViewFakes'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { scheduledReceiptId, webhookOccurrenceKey } from '../../src/mms/scheduled/ScheduledJobStore'
 
@@ -194,28 +193,14 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
 const tabOf = (threadId: string, id: string, url = ''): BrowserHostLiveTab =>
   ({ id, threadId, url, title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
 
-/** The phone's control of a bot's tabs (`bots.browser.view` and `bots.browser.control`) over the same transport. */
-function phone(transport: BrowserHostTransport, owns: (threadId: string) => boolean) {
-  const source: BotBrowserSource = {
-    controls: transport.controls,
-    list: (signal) => transport.listTabs({ signal }),
-    owns: (_botId, threadId) => owns(threadId),
-    input: async (threadId, tabId, version, input, signal) => { await transport.sendInput(threadId, tabId, version, input, { signal }) },
-    capture: (threadId, tabId, signal) => transport.captureFrame(threadId, tabId, { signal }),
-    close: (threadId, tabId, signal) => transport.closeTab(threadId, tabId, { signal })
-  }
-  const connection = new AbortController()
-  const context = (): RpcContext => ({ connection: connection.signal, id: 'rpc' as never, caller: {} as never, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000, progress: () => undefined })
-  const view = async (tabId: string) => {
-    const seen = await botBrowserView(source, 'bot', tabId, context(), () => true)
-    return seen.frame!
-  }
-  const control = async (tabId: string, op: 'take' | 'release' | 'close') => {
-    const { documentVersion, control: state } = await view(tabId)
-    return botBrowserControl(source, 'bot', { op, tabId, epoch: state!.epoch, documentVersion }, context(), () => undefined)
-  }
-  return { view, take: (tabId: string) => control(tabId, 'take'), release: (tabId: string) => control(tabId, 'release'), close: (tabId: string) => control(tabId, 'close'), connection }
-}
+/** A person on another device, over the same transport. */
+const phone = (transport: BrowserHostTransport, owns: (threadId: string) => boolean) => person({
+  controls: transport.controls,
+  list: (signal) => transport.listTabs({ signal }),
+  input: (threadId, tabId, version, input, signal) => transport.sendInput(threadId, tabId, version, input, { signal }),
+  capture: (threadId, tabId, signal) => transport.captureFrame(threadId, tabId, { signal }),
+  close: async (threadId, tabId, _runId, signal) => { await transport.closeTab(threadId, tabId, { signal }) }
+}, owns)
 
 describe('agent browser tools', () => {
   let fx: DelegationFixture | undefined
@@ -566,8 +551,8 @@ describe('agent browser tools', () => {
       expect(await ok('parent', 'browser_observe')).toMatchObject({ actionable: true, tab: { id: 'desk' } })
       expect(await ok('parent', 'browser_open', { url: 'https://two.example/' })).toMatchObject({ tab: { id: 'tab-1' }, note: expect.stringMatching(/a person opened it/) })
       // Taken from the agent at work: a message halfway through a password never gives it back.
-      const person = phone(transport, (thread) => thread === 'parent')
-      await person.take('tab-1')
+      const someone = phone(transport, (thread) => thread === 'parent')
+      await someone.take('tab-1')
       browser.personWrote((threadId) => threadId === 'parent')
       expect(transport.controls.get('tab-1')?.current.kind).toBe('human')
       // The agent at work keeps its own tab, whatever the person clicks meanwhile.
@@ -725,11 +710,11 @@ describe('agent browser tools', () => {
     await start('bot-home')
     await ok('bot-home', 'browser_open')
     await ok('bot-home', 'browser_open', { newTab: true })
-    const person = phone(transport, (thread) => thread === 'bot-home')
+    const someone = phone(transport, (thread) => thread === 'bot-home')
     const other = phone(transport, (thread) => thread === 'bot-home')
-    expect(await other.take('tab-2')).toMatchObject({ held: true })
-    await expect(person.close('tab-2')).rejects.toMatchObject({ details: { reason: 'held_elsewhere' } })
-    expect(await person.close('tab-1')).toMatchObject({ held: false })
+    expect(await other.take('tab-2')).toBe('this-view')
+    await expect(someone.close('tab-2')).rejects.toMatchObject({ details: { reason: 'held_elsewhere' } })
+    expect(await someone.close('tab-1')).toEqual(['tab-2'])
     expect(host.closed).toEqual(['tab-1'])
   })
 
@@ -870,12 +855,12 @@ describe('agent browser tools', () => {
     await start('bot-home')
     await ok('bot-home', 'browser_open')
     await ok('bot-home', 'browser_observe')
-    const person = phone(transport, (thread) => thread === 'bot-home')
+    const someone = phone(transport, (thread) => thread === 'bot-home')
 
     host.hold()
     const pending = call('bot-home', 'browser_act', { action: 'type', text: 'secret' })
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(await person.take('tab-1')).toMatchObject({ held: true })
+    expect(await someone.take('tab-1')).toBe('this-view')
     expect(refusalOf(await pending)).toMatchObject({ refused: { code: 'conflict', retry: 'later', message: expect.stringMatching(/taken over/) } })
     expect(host.cancels).toHaveLength(1)
     host.release()
@@ -884,7 +869,7 @@ describe('agent browser tools', () => {
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: false, tab: { holder: 'person' }, note: expect.stringMatching(/taken over/) })
     expect(refusalOf(await call('bot-home', 'browser_act', { action: 'key', key: 'Enter' }))?.message).toMatch(/Observe the tab/)
 
-    expect(await person.release('tab-1')).toMatchObject({ held: false })
+    expect(await someone.release()).toBe('bot')
     expect((await ok('bot-home', 'browser_tabs')).tabs).toEqual([expect.objectContaining({ holder: 'you' })])
     // The hand-back changed the tab: the run looks again before it acts.
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: true })
@@ -898,9 +883,10 @@ describe('agent browser tools', () => {
     const { ok, start, end, transport } = await setup()
     await start('bot-home')
     await ok('bot-home', 'browser_open')
-    const person = phone(transport, (thread) => thread === 'bot-home')
-    await person.take('tab-1')
-    person.connection.abort()
+    const window = new AbortController()
+    const control = transport.controls.get('tab-1')!
+    control.takeOver(window.signal, control.current.epoch)
+    window.abort()
     expect(transport.controls.get('tab-1')?.current.kind).toBe('paused')
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: false, tab: { holder: 'paused' } })
     end('bot-home')
@@ -909,15 +895,34 @@ describe('agent browser tools', () => {
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: true, tab: { holder: 'you' } })
   })
 
+  it('a person on another device who leaves gives the tab back; what they used stays, whatever the agents open next', async () => {
+    const { ok, call, start, end, host, transport } = await setup()
+    await start('bot-home')
+    await ok('bot-home', 'browser_open', { url: 'https://one.example/' })
+    const someone = phone(transport, (thread) => thread === 'bot-home')
+    await someone.take('tab-1')
+    expect(await someone.type('half a letter')).toBe('applied')
+    someone.leave()
+    expect(transport.controls.get('tab-1')?.current).toMatchObject({ kind: 'agent' })
+    // The agent looks again before it acts, opens its next page beside theirs, and never closes theirs.
+    expect(refusalOf(await call('bot-home', 'browser_act', { action: 'key', key: 'Enter' }))?.message).toMatch(/Observe it again/)
+    expect(await ok('bot-home', 'browser_open', { url: 'https://two.example/' })).toMatchObject({ tab: { id: 'tab-2' } })
+    expect((await call('bot-home', 'browser_tabs', { close: 'tab-1' })).isError).toBe(true)
+    end('bot-home')
+    await start('bot-home')
+    await ok('bot-home', 'browser_open', { url: 'https://three.example/' })
+    expect(host.tabs.find((tab) => tab.id === 'tab-1')).toMatchObject({ url: 'https://one.example/' })
+  })
+
   it('a hand-back after the run ended goes to no one, and an ended run\'s late calls do nothing', async () => {
     const { ok, start, end, transport, browser, runs } = await setup()
     await start('bot-home')
     await ok('bot-home', 'browser_open')
-    const person = phone(transport, (thread) => thread === 'bot-home')
-    await person.take('tab-1')
+    const someone = phone(transport, (thread) => thread === 'bot-home')
+    await someone.take('tab-1')
     const runId = runs.get('bot-home')!
     end('bot-home')
-    await person.release('tab-1')
+    await someone.release()
     expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')
     await expect(browser.observe({ threadId: 'bot-home', runId }, undefined, { mayAct: true, signal: new AbortController().signal })).rejects.toThrow(/ended/)
     expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')

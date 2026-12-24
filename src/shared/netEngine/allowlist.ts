@@ -1,5 +1,6 @@
 import { ROUTED_METHODS, routedNetMethod } from '../bridge/routed'
 import { REMOTE_BOT_METHOD_NAMES } from '../bots/personal/methodTable'
+import { BROWSER_METHODS } from '../browserView'
 import { ACCESS_LOWER_METHOD } from '../net/local'
 import { UPDATE_NET_METHODS } from '../remoteUpdates'
 import { PHONE_SPEECH_METHODS } from '../speechRelay'
@@ -32,5 +33,7 @@ export const ENGINE_OWNER_METHODS: ReadonlySet<string> = new Set([
   // Remote speech settings management and TTS/STT service calls (`speech` access class).
   ...Object.values(PHONE_SPEECH_METHODS),
   // The owner's personal bots on this computer, apart from thread sharing.
-  ...REMOTE_BOT_METHOD_NAMES
+  ...REMOTE_BOT_METHOD_NAMES,
+  // The browser of a thread or a bot here, each held to its own access (`BrowserScope.admit`).
+  ...BROWSER_METHODS
 ])

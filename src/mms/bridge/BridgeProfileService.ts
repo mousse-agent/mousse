@@ -22,7 +22,8 @@ import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
 import { qualifyId } from '../../shared/threadRef'
-import { BotBrowserViews, ThreadBrowserViews, type BrowserSource } from './remote/browserViews'
+import { botBrowserScope, browserMethods } from './remote/browserCalls'
+import { BrowserViews } from './remote/browserViews'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
@@ -76,10 +77,8 @@ export class BridgeProfileService {
   /** Notifications here for those bots, as this computer's own bots notify. */
   readonly remoteTellings: RemoteBotTellings
   readonly botRouter: BotRouter
-  /** This computer's bots' browsers as the phone apps released before the native browser watch and use them (`mousse.botview`). */
-  readonly botViews: BotBrowserViews
-  /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
-  readonly threadViews: ThreadBrowserViews
+  /** This computer's threads' and bots' browsers, as the user's other computers and phones watch and use them. */
+  readonly browserViews: BrowserViews
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -281,50 +280,9 @@ export class BridgeProfileService {
       offHarness?.()
       providerEvents.close()
     })
-    // The bots' and threads' browsers: the native browser host's tabs. A bot's are its own threads' (`owns`), for both
-    // the bot rows of today (`bots.browser.view`, `control`) and those of the phone apps released before it; a thread's
-    // are its own (`ThreadBrowserViews`).
-    const botBrowser: BrowserSource = {
-      controls: services.browserHost.controls,
-      latestTarget: owned => services.agentBrowser.latestTarget(owned),
-      list: signal => services.browserHost.listTabs({ signal }),
-      owns: (botId, threadId) => {
-        if (services.personalBots?.liveBotOfThread(threadId) !== botId) return false
-        const thread = services.threads.getThread(threadId)
-        return !!thread && !thread.archivedAt && !thread.node && !thread.runsOn
-      },
-      input: (threadId, tabId, version, input, signal, focus) =>
-        services.browserHost.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
-      capture: (threadId, tabId, signal) => services.browserHost.captureFrame(threadId, tabId, { signal }),
-      // A person's tab operations and address bar from another device, under their hold's rules (`BrowserViews`).
-      open: (threadId, url, signal) => services.browserHost.openTab(threadId, { openedBy: 'person', signal, ...(url ? { url } : {}) }),
-      close: (threadId, tabId, signal) => services.browserHost.closeTab(threadId, tabId, { signal }),
-      personClosed: (threadId, tabId, runId) => services.browserHost.notifyPersonClosed(threadId, tabId, runId),
-      navigate: async (threadId, tabId, version, to, signal) => { await services.browserHost.navigate(threadId, tabId, version, to, { signal }) },
-      setPageSize: (threadId, tabId, page, signal) => services.browserHost.setPageSize(threadId, tabId, page, { signal })
-    }
-    // Its threads' browsers, watched and used from the user's other computers and its phones under the routed checks.
-    this.threadViews = new ThreadBrowserViews({
-      source: () => botBrowser,
-      admit: (caller, threadId) => routes.admitThreadView(caller as RpcContext['caller'], threadId),
-      mayUse: (caller) => routes.mayUseThreadBrowser(caller as RpcContext['caller']),
-      shared: (threadId) => routes.sharesThread(threadId),
-      // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
-      onChange: (listener) => {
-        const offPolicy = rt.policy.onChange(() => listener())
-        const offWork = this.options.net.onWorkOnThreads(() => listener())
-        return () => {
-          offPolicy()
-          offWork()
-        }
-      }
-    })
-    const threadViews = this.threadViews
-    this.disposers.add(() => threadViews.close())
     const routes = new OwnerRoutes({
       services,
       providerEvents,
-      threadBrowsers: threadViews,
       rpc: rt.rpc,
       policy: rt.policy,
       audit: rt.audit,
@@ -447,35 +405,61 @@ export class BridgeProfileService {
       stopStagingSweep()
       botStaging.close()
     })
-    // Watched on a stream of each view's own at Use, held at Full; a device that loses either loses its view and its
-    // hold at once, as does every device of a bot that is gone.
-    this.botViews = new BotBrowserViews({
-      source: () => (services.personalBots ? botBrowser : undefined),
-      bot: (botId) => {
-        const port = services.personalBots?.service
-        if (!port) throw new Error('Bots are unavailable')
-        port.get(botId)
-      },
-      reach,
-      // A blocked device is Off here, as for its bot streams.
-      blocked: (node) => rt.policy.isBlocked(node as NodeId)
+    // The threads' and bots' browsers from other devices: the tabs of the native browser host.
+    const host = services.browserHost
+    const bot = (botId: string): void => {
+      const port = services.personalBots?.service
+      if (!port) throw new Error('Bots are unavailable')
+      port.get(botId)
+    }
+    this.browserViews = new BrowserViews({
+      source: () => ({
+        controls: host.controls,
+        latestTarget: (owned) => services.agentBrowser.latestTarget(owned),
+        list: (signal) => host.listTabs({ signal }),
+        input: (threadId, tabId, version, input, signal, focus) =>
+          host.sendInput(threadId, tabId, version, input, { signal, ...(focus !== undefined ? { focus } : {}) }),
+        capture: (threadId, tabId, signal) => host.captureFrame(threadId, tabId, { signal }),
+        // A person's tab operations and address bar from another device, under their hold's rules.
+        open: (threadId, url, signal) => host.openTab(threadId, { openedBy: 'person', signal, ...(url ? { url } : {}) }),
+        close: async (threadId, tabId, runId, signal) => {
+          await host.closeTab(threadId, tabId, { signal })
+          host.notifyPersonClosed(threadId, tabId, runId)
+        },
+        navigate: async (threadId, tabId, version, to, signal) => { await host.navigate(threadId, tabId, version, to, { signal }) },
+        setPageSize: (threadId, tabId, page, signal) => host.setPageSize(threadId, tabId, page, { signal })
+      }),
+      thread: routes.browserScope((listener) => {
+        const offPolicy = rt.policy.onChange(() => listener())
+        const offWork = this.options.net.onWorkOnThreads(() => listener())
+        return () => {
+          offPolicy()
+          offWork()
+        }
+      }),
+      bot: botBrowserScope({
+        bot,
+        // The tabs of its own threads.
+        owns: (botId, threadId) => {
+          if (services.personalBots?.liveBotOfThread(threadId) !== botId) return false
+          const thread = services.threads.getThread(threadId)
+          return !!thread && !thread.archivedAt && !thread.node && !thread.runsOn
+        },
+        reach,
+        blocked: (node) => rt.policy.isBlocked(node as NodeId)
+      })
     })
-    const botViews = this.botViews
-    const reconcileViews = (): void => botViews.reconcile()
+    const browserViews = this.browserViews
+    for (const method of browserMethods(browserViews)) rt.rpc.register(method)
+    // A bot that is gone ends its views at once.
+    const reconcileViews = (): void => browserViews.reconcile()
     services.personalBots?.events.on('changed', reconcileViews)
     this.disposers.add(() => {
       services.personalBots?.events.off('changed', reconcileViews)
-      botViews.close()
+      browserViews.close()
     })
     // The owner's personal bots, from a phone or another computer: their chats, asks and pause, and a new bot.
     for (const method of remoteBotMethods({
-      browser: {
-        ...botBrowser,
-        input: async (threadId, tabId, version, input, signal) => {
-          await botBrowser.input(threadId, tabId, version, input, signal)
-        }
-      },
-      browserViews: botViews,
       staging: botStaging,
       // A message's files sent with it: held where a thread call's large values are, each send bound to one bot's chat.
       sends: staging,
@@ -1051,8 +1035,7 @@ export class BridgeProfileService {
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
     // Its views of the bots' and threads' browsers, and the tabs it took over.
-    this.botViews.releaseNode(node)
-    this.threadViews.releaseNode(node)
+    this.browserViews.releaseNode(node)
     this.peers.changed()
   }
 

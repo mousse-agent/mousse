@@ -292,8 +292,7 @@ describe('setting up a bot of another computer from a window', () => {
   it('at Full, a row kept to the bot’s own computer is still refused at once, and nothing is sent', async () => {
     const from = fabric.crossed.length
     for (const [method, params] of [
-      ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }],
-      ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }]
+      ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }]
     ] as const) {
       const no = await refused(viewer.dispatch(method, params))
       expect(no.code, method).toBe('not_available_remotely')

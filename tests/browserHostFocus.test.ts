@@ -1,7 +1,6 @@
 /**
  * Where the keyboard is, on the local host contract between MMS and Electron main: a frame's page size and focus, an
- * input's focus check (text only) and the focus after it, and the `focus_changed` refusal. The bot browser rows of the
- * phone apps released before the native browser type only through these (`bots.browser.send` version 2).
+ * input's focus check (text only) and the focus after it, and the `focus_changed` refusal.
  */
 import { describe, expect, it } from 'vitest'
 import {

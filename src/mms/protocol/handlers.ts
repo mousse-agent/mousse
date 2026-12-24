@@ -7,7 +7,7 @@ import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
-import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
+import { browserTarget, remoteBrowserAction, type BrowserTarget, type RemoteBrowserAction } from '../../shared/browserView'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
@@ -2647,9 +2647,32 @@ function threadRefPlaces(ctx: HandlerContext): ThreadRefPlaces {
   return threadRefPlacesOf(ctx.mms as ThreadRefProfile)
 }
 
+/** A window here on a browser of another computer, named by the thread's or bot's qualified id. */
+async function remoteBrowserMethod(ctx: HandlerContext, method: 'browser.remote.view' | 'browser.remote.control', params: unknown): Promise<unknown> {
+  const { profileId: _profile, threadId, botId, ...rest } = isObject(params) ? params : {}
+  let whose: BrowserTarget
+  let action: RemoteBrowserAction | undefined
+  try {
+    whose = browserTarget({ threadId, botId })
+    if (method === 'browser.remote.control') action = remoteBrowserAction(rest)
+  } catch (error) {
+    throw new DomainRpcError('invalid_params', (error as Error).message)
+  }
+  const router = ctx.mms.threadRouter
+  if (!router?.browserView || !router.browserControl)
+    throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+  if (action) {
+    await router.browserControl(ctx, whose, action)
+    return {}
+  }
+  rejectUnknownKeys(rest, ['since'])
+  return router.browserView(ctx, whose, typeof rest.since === 'number' ? rest.since : 0)
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
   if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
+  if (method === 'browser.remote.view' || method === 'browser.remote.control') return remoteBrowserMethod(ctx, method, params)
   // A call that names a thread (or project) of another of the user's computers goes to that computer.
   // This runs inside the profile's request barrier, so such calls drain with the profile.
   // A bot of another computer (a qualified `botId`, or a computer named by `node`) is that computer's: its call goes
@@ -2664,10 +2687,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   } else if (
     method !== 'threads.focus' &&
     method !== 'bots.focus' &&
-    method !== 'bots.remote.browserView' &&
-    method !== 'bots.remote.browserControl' &&
-    method !== 'threads.remote.browserView' &&
-    method !== 'threads.remote.browserControl' &&
     isObject(params) &&
     !((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
   ) {
@@ -2686,8 +2705,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.focus',
-        // A thread of another computer's browser, by its qualified id: that computer admits it.
-        'threads.remote.browserView', 'threads.remote.browserControl',
         // Answers "not found" for a thread being deleted, so a window that shows it knows to leave it.
         'threads.get',
         // These name the thread only so a router can find its computer; they worked for a thread being trashed before.
@@ -2787,50 +2804,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!isBotFolderRef(path)) throw new DomainRpcError('invalid_params', 'path is a place inside the bot’s files folder.')
       if (!ctx.mms.botRouter?.folder) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.folder(ctx, botId, path)
-    }
-    case 'threads.remote.browserView': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
-        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
-      if (!ctx.mms.threadRouter?.browserView)
-        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.threadRouter.browserView(ctx, threadId, p.tabId)
-    }
-    case 'threads.remote.browserControl': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'threadId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const action = parseRemoteBrowserControlAction(p)
-      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
-      if (!ctx.mms.threadRouter?.browserControl)
-        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.threadRouter.browserControl(ctx, { threadId, ...action })
-    }
-    case 'bots.remote.browserView': {
-      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId'])
-      const botId = asString(p.botId, 'botId', 256)
-      if (p.tabId !== undefined && !isRemoteBrowserTabId(p.tabId))
-        throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
-      if (!ctx.mms.botRouter?.browserView)
-        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.browserView(ctx, botId, p.tabId)
-    }
-    case 'bots.remote.browserControl': {
-      if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-        throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'tabId', 'epoch', 'documentVersion', 'op', 'input', 'requestId'])
-      const botId = asString(p.botId, 'botId', 256)
-      const action = parseRemoteBrowserControlAction(p)
-      if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
-      if (!ctx.mms.botRouter?.browserControl)
-        throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.browserControl(ctx, { botId, ...action })
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.

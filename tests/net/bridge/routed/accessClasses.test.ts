@@ -150,13 +150,7 @@ describe('a device that may view threads only, at bot level Use', () => {
         ['routed.orchestrator.steer', { threadId: thread.id, text: 'Stop there', agent: mark() }],
         ['routed.orchestrator.abort', { threadId: thread.id }],
         ['routed.orchestrator.abort', { threadId: thread.id, agent: mark() }],
-        ['routed.files.read', { threadId: thread.id, path: 'a.txt' }],
-        // Taking the thread's browser there and using it is work too; watching it is not (its view stream is held to
-        // `routed.browser.view.get`).
-        ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
-        ['routed.browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }],
-        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
-        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_1' } }]
+        ['routed.files.read', { threadId: thread.id, path: 'a.txt' }]
       ]
       for (const [method, params] of refused)
         await expect(rpc(method, params, { idem: `${method}-${index}-${JSON.stringify(params).length}` }), method).rejects.toMatchObject(denied('work_off'))

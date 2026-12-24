@@ -1,6 +1,6 @@
 import type { HandlerContext } from './handlers'
 import type { RoutedFilesSupport } from '../../shared/bridge/threadFiles'
-import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../shared/bots/personal/remoteBrowser'
+import type { BrowserTarget, RemoteBrowserAction, RemoteBrowserNews } from '../../shared/browserView'
 
 /**
  * What the protocol handlers need from the router that sends the actions of a thread on another of
@@ -37,8 +37,8 @@ export interface ThreadRouterPort {
    * before a send, so a file that computer refuses is said before anything is set up or uploaded.
    */
   threadFiles?(ctx: HandlerContext, node: string): Promise<RoutedFilesSupport>
-  /** One picture of the browser of a thread on another computer (`threads.remote.browserView`), as a bot's remote one is. */
-  browserView?(ctx: HandlerContext, threadId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
-  /** Take, hand back, or one input on it (`threads.remote.browserControl`): sent once, never again. */
-  browserControl?(ctx: HandlerContext, params: { threadId: string; tabId: string; epoch: number; documentVersion: number } & RemoteBotBrowserControlAction): Promise<RemoteBotBrowserControl>
+  /** News of the browser of a thread or bot of another computer, for a window here (`browser.remote.view`). */
+  browserView?(ctx: HandlerContext, whose: BrowserTarget, since: number): Promise<RemoteBrowserNews>
+  /** One thing done in it (`browser.remote.control`): sent once, never again. */
+  browserControl?(ctx: HandlerContext, whose: BrowserTarget, action: RemoteBrowserAction): Promise<void>
 }

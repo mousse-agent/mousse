@@ -20,7 +20,7 @@ import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
 export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.cached' | keyof import('./groups').GroupBotBindingCalls | HostedGroupMethod | WorkflowRunMethod
   | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpeechHostMethod | SpeechRemoteMethod
-  | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod
+  | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./browserView').REMOTE_BROWSER_METHODS)[number] | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod
   | AutomationsMethod
   | RolloutMethod
   | RemoteDevicesMethod

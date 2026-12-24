@@ -4,7 +4,7 @@ import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
-import type { RemoteBotBrowserControl, RemoteBotBrowserControlParams, RemoteBotBrowserViewResult } from '../../shared/bots/personal/remoteBrowser'
+
 import type { HandlerContext } from './handlers'
 import type { RemoteAppletIds, RemoteAppletOpened } from '../bridge/routed/remoteBotApplets'
 
@@ -47,10 +47,6 @@ export interface BotRouterPort {
    * as far as that computer lets this one reach the bot. `path` is its place in that folder, '' for the folder itself.
    */
   folder?(ctx: HandlerContext, botId: string, path: string): Promise<BotFolderListing>
-  /** One fresh look at another computer's bot browser (`bots.remote.browserView`). Never cached or stored. */
-  browserView?(ctx: HandlerContext, botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
-  /** Ephemeral take/release/input on another computer's bot browser (`bots.remote.browserControl`). Never retried. */
-  browserControl?(ctx: HandlerContext, input: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl>
   /**
    * A picture from the web a message of a bot of another computer shows (`bots.remote.webPicture`): its copy on this
    * computer by the content hash the message gives, read from the bot's computer for that message when there is none.

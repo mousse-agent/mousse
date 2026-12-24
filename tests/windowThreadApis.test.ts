@@ -97,7 +97,7 @@ const LOCAL_ONLY: Readonly<Record<string, string>> = {
 
 /** APIs that name a thread and never call the service: the window or main does the work on its own. */
 const WINDOW_LOCAL: Readonly<Record<string, string>> = {
-  // Remote bot viewers use bots.remote.browserView and bots.remote.browserControl.
+  // A browser of another computer goes through browser.remote.view and browser.remote.control.
   'nativeBrowser.state': 'Reads the tabs in this Electron process.',
   'nativeBrowser.open': 'Rejects a remote thread before looking up a local session.',
   'nativeBrowser.select': 'Selects a tab in this window.',

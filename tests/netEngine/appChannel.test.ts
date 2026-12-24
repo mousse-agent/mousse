@@ -853,7 +853,7 @@ describe('the helper, as the app sees it', () => {
     // Bot chat, a bot call and a bot's browser view still go out at once; the view as bulk.
     outbound.open('mousse.botsub')
     outbound.open('mousse.botrpc', 'bots.chat.send')
-    outbound.open('mousse.botview')
+    outbound.open('mousse.botview', 'browser.watch')
     expect(opens().slice(cap).map((open) => `${open.label} ${open.class}`)).toEqual([
       'mousse.botsub interactive',
       'mousse.botrpc interactive',

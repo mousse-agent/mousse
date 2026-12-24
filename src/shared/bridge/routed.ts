@@ -86,12 +86,6 @@ export interface RoutedRow {
    * not durable, so a lost reply is answered by sending the same number again, never by a fresh request.
    */
   sequenced?: true
-  /**
-   * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
-   * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
-   * browser applies once), as a bot's browser's are.
-   */
-  live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
   absolutePath?: true
   /**
@@ -539,9 +533,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
-  // A thread's browser: its state as view `viewId` sees it. Its pictures are not here: they travel on a view stream of
-  // their own (`THREAD_VIEW_STREAM_METHOD`), held to this row.
-  'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
   // on the terminal's own live view (`docs/plans/live-views.md`).
   'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
@@ -948,16 +939,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { use: 2 }
   }),
-  // A thread's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger: a
-  // hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
-  // browser applies once. A device's tab operation (show a tab) is live and never kept, as a hold is.
-  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
-  'browser.view.resume': write('thread', ['threadId', 'viewId', 'holdId', 'requestId'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'requestId'] }),
-  'browser.view.tab': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
-  // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
-  // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only
-  // to an owner at version 2 or later.
-  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'], version: 2 }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
@@ -1760,9 +1741,3 @@ export function classifyRoutedMethod(method: string): RoutedClassification | und
       return { kind: 'local', reason: rule.reason }
   return undefined
 }
-
-/**
- * The method a view stream of a thread's browser is opened under (a `mousse.rpc` stream whose first message is a
- * `browser.watch`): it names the stream's class (bulk, behind the thread's chat, calls and terminals), never a call.
- */
-export const THREAD_VIEW_STREAM_METHOD = 'routed.browser.view.stream'

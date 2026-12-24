@@ -7,7 +7,8 @@ import { engineLimits } from '../limits'
 import { helloAbout, type HelloAbout } from './about'
 import type { HelloProofPort } from '../computerProof'
 import { HelloGate, type HeldStream, notGreeted } from './helloGate'
-import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
+import { isBotNetCall } from '../../../shared/bots/personal/methodTable'
+import { BROWSER_WATCH } from '../../../shared/browserView'
 import type { EngineMessage } from './frame'
 import {
   Channel,
@@ -123,14 +124,12 @@ export interface EngineHostPort {
   tunnel?(connection: EngineConnection, stream: EngineStream): void
   /** The method of an earlier call of `caller`'s, by its id, so its result is asked for on the label it rode on. */
   callMethod?(id: RpcId, caller: EngineCaller): string | undefined
-  /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
-  botview?(connection: EngineConnection, stream: EngineStream): void
   /**
-   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
-   * own lane (`ThreadBrowserViews`). Answers the listener for the stream's messages, its first included; the caller is
-   * checked for each watch there. Without it the watch is `bad_request`, as from an older app.
+   * A stream whose first message is a `browser.watch`: one live view of a browser here (`BrowserViews`), a thread's on
+   * the thread lane (`mousse.rpc`) and a bot's in the bot places (`mousse.botview`), so neither takes the other's room.
+   * Answers the listener for the stream's messages, its first included; the caller is checked for each watch there.
    */
-  threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
+  browserview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /**
    * The caller said its name in `hello` (`<computer> (<profile>)`, or empty), its app's session features and, from an
    * app that says them, its Mousse version and platform (`about`).
@@ -286,16 +285,15 @@ export class EngineHost {
   }
 
   private accept(stream: EngineStream): void {
-    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate.state !== 'open') {
+    if (stream.label === 'mousse.tunnel' && this.gate.state !== 'open') {
       // A caller refused now (a stale grant, a removed pairing) is refused at once, not held for a hello.
       if (this.gate.state === 'closed' || !this.callerNow()) return stream.reset('forbidden')
       const waiting: HeldStream = { bytes: 0, open: () => this.accept(stream), fail: () => stream.reset('forbidden') }
       if (!this.gate.hold(waiting)) stream.reset('forbidden')
       return
     }
-    if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
-      // The tunnels and the bot browser views read their own stream; the caller is checked here first, and each one's
-      // own refusal as it opens (the editor's; the bot level and the bot's Devices).
+    if (stream.label === 'mousse.tunnel') {
+      // The tunnels read their own stream; the caller is checked here first, and the editor's own refusal as it opens.
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -303,15 +301,14 @@ export class EngineHost {
         stream.reset('forbidden')
         return
       }
-      const serve = stream.label === 'mousse.tunnel' ? this.port.tunnel : this.port.botview
-      if (serve) serve(this.connection, stream)
+      if (this.port.tunnel) this.port.tunnel(this.connection, stream)
       else stream.reset('not_supported')
       return
     }
     const channel = new Channel(stream)
     const botLane = stream.label === 'mousse.botrpc' || stream.label === 'mousse.botsub'
     let count = 0
-    /** A stream a view took over (a thread's browser, a live view) reads its own messages. */
+    /** A stream a view took over (a browser, a live view) reads its own messages. */
     let view: ((message: EngineMessage) => void) | undefined
     const refuse = (error: unknown, phone = false): void => {
       // Once this side has answered (an upload refused at its first message, whose chunks were already on the
@@ -390,8 +387,10 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
-          view = this.port.threadview(caller, channel)
+        const bots = stream.label === 'mousse.botview'
+        if (first && (bots || stream.label === 'mousse.rpc') && message.header.t === BROWSER_WATCH && this.port.browserview) {
+          if (bots !== (message.header.botId !== undefined)) throw new NetError('bad_request')
+          view = this.port.browserview(caller, channel)
           return view(message)
         }
         if (isViewLabel(stream.label)) {
@@ -497,8 +496,9 @@ export class EngineHost {
         return this.rpc(channel, h, caller, label === 'mousse.botrpc')
       case 'mousse.sub':
       case 'mousse.botsub':
-      case 'mousse.botview':
         return
+      case 'mousse.botview':
+        throw new NetError('bad_request')
       case 'mousse.blob':
         if (first && h.t === 'reply') return this.reply(channel, h.id, caller)
         if (first && h.t === 'botFile') return this.botFile(channel, h.botId, h.path, caller)
@@ -528,8 +528,8 @@ export class EngineHost {
     const id = h.id as RpcId
     if (h.t === 'cancel' || h.t === 'result.get') {
       const method = this.port.callMethod?.(id, caller)
-      if (method !== undefined && isBotNetMethod(method) !== bot) throw new NetError('forbidden')
-    } else if (h.t === 'call' && typeof h.method === 'string' && isBotNetMethod(h.method) !== bot)
+      if (method !== undefined && isBotNetCall(method) !== bot) throw new NetError('forbidden')
+    } else if (h.t === 'call' && typeof h.method === 'string' && isBotNetCall(h.method, h.params) !== bot)
       throw new NetError('forbidden')
     if (h.t === 'cancel') {
       await this.port.rpc.cancel(id, caller)

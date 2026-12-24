@@ -2,6 +2,7 @@
  * Who may call what (design §4.3, row M6): this computer's windows call the new networking's local methods, and a
  * paired computer calls only `ENGINE_OWNER_METHODS`, the routed thread and terminal calls and what they need.
  */
+import { BROWSER_METHODS } from '../../src/shared/browserView'
 import { describe, expect, it } from 'vitest'
 import {
   ROUTED_METHODS,
@@ -32,7 +33,9 @@ describe('the engine allow-lists', () => {
       // Remote speech management and TTS/STT service calls (`speech` access class).
       ...Object.values(PHONE_SPEECH_METHODS),
       // The owner's personal bots: every remote row, held to the device's bot level (`remoteBotMethods`).
-      ...REMOTE_BOT_METHOD_NAMES
+      ...REMOTE_BOT_METHOD_NAMES,
+      // The browser of a thread or a bot, held to its own access (`BrowserScope.admit`).
+      ...BROWSER_METHODS
     ])
     expect([...ENGINE_OWNER_METHODS].sort()).toEqual([...expected].sort())
     // The transport calls it takes are routed ones; the local tunnel methods and Spaces are not on it.

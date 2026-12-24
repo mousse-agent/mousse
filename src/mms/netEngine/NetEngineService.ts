@@ -19,7 +19,8 @@ import { newId, type NodeCapability, type NodeId } from '../../shared/net'
 import { ACCESS_LOWER_METHOD, type BridgeAccessThere, type BridgeNodePolicy, type BridgeReach } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
-import { THREAD_VIEW_STREAM_METHOD, type RoutedReply } from '../../shared/bridge/routed'
+import type { RoutedReply } from '../../shared/bridge/routed'
+import { BROWSER_WATCH } from '../../shared/browserView'
 import type { Running } from '../../shared/bridge/workRunning'
 import { deviceAccess, heardCovers, type AccessLevel } from '../../shared/netEngine/deviceAccess'
 import { linkState } from '../../shared/netEngine/deviceState'
@@ -256,17 +257,6 @@ const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
  */
 /** A pairing the other side ended: no device any more, whether or not what it left here is gone yet. */
 const isEnded = (row: EnginePeerRow): boolean => !!row.ended && (row.state === 'ended' || row.state === 'removing')
-
-/**
- * A device with no connection left to this computer (`serving` false; another still open keeps everything): its views
- * of the bots' and threads' browsers end, and a tab it took over goes back to its bot or agent at once, not when the
- * hold's lease runs out.
- */
-export function releaseUnservedViews(node: NodeId, serving: boolean, bridge: Pick<BridgeProfileService, 'botViews' | 'threadViews'> | undefined): void {
-  if (serving || !bridge) return
-  bridge.botViews.releaseNode(node)
-  bridge.threadViews.releaseNode(node)
-}
 
 export class NetEngineService implements EngineDirectoryPort {
   private started?: Started
@@ -2870,16 +2860,8 @@ export class NetEngineService implements EngineDirectoryPort {
         stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
-        // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
-        // served by the Bridge under the bot level and the bot's Devices.
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
-        botview: (connection, stream) => {
-          const views = this.options.bridge()?.botViews
-          if (!views) return stream.reset('not_supported')
-          views.accept(this.callerOf(connection).node, stream)
-        },
-        // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
-        threadview: (caller, channel) => bridge().threadViews.attach({ node: caller.node, caller }, channel),
+        browserview: (caller, channel) => bridge().browserViews.attach(caller, channel),
         calledBy: (caller, name, features, deviceKind, about) => {
           const knownPhone = this.isPhone(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -2938,8 +2920,8 @@ export class NetEngineService implements EngineDirectoryPort {
         onServingChanged: (node) => {
           // A pairing that can no longer reach this computer keeps no editor tunnel here.
           editor.reconcile()
-          // Nor a bot's browser tab it took over: the bot has it back at once.
-          releaseUnservedViews(node, sessions.serving(node), this.options.bridge())
+          // Nor a browser tab it took over: its agent has it back at once, not when the hold's lease runs out.
+          if (!sessions.serving(node)) this.options.bridge()?.browserViews.releaseNode(node)
           // B: A's first live inbound with the row's grant connects it ("Added over SSH from <A>").
           const row = liveRow(node)
           if (
@@ -4165,14 +4147,11 @@ export class NetEngineService implements EngineDirectoryPort {
       { details: { reason: 'needs_update' } }
     )
   }  /**
-   * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
-   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   * Opens one live view of a browser there: a thread's on the thread lane, a bot's in the bot places. As bulk, so its
+   * pictures go behind chats, calls and terminals.
    */
-  openThreadView(node: NodeId): EngineStream {
-    const started = this.started
-    if (!started || !started.peers.serving(node) || this.isPhone(node)) throw new NetError('peer_offline')
-    if (this.cutOff(node)) throw new NetError('incompatible_peer')
-    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
+  openBrowserView(node: NodeId, whose: 'thread' | 'bot'): EngineStream {
+    return this.client(node).connection.open(whose === 'bot' ? 'mousse.botview' : 'mousse.rpc', BROWSER_WATCH)
   }
 
   client(node: NodeId): EngineClient {

@@ -1,17 +1,3 @@
-import { parseBrowserHostInput, type BrowserHostInput } from '../../../shared/browserHostTransport'
-import { botBrowserControl, botBrowserView, type BotBrowserSource } from './botBrowser'
-import type { BotBrowserViews } from './browserViews'
-import {
-  isHoldId,
-  isRequestId,
-  isWatchId,
-  viewHoldRequest,
-  sentInputs,
-  viewTabRequest,
-  type ViewHoldRequest,
-  type SentInput,
-  type ViewTabRequest
-} from '../../../shared/browserView'
 import { heardPartsOf } from '../../../shared/heardReply'
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
@@ -200,16 +186,6 @@ const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the comp
 /** An ask a person answers, here or on a phone (an automation let alone with a tool), asked by another computer. */
 const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
-/** Exact keys and bounded values; anything else is `bad_request`. */
-/** A check that throws its own error: any refusal is `bad_request`. */
-function checked(check: () => void): void {
-  try {
-    check()
-  } catch {
-    throw new NetError('bad_request')
-  }
-}
-
 /** `/secform`'s rows: only a call the device's router marked as a window's (`BOT_PERSON_KEY`) is a person's. */
 function secretsPerson(p: Record<string, unknown>): void {
   if (p[BOT_PERSON_KEY] !== 'person')
@@ -236,15 +212,7 @@ const PARAMS_BYTES = 64 * 1024
 const paramsBytesOf = (method: RemoteBotMethod): number =>
   method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' || method === 'bots.botMessage.carry' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
 
-/** What `parse` reads, or `bad_request` when it refuses. */
-function parsedOrBad<T>(parse: () => T): T {
-  try {
-    return parse()
-  } catch {
-    throw new NetError('bad_request')
-  }
-}
-
+/** Exact keys and bounded values; anything else is `bad_request`. */
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
     !value ||
@@ -267,40 +235,6 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
   if (required.includes('clientRequestId'))
     ok(typeof p.clientRequestId === 'string' && REQUEST_ID.test(p.clientRequestId))
   switch (method) {
-    case 'bots.browser.control':
-      ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
-      // The pointer input is the old phone apps' alone (`bots.browser.send`); this row takes what it always took.
-      if (p.op === 'input') {
-        ok(parseBrowserHostInput(p.input) !== null && parseBrowserHostInput(p.input)!.kind !== 'pointer' && !Object.hasOwn(p, 'requestId'))
-      } else if (p.op === 'resume') {
-        ok(isRequestId(p.requestId) && !Object.hasOwn(p, 'input'))
-      } else {
-        ok((p.op === 'take' || p.op === 'release' || p.op === 'close') && !Object.hasOwn(p, 'input') && !Object.hasOwn(p, 'requestId'))
-      }
-      ok(whole(p.epoch, 1) && whole(p.documentVersion, 1))
-      break
-    case 'bots.browser.view':
-      if (p.tabId !== undefined) ok(typeof p.tabId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(p.tabId))
-      break
-    // The rows of the phone apps released before the native browser, checked as they always were.
-    case 'bots.browser.get':
-      ok(p.viewId === undefined || isWatchId(p.viewId))
-      break
-    case 'bots.browser.hold':
-      ok(isWatchId(p.viewId))
-      p.request = parsedOrBad(() => viewHoldRequest(p.request))
-      break
-    case 'bots.browser.send':
-      ok(isWatchId(p.viewId) && isHoldId(p.holdId))
-      p.inputs = parsedOrBad(() => sentInputs(p.inputs))
-      break
-    case 'bots.browser.tab':
-      ok(isWatchId(p.viewId))
-      p.request = parsedOrBad(() => viewTabRequest(p.request))
-      break
-    case 'bots.browser.resume':
-      ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
-      break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined) ok(whole(p.beforeSeq, 1))
       if (p.limit !== undefined) ok(whole(p.limit, 1, MAX_BOT_CHAT_PAGE))
@@ -1129,9 +1063,6 @@ export async function openRemoteBotFile(
 export function remoteBotMethods(options: {
   /** The profile's bots; undefined when its `bots.db` could not be opened. */
   bots(): RemoteBotsPort | undefined
-  browser?: BotBrowserSource
-  /** The bots' browsers as the phone apps released before the native browser read and use them (`browserViews.ts`). */
-  browserViews?: Pick<BotBrowserViews, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
   /**
    * The most this computer lets the calling device run a turn in (Settings, Devices). A message from it holds what the
    * bot starts or messages in that chat turn to it, and its Allow of "use your threads" needs Full access. The service
@@ -1493,47 +1424,8 @@ export function remoteBotMethods(options: {
           throw new NetError('conflict', botActionRefusalText('bot_action_too_large'), { details: { reason: 'bot_action_too_large' } })
       }
   }
-  const legacy = (): NonNullable<typeof options.browserViews> => {
-    if (!options.browserViews) throw new NetError('conflict', 'The browser is unavailable on this computer.')
-    return options.browserViews
-  }
   return [
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
-    method('bots.browser.control', async (p, _port, context) => {
-      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
-      const id = botId(p)
-      return botBrowserControl(options.browser, id, {
-        tabId: p.tabId as string,
-        ...(p.op === 'input'
-          ? { op: 'input' as const, input: p.input as BrowserHostInput }
-          : p.op === 'resume'
-            ? { op: 'resume' as const, requestId: p.requestId as string }
-            : { op: p.op as 'take' | 'release' | 'close' }),
-        epoch: p.epoch as number, documentVersion: p.documentVersion as number
-      }, context, () => {
-        admit(context.caller.node, 'bots.browser.control')
-        reachable(id, context)
-      })
-    }),
-    method('bots.browser.get', async (p, _port, context) =>
-      legacy().get(context.caller.node, botId(p), p.viewId as string | undefined, context.signal)),
-    method('bots.browser.hold', async (p, _port, context) =>
-      legacy().hold(context.caller.node, botId(p), p.viewId as string, p.request as ViewHoldRequest, context.signal)),
-    method('bots.browser.send', async (p, _port, context) =>
-      legacy().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as SentInput[], context.signal)),
-    method('bots.browser.tab', async (p, _port, context) =>
-      legacy().tab(context.caller.node, botId(p), p.viewId as string, p.request as ViewTabRequest, context.signal)),
-    method('bots.browser.resume', async (p, _port, context) =>
-      legacy().resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string, context.signal)),
-    method('bots.browser.view', async (p, _port, context) => {
-      if (!options.browser) throw new NetError('conflict', 'Browser unavailable')
-      const id = botId(p)
-      return botBrowserView(options.browser, id, p.tabId as string | undefined, context, () => {
-        admit(context.caller.node, 'bots.browser.view')
-        reachable(id, context)
-        return options.reach?.level(context.caller.node) === 'full'
-      })
-    }),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
         // Pictures described only as this device may read them: in the bot's files folder, through its checks.

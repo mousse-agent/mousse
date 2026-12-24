@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
+import { person } from './net/bridge/remote/browserViewFakes'
 
 /** Bundles a fixture and runs it in real Electron once per phase. */
 async function runFixture(entry: string, phases: string[]): Promise<void> {
@@ -200,34 +201,23 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
 
       // A newer tab must not displace the agent's target for a remote viewer.
       await mms.browserHost.openTab(hiddenThread.id, { openedBy: 'agent' })
-      const { botBrowserView, botBrowserControl } = await import('../src/mms/bridge/remote/botBrowser')
-      const { createRemoteBrowserFrameAssembler } = await import('../src/shared/bots/personal/remoteBrowser')
-      const source: import('../src/mms/bridge/remote/botBrowser').BotBrowserSource = {
-        controls: mms.browserHost.controls,
-        list: signal => mms.browserHost.listTabs({ signal }),
+      const host = mms.browserHost
+      const viewer = person({
+        controls: host.controls,
+        list: signal => host.listTabs({ signal }),
         latestTarget: tabs => agent.latestTarget(tabs),
-        owns: (_, id) => id === hiddenThread.id,
-        capture: (thread, tab, signal) => mms.browserHost.captureFrame(thread, tab, { signal }),
-        input: async (thread, tab, document, input, signal) => {
-          await mms.browserHost.sendInput(thread, tab, document, input, { signal })
-        }
-      }
+        capture: (thread, tab, signal) => host.captureFrame(thread, tab, { signal }),
+        input: (thread, tab, document, input, signal, focus) => host.sendInput(thread, tab, document, input, { signal, ...(focus === undefined ? {} : { focus }) })
+      }, id => id === hiddenThread.id)
       const picture = await agent.observe(caller, undefined, { mayAct: true, signal })
       expect(picture.actionable).toBe(true)
       await agent.act(caller, undefined, { kind: 'click', x: 100, y: 50 }, signal)
-      const assembler = createRemoteBrowserFrameAssembler()
-      const viewer = { signal, connection: new AbortController().signal, progress: (chunk: unknown) => {
-        expect(assembler.push(chunk)).toBe(true)
-      } } as import('../src/mms/net/contracts').RpcContext
-      const reply = await botBrowserView(source, 'fixture', undefined, viewer, () => true)
-      const frame = assembler.finish(reply)?.frame
-      expect(frame?.tabId).toBe(hiddenTab.id)
-      const target = { tabId: hiddenTab.id, documentVersion: version }
-      const take = await botBrowserControl(source, 'fixture', { ...target, op: 'take', epoch: frame!.control!.epoch }, viewer, () => {})
+      expect((await viewer.get()).tabId).toBe(hiddenTab.id)
+      expect(await viewer.take(hiddenTab.id)).toBe('this-view')
       const enter = (text: string) => agent.act(caller, undefined, { kind: 'type', text }, signal)
       await expect(enter('blocked')).rejects.toMatchObject({ code: 'person' })
-      await botBrowserControl(source, 'fixture', { ...target, op: 'input', epoch: take.epoch, input: { kind: 'text', text: 'hello' } }, viewer, () => {})
-      await botBrowserControl(source, 'fixture', { ...target, op: 'release', epoch: take.epoch }, viewer, () => {})
+      expect(await viewer.type('hello')).toBe('applied')
+      expect(await viewer.release()).toBe('bot')
       await expect(enter('stale')).rejects.toMatchObject({ code: 'observe_first' })
       await agent.observe(caller, undefined, { mayAct: true, signal })
       await enter('!')
