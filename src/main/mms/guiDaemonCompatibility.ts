@@ -33,6 +33,8 @@ export const GUI_REQUIRED_METHODS = [
   // The Files panel and composer search through the daemon; an older service lacks it.
   'files.search', 'files.follow',
   'files.grep',
+  // A file attached in a thread's composer is kept with the thread by the service.
+  'thread.keepFile',
   // The Files and Git panels look a thread's or project's folder up in the daemon; main reads no folder itself.
   'files.drives', 'files.root', 'files.list', 'files.read', 'files.readAsset', 'files.save',
   'git.heads', 'git.status', 'git.log', 'git.branches', 'git.diffStats', 'git.lastCommitMessage',

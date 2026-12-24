@@ -234,6 +234,50 @@ describe('CodexAdapter', () => {
     expect(await adapter.forkSession({ provider: 'codex' }, 1)).toBeNull()
   })
 
+  // Shapes and order as recorded from Codex 0.180 (`codex app-server` against a local model server that made it compact):
+  // the item comes before the turn's message or between its steps, and a failed compaction never gets its `item/completed`.
+  describe('a compaction Codex runs inside the turn', () => {
+    const compaction = (phase: 'started' | 'completed', turnId = 'turn-1', id = 'c-1') =>
+      note(`item/${phase}`, { threadId: T, turnId, item: { type: 'contextCompaction', id, startedAtMs: 1, completedAtMs: phase === 'completed' ? 2 : null } })
+    const userMessage = note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'userMessage', id: 'u-1' } })
+    const plan = note('item/completed', { threadId: T, turnId: 'turn-1', item: { type: 'reasoning', id: 'r-1' } })
+
+    it.each([
+      ['before its message', [compaction('started'), compaction('completed'), userMessage, ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['between its steps', [userMessage, plan, compaction('started'), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['reported complete twice', [compaction('started'), compaction('completed'), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['whose start never came', [compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['twice', [compaction('started'), compaction('completed'), ...message('m-1', ['ok']), compaction('started', 'turn-1', 'c-2'), compaction('completed', 'turn-1', 'c-2'), ...message('m-2', ['ok'])], ['start', 'complete', 'start', 'complete']],
+      ['that failed, and the turn went on', [compaction('started'), userMessage, ...message('m-1', ['ok'])], ['start', 'failed']],
+      ['that goes on while an item of an earlier turn comes late', [compaction('started'), note('item/started', { threadId: T, turnId: 'turn-0', item: { type: 'reasoning', id: 'r-0' } }), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['of an earlier turn, reported late', [compaction('started', 'turn-0'), compaction('completed', 'turn-0'), ...message('m-1', ['ok'])], []]
+    ] as const)('%s: one start and one end', async (_name, frames, phases) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...frames, completed('completed')])
+      const sink = recordingSink()
+      await new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())
+      replay.assertDone()
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(phases)
+    })
+
+    it.each([
+      ['one it never heard of', [], []],
+      ['the one that failed with the turn', [compaction('started')], ['start', 'failed']]
+    ] as const)('reported after its turn ended is not taken for the run\'s: %s', async (_name, frames, phases) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...message('m-1', ['ok']), ...frames, completed('completed'), compaction('completed')])
+      const sink = recordingSink()
+      await new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(phases)
+    })
+
+    // `interrupted` with no Stop is how a turn cut for a steer ends too: what waits must not be held for a compaction that is over.
+    it.each([['failed', 'compact refused'], ['interrupted', 'Codex interrupted the turn']] as const)('whose turn ends %s ends as failed, never as complete', async (status, message) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), compaction('started'), completed(status, 'turn-1', status === 'failed' ? { message } : null)])
+      const sink = recordingSink()
+      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())).rejects.toThrow(message)
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(['start', 'failed'])
+    })
+  })
+
   it('records a Mousse subagent call and its result on the tool events, and no other MCP call', async () => {
     const mcp = (id: string, server: string, tool: string, extra: Record<string, unknown>) => ({ type: 'mcpToolCall', id, server, tool, ...extra })
     const delegated = mcp('sub-1', 'mousse', 'delegate_task', { arguments: { title: 'API reviewer', prompt: 'SECRET PROMPT', workspace: 'shared' } })

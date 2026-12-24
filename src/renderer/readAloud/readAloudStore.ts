@@ -37,6 +37,8 @@ export interface StreamingReadOptions {
   onPlaying?: () => void
   onError?: (message: string) => void
   onHeard?: SpeakOptions['onHeard']
+  /** It is heard once this one is over, instead of cutting it off. */
+  after?: Pick<StreamingRead, 'done'>
 }
 
 interface ReadAloudState {
@@ -123,18 +125,22 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     run: (options: SpeakOptions) => Promise<void>,
     lifecycle?: StreamingReadOptions
   ) => {
-    endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
-    session = mine
-    set({
-      activeKey: key,
-      highlightKey: lifecycle?.highlightKey ?? key,
-      activeCue: null,
-      threadId,
-      botId,
-      status: transitionReadAloud('idle', 'start'),
-      error: null
-    })
+    const begin = (): void => {
+      endSession()
+      session = mine
+      set({
+        activeKey: key,
+        highlightKey: lifecycle?.highlightKey ?? key,
+        activeCue: null,
+        threadId,
+        botId,
+        status: transitionReadAloud('idle', 'start'),
+        error: null
+      })
+    }
+    const after = lifecycle?.after
+    if (!after) begin()
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
@@ -157,9 +163,11 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       // Told as a session is stopped too, when it is no longer the current one.
       ...(lifecycle?.onHeard ? { onHeard: lifecycle.onHeard } : {})
     }
-    const done = Promise.resolve()
+    const done = Promise.resolve(after?.done)
       .then(() => {
-        if (!mine.controller.signal.aborted) return run(options)
+        if (mine.controller.signal.aborted) return
+        if (after) begin()
+        return run(options)
       })
       .catch((error: unknown) => {
         console.warn('[read aloud] could not read aloud', error)
@@ -230,7 +238,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
     startStreaming: (key, threadId, speak, lifecycle) => {
       get().syncProfile(useAppStore.getState().profileId)
-      endSession()
+      if (!lifecycle?.after) endSession()
       const route = speechRoute('readAloud', currentSpeechPreferences(), get().selection)
       if (!route) {
         get().openPicker()
@@ -242,10 +250,12 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         signal: mine.controller.signal,
         abort: () => {
           if (session === mine) endSession()
+          else mine.controller.abort()
         },
         setPaused: (paused: boolean) => {
-          if (mine.controller.signal.aborted || session !== mine) return
+          if (mine.controller.signal.aborted) return
           mine.pause.set(paused)
+          if (session !== mine) return
           const status = get().status
           if (status === 'playing' || status === 'paused') transition(paused ? 'pause' : 'resume', mine)
         },

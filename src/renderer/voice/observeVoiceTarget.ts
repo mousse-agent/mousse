@@ -120,18 +120,23 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
     const answers = new Map<string, string>()
     let answerCount = 0
     const answerOf = (turnId: string): string => answers.get(turnId) ?? turnId
-    /** Answers that handed at least one row to a listener. */
+    /** Answers that handed at least one row to a listener, and those that handed words. */
     const emitted = new Set<string>()
+    const spoke = new Set<string>()
     /**
-     * The last turn that ended here with no row: a short reply can reach the transcript after its turn settled. Its
-     * rows arriving before another turn starts are still spoken, once. A turn settled before voice chat opened, or
-     * one that already spoke (and may have been interrupted), never counts.
+     * The turns that ended with words not handed on, oldest first: unread ones held them back, or they reach the
+     * transcript late. They are still read, once and in order, until the agent reads something newer or a later turn
+     * speaks. A turn settled before voice chat opened, or one that spoke and then ended, never counts.
      */
-    let silentlyEnded: string | null = null
+    const owed = new Set<string>()
+    let gated = false
+    /** The agent read something newer, or nothing will be read any more: what is owed is not wanted now. */
+    const dropOwed = (): void => {
+      for (const turnId of owed) if (emitted.has(answerOf(turnId))) for (const listener of endListeners) listener(answerOf(turnId))
+      owed.clear()
+    }
     /** What was on screen while words were unread, even if it has gone since. */
     const shownUnread = new Set<string>()
-    /** Turns that ended while words were unread, with an answer nobody was handed: theirs again if the words are refused. */
-    const endedUnread = new Set<string>()
     let active = initial.activeTurnId
     setStatus(initial)
     toldStatus = status
@@ -145,13 +150,12 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
         // Nothing answers, and nothing will: what was written meanwhile was for earlier words.
         unread = []
         answering = null
-        silentlyEnded = null
-        endedUnread.clear()
+        dropOwed()
         for (const { rowId } of next.rows) history.add(rowId)
       }
       if (found) {
         unread = []
-        endedUnread.clear()
+        dropOwed()
         const before = next.rows.slice(0, found.at)
         for (const { rowId } of next.rows.slice(found.at)) shownUnread.delete(rowId)
         for (const rowId of shownUnread) history.add(rowId)
@@ -170,23 +174,23 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
           }
         }
       }
-      const gated = unread.length > 0
+      const wasGated = gated
+      gated = unread.length > 0
       // The words that held these answers back were refused: they end again, now with what they wrote.
-      if (!gated) {
-        for (const turnId of endedUnread) completed.delete(turnId)
-        endedUnread.clear()
+      if (wasGated && !gated) {
+        for (const turnId of owed) completed.delete(turnId)
+        owed.clear()
       }
+      // Rows of a turn that is over are delivered once, and end that turn again so the session finishes them.
+      const fresh = gated ? [] : next.rows.filter((row) => !history.has(row.rowId) &&
+        (!completed.has(row.turnId) || (owed.has(row.turnId) && row.text.trim())))
+      // In the order they were written: the previous turn's final rows before the next turn speaks.
       const ended = new Map<string, string | undefined>()
-      if (active && active !== next.activeTurnId && !completed.has(active)) ended.set(active, undefined)
-      if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
-      // Drain the previous turn's final rows before speaking the next turn. Late rows of a turn that ended silently
-      // are delivered once, and end that turn again so the session finishes them.
-      if (silentlyEnded && (next.activeTurnId || found)) silentlyEnded = null
-      const lateTurn = gated ? null : silentlyEnded
-      const fresh = gated ? [] : next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || row.turnId === lateTurn))
+      if (active && active !== next.activeTurnId && !completed.has(active) && !fresh.some((row) => row.turnId === active)) ended.set(active, undefined)
       for (const row of fresh) {
         if (row.turnId !== next.activeTurnId) ended.set(row.turnId, undefined)
       }
+      if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
       for (const { rowId, turnId, error } of next.failures ?? []) {
         if (reportedFailures.has(rowId)) continue
         reportedFailures.add(rowId)
@@ -197,6 +201,14 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
         visible.set(row.rowId, row.text)
         const answerId = answerOf(row.turnId)
         emitted.add(answerId)
+        if (row.text.trim()) {
+          spoke.add(answerId)
+          // A turn older than one that speaks has had its time.
+          for (const turnId of owed) {
+            owed.delete(turnId)
+            if (turnId === row.turnId) break
+          }
+        }
         for (const listener of replyListeners) listener(answerId === row.turnId ? row : { ...row, turnId: answerId, sourceTurnId: row.turnId })
       }
       active = next.activeTurnId
@@ -207,17 +219,12 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
           emit(row)
           visible.delete(row.rowId)
         }
-        // Delivering a late reply clears only its own allowance; a turn that settles silently arms one, unless a newer
-        // turn is already active.
-        if (turnId === lateTurn) {
-          if (silentlyEnded === turnId) silentlyEnded = null
-        } else if (!completed.has(turnId)) {
-          silentlyEnded = emitted.has(answerOf(turnId)) || next.activeTurnId || gated ? null : turnId
-        }
         completed.add(turnId)
-        if (gated && !emitted.has(answerOf(turnId))) endedUnread.add(turnId)
+        if (gated || !spoke.has(answerOf(turnId))) owed.add(turnId)
         if (answering === turnId || (answering === ANY_TURN && !found)) answering = null
         setStatus(next)
+        // It may go on once the words that hold it back are refused: it ends then, or when they are read.
+        if (gated && !error && emitted.has(answerOf(turnId))) continue
         // A turn that ended before it read the last words says nothing more: their answer is still to come.
         const turnAttachments = gated || (answering !== null && answering !== turnId) ? undefined : next.attachments?.get(turnId)
         for (const listener of endListeners) {

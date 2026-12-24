@@ -3,7 +3,7 @@ import { Image as ImageIcon } from '../../lib/icons'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import { ImageLightbox, type LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
-import { routeLink } from '../../utils/chatLinks'
+import { useLinkClick } from '../../hooks/useLinkClick'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { askFileImageVersion, fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
@@ -215,12 +215,13 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
 /**
  * An image in a message's text. A `data:` image (PNG, JPEG, GIF, WebP) or an image file of this computer shows as a
  * thumbnail; a picture from the web in a bot's message shows the same way, fetched by the bot's computer (`WebThumb`);
- * one in the owner's words, and an `http:` one, show as a link that opens in the browser; anything else is left out. A
+ * one in the owner's words, and an `http:` one, show as a link; anything else is left out. A
  * bot of another computer names files there, never here: one in its files folder, or one its posted message shows, is
  * read from there; any other shows its name and that it is not in the bot's folder.
  */
 export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const host = useBotFiles()
+  const follow = useLinkClick()
   const web = useContext(BotWebPictureContext)
   const pictures = useContext(BotPicturesContext)
   const source = botImageSource(src)
@@ -240,7 +241,7 @@ export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   if (source.kind === 'file') return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" info={infoOf(localImagePath(source.path) ?? source.path)} />
   if (source.kind === 'link' || source.kind === 'web') {
     const label = alt?.trim() || new URL(source.url).hostname
-    return <a className="bot-image-link" href={source.url} title={source.url} onClick={(event) => { event.preventDefault(); routeLink(source.url) }}>
+    return <a className="bot-image-link" href={source.url} title={source.url} onClick={(event) => follow(source.url, event)}>
       <ImageIcon size={13} aria-hidden /><span>{label}</span>
     </a>
   }
