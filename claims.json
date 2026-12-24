@@ -14,6 +14,19 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "fix-bot-question-lifecycle",
+      "session": "pc-edd4ed-96263d",
+      "machine": "pc-edd4ed",
+      "branch": "mousse/fix-bot-question-lifecycle-batch-answers",
+      "paths": [
+        "src/mms/bots/store/BotStore.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/shared/bots/personal/questions.ts"
+      ],
+      "claimedAt": "2026-12-24T19:49:59.488Z",
+      "expiresAt": "2026-12-24T21:49:59.488Z"
+    },
+    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
