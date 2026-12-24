@@ -44,6 +44,21 @@
       "expiresAt": "2026-12-24T13:12:25.035Z"
     },
     {
+      "task": "held-message-allows-edit",
+      "session": "pc-d706ba-d6a525",
+      "machine": "pc-d706ba",
+      "branch": "held-message-allows-edit",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/queue/ThreadMessageQueue.ts",
+        "src/renderer/components/QueuedMessages.tsx",
+        "tests/run/historyWithHeldMessage.test.ts"
+      ],
+      "claimedAt": "2026-12-24T09:51:51.349Z",
+      "expiresAt": "2026-12-24T15:51:51.349Z"
+    },
+    {
       "task": "issue-3991-clean-stop",
       "session": "pc-0db3bc-d56cab",
       "machine": "pc-0db3bc",
