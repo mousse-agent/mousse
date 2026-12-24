@@ -662,9 +662,20 @@ export function ChatComposer({
     resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
-    // During voice chat the heard words show as the placeholder while the draft stays empty: they size the box as text.
-    const voiceWords = inputElement.dataset.voiceWords !== undefined ? inputElement.placeholder : ''
-    const next = { value: inputElement.value || voiceWords, width: inputElement.clientWidth }
+    // Live words are in the backdrop alone: the box takes the height of its text, and shows the latest words.
+    const backdrop = backdropRef.current
+    const wordsEnd = backdrop?.querySelector<HTMLElement>('[data-live-words-end]')
+    if (backdrop && wordsEnd) {
+      const { paddingTop, paddingBottom } = getComputedStyle(backdrop)
+      const padding = parseFloat(paddingTop) + parseFloat(paddingBottom)
+      inputElement.style.height = `${(backdrop.firstElementChild as HTMLElement).offsetHeight + padding}px`
+      const end = wordsEnd.offsetTop + wordsEnd.offsetHeight + padding - backdrop.clientHeight
+      if (end > backdrop.scrollTop) backdrop.scrollTop = end
+      draftSizeRef.current = null
+      return
+    }
+    inputElement.style.removeProperty('height')
+    const next = { value: inputElement.value, width: inputElement.clientWidth }
     const last = draftSizeRef.current
     // A field sized by CSS (`field-sizing: content`, as the bot composer is) follows its text on its own. Collapsing it
     // to 0px to measure scrollHeight shrinks the composer for one layout pass and makes Chromium clamp the transcript's
@@ -680,8 +691,7 @@ export function ChatComposer({
       return
     }
     // An empty box is always the shortest. Chromium counts a wrapped placeholder in an empty box's scrollHeight, so an
-    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height. Heard words
-    // are the one placeholder that is measured.
+    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height.
     let height = DRAFT_MIN_HEIGHT
     if (next.value) {
       inputElement.style.height = '0px'
@@ -760,14 +770,17 @@ export function ChatComposer({
   const dictationRangeRef = useRef<{ start: number; end: number; value: string } | null>(null)
   // Dictated text replaces the selection made before dictation started, even if the caret moved since.
   // If the text changed while recording, that range no longer means the same words, so it goes at the caret.
+  const dictationSpot = useCallback((current: string) => {
+    const range = dictationRangeRef.current
+    if (range && range.value === current) return range
+    const node = composerInputRef.current
+    return { start: node?.selectionStart ?? current.length, end: node?.selectionEnd ?? current.length }
+  }, [])
   // Then the box gets focus.
   const insertDictation = (text: string) => {
-    const node = composerInputRef.current
-    const current = node?.value ?? inputValueRef.current
-    const range = dictationRangeRef.current
+    const current = composerInputRef.current?.value ?? inputValueRef.current
+    const { start, end } = dictationSpot(current)
     dictationRangeRef.current = null
-    const start = range && range.value === current ? range.start : node?.selectionStart ?? current.length
-    const end = range && range.value === current ? range.end : node?.selectionEnd ?? current.length
     const inserted = insertTranscript(current, start, end, text)
     setSuggestionsDismissed(false)
     setSelectedSuggestion(0)
@@ -785,9 +798,10 @@ export function ChatComposer({
   const voiceChat = voiceSession ?? ownVoiceChat
   const voiceState = voiceChat.snapshot?.state ?? null
   const voiceActive = voiceState !== null
-  // Heard words fill the box as they come (measureDraft sizes it to them), and leave it at its shortest when voice ends.
-  const heardWords = voiceActive ? voiceChat.snapshot?.partial ?? '' : ''
-  useLayoutEffect(() => { resizeDraft() }, [heardWords, resizeDraft])
+  // The words heard so far, of voice chat or dictation. The backdrop alone draws them, where the finished text will go:
+  // the draft and what the person types into it stay as they are (measureDraft sizes the box to them).
+  const liveWords = voiceActive ? voiceChat.snapshot?.words ?? null : dictation.words
+  useLayoutEffect(() => { resizeDraft() }, [liveWords, resizeDraft])
   const voiceStateListener = useRef(onVoiceChatStateChange)
   voiceStateListener.current = onVoiceChatStateChange
   useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
@@ -1914,6 +1928,15 @@ export function ChatComposer({
   const skillIndex = skillToken?.index
   const skillLength = skillToken?.length
   const inputBackdrop = useMemo(() => {
+    const spot = dictationSpot(input)
+    const words = liveWords && { ...insertTranscript(input, spot.start, spot.end, liveWords.settled + liveWords.open), open: liveWords.open.trim().length }
+    const text = words?.value ?? input
+    // Live words push what follows them along; a token they replace is gone.
+    const placed = <T extends { start: number; end: number }>(spans: T[]): T[] => !words ? spans : spans.flatMap((span) => {
+      if (span.end <= spot.start) return [span]
+      const by = text.length - input.length
+      return span.start >= spot.end ? [{ ...span, start: span.start + by, end: span.end + by }] : []
+    })
     const chip = skillIndex !== undefined && skillLength !== undefined ? { start: skillIndex, end: skillIndex + skillLength } : null
     const quotes = quoteSpans.map((span) => ({ start: span.index, end: span.index + span.length }))
     const threads = threadChips.map((span, index) => ({
@@ -1937,11 +1960,14 @@ export function ChatComposer({
     const reviews = reviewChips.map((span) => ({ start: span.index, end: span.index + span.length }))
     return (
       <>
-        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots, reviews)}
-        {input.endsWith('\n') ? '\u200B' : null}
+        {renderMarkdownBackdrop(
+          text, placed(chip ? [chip] : [])[0] ?? null, placed(quotes), placed(threads), placed(attachments), placed(bots), placed(reviews),
+          words && { start: words.caret - words.open, end: words.caret }
+        )}
+        {text.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover])
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover, liveWords, dictationSpot])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
   // typing would: through insertText, so undo and the input event stay native.
@@ -2418,7 +2444,7 @@ export function ChatComposer({
 
       <div className="composer-input-wrap">
         <div ref={backdropRef} className="composer-input-backdrop" aria-hidden="true">
-          {inputBackdrop}
+          <div className="relative">{inputBackdrop}</div>
         </div>
         <textarea
           ref={composerInputRef}
@@ -2471,13 +2497,15 @@ export function ChatComposer({
           onPaste={handlePaste}
           onFocus={resizeDraft}
           onBlur={flushDraft}
-          // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
-          // draft. It cannot be typed in until voice chat ends.
+          // Voice chat sends its words as the message, never leaving them in the draft. The box cannot be typed in until
+          // it ends.
           readOnly={voiceActive || readOnly}
-          data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
+          data-live-words={liveWords ? '' : undefined}
+          aria-placeholder={liveWords ? liveWords.settled + liveWords.open : undefined}
           aria-label={ariaLabel}
           placeholder={
-            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted'
+            liveWords ? ''
+            : voiceActive ? (voiceState === 'muted' ? 'Muted'
               : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
             : connecting ? connectingText : placeholder ?? (loading
               ? sendMode === 'steer'
@@ -2779,9 +2807,11 @@ function renderMarkdownBackdrop(
   threads: Array<{ start: number; end: number; threadId: string; hover: 'chip' | 'close' | null }> = [],
   attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
   bots: Array<{ start: number; end: number; look?: BotLook }> = [],
-  reviews: Array<{ start: number; end: number }> = []
+  reviews: Array<{ start: number; end: number }> = [],
+  /** Live words that may still change. The live words end where they do. */
+  open: { start: number; end: number } | null = null
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...(open ? [open.start, open.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
@@ -2834,8 +2864,10 @@ function renderMarkdownBackdrop(
       }
       const classes = span.kinds.map((kind) => MARKDOWN_CLASS[kind])
       if (chip && start >= chip.start && end <= chip.end) classes.push('composer-token-chip')
+      if (open && start >= open.start && end <= open.end) classes.push('live-words-open')
       const piece = text.slice(start, end)
       nodes.push(classes.length ? <span key={start} className={classes.join(' ')}>{piece}</span> : piece)
+      if (end === open?.end) nodes.push(<span key="live-words-end" data-live-words-end="" />)
     }
   }
   return nodes

@@ -63,7 +63,7 @@ export function startPillVoice(): void {
     return
   }
   const mine = ++generation
-  usePillVoiceStore.setState({ snapshot: { state: 'starting', partial: '', levels: null }, notice: null })
+  usePillVoiceStore.setState({ snapshot: { state: 'starting', words: null, levels: null }, notice: null })
   startQuickChatVoice(bot.id)
   usePillStore.getState().setMode('voice')
   void (async () => {

@@ -12,14 +12,15 @@ import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { listenLive, prepareToListen } from './listen'
 import type { LiveTranscription } from './liveTranscription'
-import { postProcessDictation, transcribeRecording, transcribeThere } from './transcribe'
+import type { LiveWords } from './liveWords'
+import { postProcessDictation, postProcessWords, transcribeRecording, transcribeThere } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 
 export interface UseDictationOptions {
   disabled: boolean
-  /** Receives the text of a finished recording. */
+  /** Receives the text of a finished recording, or what was heard of one that failed. */
   onTranscript: (text: string) => void
 }
 
@@ -54,6 +55,13 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const choiceCancelled = useRef(false)
   onTranscriptRef.current = onTranscript
 
+  /** The words so far, while a local model listens and until its final text is in. */
+  const [words, setWords] = useState<LiveWords | null>(null)
+  const wordsRef = useRef<LiveWords | null>(null)
+  const showWords = (next: LiveWords | null) => {
+    wordsRef.current = next
+    setWords(next)
+  }
   const [isRecording, setIsRecording] = useState(false)
   const [recordingPending, setRecordingPending] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
@@ -118,10 +126,16 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
           `(recording ready after ${Math.round(recordingReady - stopRequested)} ms)`
       )
       if (!live()) return
+      showWords(null)
       if (text) onTranscriptRef.current(text)
       else showNotice(NO_SPEECH_MESSAGE)
     } catch (failure) {
-      if (live()) setError(normalizeTranscriptionError(failure))
+      if (!live()) return
+      // The words already on screen stay with the person.
+      const heard = wordsRef.current
+      showWords(null)
+      if (heard) onTranscriptRef.current(heard.settled + heard.open)
+      setError(normalizeTranscriptionError(failure))
     } finally {
       if (live()) setTranscribing(false)
     }
@@ -212,7 +226,9 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         recordingTimerRef.current = window.setInterval(() => setRecordingDuration(Math.floor((Date.now() - recordingStartRef.current) / 1000)), 200)
       }
       if (selection) {
-        const live = await listenLive(selection, microphone.stream)
+        const live = await listenLive(selection, microphone.stream, (heard) => {
+          if (captureMounted.current && ticket === captureTicket.current) showWords(postProcessWords(heard, selection))
+        })
         if (!captureMounted.current || ticket !== captureTicket.current) {
           live?.cancel()
           microphone.stop()
@@ -303,6 +319,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     const liveSelection = liveSelectionRef.current
     if (live) {
       liveRef.current = null
+      live.ending()
       stopRequestedRef.current = performance.now()
       const ticket = captureTicket.current
       const microphone = captureMicrophone.current
@@ -364,11 +381,13 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     captureMicrophone.current?.stop()
     captureMicrophone.current = null
     stopRequestedRef.current = null
+    showWords(null)
     setIsRecording(false)
     setLevels(null)
   }
 
   return {
+    words,
     isRecording,
     recordingPending,
     transcribing,

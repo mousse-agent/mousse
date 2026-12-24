@@ -2,6 +2,7 @@ import type { DictationSelection } from '../../shared/dictation'
 import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
 import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { listen } from './listen'
+import type { LiveWords } from './liveWords'
 import { postProcessTranscript } from './postProcess'
 
 /**
@@ -10,6 +11,15 @@ import { postProcessTranscript } from './postProcess'
  */
 export function postProcessDictation(text: string, selection: DictationSelection | null): string {
   return postProcessTranscript(text, dictationPostProcessOptions(currentSpeechPreferences(), selection))
+}
+
+/** The words so far with the same clean-up, so they do not change once more when the recording ends. */
+export function postProcessWords(words: LiveWords | null, selection: DictationSelection): LiveWords | null {
+  if (!words) return null
+  const text = postProcessDictation(words.settled + words.open, selection)
+  const settled = postProcessDictation(words.settled, selection)
+  // A term half settled is still open: its clean-up needs both halves.
+  return text.startsWith(settled) ? { settled, open: text.slice(settled.length) } : { settled: '', open: text }
 }
 
 /**

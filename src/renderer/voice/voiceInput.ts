@@ -2,6 +2,7 @@ import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PHONE_SPEECH_MAX_RECORDING_BYTES } from '../../shared/speechRelay'
 import { LIVE_CHUNKS } from '../dictation/liveChunker'
 import { startLiveTranscription } from '../dictation/liveTranscription'
+import type { LiveWords } from '../dictation/liveWords'
 import { warmLocalEngine } from '../dictation/localEngine'
 import { capturePcm } from '../dictation/pcmCapture'
 import { transcribeRecording } from '../dictation/transcribe'
@@ -42,7 +43,8 @@ interface VoiceInputOptions {
   endOfTurnMs: () => number
   signal: AbortSignal
   onSpeech: (event: SpeechEvent) => void
-  onPartial: (text: string) => void
+  /** All the words of the turn so far, null for none. */
+  onWords: (words: LiveWords | null) => void
   onError: (error: Error) => void
 }
 
@@ -70,7 +72,7 @@ export interface VoiceInput {
 
 /** The VAD scores the same PCM the transcriber gets. Only confirmed turn audio and pre-roll reach STT. */
 export async function startVoiceInput(options: VoiceInputOptions): Promise<VoiceInput> {
-  const { selection, stream, endOfTurnMs, signal, onSpeech, onPartial, onError } = options
+  const { selection, stream, endOfTurnMs, signal, onSpeech, onWords, onError } = options
   const pending: Float32Array[] = []
   const preRoll: Float32Array[] = []
   const recording: Float32Array[] = []
@@ -205,9 +207,9 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     if (selection.source === 'local') {
       warmLocalEngine(selection.modelId)
       live = await startLiveTranscription(selection.modelId, stream, {
-        // Voice chat keeps short pieces so words show while the user speaks.
+        // Short pieces keep the wait at the end of a turn short.
         chunks: LIVE_CHUNKS,
-        onPartial: (text, current) => { if (current) onPartial(text) },
+        onWords: (words, current) => { if (current) onWords(words) },
         capture: async (_stream, _rate, onSamples) => {
           appendLocal = onSamples
           // Only voice input owns the worklet. Live transcription consumes its selected frames.

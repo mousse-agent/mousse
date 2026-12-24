@@ -512,6 +512,16 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   white-space: nowrap;
 }
 
+/* The start of a long line is cut, so the latest words show. */
+.pill-page .pill-voice-words[data-tone='words'] {
+  direction: rtl;
+  text-align: left;
+}
+
+.pill-page .pill-words-open {
+  color: var(--text-secondary);
+}
+
 .pill-page .pill-voice-words[data-tone='state'] {
   color: var(--text-secondary);
 }
