@@ -14,6 +14,7 @@
 /* Five rows (26px, 1px apart) and then it scrolls, while a section below is open, so a long list does not push
    that section off the card. With those collapsed the whole list shows. Both ways it moves with their Collapse. */
 .side-card-action-list {
+  --scroll-fade-size: 16px;
   interpolate-size: allow-keywords;
   max-height: max-content;
   overflow-y: auto;
