@@ -13,7 +13,7 @@ The agent skills Mousse is built with. Each one is a folder in `skills/` with a 
 | `break-it` | Asked to break or red-team a plan, design or PR | An attacker's pass: concrete scenarios that make the work fail (limits, shared budgets, things at the same moment, half-done writes, odd paths, other computers, old data, access leaks), each with proof. Read-only. |
 | `council` | Heavy core changes, only after the human agrees | Several independent reviewers from different model families (two unless more are named) for a design or PR. Same proof rules as `review`, no scores. |
 | `debug` | A bug or failing test whose cause is not known | Reproduces it, lists the candidate causes, rules them out by halves, and fixes where it first went wrong. |
-| `retro` | After work that ran long | Finds where the time went from the record and changes a skill, script or check. |
+| `retro` | On request | Checks the outcome and where the time went from the record and changes a skill, script or check. |
 | `check-related-work` | Before a final plan or a substantial change | Finds open and closed PRs, issues and branches that already do part of the work or will collide with it. Read-only. |
 | `test-the-claim` | Writing, changing or reviewing tests | Decides what to test for a change, at which level, and what not to write. |
 | `check-on-real-data` | Storage, sync, size-limit and performance changes | Proves the change against copies of the real threads on this machine. Read-only on `~/.mousse`. |
@@ -39,15 +39,15 @@ They share [the team workflow](../docs/team-workflow.md); each reads only the se
 
 ## The loop
 
-The skills are built for speed: a change should merge the day it starts.
+Start with the requested result. Aim to merge each independent change the day it starts.
 
 1. **Plan.** One PR's worth of work goes straight to `work`. Anything larger goes through `slice` first. A new subsystem, or a replacement for one, starts a step earlier with `design`.
 2. **Build.** `work` sizes the change into a tier, which sets how much to check. Each check runs once.
-3. **Review.** One pass by the reviewer the tier names. A finding needs proof. Only a wrong intended case, lost data or a skipped permission check blocks the merge; the rest become notes.
-4. **Merge.** On the local test results, without waiting for hosted CI, and without merging the default branch in unless there is a conflict.
-5. **Look back.** After long work, `retro` turns the lost time into a change here.
+3. **Review.** Follow [review](skills/review/SKILL.md) for findings and the re-check of the fix.
+4. **Merge.** Use [merge and sync](skills/work/merge-and-sync.md) for every authorized merge. Keep the issue open until its acceptance criteria hold.
+5. **Look back.** When requested, `retro` checks what was delivered and where the time went.
 
-What the loop leaves out on purpose: review rounds that run until a score is reached, panels of reviewers, PRs built on unmerged PRs, and repeat test runs with no new change.
+What the loop leaves out on purpose: review rounds that run until a score is reached, unrequested panels of reviewers, PRs built on unmerged PRs, and repeat test runs with no new change.
 
 ## Using them
 
