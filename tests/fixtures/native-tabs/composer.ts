@@ -14,7 +14,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 runWithoutGpu({ app, BrowserWindow })
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
-const PAGE = `<!doctype html><title>Site</title><a href="/next" style="display:block;font:40px sans-serif">next</a><input id="search" autofocus>
+const PAGE = `<!doctype html><title>Site</title><a href="/next" style="display:block;font:40px sans-serif">next</a><input id="search" autofocus><input id="other">
 <script>search.focus(); window.focus(); addEventListener('load', () => { window.focus(); search.focus() })</script>`
 
 app.whenReady().then(async () => {
@@ -58,14 +58,20 @@ app.whenReady().then(async () => {
     await during(`${who}: went to another site`, () => load('localhost'))
     await during(`${who}: asked for the focus`, () => page.executeJavaScript('window.focus(); search.focus()', true))
     if (locked) {
+      // The agent types into the field the page focused by itself, then into one it clicked.
+      const typed = async (text: string) => {
+        await tabs.input(id, tabs.documentVersion(id), { kind: 'text', text })
+        await wait(100)
+        return page.executeJavaScript('[search.value, other.value]')
+      }
+      await during('driven: typed', async () => assert.deepEqual(await typed('hello'), ['hello', '']))
       await during('driven: clicked and typed', async () => {
-        await tabs.input(id, tabs.documentVersion(id), { kind: 'click', x: 300, y: 300 })
-        await page.executeJavaScript('search.focus()')
-        await tabs.input(id, tabs.documentVersion(id), { kind: 'text', text: 'hello' })
+        const { x, y } = await page.executeJavaScript('(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(other.getBoundingClientRect())')
+        await tabs.input(id, tabs.documentVersion(id), { kind: 'click', x, y })
+        await wait(100)
+        assert.deepEqual(await typed('there'), ['hello', 'there'])
       })
-      assert.equal(await page.executeJavaScript('search.value'), 'hello')
-    }
-    else {
+    } else {
       // A person who reads in the page follows its link: the next page has the keyboard still.
       const before = [...taken]
       page.focus()
