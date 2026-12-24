@@ -91,6 +91,20 @@
       "expiresAt": "2026-12-24T09:53:10.628Z"
     },
     {
+      "task": "service-install-appimage-path",
+      "session": "pc-0db3bc-2e3e78",
+      "machine": "pc-0db3bc",
+      "branch": "service-install-appimage-path",
+      "paths": [
+        "src/cli/serviceInstall.ts",
+        "tests/serviceInstall.test.ts",
+        "docs/STARTUP.md",
+        "CHANGELOG.md"
+      ],
+      "claimedAt": "2026-12-24T10:22:17.769Z",
+      "expiresAt": "2026-12-24T12:22:17.769Z"
+    },
+    {
       "task": "voice-heard-leftovers",
       "session": "pc-d706ba-cf0b40",
       "machine": "pc-d706ba",
