@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Mousse Dark's black background is now truly black with every accent color. Before, it took on the accent, so Settings and the sidebar looked blue or purple beside the gray chats and cards.
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
