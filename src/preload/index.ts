@@ -1029,7 +1029,7 @@ const api = {
   /** The thread's native browser tabs. Main owns them; this window only shows one and asks main to act on it. */
   nativeBrowser: {
     state: (threadId) => invoke('browser:state', threadId),
-    open: (threadId) => invoke('browser:open', threadId),
+    open: (threadId, url) => invoke('browser:open', threadId, url),
     select: (threadId, tabId) => invoke('browser:select', threadId, tabId),
     close: (threadId, tabId) => invoke('browser:close', threadId, tabId),
     navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),

@@ -9,6 +9,7 @@ import { MessageImage } from "./message-image";
 import { codeHighlighter } from "./code-highlighter";
 import { codeBlockPre } from "./code-block";
 import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "../../../utils/chatLinks";
+import { useLinkClick } from "../../../hooks/useLinkClick";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
@@ -461,6 +462,16 @@ function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> 
   );
 }
 
+/** A link to a website or a bot's message. */
+function FollowedLink({ href, children, ...props }: ComponentProps<"a"> & { href: string }) {
+  const follow = useLinkClick();
+  return (
+    <a {...props} href={href} onClick={(event) => follow(href, event)} className="an-md-link">
+      <LinkLabel href={href}>{children}</LinkLabel>
+    </a>
+  );
+}
+
 function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, threadChip = true) {
   if (!href) return <span>{children}</span>;
   const routedHref = restoreMousseHref(href);
@@ -474,16 +485,7 @@ function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, t
   if (route.kind === "file" || route.kind === "relative-file") {
     return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
   }
-  return (
-    <a
-      {...props}
-      href={routedHref}
-      onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
-      className="an-md-link"
-    >
-      <LinkLabel href={routedHref}>{children}</LinkLabel>
-    </a>
-  );
+  return <FollowedLink {...props} href={routedHref}>{children}</FollowedLink>;
 }
 
 // Hoisted to module scope on purpose: defining these inline per render

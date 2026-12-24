@@ -332,7 +332,7 @@ function PdfPageView({
               title={link.url ?? `Go to page ${(link.page ?? 0) + 1}`}
               onClick={(event) => {
                 event.preventDefault()
-                if (link.url) routeLink(link.url)
+                if (link.url) routeLink(link.url, { click: event })
                 else if (link.page !== undefined) onNavigatePage(link.page)
               }}
             />
