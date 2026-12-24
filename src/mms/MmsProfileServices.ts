@@ -36,7 +36,7 @@ import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSet
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
-import { withoutProviderKeys } from './providers/environmentKeys'
+import { withoutProviderKeys } from './harness/drivers/pi/environmentKeys'
 import { AppletStore } from './applets/AppletStore'
 import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'

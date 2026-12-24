@@ -22,14 +22,13 @@ import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
 import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
+import { isCloudSignIn, signedInCloudOnly } from '../harness/drivers/pi/environmentKeys'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
-import { PI_AMBIENT_MARKER } from '../harness/pi/envKeys'
 import {
   CLAUDE_PROVIDER_ID,
   isClaudeSubscriptionToken,
   registerClaudeSdkProvider
 } from './claudeSdkProvider'
-import { signedInCloudOnly } from './environmentKeys'
 import { FileCredentialStore } from './FileCredentialStore'
 import { FileModelsStore } from './FileModelsStore'
 import { LoginSession } from './LoginSession'
@@ -588,7 +587,7 @@ export class ProviderAuthService {
   async verifyAmbientProvider(providerId: string): Promise<ProviderLoginResult> {
     const found = getEnvApiKey(providerId)
     // Cloud credentials may be used where a person asks for them; a key itself stays with the default profile.
-    const apiKey = this.environmentKeys || found === PI_AMBIENT_MARKER ? found : undefined
+    const apiKey = this.environmentKeys || isCloudSignIn(found) ? found : undefined
     if (providerId === 'anthropic' && isClaudeSubscriptionToken(apiKey)) {
       return { success: false, error: 'Claude subscription credentials cannot be used as an Anthropic API key.' }
     }

@@ -70,14 +70,14 @@ describe('provider methods on two profiles', () => {
   })
 
   it('model APIs: add, setSecret, addOptions and remove-stays-removed act on the bound profile only', async () => {
-    const credentials = new PiInstallationCredentials()
     const piProfile = () => {
+      const credentials = new PiInstallationCredentials()
       const home = mkdtempSync(join(tmpdir(), 'mousse-profile-pi-'))
       homes.push(home)
       let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
       const instances = new ProviderInstanceService({ store: { read: () => ({ ...state }), write: (next) => { state = { ...next } } }, providerAuth: credentials })
       const harness = testHarness({ drivers: [piDriver({ credentials: () => credentials as never })], instances, profileHome: home })
-      return { services: { harness, providerInstances: instances } as unknown as MmsProfileServices, state: () => state }
+      return { services: { harness, providerInstances: instances } as unknown as MmsProfileServices, state: () => state, credentials }
     }
     const personal = piProfile()
     const work = piProfile()
@@ -91,15 +91,16 @@ describe('provider methods on two profiles', () => {
       expect(await dispatchMethod(context(profile.services), 'providers.instances.add', add)).toMatchObject({ existed: true })
     }
     await dispatchMethod(context(work.services), 'providers.instances.setSecret', { instanceId: 'pi:openrouter', value: 'fixture-key' })
-    expect(credentials.keys.get('openrouter')).toBe('fixture-key')
-    await dispatchMethod(context(work.services), 'providers.instances.remove', { instanceId: 'pi:openrouter' })
-    // The shared key is saved again by the other profile: work keeps it removed, personal keeps it.
+    expect(work.credentials.keys.get('openrouter')).toBe('fixture-key')
     await dispatchMethod(context(personal.services), 'providers.instances.setSecret', { instanceId: 'pi:openrouter', value: 'fixture-key-2' })
+    await dispatchMethod(context(work.services), 'providers.instances.remove', { instanceId: 'pi:openrouter' })
+    // Work's key and entry are gone; personal keeps its own.
+    expect([...work.credentials.keys, ...personal.credentials.keys]).toEqual([['openrouter', 'fixture-key-2']])
     expect(work.state().removed).toEqual(['pi:openrouter'])
     expect(personal.state().removed).toEqual([])
     const optionOf = async (profile: ReturnType<typeof piProfile>) =>
       ((await dispatchMethod(context(profile.services), 'providers.catalog.addOptions', {})) as { options: Array<{ id: string; added: boolean; hasSavedKey: boolean }> }).options.find((option) => option.id === 'openrouter')
-    expect(await optionOf(work)).toMatchObject({ added: false, hasSavedKey: true })
+    expect(await optionOf(work)).toMatchObject({ added: false, hasSavedKey: false })
     expect(await optionOf(personal)).toMatchObject({ added: true, hasSavedKey: true })
     const idsOf = async (profile: ReturnType<typeof piProfile>) =>
       ((await dispatchMethod(context(profile.services), 'providers.snapshots', { scope: { kind: 'device' } })) as { snapshots: Array<{ instanceId: string }> }).snapshots.map((snapshot) => snapshot.instanceId)

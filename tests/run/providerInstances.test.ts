@@ -32,21 +32,21 @@ describe('instance seeding', () => {
       'pi:openai': 'malformed but stored',
       custom: { driver: 'pi', enabled: true }
     }
-    const { instances, added } = seedProviderInstances(stored, ['openai', 'openrouter'])
+    const { instances, added } = seedProviderInstances(stored)
     expect(instances.claude).toEqual({ driver: 'claude', enabled: false, config: { note: 'mine' } })
     expect(instances.codex).toEqual({ driver: 'codex', enabled: false })
     expect(instances['pi:openai']).toBe('malformed but stored')
     expect(instances.custom).toEqual({ driver: 'pi', enabled: true })
-    expect(added).toEqual(['antigravity', 'pi:openrouter'])
+    expect(added).toEqual(['antigravity'])
     // The input is not mutated.
     expect(Object.keys(stored)).toEqual(['claude', 'codex', 'pi:openai', 'custom'])
   })
 
-  it('does not add a vendor agent back to a seeded profile, and still seeds newly credentialed pi providers', () => {
+  it('does not add a vendor agent back to a seeded profile', () => {
     // A profile marked as seeded whose user deleted Claude Code and Antigravity.
-    const { instances, added, seedVersion } = seedProviderInstances({ codex: { driver: 'codex', enabled: true } }, ['openai'], 1)
-    expect(instances).toEqual({ codex: { driver: 'codex', enabled: true }, 'pi:openai': { driver: 'pi', enabled: true } })
-    expect(added).toEqual(['pi:openai'])
+    const { instances, added, seedVersion } = seedProviderInstances({ codex: { driver: 'codex', enabled: true } }, 1)
+    expect(instances).toEqual({ codex: { driver: 'codex', enabled: true } })
+    expect(added).toEqual([])
     expect(seedVersion).toBe(1)
   })
 })
@@ -107,6 +107,12 @@ describe('ProviderInstanceService', () => {
     expect(instances.storeError()).toBeUndefined()
   })
 
+  it('lists no model API for a saved key alone: only an add makes its entry', () => {
+    const { instances, store } = service(undefined, ['openai'])
+    expect(Object.keys(instances.list())).toEqual(['antigravity', 'claude', 'codex'])
+    expect(store.value).not.toHaveProperty('pi:openai')
+  })
+
   it('removes a vendor agent for good: it is not seeded again on the next read', () => {
     const { instances, store } = service(undefined, ['openai'])
     expect(Object.keys(instances.list())).toContain('claude')
@@ -147,12 +153,12 @@ describe('removed instances (tombstones)', () => {
     return { instances, store }
   }
 
-  it('removing tombstones the id in the same write, and a credentialed pi provider is not seeded back', () => {
+  it('removing tombstones the id in the same write, and a saved key brings nothing back', () => {
     const { instances, store } = service({ 'pi:openrouter': { driver: 'pi', enabled: true } }, ['openrouter'])
     instances.removeEntry('pi:openrouter')
     expect(store.removed).toEqual(['pi:openrouter'])
     expect(store.value).toEqual({})
-    // The key is still saved (another profile's), yet nothing brings the entry back.
+    // The key is still saved, yet nothing brings the entry back.
     expect(instances.list()).toEqual({})
     expect(store.value).toEqual({})
     expect(instances.isRemoved('pi:openrouter')).toBe(true)

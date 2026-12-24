@@ -1,7 +1,10 @@
 import { access } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { AuthContext } from '@earendil-works/pi-ai'
-import { PI_AMBIENT_ENV, PI_ENV_KEYS } from '../harness/pi/envKeys'
+import { PI_AMBIENT_ENV, PI_AMBIENT_MARKER, PI_ENV_KEYS } from '../../pi/envKeys'
+
+/** Whether what pi-ai found in the environment is cloud credentials, not a key. */
+export const isCloudSignIn = (found: string | undefined): boolean => found === PI_AMBIENT_MARKER
 
 /** `env` without the providers' API keys: what a profile that may not use them starts its processes from. */
 export function withoutProviderKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
