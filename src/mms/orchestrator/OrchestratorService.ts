@@ -1296,8 +1296,9 @@ function backgroundNoticeOf(info: ContinuationInfo): BackgroundTaskNoticeItem[] 
 function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd): AgentActivityItem | undefined {
   if (activity.kind !== 'subagent' && activity.kind !== 'command' && activity.kind !== 'agent_workflow') return undefined
   const inBackground = activity.status === 'done' && activity.summary === BACKGROUND_SUMMARY
-  // "No result reported" was all that was known: a command's real end still replaces it.
-  const unknownEnd = activity.kind === 'command' && activity.status === 'interrupted' && activity.interruptedBy === 'no_result' && end.status !== 'unknown'
+  // "No result reported" was all that was known: an end somebody saw still replaces it. A resumed provider calls every
+  // command of its last process stopped, which it did not see.
+  const unknownEnd = activity.kind === 'command' && activity.status === 'interrupted' && activity.interruptedBy === 'no_result' && (end.status === 'completed' || end.status === 'failed')
   if (!inBackground && !unknownEnd) return undefined
   if (activity.nativeId && activity.nativeId !== end.taskId) return undefined
   const summary = taskEndSummary(end.summary, activity.kind)
@@ -4379,7 +4380,8 @@ export class OrchestratorService extends EventEmitter {
   private recordMovedCommandEnd(threadId: string, info: ProviderTaskEnd): void {
     try {
       const command = this.runEngine.movedCommands.get(threadId, info.toolUseId)
-      const end = command && (readCommandOutput(command.outputFile)?.end ?? (info.status === 'stopped' ? { killed: true as const } : undefined))
+      // "Stopped" counts only from the process that ran it (`owed`: that one is gone, and the next one guesses).
+      const end = command && (readCommandOutput(command.outputFile)?.end ?? (info.status === 'stopped' && !command.owed ? { killed: true as const } : undefined))
       if (end) this.runEngine.movedCommands.ended(threadId, info.toolUseId, end)
     } catch (error) {
       console.warn('the end of a moved command could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })

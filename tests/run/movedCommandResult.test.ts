@@ -157,9 +157,9 @@ describe('a command that went on in the background', () => {
   })
 
   /** Sends a prompt the model does not answer. */
-  const refused = async (d: Daemon, id: string) => {
+  const refused = async (d: Daemon, id: string, ...first: Parameters<FakeClaudeCli['emit']>) => {
     const reply = d.cli.reply
-    d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
+    d.cli.reply = (message, claude) => claude.emit(...first, resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
     await d.orch.send('next', false, { threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
     d.cli.reply = reply
   }
@@ -183,6 +183,15 @@ describe('a command that went on in the background', () => {
     await refused(second, w.id)
     rmSync(w.output)
     expect(await next(second, w.id)).toContain(line('finished with exit code 3', w.output))
+  })
+
+  // Seen on the real Claude Code: resumed after a crash, it calls the command stopped, though nobody saw it end.
+  it('a resumed Claude Code that calls the command stopped is not believed', async () => {
+    const w = await start()
+    const second = await crashed(w)
+    await refused(second, w.id, { ...notification('t1', 'stopped'), summary: "Background shell command didn't finish before the previous session ended", tool_use_id: 'c1', output_file: w.output })
+    expect(row(second, w.id)).toMatchObject({ status: 'interrupted', summary: 'No result reported' })
+    expect(await next(second, w.id)).toContain(line('no end was recorded, so it may have been cut off or still run', w.output))
   })
 
   it('a row that had no result yet takes the end that comes later', async () => {

@@ -11,6 +11,8 @@ export interface MovedCommand {
   /** The file its whole output goes to, if the agent writes one. */
   outputFile?: string
   end?: CommandEnd
+  /** The provider cannot tell the agent any more. */
+  owed?: true
 }
 
 /**
@@ -81,6 +83,7 @@ function commandOf(row: Record<string, unknown>): MovedCommand {
     taskId: String(row.task_id),
     command: String(row.command),
     ...(row.output_file === null ? {} : { outputFile: String(row.output_file) }),
+    ...(row.owed ? { owed: true as const } : {}),
     ...(ended === undefined ? {} : { end: ended === 'killed' ? { killed: true as const } : { exitCode: Number(ended) } })
   }
 }
