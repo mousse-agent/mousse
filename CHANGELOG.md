@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID within seconds.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - A message waiting in a chat with no messages yet now shows, and you can send, edit or remove it. Before, for example after you pressed Stop on the first message, the next one waited there without you knowing.
