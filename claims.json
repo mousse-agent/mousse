@@ -38,17 +38,6 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
-      "task": "bot-memory-in-replaced-session",
-      "session": "pc-edd4ed-204866",
-      "machine": "pc-edd4ed",
-      "branch": "claude-missing-session-recovers",
-      "paths": [
-        "src/mms/bots/memory/contextPack.ts"
-      ],
-      "claimedAt": "2026-12-24T20:25:08.176Z",
-      "expiresAt": "2026-12-24T22:25:08.176Z"
-    },
-    {
       "task": "browser-live-bot-view",
       "session": "pc-0db3bc-8d548a",
       "machine": "pc-0db3bc",
