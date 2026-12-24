@@ -186,6 +186,22 @@ describe('a command that went on in the background', () => {
     return daemon(home!, 2)
   }
 
+  it.each([['told before it', true], ['still owed', false]])('/clear after a command whose end was %s: its row learns the end, and the new context hears nothing of it', async (_name, told) => {
+    const w = await start()
+    w.d.store.saveThreadData(w.id, { messages: w.d.orch.getMessages(w.id), agents: [], tasks: [], contextState: w.d.orch.getContextStateForSave(w.id) })
+    await w.d.crash()
+    w.write('\n[exited with code 0]\n')
+    const second = daemon(home!, 2)
+    if (told) expect(await next(second, w.id)).toContain(line('finished with exit code 0', w.output))
+    second.orch.clearConversationContext(w.id)
+    expect(await next(second, w.id)).not.toContain('npm test')
+    expect(row(second, w.id)).toMatchObject({ status: 'done', exitCode: 0 })
+    expect(await next(second, w.id)).toBe('next')
+    // Nothing is left to tell, so the row counts among those a thread keeps only the newest of.
+    const left = second.engine.store.db.statement('SELECT told_turn AS turn FROM moved_commands').all()
+    expect(left).toEqual([{ turn: expect.any(String) }])
+  })
+
   it('Stop cannot end Claude Code: the next prompt does not claim that the command was stopped', async () => {
     const w = await start(async () => 'survived')
     await w.d.orch.stopThread(w.id, 'user').catch(() => undefined)

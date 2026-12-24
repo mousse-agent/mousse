@@ -4455,7 +4455,7 @@ export class OrchestratorService extends EventEmitter {
    * The ends the provider could not tell the agent (it closed, crashed or restarted, or its notice was dropped), for the
    * turn's prompt, and those it was told in a turn that is undone or edited away. Each is read from the command's output
    * file again: a command that outlived its provider may have ended since. The rows learn it too. Told once the model
-   * answers (`callIds`).
+   * answers (`callIds`). After a `/clear` the agent does not know what ran before it: only the rows learn those ends.
    */
   private movedCommandNote(session: ThreadSession): { text: string; callIds: string[] } | undefined {
     const { threadId } = session
@@ -4474,7 +4474,10 @@ export class OrchestratorService extends EventEmitter {
       if (!commands.length) return undefined
       for (const { callId, taskId, end, outputFile } of commands)
         this.noteProviderTaskEnded(threadId, { toolUseId: callId, taskId, status: commandEndStatus(end), ...(outputFile ? { outputFile } : {}) })
-      const text = formatMovedCommandNote(commands)
+      const cleared = session.messages.findLastIndex((message) => message.kind === 'context_cleared' && message.hiddenBeforeUndo === undefined)
+      const known = new Set(session.messages.slice(cleared + 1).map((message) => message.turnId))
+      const told = commands.filter((command) => cleared < 0 || (command.turn !== undefined && known.has(command.turn)))
+      const text = told.length ? formatMovedCommandNote(told) : ''
       return { text: this.secretMaskerFor?.(threadId)?.(text) ?? text, callIds: commands.map((command) => command.callId) }
     } catch (error) {
       console.warn('the ends of moved commands could not be read', { threadId, error: error instanceof Error ? error.message : String(error) })
