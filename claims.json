@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "attachments-forks",
+      "session": "pc-0db3bc-88fc9e",
+      "machine": "pc-0db3bc",
+      "branch": "attachments-handed",
+      "paths": [
+        "src/mms/threadFiles"
+      ],
+      "claimedAt": "2026-12-24T20:59:05.387Z",
+      "expiresAt": "2026-12-25T00:59:05.387Z"
+    },
+    {
       "task": "bot-compaction-recovery",
       "session": "pc-edd4ed-d784a7",
       "machine": "pc-edd4ed",
