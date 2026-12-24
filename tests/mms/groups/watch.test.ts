@@ -965,6 +965,19 @@ describe('a request that failed', () => {
     await t.groups.close()
   })
 
+  it('says that the client runs to a window that could not be told what it offers', async () => {
+    let runs = false
+    const t = setup({}, () => runs)
+    await expect(t.groups.capabilities()).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.lists()).toBe(0)
+    runs = true
+    await vi.advanceTimersByTimeAsync(1000)
+    await t.run()
+    expect(t.lists()).toBe(1)
+    await t.groups.close()
+  })
+
   it('says when a slot is free after one found them all taken', async () => {
     let answers = false
     const t = setup({ 'groups.info': () => (answers ? { error: 'not_found' } : (undefined as never)) })

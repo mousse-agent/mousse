@@ -563,6 +563,33 @@ it('reads a channel without live updates again when the window comes back, never
   }
 })
 
+it('asks what the client offers once, and again only when MMS says that it runs', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, relist } = profileClient(undefined, [], { watch: true })
+    const base = request.getMockImplementation()!
+    let runs = false
+    request.mockImplementation(async (method: string, input: unknown) => {
+      if (method === 'groups.capabilities' && !runs) throw Object.assign(new Error(), { code: 'unavailable' })
+      return base(method as never, input as never)
+    })
+    const asked = () => request.mock.calls.filter(([m]) => (m as string) === 'groups.capabilities').length
+    await mount('profile')
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(asked()).toBe(1)
+    runs = true
+    await relist()
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(asked()).toBe(2)
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('asks nothing for two hours while an open Group is live', async () => {
   vi.useFakeTimers()
   try {

@@ -1172,7 +1172,14 @@ export class GroupService {
   /** The methods this profile's client advertised. Starts the client when needed. */
   async capabilities(signal?: AbortSignal): Promise<GroupCapability[]> {
     if (this.disposed || signal?.aborted) throw failure()
-    const caps = await this.connect().capabilities()
+    let caps: GroupCapability[]
+    try {
+      caps = await this.connect().capabilities()
+    } catch (error) {
+      // Whoever asked hears when the client runs.
+      this.failedOnce(undefined, undefined, error)
+      throw error
+    }
     // Invitations need an address others can reach: the client refuses them for a loopback-only server.
     return groupServerLocalOnly(this.home) ? caps.filter((cap) => cap !== 'groups.invite') : caps
   }
@@ -1274,7 +1281,7 @@ export class GroupService {
   }
 
   private failedOnce(session: Session | undefined, input: unknown, error: unknown) {
-    const code = error instanceof DomainRpcError ? error.code : ''
+    const code = error instanceof DomainRpcError ? error.code : session ? '' : 'unavailable'
     if (this.disposed || !CAN_PASS.has(code)) return
     const groupId = (input as { groupId?: unknown } | null)?.groupId
     const of = typeof groupId === 'string' ? groupId : ''

@@ -813,6 +813,7 @@ export function profileGroups(profile: string) {
   // while it just stays there.
   function onFocusSync() {
     if (pageHidden()) return
+    heard()
     if (ownerOwed) void rehost()
     if (owed) void relist()
     if (!current() || !ready || !hostedState?.linked) return
@@ -1011,7 +1012,7 @@ export function profileGroups(profile: string) {
       // Not known is not none: a window that took it so would send a bot's tag as plain text until it reconnects.
       let advertised: GroupCapabilities | undefined
       let waited = false
-      for (let ms = 1000; ; ms = Math.min(ms * 2, 30_000)) {
+      for (;;) {
         let passing = false
         advertised = await call('groups.capabilities', {}).catch((error: unknown) => {
           passing = PASSING.has((error as { code?: unknown } | null)?.code)
@@ -1020,7 +1021,8 @@ export function profileGroups(profile: string) {
         if (token !== generation || !current() || state().connected) return
         if (!passing) break
         waited = true
-        await new Promise((resolve) => setTimeout(resolve, ms))
+        // MMS starts its client again by itself, and says when it runs.
+        await word()
         if (token !== generation || !current() || state().connected) return
       }
       const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
@@ -1034,6 +1036,14 @@ export function profileGroups(profile: string) {
       if (token === generation) probing = false
       if (again) void rehost()
     }
+  }
+  // Whoever waits for something to change: MMS says something, the window comes back, or this ends.
+  const waiting = new Set<() => void>()
+  const word = () => new Promise<void>((resolve) => void waiting.add(resolve))
+  function heard() {
+    const all = [...waiting]
+    waiting.clear()
+    for (const go of all) go()
   }
   let hostedKey = ''
   // The scope last served, kept while no helper serves one.
@@ -1172,6 +1182,7 @@ export function profileGroups(profile: string) {
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile) return
       useGroupsStore.setState((now) => ({ words: now.words + 1 }))
+      heard()
       if (ownerOwed) void rehost()
       if (change.reason === 'list') {
         opening()
@@ -1204,6 +1215,7 @@ export function profileGroups(profile: string) {
   return {
     discover,
     dispose() {
+      queueMicrotask(heard)
       off.forEach((stop) => stop?.())
       unwatch()
       others.reset(true)
