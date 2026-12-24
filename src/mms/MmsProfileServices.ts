@@ -2556,6 +2556,7 @@ export class MmsProfileServices {
       if (removed.result === 'refused') console.warn('a deleted thread\'s attached files were left: a link is on their way', { threadId: taskId, reason: removed.reason })
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
+    await remove('background commands', () => this.runEngine.movedCommands.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
     // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
     await remove('agent sessions', () => {

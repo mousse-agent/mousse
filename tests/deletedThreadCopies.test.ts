@@ -77,20 +77,22 @@ async function leaveCopies(services: MmsProfileServices, threadId: string): Prom
   services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.steer', payload: { runId, threadId, text: `${secret}, and more` } })
   // A fork of it, whose record keeps a line of text, with a `transfer.status` event on each of the two threads.
   services.runEngine.transfers.create({ type: 'fork', sourceThreadId: threadId, targetThreadId: `${threadId}-fork`, sourceRunOrdinal: 1, payload: { sourceRunId: runId, seed: { kind: 'failed', error: secret } } })
+  // A command that went on in the background, whose end its agent was not told yet.
+  services.runEngine.movedCommands.record(threadId, { taskId: 'task-1', callId: 'call-1', command: `echo ${secret}`, outputFile: '/tmp/task-1.output' })
   return { threadId, secret, workspaces, attachment }
 }
 
-/** Rows of the run database that still hold `text`: effects, fork records and thread events. */
-function rowsHolding(services: MmsProfileServices, text: string): { effects: number; transfers: number; events: number } {
+/** Rows of the run database that still hold `text`: effects, fork records, thread events and background commands. */
+function rowsHolding(services: MmsProfileServices, text: string): { effects: number; transfers: number; events: number; commands: number } {
   const db = services.runEngine.store.db
-  const count = (table: string) => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n)
-  return { effects: count('effects'), transfers: count('context_transfers'), events: count('thread_events') }
+  const count = (table: string, column = 'payload') => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(${column}, ?) > 0`).get(text)!.n)
+  return { effects: count('effects'), transfers: count('context_transfers'), events: count('thread_events'), commands: count('moved_commands', 'command') }
 }
 
 function expectGone(services: MmsProfileServices, copies: Copies): void {
   for (const folder of copies.workspaces) expect(existsSync(folder), folder).toBe(false)
   expect(existsSync(dirname(copies.attachment)), copies.attachment).toBe(false)
-  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual({ effects: 0, transfers: 0, events: 0 })
+  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual({ effects: 0, transfers: 0, events: 0, commands: 0 })
   // The rows stay, with the ids a run's records are read by.
   const effects = services.runEngine.outbox.listForThread(copies.threadId)
   expect(effects.map((effect) => effect.kind)).toEqual(['turn.start', 'turn.steer'])
@@ -99,9 +101,9 @@ function expectGone(services: MmsProfileServices, copies: Copies): void {
 
 /**
  * Each of the two effects in its row and in the `effect.status` events of its recording and its success; the fork record
- * in its row and in a `transfer.status` event on each of its two threads.
+ * in its row and in a `transfer.status` event on each of its two threads; the background command in its row.
  */
-const RECORDED = { effects: 2, transfers: 1, events: 6 }
+const RECORDED = { effects: 2, transfers: 1, events: 6, commands: 1 }
 
 function expectKept(services: MmsProfileServices, copies: Copies): void {
   for (const folder of copies.workspaces) expect(readFileSync(join(folder, 'notes.txt'), 'utf8'), folder).toBe(copies.secret)
