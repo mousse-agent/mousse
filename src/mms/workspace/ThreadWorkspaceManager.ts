@@ -52,6 +52,7 @@ import { settlesItself } from '../../shared/resourceLifecycle'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { branchOfHeadRef, forgetRepositoryFacts, repositoryFacts } from '../git/repositoryFacts'
 import { gitEnvFor, gitFile } from '../git/gitExecutable'
+import { provisionMark, removeUnfinishedRegistration, removeUnusedProvisionBranch, unlockRegistration } from './unfinishedRegistration'
 import { checkoutProcessRecordAbsent, checkoutRegistrationIdentity, checkoutWriterGone, clearUnindexedCheckoutFiles, readCheckoutProcess, recoverCheckoutIndex, saveCheckoutProcess, trackCheckoutGit, type CheckoutProcessRecord } from './checkoutProcess'
 
 /** A worktree prepared for a new thread and never claimed was removed (`ThreadWorkspaceManager.releasePrepared`). */
@@ -505,6 +506,13 @@ export class ThreadWorkspaceManager {
       const provisioned = this.load()
       if (provisioned?.lifecycle === 'ready') return this.verify(provisioned)
       if (provisioned) throw new Error(`Workspace provisioning requires recovery: ${provisioned.lifecycle}`)
+      const abandoned = this.abandonedProvisions()
+      if (abandoned.untrusted) {
+        // A pull request's thread stays on the commit it was started for, with the same safety.
+        if (options.prepared) throw new Error('The worktree for a pull request is made when a message is sent.')
+        startSha ??= abandoned.untrusted
+        options = { ...options, untrusted: true }
+      }
       // How the files are written (`worktreeCheckout.ts`), read with HEAD: a missing sparse-checkout pattern file refuses
       // the worktree here, before anything is made.
       const [primaryHead, checkoutPlan, trust] = await Promise.all([
@@ -531,7 +539,7 @@ export class ThreadWorkspaceManager {
         conversationBranchId,
         // Not the branch: its temporary name says nothing, and a rename later never moves the folder.
         // A name Git or the worktree list still names (a saved worktree comes back to it) is never given to another worktree.
-        taken: (path) => this.pathNamed(repository.gitCommonDirectory, path, registrations)
+        taken: async (path) => abandoned.paths.some((left) => samePath(left, path)) || await this.pathNamed(repository.gitCommonDirectory, path, registrations)
       })
       const worktreePath = placement.path
       repositoryLease = await acquireWorkspaceRepositoryLease(identity, signal)
@@ -596,20 +604,21 @@ export class ThreadWorkspaceManager {
       const writer = { prefix: untrusted ? undefined : LONG_PATHS, run: trackCheckoutGit(this.threadDirectory, processRecord, untrusted?.run ?? worktreeGit, signal) }
       const createBranch = async (): Promise<void> => {
         const ref = `refs/heads/${branch}`
-        const message = `mousse: provision ${operationId}`
+        const message = provisionMark(operationId)
         await createLoggedBranchAsync(repository.primaryCheckoutPath, ref, head, message)
         const reflogId = branchReflogIdentity(repository.gitCommonDirectory, ref, { message, creation: true })?.id
         if (reflogId) this.journal.append({ operationId: randomUUID(), operationType: BRANCH_CREATE_OPERATION, state: 'completed', details: { provisionId: operationId, reflogId } })
       }
       await withOwnedBranches([branch], async () => {
         await createBranch()
-        await registerWorktree({ cwd: repository.primaryCheckoutPath, add: [worktreePath, branch], ...writer })
+        await registerWorktree({ cwd: repository.primaryCheckoutPath, add: [worktreePath, branch], mark: provisionMark(operationId), ...writer })
       })
       const adminDir = await this.assertRegisteredAt(provisioning)
       const registration = { adminDir, identity: await checkoutRegistrationIdentity(adminDir) }
       processRecord.registration = registration
       saveCheckoutProcess(this.threadDirectory, processRecord)
       registered = true
+      await unlockRegistration(adminDir, operationId)
       repositoryLease.release()
       repositoryLease = undefined
       // In the worktree list as soon as Git registers it, before its files are written.
@@ -710,12 +719,11 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * A provision whose `git worktree add` failed (a path too long, a full disk) leaves its record `provisioning` and no
-   * worktree. Only when that is verified (the last provision is `failed` for this very path and branch, nothing is at
-   * the path, and Git registers no worktree there) the record is cleared, so the thread's next message makes the
-   * worktree again instead of waiting for recovery. A failed add cannot prove who made the branch, even if it has the
-   * expected name and commit. Keep the ref and let the retry pick a free name. Returns whether the record was cleared;
-   * anything else stays for recovery. Called with the thread's lease held (`WorkspaceResolver.resolve`).
+   * Clears the record of a provision that ended before its worktree was registered (`CheckoutProcessRecord.registration`):
+   * Git failed, or a Stop or an exit of Mousse ended it, at any step. The thread's next message then makes the worktree
+   * again. What Git left is removed when it is proven to be this provision's and holds nothing else
+   * (`unfinishedRegistration.ts`). Anything else stays as it is, also while Git may still be running, and the next
+   * worktree takes another folder and branch. Returns whether the record was cleared. Called with the thread's lease held.
    */
   async reconcileFailedProvision(projectPath: string, signal?: AbortSignal): Promise<boolean> {
     const metadata = this.load()
@@ -723,27 +731,51 @@ export class ThreadWorkspaceManager {
     const last = [...this.journal.latestByOperation().values()]
       .filter((entry) => entry.operationType === 'workspace-provision')
       .sort((a, b) => b.sequence - a.sequence)[0]
-    if (last?.state !== 'failed') return false
+    if (!last || !['planned', 'failed', 'cancelled'].includes(last.state)) return false
     const intent = this.journal.history(last.operationId).find((entry) => entry.expectedPreState)
     const expected = intent?.expectedPreState as { worktreePath?: string; branch?: string; head?: string } | undefined
     if (!expected?.worktreePath || !samePath(expected.worktreePath, metadata.worktreePath) || expected.branch !== metadata.branch) return false
+    // An exit of Mousse came between the outcome and the record's removal below.
+    if (last.state === 'cancelled') {
+      await rm(this.workspacePath, { force: true })
+      return true
+    }
     const processRecord = await readCheckoutProcess(this.threadDirectory, last.operationId)
-    if (processRecord ? !await checkoutWriterGone(processRecord) : !await checkoutProcessRecordAbsent(this.threadDirectory)) return false
-    if (await pathExists(metadata.worktreePath)) return false
+    const ended = processRecord ? await checkoutWriterGone(processRecord) : await checkoutProcessRecordAbsent(this.threadDirectory)
+    const registered = Boolean(processRecord?.registration)
+    if (registered && (!ended || await pathExists(metadata.worktreePath))) return false
     const repository = await this.resolveRepositoryAsync(projectPath)
     if (repository.repositoryId !== metadata.repositoryId) return false
     const repositoryLease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), signal)
     try {
-      if (await pathExists(metadata.worktreePath)) return false
-      const listed = await tryGit(repository.primaryCheckoutPath, ['worktree', 'list', '--porcelain', '-z'])
-      if (!listed.ok || listed.stdout.split('\0').some((line) => line.startsWith('worktree ') && samePath(line.slice('worktree '.length), metadata.worktreePath))) return false
-      // With no verified registration, the branch's ownership is ambiguous. A new attempt chooses a fresh name.
+      if (registered && await findListedWorktreeAsync(repository.gitCommonDirectory, metadata.worktreePath, samePath)) return false
+      let left = true
+      if (ended) {
+        try {
+          left = !await removeUnfinishedRegistration(repository.gitCommonDirectory, metadata.worktreePath, last.operationId) || await pathExists(metadata.worktreePath)
+          if (!left) await removeUnusedProvisionBranch(repository.primaryCheckoutPath, repository.gitCommonDirectory, metadata.branch, metadata.baseSha, last.operationId)
+        } catch (error) {
+          console.warn('[worktree] what an unfinished worktree left could not be removed', { threadId: metadata.threadId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      this.journal.append({
+        operationId: last.operationId, operationType: 'workspace-provision', state: 'cancelled',
+        details: { reconciled: 'the worktree was not registered', ...(left ? { left: metadata.worktreePath } : {}), ...(metadata.untrusted ? { untrusted: metadata.baseSha } : {}) }
+      })
       await rm(this.workspacePath, { force: true })
-      this.journal.append({ operationId: last.operationId, operationType: 'workspace-provision', state: 'cancelled', details: { reconciled: 'worktree add failed; no worktree exists' } })
       return true
     } finally {
       repositoryLease.release()
     }
+  }
+
+  /** What the thread's cleared provisions ({@link reconcileFailedProvision}) left: folders not to use, and a pull request's commit. */
+  private abandonedProvisions(): { paths: string[]; untrusted?: string } {
+    const details = [...this.journal.latestByOperation().values()]
+      .filter((entry) => entry.operationType === 'workspace-provision' && entry.state === 'cancelled')
+      .sort((a, b) => a.sequence - b.sequence)
+      .map((entry) => entry.details as { left?: string; untrusted?: string } | undefined)
+    return { paths: details.flatMap((entry) => entry?.left ?? []), untrusted: details.at(-1)?.untrusted }
   }
 
   /** Checks the linked worktree's registration and that its HEAD still points to the branch and commit we reserved. */
@@ -758,7 +790,7 @@ export class ThreadWorkspaceManager {
   }
 
   /**
-   * Finishes an interrupted registration or checkout when the journal identifies the exact branch, commit and layout.
+   * Finishes an interrupted checkout of a registered worktree when the journal identifies the exact branch, commit and layout.
    * The thread's lease excludes other Mousse writers. Git preserves local edits when retrying the checkout. Files a
    * stopped checkout wrote before Git recorded its index are cleared first when they hold the commit's content.
    */
@@ -776,12 +808,8 @@ export class ThreadWorkspaceManager {
     if (!expected?.checkoutPlan || expected.worktreePath !== metadata.worktreePath || expected.head !== metadata.baseSha || expected.branch !== metadata.branch) return false
     const processRecord = await readCheckoutProcess(this.threadDirectory, last.operationId)
     if (!processRecord || !await checkoutWriterGone(processRecord)) return false
-    if (!await pathExists(metadata.worktreePath)) {
-      this.journal.append({ operationId: last.operationId, operationType: 'workspace-provision', state: 'failed', details: { error: 'stopped before the worktree was registered' } })
-      return await this.reconcileFailedProvision(projectPath, signal)
-    }
     // Pull requests and seeded forks may need work beyond checking out the commit.
-    if (!processRecord.registration || metadata.untrusted || expected.snapshot) return false
+    if (!processRecord.registration || metadata.untrusted || expected.snapshot || !await pathExists(metadata.worktreePath)) return false
     const repository = await this.resolveRepositoryAsync(projectPath)
     if (repository.repositoryId !== metadata.repositoryId) return false
     const validate = async (): Promise<string | undefined> => {
@@ -794,6 +822,7 @@ export class ThreadWorkspaceManager {
     if (last.state !== 'completed') {
       const adminDir = await validate()
       if (!adminDir || !await recoverCheckoutIndex(adminDir, processRecord)) return false
+      await unlockRegistration(adminDir, last.operationId)
       await populateWorktree({
         worktreePath: metadata.worktreePath, plan: expected.checkoutPlan, prefix: LONG_PATHS, signal,
         run: trackCheckoutGit(this.threadDirectory, processRecord, worktreeGit, signal),
