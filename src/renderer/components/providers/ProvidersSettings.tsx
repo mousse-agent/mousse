@@ -210,6 +210,11 @@ function ProvidersPage({
   /** Settings was opened for this one provider: it closes once the dialog, and the sign-in that follows, are done. */
   const [andReturn, setAndReturn] = useState(asked?.andReturn === true)
   const [signInStarting, setSignInStarting] = useState(false)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   useEffect(() => {
     if (node) return
     const open = () => {
@@ -452,6 +457,8 @@ function ProvidersPage({
     signIn: (instanceId, name, options) => {
       setSignInStarting(true)
       void guard(async () => {
+        if (options?.after && (await operationOutcome(options.after)).phase !== 'completed') return
+        if (!mounted.current) return
         if (options?.unlessSignedIn) {
           const checked = await api.instances.recheck(instanceId)
           apply(checked)

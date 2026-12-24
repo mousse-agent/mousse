@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { outdatedComputerName } from '../../../shared/bridge/computerErrors'
 import { FOLDED_TARGETS, foldedInto, type FoldedTarget } from '../../../shared/harness/move'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
-import type { AddOptionMethod, AddPreview, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
+import type { AddOptionMethod, AddPreview, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, ProviderOperationStarted, RegistryAgentView } from '../../../shared/harness/types'
 import { Check } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { llmProviderOf, operationOutcome } from '../../lib/providerSnapshots'
+import { llmProviderOf } from '../../lib/providerSnapshots'
 import { providersApi, useProvidersComputer } from '../../lib/providersComputer'
 import { Modal } from '../ui/Modal'
 import { WizardSteps } from '../ui/WizardSteps'
@@ -184,7 +184,7 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
     // A further entry is named "<Label> 2", "<Label> 3", ... (the first free number), and is another account.
     // One that is not on this computer is no account yet: it is set up itself, not joined by a second.
     const missing = !existing || info.customCommand || !isMissing(existing) ? undefined
-      : !info.setups ? 'setUp' as const : replaceable(existing) ? 'replace' as const : undefined
+      : !info.setups ? 'setUp' as const : !existing.install.canInstall && replaceable(existing) ? 'replace' as const : undefined
     const another = Boolean(existing && !info.customCommand && !missing)
     const signInFirst = another && Boolean(info.signInLabel) && awaitsSignIn(existing!) &&
       !snapshots.some((snapshot) => snapshot.driver === driver && snapshot !== existing && !onFoldedKey(snapshot))
@@ -309,9 +309,10 @@ export interface AddProviderHandlers {
   connectApi: (option: ProviderAddOption, method: AddOptionMethod, apiKey: string) => Promise<string>
   /**
    * Starts the sign-in of an entry just added, in the sign-in dialog. `unlessSignedIn`: checks the entry first and
-   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal).
+   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal). `after`: waits
+   * for that install, and starts nothing when it fails, is cancelled, or the page was left meanwhile.
    */
-  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean }) => void
+  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean; after?: ProviderOperationStarted }) => void
   /** Adds the entry of a local server already connected (`pi:<providerId>`) and turns it on; resolves with its id. */
   connectLocal: (providerId: string) => Promise<string>
 }
@@ -443,9 +444,7 @@ export function AddProviderDialog({
     if (binaryPath) await instances.configure(instanceId, { binaryPath })
     const install = binaryPath ? undefined : await instances.install(instanceId)
     finish(instanceId)
-    const signIn = () => handlers.signIn(instanceId, name, { unlessSignedIn: true })
-    if (!install) signIn()
-    else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') signIn() })
+    handlers.signIn(instanceId, name, { unlessSignedIn: true, ...(install ? { after: install } : {}) })
   }
 
   /**
@@ -790,8 +789,7 @@ export function AddProviderDialog({
                     if (!selected.another || target) return
                     const displayName = config.displayName ?? selected.label
                     // A further entry signs in once its install completes, never after a failed or cancelled one.
-                    if (!install) handlers.signIn(instanceId, displayName)
-                    else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, displayName) })
+                    handlers.signIn(instanceId, displayName, install ? { after: install } : undefined)
                   })
                 }
               />
