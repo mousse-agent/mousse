@@ -18,6 +18,7 @@
  * thread's inbox. It is shown and answered like any question, but it never makes the thread wait for the user, so the
  * `listPendingForThread` family leaves it out and a new message does not close it. The one kind of it a thread does wait on
  * is a step only a person can do in its browser (`UserQuestion.browser`, `browserAsk`), which no agent may answer.
+ * A workflow's step that waits for a person shows the same way, and its run keeps it (`HeldAsk`).
  */
 
 import { EventEmitter } from 'events'
@@ -119,6 +120,18 @@ export type SettleResult =
       cancelReason?: string
     }
 
+/**
+ * A request something else keeps, shown and answered here beside the open questions: a workflow run's step that waits for
+ * a person (`UserQuestion.workflow`). Nothing of it is saved, so it can't disagree with the run.
+ */
+export interface HeldAsk {
+  requestId: string
+  threadId: string
+  questions: PendingUserQuestions['questions']
+  /** Hands the keeper a person's answer, or `null` for a dismissal. Throws, in words for the person, when the answer does not fit. */
+  settle(answers: UserQuestionAnswers | null): SettleResult
+}
+
 /** A request in any status (the Bridge's ownership check, the answer's loser). */
 export interface RequestView {
   requestId: string
@@ -207,6 +220,8 @@ export class UserQuestionService extends EventEmitter {
   private stopped = false
   private binding: ApprovalBinding | null = null
   private openStore: OpenQuestions | null = null
+  /** The requests others keep (`showHeldAsks`), by their keeper. */
+  private readonly held = new Map<string, HeldAsk[]>()
 
   /**
    * Saves approval requests in `binding.store` from now on. `null` returns to plain in-memory
@@ -263,14 +278,46 @@ export class UserQuestionService extends EventEmitter {
     return this.openRecords(threadId).filter((record) => record.questions[0]?.browser)
   }
 
-  /** Whether the thread can't go on until a person answers: a request it waits on, or a step in its browser. */
-  waitsForPerson(threadId: string): boolean {
-    return this.listPendingForThread(threadId).length > 0 || this.browserAsks(threadId).length > 0
+  /** The requests `keeper` (a workflow run) has now, in place of those it had: a new one shows, and one no longer there goes. */
+  showHeldAsks(keeper: string, asks: HeldAsk[]): void {
+    const before = this.held.get(keeper) ?? []
+    if (asks.length) this.held.set(keeper, asks)
+    else this.held.delete(keeper)
+    for (const { requestId, threadId } of before) if (!asks.some((ask) => ask.requestId === requestId)) this.emit('cleared', { requestId, threadId })
+    for (const ask of asks) if (!before.some(({ requestId }) => requestId === ask.requestId)) this.emit('pending', openView(ask))
   }
 
-  /** The thread's open questions (asked without waiting), oldest first. */
-  listOpenForThread(threadId: string): Array<PendingUserQuestions & { threadId: string }> {
-    return this.openRecords(threadId).map(openView)
+  private heldAsks(threadId?: string): HeldAsk[] {
+    return [...this.held.values()].flat().filter((ask) => !threadId || ask.threadId === threadId)
+  }
+
+  private heldAsk(requestId: string): HeldAsk | undefined {
+    return this.heldAsks().find((ask) => ask.requestId === requestId)
+  }
+
+  private settleHeld(ask: HeldAsk, answers: UserQuestionAnswers | null, answeredBy: Answerer | undefined): SettleResult {
+    if (answeredBy?.kind === 'agent') return { ok: false, reason: 'person_only' }
+    const settled = ask.settle(answers)
+    if (settled.ok) for (const [keeper, asks] of [...this.held]) if (asks.includes(ask)) this.showHeldAsks(keeper, asks.filter((each) => each !== ask))
+    return settled
+  }
+
+  /** Whether the thread can't go on until a person answers: a request it waits on, a step in its browser, or one of its workflow. */
+  waitsForPerson(threadId: string): boolean {
+    return this.listPendingForThread(threadId).length > 0 || this.browserAsks(threadId).length > 0 || this.heldAsks(threadId).length > 0
+  }
+
+  /**
+   * Whether the thread's activity says it waits on the person though no request holds a turn: a step in its browser, or
+   * one of its workflow. While a later turn runs (`turnId`), only a step that turn asked for.
+   */
+  asksPersonAside(threadId: string, turnId?: string): boolean {
+    return this.browserAsks(threadId).some((ask) => !turnId || ask.runId === turnId) || (!turnId && this.heldAsks(threadId).length > 0)
+  }
+
+  /** The open questions (asked without waiting), and the requests others keep; of one thread when it is named. */
+  listOpenForThread(threadId?: string): Array<PendingUserQuestions & { threadId: string }> {
+    return [...this.openRecords(threadId), ...this.heldAsks(threadId)].map(openView)
   }
 
   /** What the thread shows to answer: the questions that wait, then the ones asked without waiting. */
@@ -460,6 +507,8 @@ export class UserQuestionService extends EventEmitter {
    * answer, for a caller that asked to be told (`onAttachments`); an approval takes none.
    */
   settle(requestId: string, answers: UserQuestionAnswers, answeredBy?: Answerer, options: { continuation?: boolean; attachments?: UserQuestionAttachments } = {}): SettleResult {
+    const held = this.heldAsk(requestId)
+    if (held) return this.settleHeld(held, answers, answeredBy)
     const open = this.openRecord(requestId)
     if (open) return this.settleOpen(open, answers, answeredBy)
     const pending = this.pending.get(requestId)
@@ -651,6 +700,8 @@ export class UserQuestionService extends EventEmitter {
   dismiss(requestId: string, answeredBy?: Answerer, reason: ApprovalCancelReason = 'withdrawn'): boolean {
     // An open question is closed only by a person (or the agent's `withdraw`): the service's own dismissals are for
     // requests something waits on.
+    const held = this.heldAsk(requestId)
+    if (held) return answeredBy !== undefined && this.settleHeld(held, null, answeredBy).ok
     const open = this.openRecord(requestId)
     if (open) return answeredBy !== undefined && this.settleOpen(open, null, answeredBy).ok
     const pending = this.pending.get(requestId)
@@ -768,7 +819,7 @@ export class UserQuestionService extends EventEmitter {
     for (const [requestId, p] of this.pending) {
       if (!p.durable) out.push({ requestId, threadId: p.threadId, questions: p.questions, ...this.helperOf(requestId) })
     }
-    return [...this.savedPending(), ...out, ...this.openRecords().map(openView)]
+    return [...this.savedPending(), ...out, ...this.listOpenForThread()]
   }
 
   private savedPending(threadId?: string): Array<PendingUserQuestions & { threadId: string }> {
@@ -802,6 +853,8 @@ export class UserQuestionService extends EventEmitter {
 
   /** A request that is pending: a waiting callback, or a saved request in any state that still waits for an answer. */
   getPending(requestId: string): (PendingUserQuestions & { threadId: string }) | null {
+    const held = this.heldAsk(requestId)
+    if (held) return openView(held)
     const open = this.openRecord(requestId)
     if (open) return open.status === 'open' ? openView(open) : null
     const p = this.pending.get(requestId)
@@ -813,6 +866,8 @@ export class UserQuestionService extends EventEmitter {
 
   /** A request in any status, or null when nobody ever asked it. */
   getRequest(requestId: string): RequestView | null {
+    const held = this.heldAsk(requestId)
+    if (held) return { requestId, threadId: held.threadId, questions: held.questions, status: 'pending' }
     const open = this.openRecord(requestId)
     if (open) {
       return {
@@ -944,7 +999,7 @@ function storedQuestions(questions: PendingUserQuestions['questions'], meanings:
 }
 
 /** An open question as clients show it: marked as one the agent does not wait for. */
-function openView(record: OpenQuestionRecord): PendingUserQuestions & { threadId: string } {
+function openView(record: Pick<OpenQuestionRecord, 'requestId' | 'threadId' | 'questions'>): PendingUserQuestions & { threadId: string } {
   return { requestId: record.requestId, threadId: record.threadId, questions: record.questions, wait: false }
 }
 

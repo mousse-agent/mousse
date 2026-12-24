@@ -4792,8 +4792,8 @@ export class OrchestratorService extends EventEmitter {
    */
   private routeSubagentQuestions(engine: RunEngine): () => void {
     const onPending = (event: PendingUserQuestions & { threadId: string }): void => {
-      // A step in the subagent's browser: only a person can do it, so its parent has nothing to answer.
-      if (event.questions[0]?.browser) return
+      // A step in the subagent's browser, or of its workflow: only a person answers it, so its parent has nothing to do.
+      if (event.questions[0]?.browser || event.questions[0]?.workflow) return
       try {
         const lineage = engine.delegations.getLineage(event.threadId)
         if (!lineage || lineage.relationship !== 'subagent' || this.titleOf(lineage.parentThreadId) === undefined) return
