@@ -3716,7 +3716,8 @@ export class ClaudeSubscriptionProviderService {
   /**
    * One turn. A turn that resumed the session cut (an undo, an edit) and that Claude Code refused
    * because the session's file or the cut entry is gone runs again once with the history in the
-   * prompt; a fork's first turn that cannot open its branch fails, and the resend forks again.
+   * prompt; a fork's first turn that cannot open its branch fails, and the resend forks again. A turn whose
+   * saved session is gone also runs again once, in a new one: Claude Code exited before it read the prompt.
    */
   async chat(input: ClaudeSubscriptionChatInput): Promise<string> {
     turnBoundaryMark(input.threadId, 'provider')
@@ -3724,6 +3725,12 @@ export class ClaudeSubscriptionProviderService {
       return await this.chatTurn(input, true)
     } catch (error) {
       if (error instanceof ClaudeTurnCredentialsChanged) return this.chatTurn(input, false, true)
+      if (error instanceof SessionMissing) {
+        recordSessionReplaced({ provider: 'claude', threadId: input.threadId, reason: 'provider_session_missing', previousSessionId: error.sessionId })
+        console.warn('[claude-subscription] the saved session is gone; the turn starts a new one', { threadId: input.threadId })
+        this.forgetConversation(input.threadId)
+        return this.chatTurn(input, false)
+      }
       if (!(error instanceof CutRefused)) throw error
       if (error.fork) {
         this.forgetConversation(input.threadId)
@@ -4797,6 +4804,7 @@ export class ClaudeSubscriptionProviderService {
     } catch (error) {
       if (readUsageLimit(error)) usageLimited = true
       // Claude Code could not open the cut (its file or entry is gone) and started nothing.
+      if (resume && !branch && !input.continuation && !frames.text && cutRefused(error)) throw new SessionMissing(resume)
       if (branch && !frames.text && cutRefused(error)) throw new CutRefused(error instanceof Error ? error.message : String(error), branch.fork)
       throw error
     } finally {
@@ -5032,6 +5040,13 @@ class ClaudeTurnCredentialsChanged extends Error {}
 class CutRefused extends Error {
   constructor(message: string, readonly fork: boolean) {
     super(message)
+  }
+}
+
+/** Claude Code has no session with the id it was asked to resume, and started nothing. */
+class SessionMissing extends Error {
+  constructor(readonly sessionId: string) {
+    super(`No conversation found with session ID: ${sessionId}`)
   }
 }
 

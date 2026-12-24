@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A bot no longer forgets its saved notes and earlier chat for a while after an update or after you change what it may do.
 - Settings now opens in the same raised pane as your chats, in the same place, and its rows light up under your pointer instead of sitting in flat boxes.
 - Mousse Dark's black background is now truly black with every accent color. Before, it took on the accent, so Settings and the sidebar looked blue or purple beside the gray chats and cards.

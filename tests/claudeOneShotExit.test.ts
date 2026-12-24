@@ -111,10 +111,11 @@ function lockedTurn(): ClaudeBotTurn {
 // A bot's chat turn carries only what is new since its last one; a Claude Code session that holds none of the chat must
 // get the whole pack instead, and not the thread's transcript beside it (the pack holds the recent chat).
 it.each([
+  { when: 'the session is gone', gone: true, prompts: ['Only what is new.', 'Whole pack.'] },
   { when: 'the chat it held is not the chat now', head: 'edited', prompts: ['Whole pack.'] },
   { when: 'its system text changed: Claude Code resumes the session under the new one', systemPrompt: 'The owner allows more now.', prompts: ['Only what is new.'] },
   { when: 'nothing changed', prompts: ['Only what is new.'] }
-])('a bot turn on a saved Claude Code session: $when', async ({ head, systemPrompt, prompts }) => {
+])('a bot turn on a saved Claude Code session: $when', async ({ gone, head, systemPrompt, prompts }) => {
   const f = fixture()
   const locked = lockedTurn()
   const cwd = locked.cwd
@@ -122,8 +123,13 @@ it.each([
   f.service.commitConversation('thread', 'h1')
   f.cli.processes[0].end()
   f.cli.lingersAfterClose = false
+  if (gone) f.cli.reply = (message, process) => {
+    // Claude Code 2.1.357 asked to resume a session it does not have writes this and exits before it reads the prompt.
+    if (process.options.resume) process.emit(resultFrame({ error: `No conversation found with session ID: ${SESSION}` }))
+    else process.answer(String(message.uuid), 'Recovered.')
+  }
   const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
-  await expect(f.chat({ locked: { ...locked, ...(systemPrompt ? { systemPrompt } : {}) }, cwd, headEntryId: head ?? 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', prompt: 'again', replacement })).resolves.toBe('reply to 1')
+  await expect(f.chat({ locked: { ...locked, ...(systemPrompt ? { systemPrompt } : {}) }, cwd, headEntryId: head ?? 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', prompt: 'again', replacement })).resolves.toBe(gone ? 'Recovered.' : 'reply to 1')
   const sent = f.cli.processes.slice(1).map((process) => process.text(0))
   expect(sent.map((text) => ['Only what is new.', 'Whole pack.'].filter((pack) => text.includes(pack)))).toEqual(prompts.map((pack) => [pack]))
   expect(sent.join('\n')).not.toContain('The old transcript.')
@@ -132,6 +138,23 @@ it.each([
     expect(f.cli.last.options.resume).toBe(SESSION)
     expect(JSON.stringify(f.cli.last.options.systemPrompt)).toContain(systemPrompt)
   }
+  f.service.stop()
+})
+
+it('a thread whose saved session is gone goes on in a new one with its transcript; one Claude Code failed otherwise is not sent twice', async () => {
+  const f = fixture()
+  await f.chat()
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  let error = 'Overloaded'
+  f.cli.reply = (message, process) => process.options.resume ? process.emit(resultFrame({ error })) : process.answer(String(message.uuid), 'Recovered.')
+  await expect(f.chat({ headEntryId: 'h1', history: 'The old transcript.', prompt: 'again' })).rejects.toThrow('Overloaded')
+  expect(f.cli.processes).toHaveLength(2)
+  error = `No conversation found with session ID: ${SESSION}`
+  await expect(f.chat({ headEntryId: 'h1', history: 'The old transcript.', prompt: 'again' })).resolves.toBe('Recovered.')
+  expect(f.cli.last.options.resume).toBeUndefined()
+  expect(f.cli.last.text(0)).toContain('The old transcript.')
   f.service.stop()
 })
 
