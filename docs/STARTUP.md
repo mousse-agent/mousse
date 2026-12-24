@@ -44,6 +44,10 @@ the CLI passes these automatically. The unit (Linux) or LaunchAgent (macOS) is w
 your own home directory, where `systemctl --user` and `launchctl` look, while `MOUSSE_HOME`
 in it names Mousse's data directory.
 
+Run from an AppImage, the Linux unit names `$MOUSSE_HOME/bin/mousse-cli`, a small script that starts the
+AppImage file. The AppImage's own mount is gone once the command ends, so the unit never names a path in it.
+An update that renames the file points the script at the new one.
+
 `mousse-cli service install --headless` adds `Environment=ELECTRON_DISABLE_SANDBOX=1` to the
 Linux unit. An unpacked headless build has no setuid Chromium sandbox helper and, on recent
 Linux, user namespaces are restricted for unprivileged users, so it would not start without
