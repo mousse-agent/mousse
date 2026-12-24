@@ -6088,7 +6088,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
+    input: { onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; onAttachFiles?: AppToolTurn['onAttachFiles']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; botReplaced?: () => { preamble: string; history: string }; grants?: EffectiveAgentGrants; automationRun?: true; running?: Promise<string>; unheard?: string }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -6147,6 +6147,16 @@ export class OrchestratorService extends EventEmitter {
     // time or per-turn value in it), so the prompt cache holds across them.
     const appletCatalogue = this.appletStore && !turn.bot && !turn.subagent ? this.appletCatalogue() : undefined
     const [relay, running] = await Promise.all([relayRead, runningRead])
+    const preambleOf = (mcpAttached: boolean, relayAttached: boolean | undefined, catalogue: boolean, pack: string | undefined, toolsHeld: typeof input.botToolsHeld): string =>
+      [withBotPack(turnPreamble({
+        loadedSkills: turn.loadedSkills,
+        modePrompt,
+        appletCatalogue,
+        ...(mcpAttached ? this.usableToolsLine(turn, toolsHeld, catalogue) : {}),
+        running,
+        ...(mcpAttached && relayAttached ? { relay: true } : {})
+      }), pack), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined, input.unheard].filter(Boolean).join('\n\n')
+    const botReplaced = input.botReplaced
     // The list the thread holds now; a definition's list is its turn's, and a bot's follows its grant.
     const capabilityRevision = turn.definition || turn.bot ? undefined : this.capabilityRevisionOf(turn.threadId)
     return {
@@ -6173,15 +6183,19 @@ export class OrchestratorService extends EventEmitter {
           // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
           ...(mcpAttached && !turn.subagent && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
         ].filter(Boolean).join('\n\n'),
-        turnPreamble: [withBotPack(turnPreamble({
-          loadedSkills: turn.loadedSkills,
-          modePrompt,
-          appletCatalogue,
-          ...(mcpAttached ? this.usableToolsLine(turn, input.botToolsHeld, catalogue) : {}),
-          running,
-          ...(mcpAttached && relayAttached ? { relay: true } : {})
-        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined, input.unheard].filter(Boolean).join('\n\n')
-      })
+        turnPreamble: preambleOf(mcpAttached, relayAttached, catalogue, input.botPreamble, input.botToolsHeld)
+      }),
+      ...(botReplaced ? {
+        replacement: (mcpAttached: boolean, relayAttached: boolean) => {
+          const { preamble, history } = botReplaced()
+          // The new conversation holds no list of tools: it is always sent, and kept as held for the next turn.
+          const list = (names: readonly string[]): boolean => {
+            input.botToolsHeld?.(names)
+            return false
+          }
+          return { turnPreamble: preambleOf(mcpAttached, relayAttached, true, preamble, list), history }
+        }
+      } : {})
     }
   }
 
@@ -19235,6 +19249,14 @@ export class OrchestratorService extends EventEmitter {
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),
+        ...(opts?.bot?.replaced ? { botReplaced: () => {
+          const { preamble, historyFrom } = opts.bot!.replaced!()
+          // The whole pack holds the recent chat: only what this activation itself said and was told goes beside it.
+          const from = historyFrom === undefined ? Infinity : Date.parse(historyFrom)
+          const own = priorMessages.filter((message) => Date.parse(message.timestamp) >= from)
+          const history = own.length ? sliceRecentExchanges({ messages: own, budgetChars: coldBudgetChars }).promptBlock : ''
+          return { preamble, history: priorMask && history ? maskedCopy(history, priorMask) : history }
+        } } : {}),
         ...(opts?.schedule ? { automationRun: true as const } : {}),
         running: runningNote
       })
