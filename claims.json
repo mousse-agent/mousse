@@ -29,19 +29,6 @@
       "expiresAt": "2026-12-25T08:38:06.912Z"
     },
     {
-      "task": "composer-tests-load-app-first",
-      "session": "pc-d706ba-9ed56b",
-      "machine": "pc-d706ba",
-      "branch": "composer-tests-load-app-first",
-      "paths": [
-        "tests/renderer",
-        "tests/setup",
-        "tests/vitestMousseHome.test.ts"
-      ],
-      "claimedAt": "2026-12-24T08:07:50.821Z",
-      "expiresAt": "2026-12-24T13:12:25.035Z"
-    },
-    {
       "task": "moved-command-true-result",
       "session": "pc-d706ba-92801e",
       "machine": "pc-d706ba",
