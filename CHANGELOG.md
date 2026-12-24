@@ -14,6 +14,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
+- A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
+- When you press Resume or Hand back on a browser of another computer and the connection drops just then, the agent now goes on by itself. Before, it could wait for two minutes.
+- Take control on a browser of another computer always takes the tab you see, even when the agent has just moved to another one.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
 - Files an agent attaches to its reply now stay too, as they were when it attached them. Before, they were gone once the agent changed or deleted them, or its worktree was removed.
 - A fork and a side chat now have their own copies of the files in the chat. Before, they were gone from the fork once you deleted the first chat.

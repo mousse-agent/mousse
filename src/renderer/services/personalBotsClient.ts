@@ -51,7 +51,7 @@ export interface PersonalBotsClient {
    */
   remoteFolder(botId: string, path: string): Promise<BotFolderListing>
   /**
-   * One fresh picture of a remote bot's browser (`bots.remote.browserView`). Never cached or stored.
+   * The picture of a remote bot's browser, once something is new (`bots.remote.browserView`). Never cached or stored.
    */
   remoteBrowserView(botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
   /**
