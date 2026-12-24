@@ -821,6 +821,56 @@ it('counts new messages of Groups and channels not on screen as they come, and n
   }
 })
 
+it.each(['access_denied', 'trust_failed'])('shows nothing of a listed Group once its live updates end with %s, until it answers again', async (error) => {
+  vi.useFakeTimers()
+  try {
+    const { request, push } = profileClient(undefined, [], { watch: true })
+    const base = request.getMockImplementation()!
+    let denied = false
+    request.mockImplementation(async (method: string, input: unknown) => {
+      if (denied && method !== 'groups.list' && (input as { groupId?: string }).groupId === 'second') throw Object.assign(new Error(), { code: 'access_denied' })
+      return base(method as never, input as never)
+    })
+    const info = api['groups.info']
+    vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+      const now = await info(input)
+      return { ...now, channels: now.channels.map((c) => ({ ...c, unread: 3 })) }
+    })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    const second = () => [...host.querySelectorAll('.groups-tree section')].filter((s) => s.getAttribute('aria-label') === 'Atlas')[1]
+    await act(async () => second().querySelector<HTMLElement>('[aria-label="Expand Atlas"]')!.click())
+    await push({ groupId: 'second', channelId: 'general', reason: 'message', head: '8' })
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    expect(second().textContent).toContain('general')
+    expect(second().textContent).toContain('3')
+    // A read of it is on its way when access ends.
+    denied = true
+    await push({ groupId: 'second', channelId: 'general', reason: 'message', head: '9' })
+    await push({ groupId: 'second', reason: 'ended', error })
+    expect(second().textContent).toContain('No access')
+    expect(second().textContent).not.toContain('general')
+    expect(second().textContent).not.toContain('3')
+    const asked = request.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    expect(second().textContent).toContain('No access')
+    // The person comes back to the window: still refused, then allowed again.
+    const back = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(20) })
+    await back()
+    expect(second().textContent).toContain('No access')
+    denied = false
+    await back()
+    expect(second().textContent).not.toContain('No access')
+    expect(second().textContent).toContain('general')
+    expect(second().textContent).toContain('3')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('keeps the Send button enabled during incremental live refresh', async () => {
   const { open, push } = profileClient(undefined, [], { watch: true })
   await mount('profile')

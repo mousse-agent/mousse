@@ -641,17 +641,31 @@ export function profileGroups(profile: string) {
               return unread === undefined || c.channelId === view?.channel.channelId ? c : { ...c, unread }
             })
           }
-        : { ...before, ...summaryOf(info, before.hosted) }
+        : { ...before, ...summaryOf(info, before.hosted), unreachable: undefined }
       useGroupsStore.setState({ groups: groups.map((g) => (g === before ? next : g)) })
     }
   })
   const followOthersNow = () => {
     if (watchable && current() && ready && state().chat === chat) followOthers()
   }
+  /** The rows of Groups whose live updates ended with a refusal, and the channels they had, until a list says more. */
+  const refused = new Map<string, { row: GroupSummary; channelIds: string[] }>()
+  /** Access to a listed Group ended: its row says so at once, and nothing else of it is shown. */
+  function showRefused(groupId: string) {
+    const { groups } = state()
+    const before = groups.find((g) => g.groupId === groupId)
+    if (!before || before.discovered || before.unreachable) return
+    const row: GroupSummary = { ...before, channels: [], unreachable: 'access_denied' }
+    refused.set(groupId, { row, channelIds: before.channels.map((c) => c.channelId) })
+    useGroupsStore.setState({ groups: groups.map((g) => (g === before ? row : g)) })
+  }
   function followOthers() {
-    const listed = state().groups.filter((g) => !g.discovered && !g.unreachable)
+    const { groups } = state()
+    for (const [id, { row }] of refused) if (!groups.includes(row)) refused.delete(id)
+    const listed = groups.filter((g) => !g.discovered && (!g.unreachable || refused.has(g.groupId)))
     others.follow(
-      listed.map((g) => ({ groupId: g.groupId, channelIds: g.channels.map((c) => c.channelId) })),
+      // One refused is watched again at the next word, with the channels it had.
+      listed.map((g) => ({ groupId: g.groupId, channelIds: refused.get(g.groupId)?.channelIds ?? g.channels.map((c) => c.channelId) })),
       watching ?? state().target?.groupId ?? null
     )
   }
@@ -827,7 +841,11 @@ export function profileGroups(profile: string) {
   }
   function changed(event: GroupWatchEvent) {
     if (!current() || !watchable || state().chat !== chat) return
-    if (event.groupId !== watching) return others.changed(event)
+    if (event.groupId !== watching) {
+      others.changed(event)
+      if (event.reason === 'ended' && (event.error === 'access_denied' || event.error === 'trust_failed')) showRefused(event.groupId)
+      return
+    }
     const view = state().view
     if (event.reason === 'message') {
       if (event.mentions?.length && event.messageId) {
