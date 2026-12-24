@@ -57,6 +57,21 @@
       "expiresAt": "2026-12-24T15:51:51.349Z"
     },
     {
+      "task": "moved-command-true-result",
+      "session": "pc-d706ba-92801e",
+      "machine": "pc-d706ba",
+      "branch": "moved-command-true-result",
+      "paths": [
+        "src/mms/run/MovedCommands.ts",
+        "src/mms/harness/vendors/claude",
+        "src/mms/run/db/migrations.ts",
+        "tests/run/movedCommandResult.test.ts",
+        "src/renderer/chat/turn-progress.tsx"
+      ],
+      "claimedAt": "2026-12-24T11:25:09.835Z",
+      "expiresAt": "2026-12-24T19:25:09.835Z"
+    },
+    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
