@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A long message with several quotes in it no longer leaves a blank screen under it after you send it, in threads and in bot chats.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
