@@ -1,5 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
+import type { LocalPin } from '../../../providers/local/http'
 
 /**
  * What Mousse's Pi extension and the Pi RPC engine say to each other over the engine's local
@@ -29,9 +30,9 @@ export interface PiCatalogProvider {
   models: Model<Api>[]
   /**
    * A local server (`pi:local-<slug>`): every request goes only to `origin`, never follows a redirect, carries no
-   * `Authorization` when `keyless`, and gets `extraBody` merged into its chat body (`providers/local/http.ts`).
+   * `Authorization` when `keyless`, and gets the pin's body fields (`providers/local/http.ts`).
    */
-  pin?: { origin: string; keyless: boolean; extraBody?: Record<string, unknown> }
+  pin?: LocalPin
 }
 
 /** `/pi/catalog`. */

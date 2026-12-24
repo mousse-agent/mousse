@@ -33,7 +33,7 @@ import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEnt
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
 import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
-import { parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
+import { levelInstead, parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
 import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
@@ -2621,7 +2621,7 @@ export class Harness implements HarnessGateway {
     const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const levels = listed?.efforts ?? []
     if (effort && (effort === 'off' || !levels.length || levels.includes(effort))) return effort
-    return listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined
+    return levelInstead(instanceId, effort, levels, listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined)
   }
 
   spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {

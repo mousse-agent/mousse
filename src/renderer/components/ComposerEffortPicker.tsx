@@ -106,7 +106,7 @@ export function focusRunSettings(container: HTMLElement | null | undefined, focu
 
 /** Says a level the model does not offer runs at its default instead. */
 function levelNote(unsupported: string, model: LlmModelOption | undefined, reasoning: { defaultLevel?: string }, effort: string | undefined): string {
-  return `${reasoningLevelLabel(unsupported)} isn't offered for ${model ? parseModelVariant(model).familyLabel : 'this model'}; using ${reasoning.defaultLevel ? 'its default' : reasoningLevelLabel(effort ?? '')}.`
+  return `${reasoningLevelLabel(unsupported)} isn't offered for ${model ? parseModelVariant(model).familyLabel : 'this model'}; using ${reasoning.defaultLevel === effort ? 'its default' : reasoningLevelLabel(effort ?? '')}.`
 }
 
 /** The level as the composer shows it after the model name ("High"). */

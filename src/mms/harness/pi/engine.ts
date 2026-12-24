@@ -13,7 +13,7 @@ import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import { harnessAppError } from '../../../shared/harness/types'
 import type { CredentialKind } from '../../../shared/harness/status'
 import { parseListedModelId } from '../../../shared/modelVariants'
-import { LOCAL_AGENT_MIN_WINDOW, LOCAL_THINKING_DEFAULT_EFFORT, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
+import { LOCAL_AGENT_MIN_WINDOW, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
 import { recordSessionReplaced } from '../sessionTelemetry'
@@ -52,7 +52,7 @@ import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiChargeRequest, type PiCha
 import { addsThinkingBudget, capHonouring, fallbackModels, grantFloor, multipleCandidates, reservationRates, thinkingBudgetFor, type PiReasoning } from './reservation'
 import type { SpendModelFacts } from '../policy'
 import type { TurnBudget } from '../budget'
-import { piLaunch, startPiProcess, type PiLaunch, type PiLockedLaunch, type PiProcess, type PiRuntimePaths, type PiThinkingLevel } from './launch'
+import { piLaunch, piThinkingLevel, startPiProcess, type PiLaunch, type PiLockedLaunch, type PiProcess, type PiRuntimePaths, type PiThinkingLevel } from './launch'
 import { PI_PATH_ARGUMENTS, piResolvePath, piResolveReadPath } from './paths'
 import { piCredentialHandler, piOAuthCredential, piOAuthHandle, writePiAuth, type PiOAuthSource } from './oauthBroker'
 import type { PiRpcEvent, PiRpcExit, PiRpcRequest } from './rpcClient'
@@ -112,14 +112,6 @@ export const PI_WARM_MS = 10 * 60_000
 export const PI_MAX_IDLE_SESSIONS = 4
 /** How long Pi may take to accept a prompt: its preflight can run a compaction (a model request). */
 export const PI_PROMPT_DEADLINE_MS = 120_000
-/** Pi's thinking levels (`--thinking`); Mousse efforts map onto them. */
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-
-/** Pi's thinking level for a Mousse effort (`max` is Pi's `xhigh`; none or unknown is `off`). */
-function piThinkingLevel(effort: string | undefined): PiThinkingLevel {
-  return (effort && THINKING_LEVELS.has(effort) ? effort : effort === 'max' ? 'xhigh' : 'off') as PiThinkingLevel
-}
-
 /**
  * How a bot's `bash` runs this turn, from its command sandbox (`BotAuthority.sandbox`, read for the turn's entry): open,
  * held with the bot's folders (`botRunnerFolders`) and network, or refused with the words its owner's card has.
@@ -1082,13 +1074,12 @@ export class PiRpcEngine implements ProviderAdapter {
   }
 
   /**
-   * The level a model runs at when the thread chose none: a local server's thinking model runs at
-   * {@link LOCAL_THINKING_DEFAULT_EFFORT}, as its picker says (`off` is chosen explicitly); any other model at none.
+   * The level a model runs at when the thread chose none: a local server's model runs at
+   * its server's default, as its picker says; any other model at none.
    */
   private defaultEffort(baseId: string): string | undefined {
-    if (!this.options.localModel?.(baseId)) return undefined
-    const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
-    return entry?.reasoning ? LOCAL_THINKING_DEFAULT_EFFORT : undefined
+    const reasoning = this.options.localModel?.(baseId)?.reasoning
+    return reasoning ? reasoning.default : undefined
   }
 
   /**

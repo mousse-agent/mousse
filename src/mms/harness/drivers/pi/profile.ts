@@ -140,7 +140,7 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
         ? (inputs.customModels?.(piInstanceId(providerId)) ?? []).filter((entry) => !listed.some((model) => model.id === entry.id)).map((entry) => customModelDefinition(template, entry))
         : []
       const models: Model<Api>[] = [...listed, ...custom]
-      const signature = sha256(JSON.stringify(models.map((model) => [model.id, model.api, model.baseUrl, model.contextWindow, model.maxTokens, model.reasoning, model.input])))
+      const signature = sha256(JSON.stringify(models.map((model) => [model.id, model.api, model.baseUrl, model.contextWindow, model.maxTokens, model.reasoning, model.samplingParamsByThinkingLevel, model.input])))
       const previous = revisions.get(providerId)
       const revision = !previous ? 1 : previous.signature === signature ? previous.revision : previous.revision + 1
       revisions.set(providerId, { signature, revision })
