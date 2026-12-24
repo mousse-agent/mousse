@@ -1,13 +1,12 @@
 import { create } from 'zustand'
 import { errorText } from '../components/devices/useDaemonCall'
 import { useAppStore } from './appStore'
-import { useChatsStore } from './chatsStore'
 import { useGroupsStore } from './groupsStore'
 
-/** How long Create a new Group waits, after turning networking on, for Group creation to be offered. */
+/** How long to wait, after turning networking on, for Group creation to be offered. */
 export const GROUPS_READY_MS = 30_000
 
-/** Create a new Group with networking off: busy while it turns networking on, and what went wrong. */
+/** Turning networking on for Groups: busy while it does, and what went wrong. */
 export const useGroupsNetworking = create<{ busy: boolean; error: string }>(() => ({ busy: false, error: '' }))
 
 const clearError = () => {
@@ -25,16 +24,16 @@ useAppStore.subscribe((state, previous) => {
 export const networkingNoLongerOff = clearError
 
 /**
- * Create a new Group on a profile with networking off: turns on Mousse Net (only the engine: `leaveBridge` keeps the
- * old Bridge as it is), waits for this window to be offered Group creation, then opens the create dialog. A switch
- * to another profile meanwhile ends it quietly.
+ * Turns on Mousse Net (only the engine: `leaveBridge` keeps the old Bridge as it is) and waits for this window to be
+ * offered Group creation: true once it is. With networking `on` already, it only waits again. A switch to another
+ * profile meanwhile ends it quietly.
  */
-export async function createGroupTurningNetworkingOn(wait = GROUPS_READY_MS): Promise<void> {
+export async function turnNetworkingOnForGroups({ on = false, wait = GROUPS_READY_MS } = {}): Promise<boolean> {
   const profile = useAppStore.getState().profileId
   const moved = () => useAppStore.getState().profileId !== profile
   useGroupsNetworking.setState({ busy: true, error: '' })
   try {
-    await window.mousse.platformRequest.request('netEngine.enable', { leaveBridge: true })
+    if (!on) await window.mousse.platformRequest.request('netEngine.enable', { leaveBridge: true })
     const ready = await new Promise<boolean>((resolve) => {
       if (useGroupsStore.getState().creation) return resolve(true)
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -49,11 +48,12 @@ export async function createGroupTurningNetworkingOn(wait = GROUPS_READY_MS): Pr
         resolve(false)
       }, wait)
     })
-    if (moved()) return
+    if (moved()) return false
     if (!ready) throw new Error("Networking is on, but Groups aren't ready yet. Try again in a moment.")
-    useChatsStore.setState({ newChatOpen: true })
+    return true
   } catch (error) {
     if (!moved()) useGroupsNetworking.setState({ error: errorText(error) })
+    return false
   } finally {
     useGroupsNetworking.setState({ busy: false })
   }

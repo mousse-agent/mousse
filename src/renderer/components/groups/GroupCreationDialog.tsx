@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check } from '../../lib/icons'
+import { Check, Hash, Server } from '../../lib/icons'
 import { useLocalProjects } from '../../hooks/useLocalProjects'
 import {
   type CreationSession,
@@ -9,15 +9,15 @@ import {
 } from '../../stores/groupsStore'
 import { useGroupCreations } from '../../stores/groupCreations'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
-import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { RosterAvatar } from './GroupEditors'
+import { GroupFact, GroupPane } from './GroupPane'
 import { useGroupCreation } from './useGroupCreation'
 import type { AgentDefinitionSummary } from '../../../shared/agents/types'
 import '../../styles/groups.css'
 
 const titles = {
-  draft: 'Create a new Group',
+  draft: undefined,
   link: 'Connect your server',
   review: 'Confirm your server',
   signIn: 'Sign in to create your Group'
@@ -39,11 +39,15 @@ export function useSavedAgents(): { id: string; name: string; available: boolean
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function GroupCreationDialog({
+/** The Create side of the Create or join dialog. */
+export function GroupCreationPane({
   session,
+  shown,
   close
 }: {
   session: CreationSession
+  /** On screen, not behind the Join side. */
+  shown: boolean
   close: () => void
 }) {
   const flow = useGroupCreation(session, close)
@@ -51,7 +55,6 @@ export function GroupCreationDialog({
   const agents = useSavedAgents()
   const projects = useLocalProjects()
   const online = useGroupsStore((s) => s.online)
-  const join = useGroupsStore((s) => s.join)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
   const refusals = useGroupCreations((s) => s.refusals)
   useEffect(() => {
@@ -61,6 +64,11 @@ export function GroupCreationDialog({
     return () => { current = false }
   }, [session, step, server, online, refusals])
   const full = !server && !!usage && usage.used >= usage.limit
+  // The Group asked for here starts with whoever signs in next. Leaving for Join ends that, so signing in there makes
+  // no Group: this goes back to the form, which keeps its choices.
+  useEffect(() => {
+    if (!shown && step === 'signIn') flow.back()
+  }, [shown])
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -82,7 +90,6 @@ export function GroupCreationDialog({
     // Agents are not offered on your own server, so a choice made before picking it does not count there.
     (!projectId || projects.some((p) => p.id === projectId)) && (!!server || selected.every(available))
   const disabled = busy || !online
-  const canBack = step === 'link' || step === 'review' || step === 'signIn'
 
   useEffect(() => {
     if (previous.current !== step) {
@@ -133,19 +140,29 @@ export function GroupCreationDialog({
       />
     </label>
   )
+  const about = {
+    draft: (
+      <>
+        {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
+        <GroupFact icon={Hash}>
+          Everyone in this Group joins <strong>#general</strong> automatically, including bots.
+        </GroupFact>
+        <GroupFact icon={Server}>
+          Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read them.
+        </GroupFact>
+      </>
+    ),
+    link: <p>Paste the setup link and code from your server.</p>,
+    review: undefined,
+    signIn: (
+      <p>Signing in links this device to your account so you can create and open Groups here.</p>
+    )
+  }
   return (
-    <Modal
-      open
-      className="group-dialog group-creation"
+    <GroupPane
       title={titles[step]}
-      onClose={flow.dismiss}
-      headerStart={
-        canBack && (
-          <button className="settings-icon-btn" title="Back" aria-label="Back" onClick={flow.back}>
-            <ArrowLeft size={16} />
-          </button>
-        )
-      }
+      onBack={flow.back}
+      about={about[step]}
       footer={
         <>
           {step === 'draft' && (
@@ -181,7 +198,6 @@ export function GroupCreationDialog({
     >
       {step === 'draft' && (
         <>
-          {!server && usage && <p>{usage.used} of {usage.limit} hosted Groups used</p>}
           <label>
             Group name
             <input
@@ -250,9 +266,6 @@ export function GroupCreationDialog({
               Clear unavailable choices
             </button>
           )}
-          <p>
-            Everyone in this Group joins <strong>#general</strong> automatically, including bots.
-          </p>
           {server && (
             <div className="group-destination">
               <Check size={16} />
@@ -262,31 +275,10 @@ export function GroupCreationDialog({
               </button>
             </div>
           )}
-          <p>
-            Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read
-            them.
-          </p>
-          {!server && join && (
-            <div className="group-join-option">
-              <span>Have an invite link?</span>
-              <button
-                type="button"
-                className="settings-btn"
-                disabled={busy}
-                onClick={() => {
-                  flow.dismiss()
-                  useGroupsStore.getState().openJoin()
-                }}
-              >
-                Join a Group
-              </button>
-            </div>
-          )}
         </>
       )}
       {step === 'link' && (
         <>
-          <p>Paste the setup link and code from your server.</p>
           {secret('Setup link', flow.discover)}
           <label>
             Setup code
@@ -310,18 +302,11 @@ export function GroupCreationDialog({
           <p>You can create Groups here. Server operators can read messages.</p>
         </>
       )}
-      {step === 'signIn' && (
-        <>
-          <p>
-            Signing in links this device to your account so you can create and open Groups here.
-          </p>
-          {secret('Paste code', () => flow.signIn(true))}
-        </>
-      )}
+      {step === 'signIn' && secret('Paste code', () => flow.signIn(true))}
       {error && <p role="alert">{error}</p>}
       <div role="status" className="group-create-status">
         {busy ? 'Working…' : !online ? 'Reconnect to continue.' : ''}
       </div>
-    </Modal>
+    </GroupPane>
   )
 }
