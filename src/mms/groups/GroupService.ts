@@ -165,6 +165,8 @@ function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
 const PIPE_VERSION = 2
 /** The client can answer in parts, so a large Group's people and bots are not limited by one frame. */
 const REPLY_PARTS = 'groups.reply.parts'
+/** The client takes a request in parts, so one save can name everyone in a large Group. */
+const REQUEST_PARTS = 'groups.request.parts'
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -209,6 +211,7 @@ class Session {
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   private inParts = false
+  private asksInParts = false
   private finish!: () => void
   private readonly done = new Promise<void>((resolve) => {
     this.finish = resolve
@@ -247,6 +250,7 @@ class Session {
     this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
       if (!hello(value)) return false
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
+      this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
       return true
     })
   }
@@ -421,7 +425,7 @@ class Session {
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], frame: () => command(id, op, input, this.inParts), ...settle })
+    this.queue.push({ id, events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
     this.dispatch()
   }
 

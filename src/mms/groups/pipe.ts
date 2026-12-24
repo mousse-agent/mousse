@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
+import { encodeFrame, FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
 import { packagedBuild } from '../netEngine/limits'
 
 export interface GroupChild extends EventEmitter {
@@ -210,11 +210,29 @@ export function spawnGroupClient(home: string): GroupChild | undefined {
 }
 
 const limit = 262144
-/** `parts`: the client may answer in several frames, each a piece of the result's JSON (`groups.reply.parts`). */
-export function command(id: number, op: string, input: unknown, parts = false) {
-  const frame = jsonFrame({ id, op, input, ...(parts ? { parts } : {}) })
-  if (frame.byteLength > limit + 4) throw new Error('Frame too large')
-  return frame
+// UTF-16 units of input in one piece. At most three bytes each, escaped or not, so a piece always fits a frame.
+const PIECE = 40_000
+
+/**
+ * The bytes of one request. `replyParts`: the client may answer in several frames, each a piece of the result's JSON
+ * (`groups.reply.parts`). `requestParts`: it takes an input too large for one frame the same way (`groups.request.parts`).
+ */
+export function command(id: number, op: string, input: unknown, { replyParts = false, requestParts = false } = {}): Uint8Array {
+  const parts = replyParts ? { parts: true } : {}
+  // Measured before it is framed: a frame of its own takes far less than the largest save.
+  const whole = Buffer.from(JSON.stringify({ id, op, input, ...parts }))
+  if (whole.byteLength < limit) return encodeFrame(FRAME_JSON, whole)
+  if (!requestParts) throw new Error('Frame too large')
+  const text = JSON.stringify(input)
+  const frames: Uint8Array[] = []
+  for (let from = 0; from < text.length; ) {
+    let end = Math.min(from + PIECE, text.length)
+    // Never cut a character in two.
+    if (/[\ud800-\udbff]/.test(text[end - 1])) end -= 1
+    frames.push(jsonFrame({ id, op, part: text.slice(from, end), n: frames.length, more: end < text.length, ...parts }))
+    from = end
+  }
+  return Buffer.concat(frames)
 }
 
 // The network helper framing is shared, but this pipe admits only bounded JSON.

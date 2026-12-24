@@ -250,6 +250,8 @@ import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
 
+const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update', 'groups.bots.bindings.set'])
+
 
 export interface GuiIpcServices {
   guiMms: GuiMmsController
@@ -693,7 +695,8 @@ export function registerGuiIpc(
       try { encoded = JSON.stringify(params ?? null) } catch {
         throw new PlatformRequestError('platform_invalid_params', 'Platform parameters must be JSON')
       }
-      if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
+      // Who a channel or a bot is for grows with the Group. The connection to the service has its own limit.
+      if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
