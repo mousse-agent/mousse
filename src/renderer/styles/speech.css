@@ -210,7 +210,11 @@
   color: var(--text-secondary);
 }
 
-/* "Browse all models": where models run on the left, one line per model on the right. */
+/* "Browse all models": where models run on the left, one line per model on the right. Over the Settings page too. */
+.modal-overlay.sp-browse {
+  z-index: 1150;
+}
+
 .modal-overlay.sp-browse .modal {
   width: 780px;
   height: 540px;
@@ -523,7 +527,8 @@
   background: var(--accent);
 }
 
-/* Delete and Cancel take the state's place on the row the pointer or the keyboard is on, so they cost no room. */
+/* Delete and Cancel show on the row the pointer or the keyboard is on. The mark before the state makes room for them;
+   its word stays. */
 .sp-act {
   position: relative;
   z-index: 1;
@@ -545,7 +550,7 @@
   display: grid;
 }
 
-.sp-tr:is(:hover, :focus-within):has(.sp-act) .sp-state {
+.sp-tr:is(:hover, :focus-within):has(.sp-act) .sp-mark {
   display: none;
 }
 

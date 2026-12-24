@@ -136,7 +136,7 @@ function PackLanguage({ current }: { current: CurrentModel | null }) {
     state?.status === 'downloading'
       ? `Downloading ${next!.language}, ${Math.floor((state.receivedBytes / Math.max(1, state.totalBytes)) * 100)}%`
       : state?.status === 'error'
-        ? <span className="speech-settings-error" role="alert">{`Could not download ${next!.language}: ${state.message}`}</span>
+        ? <span className="speech-settings-error" role="alert">{`${next!.language}: ${state.message}`}</span>
         : undefined
   return (
     <SettingsRow

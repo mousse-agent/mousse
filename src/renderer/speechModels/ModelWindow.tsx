@@ -54,7 +54,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   // One tab stop in the list: the row last focused, else the first.
   const stop = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key
   const failed = (find ? places : [place]).flatMap((entry) => entry.rows).find((row) => row.state?.status === 'error')
-  const alert = problem ?? (failed?.state?.status === 'error' ? `Could not download ${failed.name}: ${failed.state.message}` : null)
+  const alert = problem ?? (failed?.state?.status === 'error' ? `${failed.name}: ${failed.state.message}` : null)
 
   const focusRow = (index: number): void => {
     const target = list.current?.querySelectorAll<HTMLElement>('.sp-pick')[index]
@@ -253,14 +253,14 @@ function End({ row, used, text }: { row: ModelRow; used: boolean; text: string }
     const percent = state.totalBytes > 0 ? Math.min(100, Math.floor((state.receivedBytes / state.totalBytes) * 100)) : 0
     return (
       <span className="sp-get busy" role="progressbar" aria-label={`Downloading ${row.name}`} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-        <span className="sp-bar"><i style={{ width: `${percent}%` }} /></span>
-        <span className="sp-state">{percent}%</span>
+        <span className="sp-bar sp-mark"><i style={{ width: `${percent}%` }} /></span>
+        {percent}%
       </span>
     )
   }
-  if (used && row.ready) return <span className="sp-use sp-state"><i />In use</span>
+  if (used && row.ready) return <span className="sp-use"><i className="sp-mark" />In use</span>
   if (state?.status === 'error') return <span className="sp-get"><RotateCcw size={13} aria-hidden="true" />Try again</span>
   if (row.model.source === 'provider') return <span>{text}</span>
-  if (row.ready) return <span className="sp-get sp-state"><Check size={13} aria-hidden="true" />Ready</span>
+  if (row.ready) return <span className="sp-get"><Check size={13} className="sp-mark" aria-hidden="true" />Ready</span>
   return <span className="sp-get">{!row.blocked && <Download size={13} aria-label="Download" />}{text}</span>
 }

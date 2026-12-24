@@ -89,7 +89,7 @@ describe('Browse all models', () => {
     await openPage()
     await opened()
     await pickModel('Whisper Small')
-    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('Could not download Whisper Small: The disk is full.')
+    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('Whisper Small: The disk is full.')
     expect(cells(model('Whisper Small')!).at(-1)).toBe('Try again')
     await pickModel('Whisper Small')
     expect(fakes.download).toHaveBeenCalledTimes(2)
