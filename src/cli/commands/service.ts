@@ -14,6 +14,7 @@ import {
 } from '../serviceLocator'
 import { installServiceEntry } from '../serviceInstall'
 import {
+  clearStopRequest,
   DAEMON_OWNER_TOKEN_ENV,
   OWNER_BUSY_EXIT_CODE,
   pollUntilServiceReady,
@@ -21,7 +22,8 @@ import {
   removeStaleStopRequests,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS,
-  SERVICE_STOP_TIMEOUT_MS
+  SERVICE_STOP_TIMEOUT_MS,
+  UNRESPONSIVE_STOP_REASON
 } from '../mmsRuntime'
 import {
   canonicalizeHome,
@@ -211,6 +213,12 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (state.shuttingDown) return
     const request = readStopRequest(homeDir, ownerToken)
     if (!request) return
+    // This thread reads it, so it is not stuck: the service was only slow, and goes on with its work.
+    if (request.reason === UNRESPONSIVE_STOP_REASON) {
+      clearStopRequest(homeDir, ownerToken)
+      logInfo('service', 'answers again; the stop asked for meanwhile is dropped')
+      return
+    }
     // Why it was asked for decides what the next boot carries on: nothing after a person quit Mousse.
     void shutdown(request.reason ?? 'stop-request')
   }

@@ -10,7 +10,13 @@ import { useSyncExternalStore } from 'react'
  */
 export const CONNECTING_SHOWN_AFTER_MS = 400
 
+/** What a composer says in its box while the app is not connected to its service. */
+export const CONNECTING_TEXT = 'Connecting…'
+/** The same while the service runs but answers nothing (main's `slow`), which can last minutes. */
+export const SERVICE_SLOW_TEXT = 'Mousse is slow to answer. Waiting for it…'
+
 let shown = false
+let text = CONNECTING_TEXT
 let timer: ReturnType<typeof setTimeout> | null = null
 let unlisten: (() => void) | null = null
 const listeners = new Set<() => void>()
@@ -22,6 +28,11 @@ function set(next: boolean): void {
 }
 
 function apply(state: string): void {
+  const says = state === 'slow' ? SERVICE_SLOW_TEXT : CONNECTING_TEXT
+  if (says !== text) {
+    text = says
+    for (const listener of listeners) listener()
+  }
   if (state === 'ready') {
     if (timer) clearTimeout(timer)
     timer = null
@@ -59,6 +70,11 @@ export function useServiceConnecting(): boolean {
   return useSyncExternalStore(subscribe, () => shown, () => false)
 }
 
+/** What a composer that is not connected says (`CONNECTING_TEXT`, `SERVICE_SLOW_TEXT`). */
+export function useConnectingText(): string {
+  return useSyncExternalStore(subscribe, () => text, () => CONNECTING_TEXT)
+}
+
 /** How soon after the warm start's composer leaves the real one counts as taking its place. */
 const HANDOVER_MS = 1000
 let handoverAt: number | null = null
@@ -83,5 +99,6 @@ export function forgetServiceConnection(): void {
   if (timer) clearTimeout(timer)
   timer = null
   shown = false
+  text = CONNECTING_TEXT
   handoverAt = null
 }
