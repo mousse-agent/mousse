@@ -582,6 +582,11 @@ interface GroupsState {
   activate(profile: string | null): void
   connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
   refresh(): Promise<void>
+  /**
+   * Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is.
+   * False when it could not be read now: whoever asked asks again.
+   */
+  relist(): Promise<boolean>
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   show(panel: Panel): void
@@ -681,6 +686,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
+  let relists = 0
   let session = 0,
     navigation = 0,
     read = 0
@@ -1559,6 +1565,39 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
       })
       await load(target, true)
+    },
+    async relist() {
+      const port = api
+      const owner = session
+      // A read under way has a list from before: this one comes after it.
+      if (!port || get().refreshing) return false
+      const token = read
+      // The newest one counts: an older list that comes back after it would take away what it added.
+      const turn = ++relists
+      const rows: GroupSummary[] = []
+      try {
+        const seen = new Set<string>()
+        let cursor: string | undefined
+        do {
+          const page = await port['groups.list'](cursor ? { cursor } : {})
+          if (api !== port || owner !== session || token !== read || turn !== relists || page.chatUnavailable) return false
+          rows.push(...page.groups)
+          cursor = page.next
+          if (cursor && seen.has(cursor)) return false
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        uniqueIds(rows.map((g) => g.groupId))
+        rows.forEach(checkSummary)
+      } catch {
+        // Nothing the person asked for, so nothing is said: what is listed stays.
+        return false
+      }
+      const listed = new Set(rows.map((g) => g.groupId))
+      const { groups, target } = get()
+      const kept = groups.filter((g) => !g.discovered || listed.has(g.groupId) || g.groupId === target?.groupId)
+      const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
+      if (added.length || kept.length < groups.length) set({ groups: [...kept, ...added] })
+      return true
     },
     toggle(id) {
       expand(id, !get().expanded.has(id))

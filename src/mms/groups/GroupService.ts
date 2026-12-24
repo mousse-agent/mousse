@@ -567,7 +567,7 @@ export class GroupService {
   constructor(
     readonly profileId: string,
     private readonly home: string,
-    private readonly invalidate: (reason: 'send' | 'open' | 'disconnect') => void,
+    private readonly invalidate: (reason: 'send' | 'open' | 'list' | 'disconnect') => void,
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
     private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
@@ -638,7 +638,7 @@ export class GroupService {
     return this.installed()
   }
 
-  private readonly changed = (reason: 'send' | 'open' | 'disconnect' = 'disconnect') => {
+  private readonly changed = (reason: 'send' | 'open' | 'list' | 'disconnect' = 'disconnect') => {
     try {
       this.invalidate(reason)
     } catch {
@@ -813,6 +813,11 @@ export class GroupService {
   /** A change could not reach a window: every window of this profile reads its Groups again. */
   stale() {
     this.changed('disconnect')
+  }
+
+  /** A discovery added or removed Groups: every window reads only its list again, and leaves an open Group alone. */
+  relist() {
+    this.changed('list')
   }
 
   /** A window stopped showing this Group. */

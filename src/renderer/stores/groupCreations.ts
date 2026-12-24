@@ -238,7 +238,10 @@ async function take(
     if (!groups().groups.some((group) => group.groupId === groupId)) return false
     if (shown()) void groups().open(groupId)
   }
-  const { scope, request } = find(opId)!
+  const item = find(opId)!
+  const { scope, request } = item
+  // A discovery can have listed it as a Group of another device, under an id of its own: the list says which stays.
+  const twice = groups().groups.some((group) => group.discovered && group.groupId !== groupId && standsFor(item, group))
   const agentIds = groups().creation?.port.addsAgents ? request.agentIds : undefined
   const consent: AgentConsent | undefined = agentIds?.length ? { scope, opId, groupId, agentIds } : undefined
   // Saved before the creation is forgotten: a restart in between still asks.
@@ -247,6 +250,7 @@ async function take(
   // Another one of the same name is still being set up: this Group is not that one.
   for (const { request: other, known } of state().items)
     if (known) patch(other.opId, { known: [...known, groupId] })
+  if (twice) void groups().relist()
   if (consent) useGroupCreations.setState({ consents: [...state().consents, consent] })
   else offerInvite(groupId)
   return true
