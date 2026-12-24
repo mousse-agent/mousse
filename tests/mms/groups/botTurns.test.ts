@@ -135,61 +135,74 @@ describe('GroupBotRunner', () => {
 
   it('does nothing without bindings, and stops cleanly', async () => {
     const poll = vi.fn()
-    const timers = { set: vi.fn(() => 1 as never), clear: vi.fn() }
+    const timers = { once: vi.fn(), clear: vi.fn() }
     const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [], groups: { capabilities: vi.fn(async () => []) } as never, timers })
     await runner.start()
     expect(poll).not.toHaveBeenCalled()
     runner.stop()
-    expect(timers.clear).toHaveBeenCalled()
+    expect(timers.once).not.toHaveBeenCalled()
   })
 
-  it('stops trying again a bot whose key this computer lost, says so once, and still looks now and then', async () => {
+  it('stops trying again a bot whose key this computer lost, says so once, and looks again at a new message', async () => {
     const poll = vi.fn(async () => 'unheld' as const)
-    let tick: (() => void) | undefined
+    let deliver!: (event: { reason: string }) => void
     const once = vi.fn()
     const log = vi.fn()
-    const groups = { capabilities: vi.fn(async () => ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']), unwatch: vi.fn() }
-    const timers = { set: (fn: () => void) => ((tick = fn), 1 as never), clear: vi.fn(), once }
+    const groups = {
+      capabilities: vi.fn(async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']),
+      call: async () => ({ channels: [{ channelId: 'c'.repeat(32) }] }),
+      watch: async (_input: unknown, _connection: string, fn: typeof deliver) => void (deliver = fn),
+      unwatch: vi.fn()
+    }
+    const timers = { clear: vi.fn(), once }
     const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers, log })
     await runner.start()
     const started = poll.mock.calls.length
-    tick!()
+    deliver({ reason: 'message' })
     await vi.waitFor(() => expect(poll.mock.calls.length).toBe(started + 1))
     expect(once).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledTimes(1)
     runner.stop()
   })
 
-  it('polls a binding when its Group reports a new message, and on the slow backstop', async () => {
+  it('reads a binding when its Group reports a new message, and never by time', async () => {
     const poll = vi.fn(async () => 'ok' as const)
     let deliver: ((event: { reason: string }) => void) | undefined
-    let tick: (() => void) | undefined
+    const channels = Array.from({ length: 12 }, (_, i) => i.toString(16).repeat(32))
     const groups = {
       capabilities: vi.fn(async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']),
-      call: vi.fn(async () => ({ channels: [{ channelId: 'c'.repeat(32) }] })),
+      call: vi.fn(async () => ({ channels: channels.map((channelId) => ({ channelId })) })),
       watch: vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver) => {
         deliver = fn
         return {}
       }),
       unwatch: vi.fn()
     }
-    const timers = { set: vi.fn((fn: () => void) => ((tick = fn), 1 as never)), clear: vi.fn() }
-    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers })
+    vi.useFakeTimers()
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never })
     await runner.start()
-    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: ['c'.repeat(32)] }, expect.stringContaining('group-bot-bridge'), expect.any(Function))
+    // Every channel, however many there are.
+    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: channels }, expect.stringContaining('group-bot-bridge'), expect.any(Function))
     poll.mockClear()
     deliver!({ reason: 'revision' })
     expect(poll).not.toHaveBeenCalled()
     deliver!({ reason: 'message' })
     expect(poll).toHaveBeenCalledWith(binding)
-    tick!()
-    expect(poll).toHaveBeenCalledTimes(2)
+    const asked = groups.call.mock.calls.length
+    try {
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(groups.call).toHaveBeenCalledTimes(asked)
     runner.stop()
     expect(groups.unwatch).toHaveBeenCalledWith(groupId, expect.stringContaining('group-bot-bridge'))
   })
 
   /** A runner whose retries the test fires by hand. */
-  function retried(poll: () => Promise<'ok'>) {
+  function retried(poll: (binding: GroupBotBinding) => Promise<'ok'>, bound = [binding]) {
     const waits: { fn: () => void; ms: number }[] = []
     let deliver!: (event: { reason: string; error?: string }) => void
     const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver) => void (deliver = fn))
@@ -199,8 +212,8 @@ describe('GroupBotRunner', () => {
       watch,
       unwatch: vi.fn()
     }
-    const timers = { set: () => 1, clear: () => {}, once: (fn: () => void, ms: number) => waits.push({ fn, ms }) }
-    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers })
+    const timers = { clear: () => {}, once: (fn: () => void, ms: number) => waits.push({ fn, ms }) }
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => bound, groups: groups as never, timers })
     const next = async () => {
       waits.shift()!.fn()
       await new Promise((resolve) => setImmediate(resolve))
@@ -224,6 +237,59 @@ describe('GroupBotRunner', () => {
     fail = false
     await r.next()
     expect(r.waits).toHaveLength(0)
+    r.runner.stop()
+  })
+
+  it('never asks again by itself after a refusal, only when the Group or the list of Groups changes', async () => {
+    let refuse = true
+    const poll = vi.fn(async () => {
+      if (refuse) throw Object.assign(new Error('pass'), { code: 'pass_required' })
+      return 'ok' as const
+    })
+    const r = retried(poll)
+    await r.runner.start()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(r.waits).toHaveLength(0)
+    poll.mockClear()
+    r.deliver({ reason: 'revision' })
+    expect(poll).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setImmediate(resolve))
+    refuse = false
+    r.runner.wake()
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setImmediate(resolve))
+    // Allowed now: neither word reads it again.
+    r.runner.wake()
+    r.deliver({ reason: 'revision' })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(poll).toHaveBeenCalledTimes(2)
+    r.runner.stop()
+  })
+
+  it('watches again at the next word when the watch itself was refused', async () => {
+    const poll = vi.fn(async () => 'ok' as const)
+    const r = retried(poll)
+    r.watch.mockRejectedValueOnce(Object.assign(new Error('pass'), { code: 'pass_required' }))
+    await r.runner.start()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(r.watch).toHaveBeenCalledTimes(1)
+    expect(r.waits).toHaveLength(0)
+    r.runner.wake()
+    await vi.waitFor(() => expect(r.watch).toHaveBeenCalledTimes(2))
+    r.runner.stop()
+  })
+
+  it('reads every bot of a Group once its lost watch is back', async () => {
+    const second = { ...binding, botId: 'd'.repeat(32) }
+    const poll = vi.fn(async (_binding: GroupBotBinding) => 'ok' as const)
+    const r = retried(poll, [binding, second])
+    await r.runner.start()
+    await new Promise((resolve) => setImmediate(resolve))
+    poll.mockClear()
+    r.deliver({ reason: 'ended', error: 'unavailable' })
+    expect(poll).not.toHaveBeenCalled()
+    await r.next()
+    expect(poll.mock.calls.map(([b]) => b)).toEqual([binding, second])
     r.runner.stop()
   })
 
@@ -255,7 +321,7 @@ describe('GroupBotRunner', () => {
       },
       unwatch: (_groupId: string, connection: string) => void windows.delete(connection)
     }
-    const make = () => new GroupBotRunner({ bridge: { poll: async () => 'ok' as const }, bindings: () => [binding], groups: groups as never, timers: { set: () => 1, clear: () => {} } })
+    const make = () => new GroupBotRunner({ bridge: { poll: async () => 'ok' as const }, bindings: () => [binding], groups: groups as never, timers: { once: () => 1, clear: () => {} } })
     const old = make()
     const starting = old.start()
     await vi.waitFor(() => expect(opened).toHaveLength(1))
@@ -272,7 +338,7 @@ describe('GroupBotRunner', () => {
   it('starts no watch and no polls when the client lacks the bot ops', async () => {
     const poll = vi.fn()
     const groups = { capabilities: vi.fn(async () => ['groups.watch']), call: vi.fn(), watch: vi.fn(), unwatch: vi.fn() }
-    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers: { set: vi.fn(() => 1 as never), clear: vi.fn() } })
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers: { once: vi.fn(), clear: vi.fn() } })
     await runner.start()
     expect(groups.watch).not.toHaveBeenCalled()
     expect(poll).not.toHaveBeenCalled()
