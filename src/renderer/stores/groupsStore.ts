@@ -245,7 +245,7 @@ function uniqueIds(ids: string[]) {
 }
 
 /** The list row of a Group whose details were read. */
-const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
+export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   groupId: info.groupId,
   name: info.name,
   revision: info.revision,

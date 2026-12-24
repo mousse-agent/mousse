@@ -28,7 +28,8 @@ import type {
   TransferOfferResult,
   TransferStatusInput
 } from '../../shared/groups'
-import { useGroupsStore, type GroupsState, type GroupView } from './groupsStore'
+import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
+import { otherGroups } from './otherGroups'
 import { showToast } from '../components/ui/Toast'
 import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
@@ -619,6 +620,41 @@ export function profileGroups(profile: string) {
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
   const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
+  // The other listed Groups, for their unread counts.
+  const others = otherGroups({
+    watch: (groupId, channelIds) => request('groups.watch', { groupId, channelIds }),
+    unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
+    read: (groupId) => call('groups.info', { groupId }),
+    held: () => watchInFlight,
+    show(info) {
+      if (!current() || state().chat !== chat) return
+      const { groups, view } = state()
+      const before = groups.find((g) => g.groupId === info.groupId)
+      if (!before || BigInt(info.revision) < BigInt(before.revision)) return
+      // Of the Group on screen only the counts: its details are read with its view. The open channel is being read.
+      const shown = info.groupId === state().target?.groupId
+      const next = shown
+        ? {
+            ...before,
+            channels: before.channels.map((c) => {
+              const unread = info.channels.find((now) => now.channelId === c.channelId)?.unread
+              return unread === undefined || c.channelId === view?.channel.channelId ? c : { ...c, unread }
+            })
+          }
+        : { ...before, ...summaryOf(info, before.hosted) }
+      useGroupsStore.setState({ groups: groups.map((g) => (g === before ? next : g)) })
+    }
+  })
+  const followOthersNow = () => {
+    if (watchable && current() && ready && state().chat === chat) followOthers()
+  }
+  function followOthers() {
+    const listed = state().groups.filter((g) => !g.discovered && !g.unreachable)
+    others.follow(
+      listed.map((g) => ({ groupId: g.groupId, channelIds: g.channels.map((c) => c.channelId) })),
+      watching ?? state().target?.groupId ?? null
+    )
+  }
   function clearWatchRetry() {
     if (watchRetryTimer !== undefined) {
       clearTimeout(watchRetryTimer)
@@ -672,6 +708,7 @@ export function profileGroups(profile: string) {
       (reply) => {
         if (token !== generation || watching !== target) return
         watchInFlight = false
+        queueMicrotask(followOthersNow)
         watchOpenedAt = Date.now()
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
@@ -699,6 +736,7 @@ export function profileGroups(profile: string) {
       (error: unknown) => {
         if (token !== generation || watching !== target) return
         watchInFlight = false
+        queueMicrotask(followOthersNow)
         covered = null
         interrupted = true
         const full = (error as { code?: string } | null)?.code === 'limit'
@@ -708,8 +746,10 @@ export function profileGroups(profile: string) {
       }
     )
   }
-  function unwatch() {
+  /** `keep`: the Group is still listed, so its watch goes on for its unread counts. */
+  function unwatch(keep = false) {
     const groupId = watching
+    const kept = keep && covered && state().groups.find((g) => g.groupId === groupId && !g.unreachable)
     clearWatchRetry()
     watchInFlight = false
     watchOpenedAt = 0
@@ -718,11 +758,19 @@ export function profileGroups(profile: string) {
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
-    if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
+    if (kept) others.adopt(kept.groupId, kept.channels.map((c) => c.channelId))
+    else if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
   }
   // Follows the Group the window shows. A refresh clears the view for a moment but keeps the target, so it keeps the watch.
   function follow() {
-    if (!watchable || !current() || !ready || state().chat !== chat) return void (watching && unwatch())
+    if (!watchable || !current() || !ready || state().chat !== chat) {
+      others.reset()
+      return void (watching && unwatch())
+    }
+    followShown()
+    followOthers()
+  }
+  function followShown() {
     const target = state().target?.groupId ?? null
     if (target === watching) {
       // Another channel of the watched Group: live only if the watch covers it.
@@ -735,7 +783,7 @@ export function profileGroups(profile: string) {
       }
       return
     }
-    if (watching) unwatch()
+    if (watching) unwatch(true)
     const view = state().view
     if (!target || view?.group.groupId !== target) return
     watching = target
@@ -760,7 +808,10 @@ export function profileGroups(profile: string) {
     const done = current() && (await state().relist())
     if (asked !== owed || !owed) return
     if (done) owed = 0
-    if (done) reconnectNow()
+    if (done) {
+      reconnectNow()
+      others.wake()
+    }
   }
   /** What kept an owed list from being read is over: another read ended, or the Groups are connected or online again. */
   function owedCanRun(now: GroupsState, before: GroupsState) {
@@ -772,9 +823,11 @@ export function profileGroups(profile: string) {
     if (pageHidden()) return
     onFocusSync()
     reconnectNow()
+    others.wake()
   }
   function changed(event: GroupWatchEvent) {
-    if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
+    if (!current() || !watchable || state().chat !== chat) return
+    if (event.groupId !== watching) return others.changed(event)
     const view = state().view
     if (event.reason === 'message') {
       if (event.mentions?.length && event.messageId) {
@@ -785,6 +838,7 @@ export function profileGroups(profile: string) {
         if (group) chat.recordMentions(group, event.channelId, event.head, event.messageId, event.mentions)
       }
       if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
+      else others.read(event.groupId)
       state().bumpTransferSignal()
     } else if (event.reason === 'read') {
       // Read-position sync updates `maxRead` monotonically without pausing live updates.
@@ -1110,6 +1164,7 @@ export function profileGroups(profile: string) {
           first = undefined
           probing = false
           if (watching) unwatch()
+          others.reset()
           chat.outbox.interrupt()
           notify()
         } else {
@@ -1125,6 +1180,7 @@ export function profileGroups(profile: string) {
       clearTimeout(askLater)
       off.forEach((stop) => stop?.())
       unwatch()
+      others.reset(true)
       park(profile, chat.outbox.park())
       live = false
       if (state().chat === chat) void state().connect(profile, null)
