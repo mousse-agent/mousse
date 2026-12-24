@@ -49,6 +49,7 @@ const windowDeps: PhoneSpeechDeps = {
       : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
   setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
+  setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
   transcribe: (...args) => {

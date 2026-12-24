@@ -26,6 +26,7 @@ import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSet
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { useAppStore } from '../stores/appStore'
+import { modelThereText, RemoteModelSelect, useModelsThere } from './RemoteModelSelect'
 import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
 import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences, voiceFor } from './speechPreferences'
 import { VocabularySetting, rescoresVocabulary, usesVocabulary } from './VocabularySetting'
@@ -219,10 +220,18 @@ function ReadAloudSpeechSettings({
   const showServiceSelector = computers.length > 0 || remoteNode !== null
 
   const speaks = selection ? voiceAbility(selection).speak : undefined
+  const there = useModelsThere(remoteNode, remoteComputer?.online === true, 'readAloud')
   const voices = speaks?.voices ?? []
   const voice = selection ? voiceFor(preferences, selection) : undefined
   const playRemoteSample = (): void => toggle(REMOTE_PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: remoteNode ?? null })
   const playSample = (): void => toggle(PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: null })
+
+  /** A sample that is playing starts again with what was just chosen. */
+  const replayRemoteSample = (): void => {
+    if (!remotePlaying) return
+    stop()
+    playRemoteSample()
+  }
 
   const chooseVoice = (voiceId: string): void => {
     if (!selection) return
@@ -242,7 +251,7 @@ function ReadAloudSpeechSettings({
           anchor="speech-read-aloud-service"
           description={
             remoteNode
-              ? `Reads messages using ${remoteComputer?.name ?? 'another computer'}'s read aloud model.`
+              ? `Reads messages aloud on ${remoteComputer?.name ?? 'another computer'}.`
               : 'Choose which computer turns text into speech.'
           }
           htmlFor={serviceSelectId}
@@ -272,11 +281,14 @@ function ReadAloudSpeechSettings({
             ) : !remoteComputer ? (
               'This computer is no longer available. Switch back to this computer or pick another.'
             ) : (
-              `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`
+              modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`)
             )
           }
           control={
             <>
+              {remoteComputer && (
+                <RemoteModelSelect name={remoteComputer.name} label={`Read aloud model on ${remoteComputer.name}`} there={there} onChange={replayRemoteSample} />
+              )}
               {remoteComputer && (
                 <button
                   type="button"
@@ -304,6 +316,24 @@ function ReadAloudSpeechSettings({
                 )}
               </button>
             </>
+          }
+        />
+      )}
+      {remoteComputer && there.asked && there.voices.length > 0 && (
+        <SettingsRow
+          title={`Voice on ${remoteComputer.name}`}
+          description="Only for what this computer reads aloud there."
+          control={
+            <Select
+              ariaLabel={`Voice on ${remoteComputer.name}`}
+              value={there.voice ?? ''}
+              filterAfter={FILTER_AFTER}
+              onChange={(voiceId) => {
+                there.setAsked({ ...there.asked!, voice: voiceId })
+                replayRemoteSample()
+              }}
+              options={there.voices.map((option) => ({ value: option.id, label: option.label }))}
+            />
           }
         />
       )}
@@ -434,6 +464,8 @@ function DictationSpeechSettings({
   const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
   const showServiceSelector = computers.length > 0 || remoteNode !== null
 
+  const there = useModelsThere(remoteNode, remoteComputer?.online === true, 'dictation')
+
   // Every model writes vocabulary terms once one is picked; Parakeet also weighs them while decoding.
   const vocabularyApplies = usesVocabulary(selection)
   const modelDescription = remoteNode
@@ -470,17 +502,20 @@ function DictationSpeechSettings({
               ? `${remoteComputer.name} is offline. Reconnect it or switch back to this computer.`
               : !remoteComputer
                 ? 'This computer is no longer available. Switch back to this computer or pick another.'
-                : `Uses ${remoteComputer.name}'s dictation model and vocabulary.`
+                : modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s dictation model and vocabulary.`)
           }
           control={
             remoteComputer ? (
-              <button
-                type="button"
-                className="settings-btn"
-                onClick={() => onOpenComputer(remoteComputer.node)}
-              >
-                Configure
-              </button>
+              <>
+                <RemoteModelSelect name={remoteComputer.name} label={`Dictation model on ${remoteComputer.name}`} there={there} />
+                <button
+                  type="button"
+                  className="settings-btn"
+                  onClick={() => onOpenComputer(remoteComputer.node)}
+                >
+                  Configure
+                </button>
+              </>
             ) : undefined
           }
         />
