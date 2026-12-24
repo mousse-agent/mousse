@@ -27,7 +27,7 @@ export const REQUEST_ANSWER_KINDS: Readonly<Record<RequestKind, { tool: string; 
   },
   relay: {
     tool: 'question_answer',
-    is: "a question the bot's work asked its owner",
+    is: "a question the bot asked its owner",
     who: "The bot's chat turn only, passing on the answer its owner gave in the chat."
   }
 })
@@ -116,7 +116,7 @@ const ANSWERS_SCHEMA: JsonSchema = {
 const DESCRIPTION = 'Answer a request another agent is waiting on, by its requestId. Its kind comes from the id. A question or approval of your own subagent (from its question notice, or thread_send\'s needs_answer): only you, its direct parent, answer it. A pending question or approval of another thread (thread_list lists them with their option ids): its transcript shows an agent answered it, and text you write reaches it labelled as yours, not the user\'s. You approve only what your own permission mode allows without asking, never "always for this thread", never your own thread\'s request. A request the provider asks for itself (its own safety check, a path outside the allowed folders, one of the user\'s own ask rules) and one on another computer are the user\'s alone and are refused. If someone answered first you get already_answered with who decided what, and nothing changes.'
 
 /** A bot's own kind; the bot's text for the approvals of threads it reaches is that tool's (`approval_respond`). */
-const RELAY_DESCRIPTION = 'Answer a request someone is waiting on, by its requestId. When your owner answers in the chat a question your work waits on (your situation lists each one, with its id), pass their answer on as answer: only their answer, in their words, never your own guess; if their words could answer more than one question, ask them which first.'
+const RELAY_DESCRIPTION = 'Answer a request someone is waiting on, by its requestId. When your owner answers in the chat a question your work waits on or one you asked there that is still open (your situation lists each one, with its id), pass their answer on as answer: only their answer, in their words, never your own guess; if their words could answer more than one question, ask them which first.'
 
 const INPUT_SCHEMA: JsonSchema = {
   type: 'object',
@@ -124,7 +124,7 @@ const INPUT_SCHEMA: JsonSchema = {
     requestId: { type: 'string', description: 'The request\'s id.' },
     thread: { type: 'string', description: 'The thread that asked (optional: the id names it; checked when given).' },
     answers: ANSWERS_SCHEMA,
-    answer: { type: 'string', description: 'A bot only: its owner\'s answer to a question its work asked, in their words.' },
+    answer: { type: 'string', description: 'A bot only: its owner\'s answer to a question it asked, in their words.' },
     ownerReply: OWNER_REPLY_SCHEMA,
     clientRequestId: CLIENT_REQUEST_ID_SCHEMA
   },

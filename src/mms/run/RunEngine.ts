@@ -526,6 +526,8 @@ export interface DelegationHost {
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
   /** Waits for the folder a fork of the thread reads, or rejects saying it does not answer. Never under the thread's lock. */
   waitForForkFolder?(sourceThreadId: string): Promise<void>
+  /** Gives the new fork its own copies of the files its messages carry. */
+  keepForkFiles?(threadId: string, sourceThreadId: string): Promise<void>
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -2316,8 +2318,8 @@ un_time_limits). */
 
   /**
    * `thread.fork` (SPEC §16.2), under the source thread's mutex: replay the receipt, or resolve the
-   * source run (forkable statuses only), create the fork thread (host callback, before the
-   * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
+   * source run (forkable statuses only), create the fork thread and its copies of the conversation's files (host
+   * callbacks, before the transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
    * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
    * Pinning reads the source's folder, so a new fork first waits for the folder outside the mutex: one that never
@@ -2351,6 +2353,7 @@ un_time_limits). */
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
         created = true
+        await host.keepForkFiles?.(threadId, input.sourceThreadId)
         const pinned = !input.sideChat && Boolean(await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId))
         accepted = this.store.db.transaction((): ForkAccepted => {
           this.delegations.createLineage({

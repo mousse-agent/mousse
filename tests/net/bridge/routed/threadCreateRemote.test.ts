@@ -337,7 +337,7 @@ describe('thread_create on another computer (issue #1160)', () => {
 
     it('not allowed there: that computer lets no agent of this one work on it', async () => {
       const body = await refusal({}, {}, () => policy.set(t.callerNode, { agentReach: 'none' }))
-      expect(body).toMatchObject({ code: 'computer_not_allowed', refused: { code: 'scope_denied', retry: 'never' } })
+      expect(body).toMatchObject({ code: 'computer_not_allowed', refused: { code: 'scope_denied', retry: 'after_change' } })
       // Which computer holds it, at what access level, and where a person changes it.
       expect(body.message).toMatch(/gives this computer “Custom” access, which does not let agents here change any thread there\. A person can change it on .+, in Settings → Devices/)
     }, 120_000)

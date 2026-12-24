@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import {
   handedFileType,
@@ -10,11 +9,13 @@ import {
   MAX_HANDED_FILES,
   type HandedFile
 } from '../../shared/handedFiles'
+import { keepShownFile, openPlain } from '../threadFiles/keepCopy'
 
 /**
  * The check behind `files_attach` (docs/plans/handed-files.md): each file the model names is opened for reading, must be
- * a regular file, and must fit on the reply. What passes becomes a record; what doesn't is named with its reason, so the
- * model is never told the person sees a file they don't.
+ * a regular file, and must fit on the reply. What passes is copied into the thread's folder and becomes a record; what
+ * doesn't is named with its reason, so the model is never told the person sees a file they don't. The answer comes once
+ * the copies are on disk, so the model may delete its file, or its worktree, right after.
  */
 
 export interface HandedFilesAnswer {
@@ -47,15 +48,19 @@ export function wantedFiles(args: Record<string, unknown>): Wanted[] {
   })
 }
 
-/** Opened and read: the file's record, or why it can't be handed over. */
-async function recordOf(path: string, wanted: Wanted, newId: () => string): Promise<HandedFile | string> {
+/** Opened, read and kept in `threadDir`: the file's record, or why it can't be handed over. */
+async function recordOf(path: string, wanted: Wanted, newId: () => string, threadDir: string | undefined): Promise<HandedFile | string> {
   let handle: FileHandle
+  let real: string
   try {
     // Looked at before it is opened, and opened without waiting (where the system can), so a pipe never holds the call.
     const found = await stat(path)
     if (found.isDirectory()) return 'That is a folder. Attach the files in it instead.'
     if (!found.isFile()) return 'That is not a regular file.'
-    handle = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    // Links are followed once, here. Kept so a later read can tell the path still leads to this file, not to one a link
+    // swapped in (`read.ts`).
+    real = await realpath(path)
+    handle = await openPlain(real)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return 'There is no file at that path.'
@@ -70,12 +75,13 @@ async function recordOf(path: string, wanted: Wanted, newId: () => string): Prom
     const head = Buffer.alloc(Math.min(HEAD_BYTES, opened.size))
     if (head.length) await handle.read(head, 0, head.length, 0)
     const name = (wanted.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS)
-    // Kept so a later read can tell the path still leads to this file, not to one a link swapped in (`read.ts`).
-    const real = await realpath(path)
+    const copy = threadDir ? await keepShownFile(threadDir, handle, path, real) : undefined
+    const { size, mtime } = copy?.was ?? opened
     return {
-      id: newId(), name, path, size: opened.size, modifiedAt: opened.mtime.toISOString(), type: handedFileType(basename(path), head),
+      id: newId(), name, path, size, modifiedAt: mtime.toISOString(), type: handedFileType(basename(path), head),
       ...(wanted.caption ? { caption: wanted.caption.slice(0, MAX_HANDED_FILE_CAPTION_CHARS) } : {}),
-      realPath: real
+      realPath: real,
+      ...(copy ? { kept: copy.kept } : {})
     }
   } catch {
     return 'That file can\'t be read.'
@@ -86,11 +92,11 @@ async function recordOf(path: string, wanted: Wanted, newId: () => string): Prom
 
 /**
  * Checks a `files_attach` call against the files the reply already holds (`held`). A relative path is read from `folder`
- * (the thread's), and refused without one. Throws `HandedFilesArgumentsError` for arguments that name no files.
+ * (the one the thread works in), and refused without one. Copies are kept in `threadDir`, the thread's own folder. Throws `HandedFilesArgumentsError` for arguments that name no files.
  */
 export async function checkHandedFiles(
   args: Record<string, unknown>,
-  input: { folder?: string; held: readonly HandedFile[]; newId?: () => string }
+  input: { folder?: string; threadDir?: string; held: readonly HandedFile[]; newId?: () => string }
 ): Promise<{ files: HandedFile[]; answer: HandedFilesAnswer }> {
   const newId = input.newId ?? (() => `hf_${randomUUID()}`)
   const files: HandedFile[] = []
@@ -102,7 +108,7 @@ export async function checkHandedFiles(
     const path = resolve(input.folder ?? '', wanted.path)
     if (taken.has(path)) { refuse('That file is already attached to this reply.'); continue }
     if (input.held.length + files.length >= MAX_HANDED_FILES) { refuse(`This reply already holds ${MAX_HANDED_FILES} files.`); continue }
-    const record = await recordOf(path, wanted, newId)
+    const record = await recordOf(path, wanted, newId, input.threadDir)
     if (typeof record === 'string') { refuse(record); continue }
     taken.add(path)
     files.push(record)

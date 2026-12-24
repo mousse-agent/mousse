@@ -23,6 +23,7 @@ import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
 import type { GitSetup } from '../shared/gitSetup'
 import { WarmChat } from './components/WarmChat'
+import { useOnboarding } from './components/onboarding/Onboarding'
 import { ChatWallpaper } from './components/ChatWallpaper'
 import { showSavedView } from './lib/warmHandover'
 
@@ -124,7 +125,9 @@ export default function App() {
   }, [setUsageOpen])
   const profileId = useAppStore((s) => s.profileId)
   const profileReady = useAppStore((s) => s.profileReady)
-  const overlayOpen = useAppStore((s) => s.settingsOpen)
+  // First-run setup covers the app as Settings does: what is typed there never reaches the message box behind it.
+  const settingUp = useOnboarding((s) => s.open)
+  const overlayOpen = useAppStore((s) => s.settingsOpen) || settingUp
   const extensionsOpen = useAppStore((s) => s.extensionsOpen)
   const railPageOpen = useAppStore((s) => s.scheduledOpen || s.usageOpen || s.extensionsOpen)
   // Installed extensions and open panels follow MMS for the bound profile (the rail's update dot reads them too).

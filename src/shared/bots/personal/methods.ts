@@ -167,7 +167,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.reminders.restore', 'bots.schedules.setPaused', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.heard', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
+  'bots.actions.answer', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
   'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
@@ -337,6 +337,8 @@ export interface BotsPersonalV2Api {
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
   /** What the owner did not hear of the bot's replies in voice chat: the bot is told with its next turn, never in the chat. */
   'bots.chat.heard': { params: { botId: string; parts: import('../../heardReply').HeardPart[] }; result: Record<string, never> }
+  /** What the device a voice chat runs on answers the bot's voice tools (`voice.ask`). `taken`: it was the one asked. */
+  'bots.chat.voiceAnswer': { params: { botId: string; askId: string; values: import('../../voiceAsk').VoiceValues }; result: { taken: boolean } }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
   /** Puts back what a bot changed in Mousse's settings (`BotSettingsCard`). The line as it is now. */

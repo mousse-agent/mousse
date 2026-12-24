@@ -1,6 +1,8 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { LocalModelFacts } from '../../src/shared/localServers'
-import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { LOCAL_PLACEHOLDER_KEY, LocalConnections } from '../../src/mms/providers/local/LocalConnections'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
 import { startRecorder } from './piRpcFixture'
 
@@ -92,4 +94,50 @@ describe('a local model server in the real Pi child', () => {
     await expect(pending).resolves.toMatchObject({ aborted: true })
     expect([spawned.length, recorder.connections()]).toEqual([0, 0])
   }, 90_000)
+
+  describe('a thinking llama.cpp model', () => {
+    const level = (effort: string) => ({ chat_template_kwargs: { enable_thinking: true }, reasoning_effort: effort })
+    const thinking = facts({ loadedWindow: 65536, reasoning: { levels: { low: level('low'), high: level('high'), xhigh: level('xhigh') }, default: 'high' } })
+    /** The definition the app gives Pi for it. */
+    const definition = (url: string) => {
+      const connections = new LocalConnections('/nonexistent', {} as never, { get: () => undefined } as never)
+      const model = { id: 'qwen', label: 'qwen', facts: thinking }
+      return [{ ...connections.modelDefinition({ id: 'mock', kind: 'llamacpp', label: 'llama.cpp', root: url, keyed: false, models: [model] }, model), provider: 'mock' }]
+    }
+    const start = (compaction = false) => setup({ models: definition, apiKey: LOCAL_PLACEHOLDER_KEY, pin: (url) => ({ origin: url, keyless: true, answerRoom: true }), localModel: () => thinking, compaction: () => compaction })
+    const bodies = (recorder: Awaited<ReturnType<typeof start>>['recorder']) => chats(recorder.requests).map((request) => JSON.parse(request.body) as Record<string, any>)
+
+    it("runs at the server's default, then at the level each turn names or the nearest one, each with room to answer", async () => {
+      const { engine, recorder, project } = await start()
+      recorder.respond(script([{ text: 'hello' }]))
+      for (const [model, effort] of [['qwen', 'high'], ['qwen:xhigh', 'xhigh'], ['qwen:medium', 'high'], ['qwen:max', 'xhigh']]) {
+        const turn = harness(project, { model, threadId: model })
+        await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+        const body = bodies(recorder).at(-1)!
+        expect(body, model).toMatchObject(level(effort!))
+        expect(body.max_tokens).toBeGreaterThan(24_576)
+        expect(body.thinking_budget_tokens).toBe(Math.floor(body.max_tokens * 0.75))
+      }
+    }, 90_000)
+
+    it('in a nearly full chat the reply fits what is left, and the summary of a full one, still have room to answer', async () => {
+      const { engine, recorder, project } = await start(true)
+      writeFileSync(join(project, 'a.txt'), 'some words on a line of the file\n'.repeat(1400))
+      const read = { tool: { name: 'read', args: { path: 'a.txt' } } }
+      // The server counts 50,000 tokens at the end: past Pi's compaction point (the window less 16,384).
+      recorder.respond(script([read, { ...read, promptTokens: 20_000 }, { ...read, promptTokens: 35_000 }, { text: 'done', promptTokens: 50_000 }, { text: 'a summary' }]))
+      const turn = harness(project, { model: 'qwen', prompt: `Remember this. ${'word '.repeat(6_000)}` })
+      await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+      const sent = bodies(recorder)
+      // Four steps of the turn, then the summary.
+      expect(sent).toHaveLength(5)
+      expect(JSON.stringify(sent[4]!.messages)).toContain('context summarization assistant')
+      const caps = sent.map((body) => body.max_tokens as number)
+      expect(caps[3]).toBeLessThan(65536 - 35_000 - 4096)
+      for (const [index, body] of sent.entries()) {
+        expect(caps[index], `${index}`).toBeGreaterThan(12_000)
+        expect(body.thinking_budget_tokens, `${index}`).toBe(Math.floor(caps[index]! * 0.75))
+      }
+    }, 90_000)
+  })
 })

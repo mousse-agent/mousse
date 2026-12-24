@@ -30,6 +30,7 @@ import {
   entryBaseUrl,
   type ClaudeApiKeyChecker
 } from '../claude/apiKey'
+import { installClaudeCode } from '../claude/nativeInstall'
 import { cliNames, ownedLaunchEnv, ownedUserEnv } from '../env'
 import { CLAUDE_NATIVE_TOOLS } from '../claude/botTurn'
 import { claudeSandboxSupport } from '../../bots/sandbox/claudeSupport'
@@ -219,7 +220,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     brewName: 'claude-code',
     multiInstance: true,
     privateHome: true,
-    canInstall: false,
+    canInstall: true,
     customModels: true,
     // Thread titles, branch names, pull request drafts, commit messages: one turn with no tool offered and one request
     // on the wire (`service.oneShotTransport`). Held, or best-effort where managed settings can enforce hooks.
@@ -341,6 +342,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
 
       /** The sign-in terminal that is running, so removing the instance can end it. */
       let activeRun: PtyRun | undefined
+      let installing: AbortController | undefined
       /**
        * An entry on the user's own home (the built-in one, or an added one without a home of its own)
        * signs in from Mousse too: the same `claude auth login`, in that home. API-key and locked
@@ -520,6 +522,22 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
         },
         signIn: privateHome || inAppOnDefaultHome ? signInInTerminal : (session, cwd) => service.login(session, cwd),
         signOut: privateHome ? signOutOfHome : () => service.logout(),
+        // The user's own Claude Code, by Anthropic's installer: never inside an entry's private home.
+        install: async (onProgress) => {
+          const abort = (installing = new AbortController())
+          const { CLAUDE_CONFIG_DIR: _own, ...userEnv } = context.env.env
+          try {
+            await installClaudeCode({ env: privateHome ? { ...context.env, env: userEnv } : context.env, staging: join(context.stateDir, 'install'), onProgress, signal: abort.signal })
+          } catch (error) {
+            throw abort.signal.aborted ? new Error('Install cancelled') : error
+          } finally {
+            installing = undefined
+          }
+        },
+        cancelInstall: () => {
+          installing?.abort()
+          return installing !== undefined
+        },
         warm: (threadId) => service.warm(threadId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),

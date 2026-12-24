@@ -36,6 +36,7 @@ import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile, webImageAddress } from '../../../shared/replyImages'
 import type { HeardPart } from '../../../shared/heardReply'
+import type { VoiceValues } from '../../../shared/voiceAsk'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -55,7 +56,7 @@ import {
   type BotDeviceChoice,
   type NewBotAccess
 } from '../../../shared/bots/personal/deviceAccess'
-import { cardAnswersOf, cardAnswerText, lateAnsweringLine, plainChoices, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
+import { cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
@@ -286,15 +287,6 @@ export function answeringLine(question: string): string {
   return `(Answering your question: "${cutQuote(question)}")`
 }
 
-/**
- * The line before an owner's message that did not answer the bot's open question (it moved on): what was asked, and
- * that the bot asks again if it still needs to know.
- */
-export function movedOnLine(spec: Pick<BotQuestionSpec, 'question' | 'choices' | 'other'>): string {
-  const choices = plainChoices(spec)
-  return `(You had asked: "${cutQuote(spec.question)}"${choices ? ` (${choices})` : ''}. If this message answers it, go on from there; if you still need to know, ask again.)`
-}
-
 /** A quoted message as one line, cut to `REPLY_QUOTE_CHARS`. */
 function cutQuote(value: string): string {
   const text = value.replace(/\s+/g, ' ').trim()
@@ -423,12 +415,15 @@ export class BotChatService {
   }
 
   /**
-   * Whether a question the bot's chat waits on still holds what was said to it: it is open, or its answer has a turn
-   * that has not started, which the words follow. A thread's question it showed, and one its work asked, hold nothing.
+   * Whether a question the bot's chat waits on still holds what was said to it: it is open and the owner has written
+   * nothing past it since it was shown, or its answer has a turn that has not started, which the words follow. A thread's
+   * question it showed, and one its work asked, hold nothing.
    */
   private spokenHeldBack(botId: string): boolean {
+    const past = this.store.ownerWrotePastSeq(botId)
     // A chat Group's question is asked there, not on this chat's screen.
-    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')) ||
+    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')
+      && (this.store.message(question.messageId!)?.seq ?? 0) > past) ||
       this.store.laneActivations(botId, 'chat', ['queued']).some((row) => row.idempotencyKey.startsWith('answer:') || row.idempotencyKey.startsWith('question:'))
   }
 
@@ -1163,7 +1158,7 @@ export class BotChatService {
 
   /**
    * `bots.questions.answer`: the owner taps one of a question's answers. It is their reply to the question's bubble, the
-   * same as writing it (it answers the question, moves past any other open one and starts or continues a chat turn), but
+   * same as writing it (it answers that question, leaves any other open, and starts or continues a chat turn), but
    * the turn it starts is not one the owner's own words started (`answer:`, not `chat:`): the label is the bot's words,
    * so it never lets the bot switch models. A question already answered, or no
    * longer open, is refused before anything is written. A repeat of `clientRequestId` returns the first answer.
@@ -1265,7 +1260,7 @@ export class BotChatService {
   /**
    * The owner answers a question the bot's work waits on (issue #1123): a tap (`choice`), or a reply in their own words
    * on its bubble. It is their answer to that work, not a chat message: their row belongs to the work (its activation,
-   * lane run), no chat turn starts, and no chat question is moved past. In one transaction the question is answered and
+   * lane run), and no chat turn starts. In one transaction the question is answered and
    * the work goes on once a run slot is free (`answerWorkInTx`); answering one question wakes only its own work. A tap
    * stays the bot's label, never the owner's own words, and grants nothing. After the work went on with its default, the
    * answer reaches it as a note while it still runs or waits (`lateWorkAnswerInTx`), and `chat` says it ended: the
@@ -1333,7 +1328,8 @@ export class BotChatService {
 
   /**
    * A question of this bot whose bubble is shown and that a tap may answer: open, or one the bot went ahead on with its
-   * default and the owner hasn't answered late yet. One the owner moved on from (a chat's) is closed.
+   * default and the owner hasn't answered late yet. One an older build closed when the owner wrote something else
+   * (`moved_on`) stays closed.
    */
   private questionToAnswer(botId: string, questionId: string): BotQuestionRow {
     const question = this.store.question(questionId)
@@ -1365,7 +1361,7 @@ export class BotChatService {
 
   /**
    * The owner's message, written or tapped (`tap`): its row and journal row first, in one transaction with what it does
-   * to the bot's questions (it answers the one its reply names, or the one tapped, and moves past any other open one)
+   * to the bot's questions (it answers the one its reply names, or the one tapped, and leaves every other open)
    * and with the chat turn it queues or joins; then the queued turn starts. `message` is the saved row; `started` settles
    * once the turn has started (or the message joined one). What `started` does synchronously (the queued turn taking the
    * lane) runs before this returns, so messages keep their order however the caller waits.
@@ -1422,7 +1418,7 @@ export class BotChatService {
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined
-    let touched: BotQuestionRow[] = []
+    let touched: BotQuestionRow | undefined
     // The chat turn this message joins, when the owner writes while the bot answers them (or before that turn starts).
     let joined: string | undefined
     // The same request saved meanwhile: two sends of it (a device sending again before the first was answered) both
@@ -1477,15 +1473,14 @@ export class BotChatService {
         })
         if (answering) this.store.answerQuestion(answering.id, card ? { by: 'owner', card } : tap && 'choice' in tap ? { choice: tap.choice, by: 'owner', tapped: true } : { text, by: 'owner' }, posted.id)
         if (late) this.store.lateAnswer(late.id, tap && 'choice' in tap ? { choice: tap.choice, tapped: true } satisfies BotQuestionLateAnswer : { text }, posted.id)
-        // Any other question still open is moved past: the owner wrote something else, and the bot hears what it had asked.
-        // The ones asked with the question answered stay open: the owner answers a batch one tap at a time.
-        const moved = this.store.moveOnQuestions(input.botId, posted.id, answers)
-        touched = [...(answers ? [answers] : []), ...moved]
+        // Every other question stays open, with its buttons and its default: this message says nothing of it. The bot reads
+        // which are open in its situation (`BotEngine.openQuestionLines`), and settles one these words answer after all.
+        touched = answers
         const body = messageInput({ id: posted.id, botId: input.botId, text, attachments: saved, replyTo: replyTo?.id ?? null, ...(answers ? { questionId: answers.id } : {}) }, (id) => this.store.message(id), (id) => this.store.question(id))
         // The late answer's line quotes the question and the default: kept with the question, so forgetting the bubble
         // finds it in the turn this message starts or continues.
         if (late) this.store.recordQuestionCopy(late.id, activationId, lateLineOf(this.store.question(late.id) ?? late))
-        prompt = [...moved.map((question) => movedOnLine(question.spec)), body].join('\n\n')
+        prompt = body
         // A message that joins a turn is read by it as it answers, or with its request: it starts no turn of its own.
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
@@ -1513,8 +1508,8 @@ export class BotChatService {
     }
     // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
     if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text)
-    // The bubbles of the questions it answered or moved past show it, in every window.
-    for (const question of touched) for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
+    // The bubble of the question it answered shows it, in every window.
+    if (touched) for (const row of this.store.messagesForQuestion(touched.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
     if (held) {
       this.releaseSpokenSoon(input.botId)
@@ -1687,6 +1682,11 @@ export class BotChatService {
   noteHeard(botId: string, parts: HeardPart[]): Record<string, never> {
     this.engine.ownerHeard(botId, parts)
     return {}
+  }
+
+  /** `bots.chat.voiceAnswer`: what a device answers the bot's voice tools; only the one that was asked is taken. */
+  voiceAnswer(botId: string, askId: string, values: VoiceValues, from?: string): { taken: boolean } {
+    return { taken: this.engine.ownerVoiceAnswer(botId, askId, values, from) }
   }
 
   /** `bots.chat.markRead`: the owner has read up to `seq`. */

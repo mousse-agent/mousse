@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onboarding/Onboarding'
 import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
 import { applyOperationEvent, applySnapshot, stopPendingSignIns, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { takePendingAddProvider } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { Project } from '../../src/shared/types'
@@ -374,6 +375,65 @@ describe('Set up Mousse', () => {
     expect(created).not.toHaveBeenCalled()
   })
 
+  it('installs an agent that is missing and then opens its sign-in', async () => {
+    const missing = { install: { state: 'not_installed', canInstall: true }, auth: { state: 'signed_out', canSignIn: true } } as const
+    entries = [snapshot(missing)]
+    const instances = window.mousse.providers.instances
+    const operation = { operationId: 'op-install', instanceId: 'claude', kind: 'install' } as const
+    instances.install = vi.fn(async () => operation)
+    instances.recheck = vi.fn(async () => snapshot({ auth: { state: 'signed_out', canSignIn: true } }))
+    instances.signIn = vi.fn(async () => ({ operationId: 'op-in', instanceId: 'claude', kind: 'sign_in' as const }))
+    await mount()
+    await start('guided')
+    await click('Next')
+    expect(rowOf('Claude Code')?.textContent).toContain('Continue with Claude')
+    await click('Install')
+    expect(instances.signIn).not.toHaveBeenCalled()
+    act(() => applyOperationEvent({ ...operation, phase: 'completed' }))
+    await settle()
+    expect(instances.signIn).toHaveBeenCalledWith('claude')
+    expect(page()?.querySelector('[role="dialog"]')?.textContent).toContain('Sign in to Claude Code')
+  })
+
+  it('does not open a sign-in after an install when another AI is connected by then', async () => {
+    entries = [
+      snapshot({ install: { state: 'not_installed', canInstall: true }, auth: { state: 'signed_out', canSignIn: true } }),
+      snapshot({ driver: 'antigravity', instanceId: 'antigravity', displayName: 'Antigravity', auth: { state: 'signed_out', canSignIn: true } })
+    ]
+    const instances = window.mousse.providers.instances
+    const operation = { operationId: 'op-install', instanceId: 'claude', kind: 'install' } as const
+    instances.install = vi.fn(async () => operation)
+    instances.recheck = vi.fn(async () => snapshot({ auth: { state: 'signed_out', canSignIn: true } }))
+    instances.signIn = vi.fn()
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Install')
+    act(() => applySnapshot(snapshot({ driver: 'antigravity', instanceId: 'antigravity', displayName: 'Antigravity' })))
+    act(() => applyOperationEvent({ ...operation, phase: 'completed' }))
+    await settle()
+    expect(instances.recheck).toHaveBeenCalled()
+    expect(instances.signIn).not.toHaveBeenCalled()
+  })
+
+  it('puts the Codex Mousse installs in place of the one it did not find, and opens its sign-in', async () => {
+    const codex = { driver: 'codex', displayName: 'Codex' } as const
+    entries = [snapshot({ ...codex, instanceId: 'codex', install: { state: 'not_installed', canInstall: false }, auth: { state: 'unknown' } })]
+    const instances = window.mousse.providers.instances
+    instances.add = vi.fn(async () => snapshot({ ...codex, instanceId: 'codex:codex', builtIn: false, auth: { state: 'signed_out', canSignIn: true } }))
+    instances.install = vi.fn(async () => ({ operationId: 'op-install', instanceId: 'codex:codex', kind: 'install' as const }))
+    instances.remove = vi.fn(async () => {}) as never
+    instances.signIn = vi.fn(async () => ({ operationId: 'op-in', instanceId: 'codex:codex', kind: 'sign_in' as const }))
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Install')
+    expect(instances.add).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    expect(instances.remove).toHaveBeenCalledWith('codex')
+    expect(instances.signIn).toHaveBeenCalledWith('codex:codex')
+    expect([...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent)).toEqual(['Codex'])
+  })
+
   it('recovers from a failed account check without leaving setup', async () => {
     const read = vi.spyOn(window.mousse.providers, 'snapshots').mockRejectedValueOnce(new Error('offline'))
     await mount()
@@ -597,6 +657,8 @@ describe('Set up Mousse', () => {
     await toPage('Connect an AI')
     await click('Add key')
     expect(useAppStore.getState().settingsOpen).toBe(true)
+    // Settings closes with Add provider, back to setup.
+    expect(takePendingAddProvider()).toEqual({ andReturn: true })
     act(() => useAppStore.getState().setSettingsOpen(false))
   })
 

@@ -15,6 +15,11 @@ export interface LocalPin {
   keyless: boolean
   /** Fields added to every chat request body (Unsloth Studio's `enable_tools: false`). */
   extraBody?: Record<string, unknown>
+  /**
+   * llama.cpp stops thinking only at a budget, and thoughts and answer share `max_tokens`: a chat request that turns
+   * thinking on gets three quarters of its `max_tokens` to think in, so the answer always has the rest.
+   */
+  answerRoom?: boolean
 }
 
 export class LocalRequestRefused extends Error {
@@ -32,7 +37,7 @@ function urlOf(input: string | URL | Request): URL {
 
 /**
  * A `fetch` held to `pin`: another origin is refused before anything is sent, a redirect is an error (never
- * followed), a keyless connection's `Authorization` is removed, and `extraBody` is merged into JSON chat bodies.
+ * followed), a keyless connection's `Authorization` is removed, and `extraBody` and `answerRoom` are applied to JSON chat bodies.
  */
 export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => globalThis.fetch(input, init)): LocalFetch {
   const origin = new URL(pin.origin).origin
@@ -42,10 +47,13 @@ export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => g
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (pin.keyless) headers.delete('authorization')
     let body = init?.body ?? undefined
-    if (pin.extraBody && typeof body === 'string' && /\/chat\/completions$/.test(url.pathname)) {
+    if ((pin.extraBody || pin.answerRoom) && typeof body === 'string' && /\/chat\/completions$/.test(url.pathname)) {
       try {
-        const parsed = JSON.parse(body) as unknown
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = JSON.stringify({ ...(parsed as Record<string, unknown>), ...pin.extraBody })
+        const parsed = JSON.parse(body) as { max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } } | null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const thinks = pin.answerRoom && parsed.max_tokens && parsed.chat_template_kwargs?.enable_thinking
+          body = JSON.stringify({ ...parsed, ...(thinks ? { thinking_budget_tokens: Math.floor(parsed.max_tokens! * 0.75) } : {}), ...pin.extraBody })
+        }
       } catch {
         // Not JSON: sent as it is.
       }

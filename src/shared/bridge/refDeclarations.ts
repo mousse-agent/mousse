@@ -169,7 +169,8 @@ export const BOT_EVENT_REFS = Object.freeze({
   'bots.changed': { bots: ['botId', 'bot.id', 'grant'], keys: 'bot', at: 'bot' },
   'bots.activity': { bots: ['botId'] },
   'bots.reply': { bots: ['botId'], text: ['text'] },
-  'bots.usage': { bots: ['botId'] }
+  'bots.usage': { bots: ['botId'] },
+  'voice.ask': { bots: ['botId'] }
 } satisfies Record<string, EventRefs>)
 export type BotEventType = keyof typeof BOT_EVENT_REFS
 
@@ -288,6 +289,8 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'bots.changed': BOT_EVENT_REFS['bots.changed'],
   'bots.activity': BOT_EVENT_REFS['bots.activity'],
   'bots.reply': BOT_EVENT_REFS['bots.reply'],
+  // A thread's, or (`BOT_EVENT_REFS`) a bot's.
+  'voice.ask': { keys: 'routed', threads: ['threadId'], bots: ['botId'] },
   // Read from the view as `questions.pending` and `questions.cleared`.
   'questions.updated': KEYS,
   'questions.pending': KEYS,

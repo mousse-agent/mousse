@@ -76,7 +76,7 @@ export class BridgeProfileService {
   /** Notifications here for those bots, as this computer's own bots notify. */
   readonly remoteTellings: RemoteBotTellings
   readonly botRouter: BotRouter
-  /** This computer's bots' browsers as the phone apps released before the native browser watch and use them (`mousse.botview`). */
+  /** This computer's bots' browsers as the user's phones and other computers watch and use them (`mousse.botview`). */
   readonly botViews: LegacyBotBrowsers
   /** This computer's threads' browsers as the user's other computers and phones watch and use them (`browser.view.*`). */
   readonly threadViews: LegacyThreadBrowsers
@@ -281,9 +281,8 @@ export class BridgeProfileService {
       offHarness?.()
       providerEvents.close()
     })
-    // The bots' and threads' browsers: the native browser host's tabs. A bot's are its own threads' (`owns`), for both
-    // the bot rows of today (`bots.browser.view`, `control`) and those of the phone apps released before it; a thread's
-    // are its own (`LegacyThreadBrowsers`).
+    // The bots' and threads' browsers: the native browser host's tabs. A bot's are its own threads' (`owns`), a
+    // thread's its own (`LegacyThreadBrowsers`).
     const botBrowser: LegacyBotBrowserSource = {
       controls: services.browserHost.controls,
       latestTarget: owned => services.agentBrowser.latestTarget(owned),
@@ -469,12 +468,6 @@ export class BridgeProfileService {
     })
     // The owner's personal bots, from a phone or another computer: their chats, asks and pause, and a new bot.
     for (const method of remoteBotMethods({
-      browser: {
-        ...botBrowser,
-        input: async (threadId, tabId, version, input, signal) => {
-          await botBrowser.input(threadId, tabId, version, input, signal)
-        }
-      },
       legacyBrowser: botViews,
       staging: botStaging,
       // A message's files sent with it: held where a thread call's large values are, each send bound to one bot's chat.
@@ -748,6 +741,7 @@ export class BridgeProfileService {
       blocked: (node) => rt.policy.isBlocked(node),
       offersClosed: (listener) => services.botOfferAccess.onClosed(listener),
       online: (node) => this.router.isOnline(node),
+      openBrowserView: (node) => this.peers.openBrowserView(node, 'bot'),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
       outgoing: (node) => this.router.outgoing(node),

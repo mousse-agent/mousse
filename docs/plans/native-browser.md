@@ -19,9 +19,9 @@ Main sends the current document version with the control epoch. If the service f
 
 ## Remote bot access
 
-Use access allows `bots.browser.view` for tabs owned by the selected bot. The host checks access again before delivering each picture part. A Full device also receives the control epoch and whether its current connection holds the tab.
+Use access allows a live `mousse.botview` stream of the tabs owned by the selected bot, and `bots.browser.tab` to show another of them. Full access also allows `hold`, `send`, `resume` and closing a tab. The host checks access again after each lookup of the tabs.
 
-The viewer calls `bots.browser.control` with the displayed tab ID, document version and control epoch. Takeover and hand-back change the epoch. Input requires the same live connection that took control. A newer takeover cancels pending input on that tab. Refresh the picture after a refusal. Never retry a click or text insertion automatically.
+The viewer holds the tab of the last picture it has. Each input names the picture it was made on, and typed text the field it was meant for. A newer takeover cancels pending input on that tab. Never retry a click or text insertion automatically.
 
 ## Agent and viewer handoff
 

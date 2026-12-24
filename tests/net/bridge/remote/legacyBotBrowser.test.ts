@@ -10,12 +10,14 @@ import type { BotLevel } from '../../../../src/shared/net/local'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
 import { LegacyBotBrowsers } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
+import { RemoteBrowsers } from '../../../../src/mms/bridge/routed/remoteBrowsers'
 import { BOT, OTHER_BOT, nativeHost } from './legacyFakes'
 import { remoteBotMethods, remoteBotVersions, validateRemoteBotParams, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import { Channel } from '../../../../src/mms/netEngine/session/transport'
 import type { EngineMessage } from '../../../../src/mms/netEngine/session/frame'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
+import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { releaseUnservedViews } from '../../../../src/mms/netEngine/NetEngineService'
 import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
@@ -153,9 +155,6 @@ describe('the rows of the phone apps released before the native browser', () => 
     expect(versions['bots.browser.send']).toBe(2)
     expect(versions['bots.browser.tab']).toBe(1)
     expect(versions['bots.browser.resume']).toBe(1)
-    // The rows of today's viewer stay.
-    expect(versions['bots.browser.view']).toBe(1)
-    expect(versions['bots.browser.control']).toBe(1)
   })
 
   it('checks each row as the old desktop did', () => {
@@ -626,6 +625,52 @@ describe('a hold and its input', () => {
     expect(c.host.done).toEqual(['close tab-b'])
   })
 
+  it.each([
+    ['reads', 'bots.browser.get', {}],
+    ['takes', 'bots.browser.hold', { request: { op: 'take' } }],
+    ['closes', 'bots.browser.tab', { request: { op: 'close', tabId: 'tab-a' } }]
+  ])('never %s a tab once the device lost its access while the tabs were looked up', async (_does, row, params) => {
+    const c = computer()
+    const list = c.host.source.list
+    let looked: () => void = () => undefined
+    let through: () => void = () => undefined
+    const looking = new Promise<void>((resolve) => { looked = resolve })
+    c.host.source.list = async (signal) => {
+      looked()
+      await new Promise<void>((resolve) => { through = resolve })
+      return list(signal)
+    }
+    const calling = refusal(call(c.methods, row, { botId: BOT, viewId: 'v1', ...params }, 'phone'))
+    await looking
+    c.access.level = 'off'
+    c.changed()
+    c.host.source.list = list
+    through()
+    expect((await calling).code).toBe('forbidden')
+    expect(c.host.done).toEqual([])
+    expect(c.host.controls.get('tab-a')?.current.kind ?? 'idle').toBe('idle')
+  })
+
+  it('takes the tab of the picture the person has, not the one the agent went to since', async () => {
+    const c = computer()
+    c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', url: 'https://example.org/b', picture: 'bbb' })
+    let target = 'tab-a'
+    c.host.source.latestTarget = () => target
+    const phone = c.device()
+    const view = phoneView(phone.link, { viewId: 'v1', acks: false })
+    open.push(view)
+    view.watch()
+    await vi.waitFor(() => expect(view.pictures()).toHaveLength(1))
+    view.ack(view.unacked[0]!)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    c.host.hold()
+    target = 'tab-b'
+    await call(c.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, phone.node)
+    expect(c.host.controls.get('tab-a')?.current.kind).toBe('human')
+    expect(c.host.controls.get('tab-b')?.current.kind ?? 'idle').toBe('idle')
+    c.host.gate.release!()
+  })
+
   it('shows another of the bot’s tabs only: never another bot’s', async () => {
     const c = computer()
     c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', url: 'https://example.org/b', picture: 'bbb' })
@@ -765,5 +810,88 @@ describe('a hold and its input', () => {
     await vi.waitFor(() => expect(view.pictures()).toHaveLength(1), { timeout: 3000 })
     expect(errors).toEqual([])
     expect(view.updates().some((event) => typeof event.stalled === 'string')).toBe(false)
+  })
+})
+
+describe('a window of another computer, over the same stream and rows (`RemoteBrowsers`)', () => {
+  /** Another computer's windows, watching the bots here; `lose` says which of their calls never arrive. */
+  function windows(c: ReturnType<typeof computer>, lose: (row: string, params: Record<string, unknown>) => boolean = () => false) {
+    const { node, link } = c.device()
+    const rows: string[] = []
+    const remote = new RemoteBrowsers({
+      whose: 'bot',
+      open: () => link.outbound.open('mousse.botview'),
+      call: async (_node, row, params) => {
+        rows.push(row)
+        if (lose(row, params)) throw new DomainRpcError('computer_offline', 'Lost.')
+        return call(c.methods, row, params, node)
+      }
+    })
+    open.push(remote)
+    const there = newId('node') as NodeId
+    return {
+      rows,
+      view: (tabId?: string) => remote.view(there, BOT, tabId),
+      control: (params: Parameters<RemoteBrowsers['control']>[2]) => remote.control(there, BOT, params)
+    }
+  }
+  const text = (data: string): string => Buffer.from(data, 'base64').toString().slice(0, 6)
+
+  it('gets each new picture as the page changes, asking no row for one', async () => {
+    const c = computer()
+    const w = windows(c)
+    const first = await w.view()
+    expect(first).toMatchObject({ tabs: [{ id: 'tab-a', title: 'A' }], frame: { tabId: 'tab-a', width: 800, height: 600, control: { held: false } } })
+    expect(text(first.frame!.data)).toBe('firstf')
+    const next = w.view()
+    c.host.pages[0]!.picture = 'second'
+    expect(text((await next).frame!.data)).toBe('second')
+    expect(w.rows).toEqual([])
+  })
+
+  it('shows a device at Use the picture and its other tabs, with no control', async () => {
+    const c = computer({ level: 'use' })
+    c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', picture: 'other' })
+    const w = windows(c)
+    expect((await w.view()).frame).not.toHaveProperty('control')
+    const other = await w.view('tab-b')
+    expect(other.frame).toMatchObject({ tabId: 'tab-b' })
+    expect(text(other.frame!.data)).toBe('othero')
+    // Allowed to use it meanwhile: control shows without a new watch.
+    c.access.level = 'full'
+    expect((await w.view('tab-b')).frame).toHaveProperty('control')
+  })
+
+  it('takes the tab the person sees though the agent went to another one, and sends a press there', async () => {
+    const c = computer()
+    c.host.pages.push({ ...c.host.pages[0]!, id: 'tab-b', title: 'B', picture: 'other' })
+    let target = 'tab-a'
+    c.host.source.latestTarget = () => target
+    const w = windows(c)
+    const { frame } = await w.view()
+    target = 'tab-b'
+    await vi.waitFor(async () => expect((await w.view()).frame!.tabId).toBe('tab-b'))
+    const at = { tabId: 'tab-a', documentVersion: frame!.documentVersion }
+    const taken = await w.control({ ...at, op: 'take', epoch: frame!.control!.epoch })
+    expect(taken.held).toBe(true)
+    expect(c.host.controls.get('tab-a')!.current.kind).toBe('human')
+    expect(c.host.controls.get('tab-b')!.current.kind).toBe('idle')
+    const held = (await w.view('tab-a')).frame!
+    expect(held).toMatchObject({ tabId: 'tab-a', control: taken })
+    await w.control({ tabId: 'tab-a', documentVersion: held.documentVersion, epoch: taken.epoch, op: 'input', input: { kind: 'click', x: 0.25, y: 0.5 } })
+    expect(c.host.typed.map((entry) => entry.tabId)).toEqual(['tab-a'])
+  })
+
+  it('gives the tab back to the waiting agent after Resume even when the first tries to are lost', async () => {
+    const c = computer()
+    const control = c.host.controls.observe('tab-a', 3)
+    control.claim('run-1')
+    control.ask('run-1', 'Solve the captcha')
+    let losses = 2
+    const w = windows(c, (_row, params) => (params.request as { op?: string } | undefined)?.op === 'release' && losses-- > 0)
+    const { frame } = await w.view()
+    expect(frame!.ask).toEqual({ requestId: control.openAsk!.askId, reason: 'Solve the captcha' })
+    await w.control({ tabId: 'tab-a', documentVersion: frame!.documentVersion, epoch: frame!.control!.epoch, op: 'resume', requestId: frame!.ask!.requestId })
+    await vi.waitFor(() => expect(control.current).toMatchObject({ kind: 'agent', runId: 'run-1' }), { timeout: 5_000 })
   })
 })

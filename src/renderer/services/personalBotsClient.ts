@@ -1,4 +1,5 @@
 import type { HeardPart } from '../../shared/heardReply'
+import type { VoiceValues } from '../../shared/voiceAsk'
 import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
 import type {
@@ -50,7 +51,7 @@ export interface PersonalBotsClient {
    */
   remoteFolder(botId: string, path: string): Promise<BotFolderListing>
   /**
-   * One fresh picture of a remote bot's browser (`bots.remote.browserView`). Never cached or stored.
+   * The picture of a remote bot's browser, once something is new (`bots.remote.browserView`). Never cached or stored.
    */
   remoteBrowserView(botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult>
   /**
@@ -99,6 +100,8 @@ export interface PersonalBotsClient {
   typing(botId: string): Promise<void>
   /** What was not heard of the bot's replies in voice chat, for its next turn. An older service lacks it and rejects. */
   noteHeard(botId: string, parts: HeardPart[]): Promise<void>
+  /** Answers what the bot's voice tools asked the voice chat here (`voice.ask`). */
+  voiceAnswer(botId: string, askId: string, values: VoiceValues): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
   /** Undo on Mousse's line about settings the bot changed. The line as it is now. */
@@ -262,6 +265,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     typing: async (botId) => { await call('bots.chat.typing', { botId }) },
     noteHeard: async (botId, parts) => { await call('bots.chat.heard', { botId, parts }) },
+    voiceAnswer: async (botId, askId, values) => { await call('bots.chat.voiceAnswer', { botId, askId, values }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     undoSettings: async (botId, messageId) => (await call('bots.settings.undo', { botId, messageId })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,

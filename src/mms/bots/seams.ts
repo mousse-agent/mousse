@@ -195,8 +195,8 @@ export interface BotToolHost {
      * `question_answer`: a chat turn the owner's own message started passes on to work the answer they gave in the chat
      * to the question it waits on; `title` is the work's.
      */
-    relay(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; replayed?: true } | { ok: false; text: string }
-    /** Whether `questionId` is a question this bot's work asked its owner, in any state (`request_answer`'s kind). */
+    relay(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; chat?: true; replayed?: true } | { ok: false; text: string }
+    /** Whether `questionId` is a question this bot asked its owner itself (its work or its chat, not one it showed for a thread), in any state (`request_answer`'s kind). */
     asked?(botId: string, questionId: string): boolean
   }
   /** Why turn `activationId` may not save these changes of settings now, in words for the bot: they wait for the owner. */

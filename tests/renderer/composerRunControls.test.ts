@@ -34,10 +34,11 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, instanceId: id === 'claude-subscription' ? 'claude' : id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; connect?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
+  const onConnectAi = vi.fn()
   const providers = options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)]
   const props: ComposerFooterProps = {
     ...options.footer,
@@ -51,6 +52,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onModelSelect,
       modelReadOnly: options.readOnly ?? false,
       onOpenSettings: vi.fn(),
+      ...(options.connect ? { onConnectAi } : {}),
       contextUsage: { used: 0, limit: 0, percent: 0 } as unknown as ComposerRunProps['contextUsage'],
       contextOpen: false,
       onContextOpenChange: vi.fn()
@@ -59,7 +61,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
     ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
-  return { onModelMenuOpenChange, onModelSelect, onPermission }
+  return { onModelMenuOpenChange, onModelSelect, onPermission, onConnectAi }
 }
 
 /** The reasoning column beside the model list (not its hidden sizing copy). */
@@ -75,6 +77,15 @@ const row = (name: string) => [...document.querySelectorAll<HTMLElement>('.model
 const clickModel = (name: string) => act(() => row(name).querySelector<HTMLButtonElement>('.model-picker-row-main')!.click())
 
 describe('composer model picker', () => {
+  it('offers to connect an AI in place of a model when there is none', () => {
+    const { onConnectAi, onModelMenuOpenChange } = render({ connect: true, open: false, providers: [], modelId: '', providerId: '' })
+    const button = document.querySelector<HTMLButtonElement>('.composer-model-btn')!
+    expect(button.textContent).toBe('Connect an AI')
+    act(() => button.click())
+    expect(onConnectAi).toHaveBeenCalledOnce()
+    expect(onModelMenuOpenChange).not.toHaveBeenCalled()
+  })
+
   // Model IDs and reasoning levels advertised by the legacy Antigravity ACP catalogue.
   it.each([
     { name: 'Neon', levels: ['High', 'Extra high', 'Medium', 'Low'] },

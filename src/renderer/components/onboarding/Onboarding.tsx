@@ -12,7 +12,7 @@ import { runWithToast } from '../../lib/actionToast'
 import { Check, ChevronLeft, FolderOpen, GitFork, KeyRound, Smartphone } from '../../lib/icons'
 import { coverMotion } from '../../lib/offscreenMotion'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
-import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
+import { applySnapshot, DEVICE_SCOPE, operationOutcome, removeSnapshot, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { openAddDevice, openAddProvider } from '../../lib/settingsNavigation'
 import { createAndSelectNoProjectThread, listProjectAndStartThread } from '../../lib/threadActions'
@@ -25,7 +25,7 @@ import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { SignInDialog } from '../providers/SignInDialog'
 import { CommandBox } from '../providers/parts'
-import { DRIVER_INFO, formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
+import { DRIVER_INFO, formatVersion, iconIdOf, isApiInstance, isMissing } from '../providers/providerView'
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { HiddenEmail } from '../ui/HiddenEmail'
@@ -125,6 +125,32 @@ function Onboarding() {
     watchPendingSignIn(instance.instanceId)
     setSignIn({ operationId, name: instance.displayName, retry: () => startSignIn(instance) })
   }
+  /**
+   * Installs an agent that is not on this computer, then opens its sign-in, unless another sign-in shows by then or
+   * another agent is connected.
+   */
+  const connecting = useRef({ busy: false })
+  connecting.current.busy = Boolean(signIn || anyReady)
+  const install = async (instance: InstanceSnapshot): Promise<void> => {
+    const { instances } = window.mousse.providers
+    if (needsOwnCopy(instance)) {
+      // Mousse's own Codex takes the place of the entry that found none. Its sign-in does not wait for the download.
+      const added = await instances.add({ driver: instance.driver, config: { displayName: instance.displayName, setup: 'managed' } })
+      applySnapshot(added)
+      await instances.install(added.instanceId)
+      await instances.remove(instance.instanceId)
+      removeSnapshot(instance.instanceId)
+      return startSignIn(added)
+    }
+    const outcome = await operationOutcome(await instances.install(instance.instanceId))
+    if (outcome.phase === 'failed') throw new Error(outcome.error.message)
+    if (outcome.phase !== 'completed') return
+    const checked = await instances.recheck(instance.instanceId)
+    applySnapshot(checked)
+    const step = describeStatus(checked).nextStep
+    if (step?.action !== 'sign_in' || (step.command && !checked.auth.canSignIn)) return
+    if (useOnboarding.getState().open && !connecting.current.busy) await startSignIn(checked)
+  }
   const [experience, setExperience] = useState<Experience>()
   const steps = setupSteps(experience, phone)
   const [index, setIndex] = useState(0)
@@ -192,7 +218,7 @@ function Onboarding() {
             {step === 'welcome' && <WelcomeSection experience={experience} onChoose={setExperience} {...(askName ? { name: { value: nameDraft, onChange: setNameDraft } } : {})} />}
             {step === 'example' && <BotWalkthrough />}
             {(step === 'connect' || step === 'quick') && (
-              <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} />
+              <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} onInstall={install} />
             )}
             {(step === 'project' || step === 'quick') && <ProjectSection project={project} experience={experience} />}
             {step === 'phone' && <PlusPhoneSection status={engine.status} read={engine.read} />}
@@ -317,10 +343,13 @@ function WelcomeSection({ experience, onChoose, name }: {
 
 const ready = (snapshot: InstanceSnapshot) => describeStatus(snapshot).tone === 'ready'
 
-/** Each coding agent found on this computer, with the one thing it needs. */
-type StartSignIn = (instance: InstanceSnapshot) => Promise<void>
+/** Not on this computer, and Mousse installs only a copy of its own, as an entry of its own (Codex). */
+const needsOwnCopy = (snapshot: InstanceSnapshot) => Boolean(DRIVER_INFO[snapshot.driver].setups) && isMissing(snapshot) && !snapshot.install.canInstall
 
-function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSnapshotsView; guided: boolean; onSignIn: StartSignIn }) {
+type AgentAction = (instance: InstanceSnapshot) => Promise<void>
+
+/** Each coding agent, with the one thing it needs. */
+function ConnectSection({ providers, guided, onSignIn, onInstall }: { providers: ProviderSnapshotsView; guided: boolean; onSignIn: AgentAction; onInstall: AgentAction }) {
   const { snapshots, error, reload, loading } = providers
   const [showMore, setShowMore] = useState(false)
   const [apiOptions, setApiOptions] = useState<ProviderAddOption[]>([])
@@ -335,7 +364,7 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
   const simple = guided && !showMore
   const visible = simple ? agents.filter((entry) => {
     const step = describeStatus(entry).nextStep
-    return ready(entry) || !step || step.action === 'install' || step.action === 'cancel_install' ||
+    return ready(entry) || needsOwnCopy(entry) || !step || step.action === 'install' || step.action === 'cancel_install' ||
       (step.action === 'sign_in' && (!step.command || entry.auth.canSignIn))
   }) : agents
 
@@ -352,7 +381,7 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
         {!snapshots && loading && <SettingsRow title="Looking for AI apps on this computer…" control={<Spinner size={14} />} />}
         {error && !loading && <SettingsRow title="Couldn’t check your AI accounts" control={<button type="button" className="settings-btn onb-btn" onClick={() => void reload()}>Try again</button>} />}
         {[...visible, ...apis].map((snapshot) => (
-          <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} onSignIn={onSignIn} />
+          <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} onSignIn={onSignIn} onInstall={onInstall} />
         ))}
         {simple ? (
           <SettingsRow
@@ -364,7 +393,7 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
             leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
             title="Use an API key"
             description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
-            control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
+            control={<button type="button" className="settings-btn onb-btn" onClick={() => openAddProvider({ andReturn: true })}>Add key</button>}
           />
         )}
       </SettingsGroup>
@@ -375,7 +404,7 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
   )
 }
 
-function AgentRow({ snapshot, guided, onSignIn }: { snapshot: InstanceSnapshot; guided: boolean; onSignIn: StartSignIn }) {
+function AgentRow({ snapshot, guided, onSignIn, onInstall }: { snapshot: InstanceSnapshot; guided: boolean; onSignIn: AgentAction; onInstall: AgentAction }) {
   const status = describeStatus(snapshot)
   const [busy, setBusy] = useState(false)
   const version = formatVersion(snapshot.binary?.version)
@@ -404,10 +433,11 @@ function AgentRow({ snapshot, guided, onSignIn }: { snapshot: InstanceSnapshot; 
   } else if (step?.action === 'sign_in') {
     description = signInLabel ?? 'Not signed in'
     control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => onSignIn(snapshot))}>{step.label}</button>
-  } else if (step?.action === 'install') {
+  } else if (step?.action === 'install' || needsOwnCopy(snapshot)) {
     description = signInLabel ?? 'Not installed'
-    control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => window.mousse.providers.instances.install(snapshot.instanceId))}>Install</button>
+    control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => onInstall(snapshot))}>Install</button>
   } else if (status.headline === 'Installing' || status.headline === 'Checking status') {
+    if (status.headline === 'Installing' && status.detail) description = status.detail
     control = <Spinner size={14} />
   }
   return (

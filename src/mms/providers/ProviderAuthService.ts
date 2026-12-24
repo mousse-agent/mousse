@@ -31,8 +31,7 @@ import {
 import { FileCredentialStore } from './FileCredentialStore'
 import { FileModelsStore } from './FileModelsStore'
 import { LoginSession } from './LoginSession'
-import { LocalConnections, localThinks } from './local/LocalConnections'
-import { LOCAL_THINKING_DEFAULT_EFFORT } from '../../shared/localServers'
+import { LocalConnections } from './local/LocalConnections'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
 import { PiCatalogOverlay } from './piCatalogOverlay'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
@@ -358,16 +357,15 @@ export class ProviderAuthService {
       // A local model's window is the one the server runs it at; unknown is shown as unknown, not as the 4K plan.
       const local = isLocal ? this.local.facts(id, model.id) : undefined
       const voice = isLocal ? this.local.voiceAbility(id, model.id) : undefined
-      const efforts =
-        getModelEffortLevels(model) ??
-        (model.reasoning ? getSupportedThinkingLevels(model).filter((level) => level !== 'off') : undefined)
-      // A local thinking model runs at Medium until a thread chooses, as near the server's own default as Mousse can say.
-      const localDefault = local && efforts?.includes(LOCAL_THINKING_DEFAULT_EFFORT) && localThinks(this.local.get(id)!.kind, local) ? LOCAL_THINKING_DEFAULT_EFFORT : undefined
+      const reasoning = local?.reasoning
+      const efforts = reasoning
+        ? Object.keys(reasoning.levels).filter((level) => level !== 'off')
+        : getModelEffortLevels(model) ?? (model.reasoning ? getSupportedThinkingLevels(model).filter((level) => level !== 'off') : undefined)
       return {
         id: model.id,
         label: model.name,
         ...(efforts && efforts.length > 0 ? { efforts } : {}),
-        ...(localDefault ? { defaultEffort: localDefault } : {}),
+        ...(reasoning ? { defaultEffort: reasoning.default, ...(reasoning.levels.off ? {} : { thinkingOff: false as const }) } : {}),
         ...(model.input.includes('image') ? { images: true as const } : {}),
         ...(model.contextWindow > 0 && !(local && !local.loadedWindow && !local.windowOverride) ? { contextWindow: model.contextWindow } : {}),
         ...(voice && voice !== UNSAID_VOICE_ABILITY && (voice.listen || voice.speak) ? { speech: true as const } : {}),

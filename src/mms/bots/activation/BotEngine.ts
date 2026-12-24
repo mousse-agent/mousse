@@ -17,6 +17,7 @@ import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
 import type { HeardPart } from '../../../shared/heardReply'
+import type { VoiceValues } from '../../../shared/voiceAsk'
 import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
@@ -132,7 +133,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, openQuestionsBlock, questionStillOpenText, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_ANSWERED_ANOTHER_TEXT, QUESTION_HAS_ANSWER_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { botTaskItems } from './botTasks'
@@ -167,6 +168,7 @@ import { isProviderTurnCap, type Enforceability, type HarnessError, type Provide
 import type { NeutralTool } from '../../../shared/harness/tools'
 import type { RunEngine } from '../../run/RunEngine'
 import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
+import { spokenOn, type SpokenOn } from '../../run/voiceAsk'
 import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
@@ -657,6 +659,8 @@ export interface BotEngineHost {
   devices?(): Promise<BotDeviceChoice[] | undefined>
   /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */
   noteHeard?(threadId: string, parts: HeardPart[]): void
+  /** Takes a device's answer to what a bot's voice tool asked it (`VoiceAsks`); false when it was not asked that. */
+  voiceAnswer?(botId: string, askId: string, values: VoiceValues, from: string | undefined): boolean
   /** Drops those notes: the owner removed the replies they are about. */
   forgetHeard?(threadId: string): void
   /** The secrets a thread's agents may use (the bot's home thread: the bot's), by name and label, never a value. */
@@ -4248,7 +4252,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lane: row.lane,
       ...(ownerMessageKey ? { askedAt: row.createdAt } : {}),
       ...(preamble ? { preamble } : {}),
-      ...(spoken ? { spoken: true as const } : {}),
+      ...(spoken ? { spoken: chatSpokenOn(row) } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
       ...(replaced ? { replaced } : {}),
       // A Group turn takes nothing in while it runs: a runtime that starts over for a steer would have no session to go on with.
@@ -4301,7 +4305,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           for (const id of next.ids) offered.add(id)
           this.offeredNotes.set(row.id, offered)
         }
-        return { text: next.text, token, ...(next.spoken ? { spoken: next.spoken } : {}) }
+        return { text: next.text, token, ...(next.spoken ? { spoken: chatSpokenOn(row) } : {}) }
       },
       accepted: (token, reply) => {
         const live = ownLive()
@@ -8231,7 +8235,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const atWall = row.lane === 'chat' && row.status === 'waiting_grant'
     if (atWall) this.store.withdrawUnpostedQuestions(row.id)
     const asked = row.lane === 'chat' && !atWall ? this.store.activationQuestions(row.id) : []
-    const questions = asked.filter((question) => question.status === 'open' && question.messageId === null)
+    // Two turns run side by side (the owner's and the notices'): when the other one showed the same question meanwhile,
+    // this one is not shown a second time, also when the owner has answered or skipped that one since this turn asked.
+    const shownElsewhere = asked.length ? [...this.openElsewhere(row), ...this.store.chatQuestionsSettledSince(row.botId, row.id, asked[0]!.createdAt)] : []
+    const questions = asked.filter((question) => question.status === 'open' && question.messageId === null
+      && !(shownElsewhere.some((other) => (other.answeredAt === null || other.answeredAt > question.createdAt) && questionIdentity(other.spec) === questionIdentity(question.spec)) && this.store.withdrawOwnQuestion(question.id, row.botId, row.id)))
     // What turns that reached the turn cap did before this one: their chips first, and their words when it has none.
     const carried = this.carried.get(row.id)
     this.carried.delete(row.id)
@@ -13795,6 +13803,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (home) this.host.noteHeard?.(home, parts)
   }
 
+  /** `bots.chat.voiceAnswer`: the device `from` (absent: this computer) says how its voice chat is set now. */
+  ownerVoiceAnswer(botId: string, askId: string, values: VoiceValues, from: string | undefined): boolean {
+    this.entry(botId)
+    return this.host.voiceAnswer?.(botId, askId, values, from) ?? false
+  }
+
   /** The chat's replies are gone, so what was not heard of them is no longer told. A turn that only starts over keeps it. */
   private forgetHeard(botId: string): void {
     const home = this.store.registry(botId)?.homeThreadId
@@ -13872,7 +13886,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       relay: (botId, activationId, questionId, answer, requestKey) => this.relayAnswer(botId, activationId, questionId, answer, requestKey),
       asked: (botId, questionId) => {
         const question = this.store.question(questionId)
-        return question?.botId === botId && question.lane === 'run'
+        return question?.botId === botId && (question.lane === 'run' || !question.spec.relay)
       }
     },
     cards: {
@@ -13993,15 +14007,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return row ? row.id as string : undefined
   }
 
+  /** The owner's messages a chat activation holds that its turn has read, newest first. */
+  private readOwnerMessages(activationId: string): string[] {
+    return this.store.all(`SELECT m.id FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner'
+      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id AND n.activation_id = m.activation_id AND n.applied_at IS NULL)
+      ORDER BY m.seq DESC`, activationId).map((row) => row.id as string)
+  }
+
   /**
    * The newest owner's message a chat activation holds that its turn has read: one that joined it while it answered
    * (`joinChatTurnInTx`) and is still unread is answered later, so the reply posted now never claims to answer it.
    */
   private answeredOwnerMessageOf(activationId: string): string | undefined {
-    const row = this.store.get(`SELECT m.id FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner'
-      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id AND n.activation_id = m.activation_id AND n.applied_at IS NULL)
-      ORDER BY m.seq DESC LIMIT 1`, activationId)
-    return row ? row.id as string : this.ownerMessageOf(activationId) ?? this.ownerBotMessageOf(activationId)
+    return this.readOwnerMessages(activationId)[0] ?? this.ownerMessageOf(activationId) ?? this.ownerBotMessageOf(activationId)
   }
 
   /**
@@ -14463,23 +14481,32 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn's question never waits (the turn ends, and the answer is the owner's next message): `wait` is work's.
     for (const ask of asks) delete ask.spec.wait
     let ids: string[] = []
-    const result = this.store.db.transaction((): 'asked' | 'after_ask' | 'repeated' | 'ended' => {
+    let stillOpen: string[] = []
+    const result = this.store.db.transaction((): 'asked' | 'open' | 'after_ask' | 'repeated' | 'ended' => {
       const current = this.store.activation(activationId)
       if (current?.status === 'waiting_grant') return 'after_ask'
       if (current?.status !== 'running') return 'ended'
       if (this.store.escalations({ activationId, status: 'open' }).some((ask) => ask.mode === 'wall')) return 'after_ask'
       const repeats = this.questionRepeats(current, asks)
       if (!repeats) return 'repeated'
+      const elsewhere = this.openElsewhere(current)
+      stillOpen = []
       ids = asks.map((ask, index) => {
         const kept = repeats[index]
         if (kept) return kept
+        const open = elsewhere.find((question) => questionIdentity(question.spec) === questionIdentity(ask.spec))
+        if (open) {
+          stillOpen.push(open.id)
+          return open.id
+        }
         const id = `q_${randomUUID()}`
         this.store.insertQuestion({ id, botId, activationId, dispatchN: this.store.lastMainDispatch(activationId)?.n ?? 1, lane: 'chat', spec: ask.spec, createdAt: this.store.now(), follow: ask.follow })
         return id
       })
-      return 'asked'
+      return stillOpen.length === asks.length ? 'open' : 'asked'
     })
-    if (result === 'asked') return { asked: true, text: QUESTION_ASKED_TEXT, questionIds: ids }
+    if (result === 'open') return { asked: false, text: questionStillOpenText(stillOpen) }
+    if (result === 'asked') return { asked: true, text: stillOpen.length ? `${QUESTION_ASKED_TEXT} Not shown again: ${questionStillOpenText(stillOpen)}` : QUESTION_ASKED_TEXT, questionIds: ids }
     if (result === 'after_ask') return { asked: false, text: QUESTION_AFTER_ASK_TEXT }
     if (result === 'repeated') return { asked: false, text: QUESTION_DUPLICATE_TEXT }
     return { asked: false, text: 'This message has ended; nothing was asked.' }
@@ -14528,6 +14555,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return asked.asked
       ? { ...asked, text: count > 1 ? `Shown to your owner at the end of your reply as one card of ${count} questions, as "${title}" asks them; they answer them all with one Send.` : `Shown to your owner at the end of your reply, as "${title}" asks it.` }
       : asked
+  }
+
+  /**
+   * The chat's questions other turns than `row` asked, open and shown: chat turn `row` never shows one of them again. A
+   * chat Group's question is asked there, not in this chat.
+   */
+  private openElsewhere(row: BotActivationRow): BotQuestionRow[] {
+    return this.store.openChatQuestions(row.botId).filter((question) => question.activationId !== row.id
+      && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? ''))
   }
 
   /**
@@ -14609,17 +14645,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * `question_withdraw` (issue #1446): the bot takes back a question it no longer needs. Only the activation that asked it
-   * may, and only while it is open: one compare-and-set in `bots.db` on the question, the bot and the activation, so
-   * another bot's question, or one another piece of this bot's work asked, is never touched. When the owner's answer won
+   * may, or, for a question the chat showed, any later turn of that chat (`mayWithdrawChat`), and only while it is open:
+   * one compare-and-set in `bots.db` on the question, the bot and the activation that asked, so another bot's question, or
+   * one another piece of this bot's work asked, is never touched. When the owner's answer won
    * the race, nothing changes and the bot gets their answer. The bubble says it is withdrawn, in every window.
    */
   withdrawQuestion(botId: string, activationId: string, questionId: string): { withdrawn: true } | { withdrawn: false; status: BotQuestionStatus; answer?: string } | { refused: string } {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId) return { refused: 'Only a bot can use this.' }
     if (!asksOwner(row)) return { refused: QUESTION_NOT_OFFERED_TEXT }
-    const withdrawn = this.recorded(row, () => this.store.withdrawOwnQuestion(questionId, botId, activationId))
+    const asked = this.store.question(questionId)
+    const from = asked && this.mayWithdrawChat(row, asked) ? asked.activationId : activationId
+    const withdrawn = this.recorded(row, () => this.store.withdrawOwnQuestion(questionId, botId, from))
     const question = this.store.question(questionId)
-    if (!question || question.botId !== botId || question.activationId !== activationId) return { refused: 'You have no question with that id. Only a question you asked here can be withdrawn.' }
+    if (!question || question.botId !== botId || question.activationId !== from) return { refused: 'You have no question with that id. Only a question you asked here can be withdrawn.' }
     if (!withdrawn) {
       const answer = question.answer && !question.answer.redacted ? question.answer.choice ?? question.answer.text : undefined
       return { withdrawn: false, status: question.status, ...(answer ? { answer } : {}) }
@@ -14627,6 +14666,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const message of this.store.messagesForQuestion(questionId)) if (message.author === 'bot') this.chat.republish(message.id)
     this.changed({ botId, activationId })
     return { withdrawn: true }
+  }
+
+  /**
+   * Whether chat turn `row` may take back `question`, which another turn of the same chat asked and showed: it stays open
+   * until the owner settles it, so the chat can clear one that no longer matters. Never a thread's question (the thread
+   * still waits on it), nor from a turn outside input or a chat Group started.
+   */
+  private mayWithdrawChat(row: BotActivationRow, question: BotQuestionRow): boolean {
+    return row.lane === 'chat' && question.botId === row.botId && question.lane === 'chat' && question.messageId !== null && !question.spec.relay
+      && !isGroupTurnKey(row.idempotencyKey) && !this.outsideRooted(row)
   }
 
   /**
@@ -14712,33 +14761,54 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * ("go with the second flat"). Only a chat turn the owner's own message or tapped answer started (`relayAnswer` in
    * `BOT_TURN_KINDS`: the tap posts the owner's row, which the answer keeps), and only for a
    * question work of this bot waits on. The answer keeps the owner's message it came from (`answer_message`), so Forget
-   * reaches it, and the bubble reads "Answered in chat". A retry of the call (`requestKey`) replays what it did, and never
+   * reaches it, and the bubble reads "Answered in chat". A question the chat itself asked, still open, is settled the same
+   * way when the owner's words answer it without a reply on its bubble; no work goes on, as this turn has the answer. A retry of the call (`requestKey`) replays what it did, and never
    * answers again: not even the same question opened again because the owner forgot an answer the work had not read.
    */
-  relayAnswer(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; replayed?: true } | { ok: false; text: string } {
+  relayAnswer(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; chat?: true; replayed?: true } | { ok: false; text: string } {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || !turnRightsOf(row).relayAnswer) return { ok: false, text: BOT_RELAY_OWNER_ONLY_TEXT }
     const text = answer.replace(/\s+/g, ' ').trim()
     if (!text) return { ok: false, text: 'request_answer needs the owner\'s answer, in their words.' }
     const question = this.store.question(questionId)
     const work = question ? this.store.activation(question.activationId) : undefined
-    if (!question || question.botId !== botId || question.lane !== 'run' || !work) return { ok: false, text: 'No work of yours waits on that question. See your situation for the questions your work waits on.' }
-    const from = this.ownerMessageOf(activationId) ?? this.ownerBotMessageOf(activationId)
-    if (!from) return { ok: false, text: BOT_RELAY_OWNER_ONLY_TEXT }
+    // A thread's question the chat showed is passed on to that thread (`ownerReply`), never settled here.
+    const chat = question?.lane === 'chat' && question.messageId !== null && !question.spec.relay
+    if (!question || question.botId !== botId || (question.lane !== 'run' && !chat) || !work) return { ok: false, text: 'No open question of yours has that id. See your situation for the ones that wait for an answer.' }
+    const settled = chat ? { title: question.spec.question, chat: true as const } : { title: this.workTitle(work) }
+    // A message this turn read, never one that joined it unread: Forget finds the answer by the message it came from.
+    const newest = this.answeredOwnerMessageOf(activationId)
+    if (!newest) return { ok: false, text: BOT_RELAY_OWNER_ONLY_TEXT }
     // The owner forgot what they wrote in this turn: nothing of it is passed on, and the question stays open.
     if (this.ownerMessageForgotten(activationId)) return { ok: false, text: QUESTION_ANSWER_FORGOTTEN_TEXT }
     const receipt = requestKey ? `relay-request:${activationId}:${requestKey}` : undefined
     const earlier = receipt ? this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, receipt) : undefined
-    if (earlier) return earlier.value === questionId ? { ok: true, title: this.workTitle(work), replayed: true } : { ok: false, text: 'That clientRequestId already passed on an answer to another question; use a fresh one for each answer.' }
+    if (earlier) return earlier.value === questionId ? { ok: true, ...settled, replayed: true } : { ok: false, text: 'That clientRequestId already passed on an answer to another question; use a fresh one for each answer.' }
+    if (chat && question.status === 'answered' && !question.answer?.skipped) return { ok: false, text: QUESTION_HAS_ANSWER_TEXT }
+    const from = chat ? this.plainAnswerMessageOf(activationId, newest, text) : newest
+    if (!from) return { ok: false, text: QUESTION_ANSWERED_ANOTHER_TEXT }
     const answered = this.recorded(row, () => {
-      const done = this.answerWorkInTx(questionId, { text, by: 'chat' }, from)
-      if (done && !this.ownerBegan(row.id)) this.store.markReadOutside(work.id)
+      const done = chat ? this.store.answerQuestion(questionId, { text, by: 'chat' }, from) : this.answerWorkInTx(questionId, { text, by: 'chat' }, from)
+      if (done && !chat && !this.ownerBegan(row.id)) this.store.markReadOutside(work.id)
       if (done && receipt) this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, receipt, questionId)
       return done
     })
     if (!answered) return { ok: false, text: question.status === 'open' ? 'It could not be passed on. Try again.' : 'That question was already answered, or is no longer open.' }
     this.afterWorkAnswer(questionId)
-    return { ok: true, title: this.workTitle(work) }
+    return { ok: true, ...settled }
+  }
+
+  /**
+   * The owner's message in chat turn `activationId` that `answer` to one of the chat's questions is credited to: the
+   * newest it read that has those words, else its newest. None when the turn read a tap or a reply on another question:
+   * nothing tells for sure which message the answer came from then, so this one stays open for the owner.
+   */
+  private plainAnswerMessageOf(activationId: string, newest: string, answer: string): string | undefined {
+    const words = (value: string) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+    const ids = this.readOwnerMessages(activationId)
+    const read = (ids.length ? ids : [newest]).flatMap((id) => this.store.message(id) ?? [])
+    if (read.some((message) => message.questionId)) return undefined
+    return (read.find((message) => words(message.text ?? '').includes(words(answer))) ?? read[0])?.id
   }
 
   /** Whether the owner forgot any message of theirs that this chat activation holds (its journal row is redacted). */
@@ -14758,6 +14828,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const fallback = question.follow?.kind === 'default' && question.follow.default && question.nextAt ? { default: question.follow.default, defaultAt: clockTime(question.nextAt) } : {}
       return work ? [waitingQuestionLine({ questionId: question.id, question: question.spec.question, choices: plainChoices(question.spec), title: this.workTitle(work), ...fallback })] : []
     })
+  }
+
+  /**
+   * What a chat turn is told of the questions the chat asked that are still open (its situation), oldest first: the
+   * owner's messages leave them open, so no turn asks one again. A thread's question is told where it is answered
+   * (`relayAnsweringLine`), and a chat Group's is not this chat's.
+   */
+  openQuestionLines(botId: string): string | undefined {
+    return openQuestionsBlock(this.store.openChatQuestions(botId)
+      .filter((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? ''))
+      .map((question) => ({ questionId: question.id, question: question.spec.question, choices: plainChoices(question.spec),
+        ...(question.follow?.kind === 'default' && question.follow.default && question.nextAt ? { default: question.follow.default, defaultAt: clockTime(question.nextAt) } : {}) })))
   }
 
   /** What a run is about, in a few words: the work's title, else its request's first line. */
@@ -16762,7 +16844,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * never the owner's words and never a grant, and the bot goes on and says so. Work that waits on it carries on with
    * "…so go with "A", as you said you would, and say so in your report." (`question_answered`, `resumeWork`); a chat
    * question queues a chat turn of its own, not the owner's (`question:<id>:default`), that goes with it and says so in a
-   * line. A work question's default waits while a chat turn the owner's own message started is queued or running: that
+   * line. The default waits while a chat turn the owner's own message started is queued or running: that
    * turn may pass on their answer (`question_answer`). One applied after its time says when it was due.
    */
   private async goWithDefault(question: BotQuestionRow, follow: BotQuestionFollow, now: Date, skipped = false): Promise<boolean> {
@@ -16773,12 +16855,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const late = !skipped && question.nextAt !== null && now.getTime() - Date.parse(question.nextAt) > REMINDER_LATE_MS
     const answer: BotQuestionAnswer = { choice, by: 'default', ...(late ? { dueAt: question.nextAt! } : {}), ...(skipped ? { skipped: true as const } : {}) }
+    // Not when the owner skipped it: they said they won't answer, so no chat turn of theirs will pass one on.
+    if (!skipped && this.store.laneActivations(question.botId, 'chat', ['queued', 'running']).some(ownerChatTurn)) {
+      this.store.setQuestionNext(question.id, new Date(now.getTime() + DEFAULT_OWNER_TURN_WAIT_MS).toISOString())
+      return false
+    }
     if (question.lane === 'run') {
-      // Not when the owner skipped it: they said they won't answer, so no chat turn of theirs will pass one on.
-      if (!skipped && this.store.laneActivations(question.botId, 'chat', ['queued', 'running']).some(ownerChatTurn)) {
-        this.store.setQuestionNext(question.id, new Date(now.getTime() + DEFAULT_OWNER_TURN_WAIT_MS).toISOString())
-        return false
-      }
       const applied = this.store.db.transaction(() => {
         if (!this.store.defaultQuestion(question.id, answer)) return false
         if (!this.deliverToRunningWorkInTx(question.id) && !this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
@@ -17785,6 +17867,11 @@ function heldAlready(authority: Pick<BotAuthority, 'tools' | 'appTools' | 'skill
 export function askAgainLine(question: string): string {
   const line = question.replace(/\s+/g, ' ').trim()
   return `Your question "${line.length > 200 ? `${line.slice(0, 199)}…` : line}" was not shown to the owner, because you also asked for a permission. Ask it again with question_ask if you still need to know.`
+}
+
+/** The device a spoken chat turn was said on: words from another device never join a turn (`chatTurnToJoinInTx`). */
+function chatSpokenOn({ trigger }: Pick<BotActivationRow, 'trigger'>): SpokenOn {
+  return spokenOn(trigger.kind === 'manual' ? trigger.owner?.node : undefined)
 }
 
 /**

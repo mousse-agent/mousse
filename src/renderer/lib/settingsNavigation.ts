@@ -105,18 +105,21 @@ export function takePendingProvidersComputer(): string | undefined {
   return node
 }
 
-let pendingAddProvider = false
+let pendingAddProvider: { andReturn: boolean } | undefined
 
-/** Opens Settings, Providers, with Add provider open: first-run setup's Add key. */
-export function openAddProvider(): void {
-  pendingAddProvider = true
+/**
+ * Opens Settings, Providers, with Add provider open. `andReturn`: Settings closes again with it, back to where it was
+ * asked for (first-run setup's Add key, a message box with no AI connected).
+ */
+export function openAddProvider(options?: { andReturn?: boolean }): void {
+  pendingAddProvider = { andReturn: options?.andReturn === true }
   openSettingsSection('providers')
   window.dispatchEvent(new CustomEvent('mousse:settings-add-provider'))
 }
 
-/** Whether Add provider was asked for before Providers was shown, consumed once. */
-export function takePendingAddProvider(): boolean {
+/** Add provider as it was asked for before Providers was shown, consumed once. */
+export function takePendingAddProvider(): typeof pendingAddProvider {
   const pending = pendingAddProvider
-  pendingAddProvider = false
+  pendingAddProvider = undefined
   return pending
 }
