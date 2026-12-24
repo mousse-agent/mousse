@@ -6,14 +6,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID within seconds.
+- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID by itself, usually within seconds. A brand new one can take up to about 20 seconds.
+- A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
+- A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
+- A chat no longer refuses Archive because of a queued message that nobody can see.
+- Antigravity chats take much less disk space on Windows. Leftover log files from chats that have ended are now folded back into the saved chat in the background, and your chats stay as they were.
 - A message waiting in a chat with no messages yet now shows, and you can send, edit or remove it. Before, for example after you pressed Stop on the first message, the next one waited there without you knowing.
 - When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
 - Browser tabs opened by an agent no longer pile up. It goes from page to page in one tab, and what it leaves open closes after its next turn in the browser. A page you clicked or typed in, or opened yourself, stays as you left it.
 - When you click or type in a browser tab, it is yours right away, so an agent no longer takes the keyboard from you. Hand back, or your next message to the agent, lets it go on from there.
 - Workflows can use the browser again: open a page, look at it, and click or type in it. Before, each such step was refused. They need the browser tools to be on in Settings, under Skills & MCP.
+- A picture sent without words from your phone now shows as just the picture. Before, the words "[Image attachment]" stood under it.
 - A thread can be deleted right after you cancel or refuse a workflow that was waiting in it. Before, you had to restart Mousse first.
 - When an agent asks you to do something in a browser tab, the request always shows. Before, it could stay hidden while many tabs were open, and the agent waited without you knowing.
 - The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.

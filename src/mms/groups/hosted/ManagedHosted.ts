@@ -1105,6 +1105,11 @@ export class ManagedHosted {
 
   private async cancelOnce(opId: string): Promise<CancelCreation> {
     const creation = this.load().creations[opId]
+    if (!creation) {
+      // Noted, so a create that arrives after it makes nothing.
+      this.save(opId, { name: '', displayName: '', state: 'failed', errorCode: 'cancelled' })
+      return { state: 'cancelled' }
+    }
     if (creation.state === 'created') return { state: 'active' }
     if ('devicePublicKey' in creation) {
       const { name, displayName, devicePublicKey } = creation
@@ -1144,6 +1149,7 @@ export class ManagedHosted {
   }: GroupCreateRequest): Promise<CreationResult> {
     if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
     const prior = this.load().creations[opId]
+    if (prior?.state === 'failed' && prior.errorCode === 'cancelled') return this.status(opId)
     if (prior && prior.name !== name) return { state: 'failed', errorCode: 'id_conflict' }
     if (prior?.state === 'created' || prior?.state === 'failed') return this.status(opId)
     if (prior?.state === 'cancelling') {

@@ -64,6 +64,33 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
+.group-link > .group-pending {
+  flex: none;
+  margin-left: auto;
+}
+.group-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--ui-hover);
+}
+.group-consent > div {
+  flex: 1;
+  min-width: 0;
+}
+.group-consent p {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+.group-consent button {
+  flex: none;
+}
+.group-pending-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
 .group-branches {
   margin: 0 0 8px 22px;
   padding-left: 12px;

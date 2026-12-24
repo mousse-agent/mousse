@@ -31,6 +31,18 @@ describe('mousseToUIMessages standardize layer', () => {
     expect(out[0].parts[0]).toMatchObject({ type: 'text', text: plan })
   })
 
+  it('shows images sent without words as the images alone, never the text the agent reads for them', () => {
+    const images = [{ name: 'chart.png', mimeType: 'image/png', data: 'aGk=' }]
+    const kinds = (message: ChatMessage) => mousseToUIMessages([message]).flatMap((out) => out.parts.map((part) => part.type === 'text' ? part.text : part.type))
+    expect(kinds(base({ role: 'user', content: '[Image attachment]', images }))).toEqual(['file'])
+    // A steered copy, and a copy with a file after it.
+    expect(kinds(base({ role: 'user', content: '[Image attachment]', images, steered: true }))).toEqual(['file'])
+    expect(kinds(base({ role: 'user', content: '[Image attachment]\n\n[Attached files: notes.txt]', images })).filter((kind) => kind.includes('Image'))).toEqual([])
+    // Words of the person's own stay, and so does the same text in a message without images.
+    expect(kinds(base({ role: 'user', content: 'What is [Image attachment]?', images }))).toEqual(['What is [Image attachment]?', 'file'])
+    expect(kinds(base({ role: 'user', content: '[Image attachment]' }))).toEqual(['[Image attachment]'])
+  })
+
   it('falls back to legacy string fields for pre-structured transcripts', () => {
     const out = mousseToUIMessages([
       base({
