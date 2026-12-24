@@ -81,6 +81,20 @@ describe('Settings, Speech with read aloud run on another computer', () => {
     expect((await open()).map((option) => option.textContent)).toEqual(["Studio's choice (Kokoro)", 'TTS One', 'Ready Voice'])
   })
 
+  it('lists its OpenRouter and added servers for dictation too, though a first dictation there uses neither by itself', async () => {
+    studio = () => ({ ...OFFER, onlyWhenPicked: [{ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'scribe', label: 'Scribe' }] })
+    useSpeechPreferences.setState({ profileId: 'default', preferences: { ...DEFAULT_SPEECH_PREFERENCES, dictationNode: STUDIO } })
+    await act(async () => root.render(createElement(SpeechSettings)))
+    await act(async () => page.querySelector<HTMLElement>('[aria-label="Dictation model on Studio"]')!.click())
+    expect([...document.querySelectorAll('[role=option]')].map((option) => option.textContent)).toContain('Scribe')
+  })
+
+  it('shows the voice picked for that computer while it is away', async () => {
+    online('closed')
+    await show(TTS1)
+    expect(page.querySelector('[aria-label="Voice on Studio"]')!.textContent).toBe('onyx')
+  })
+
   it('names a picked model that is not ready there any more', async () => {
     studio = () => ({ ...OFFER, providers: [] })
     await show(TTS1)

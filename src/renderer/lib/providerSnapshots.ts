@@ -336,9 +336,10 @@ function finished(event: ProviderOperationEvent | undefined): event is FinishedO
   return event?.phase === 'completed' || event?.phase === 'failed' || event?.phase === 'cancelled'
 }
 
-/** What a model listing reads from a snapshot: install progress and check times are left out. */
+/** What a model listing reads from an event: install progress and check times are left out. */
 function listingSignature(event: ProviderSnapshotsEvent): string {
-  return JSON.stringify(
+  return JSON.stringify([
+    event.voices,
     event.snapshots.map((snapshot) => [
       snapshot.instanceId,
       snapshot.displayName,
@@ -347,7 +348,7 @@ function listingSignature(event: ProviderSnapshotsEvent): string {
       snapshot.install.state,
       snapshot.models.entries.map((model) => [model.id, model.hidden, model.favorite])
     ])
-  )
+  ])
 }
 
 /** How long a burst of snapshot events is gathered before listings are read again. */
@@ -355,7 +356,7 @@ export const LISTING_RELOAD_DELAY_MS = 250
 
 /**
  * Calls `reload` when what the model listings show may have changed: a snapshots event whose
- * instances, switches, sign-ins, installs or models differ from the last one of its scope. Bursts
+ * instances, switches, sign-ins, installs, models or voice models differ from the last one of its scope. Bursts
  * (a probe per instance, a download's progress) are gathered into one call.
  */
 export function onProviderListingsChanged(reload: () => void, delayMs = LISTING_RELOAD_DELAY_MS): () => void {

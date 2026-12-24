@@ -996,6 +996,7 @@ export class MmsProfileServices {
       },
       cwd: () => this.worktrees.getRepoRoot(),
       piDisplayName: (providerId) => this.providerAuth.getProviderDisplayName(providerId),
+      voices: () => this.providerAuth.voiceSignature?.(),
       // Linux: each turn starts on the desktop's current display; Mousse's own environment follows it too.
       graphicalSession: syncProcessGraphicalSession,
       // A moved entry's device default follows it to the agent; its title model becomes Automatic.
