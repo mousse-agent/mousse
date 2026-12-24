@@ -140,6 +140,14 @@ WantedBy=default.target
 
 Exit code 75 means that another Mousse service already runs the home folder: systemd does not try again then.
 
+From an AppImage the unit also has `KillMode=process`, and the desktop app adds that line to an older unit when it starts
+the service. systemd then stops only the service, which ends its agents and commands itself. Without it systemd also stops
+the program that serves the AppImage's files, and the service crashes or a dead mount stays in `/tmp`. A `KillMode=` of
+your own, in the unit or in a drop-in, is kept.
+
+If the service dies hard (killed, out of memory), the next one first ends the agents and background commands it left. It
+knows them by the id systemd gave that run. What you started in a terminal is not ended for this.
+
 Install then runs:
 
 ```bash

@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { OWNER_BUSY_EXIT_CODE } from '../src/cli/mmsRuntime'
-import { buildSystemdUnitContent, getSystemdUnitPath, systemdUnitRunsHome } from '../src/mms/startup/linuxSystemd'
+import { addKillMode, buildSystemdUnitContent, getSystemdUnitPath, systemdUnitRunsHome } from '../src/mms/startup/linuxSystemd'
 import { MACOS_LABEL, buildLaunchAgentPlist, getLaunchAgentPath, launchdAgentRunsHome } from '../src/mms/startup/macos'
 import { WINDOWS_TASK_NAME, buildSchtasksCreateArgs, buildWindowsTaskRunValue } from '../src/mms/startup/windows'
 
@@ -75,6 +75,27 @@ describe('whether the installed unit runs a home', () => {
     expect(systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
     install('[Service]\nExecStart=/usr/bin/true\n')
     expect(systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
+  })
+
+  const unit = (appImage: boolean) => buildSystemdUnitContent('/home/a/.mousse/bin/mousse-cli', '/home/a/.mousse', {}, [], appImage)
+
+  it('a unit from before gets the stop an AppImage needs, once and in [Service]', () => {
+    install(unit(false).replace('Restart=', '# mine\nNice=5\nRestart='))
+    addKillMode(userHome)
+    addKillMode(userHome)
+    const text = readFileSync(getSystemdUnitPath(userHome), 'utf8')
+    expect(text).toContain('[Service]\nKillMode=process\nExecStart=/home/a/.mousse/bin/mousse-cli service run\n# mine\nNice=5\n')
+    expect(text.match(/KillMode/gu)).toHaveLength(1)
+  })
+
+  it.each([
+    { row: 'a KillMode of the person', text: unit(false).replace('Restart=', 'KillMode = mixed\nRestart=') },
+    { row: 'a unit installed from an AppImage', text: unit(true) },
+    { row: 'a file with no [Service]', text: '[Unit]\nDescription=x\n' }
+  ])('$row stays as it is', ({ text }) => {
+    install(text)
+    addKillMode(userHome)
+    expect(readFileSync(getSystemdUnitPath(userHome), 'utf8')).toBe(text)
   })
 })
 
