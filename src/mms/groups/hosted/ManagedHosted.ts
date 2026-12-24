@@ -593,16 +593,21 @@ export class ManagedHosted {
    * not for the other devices to look for.
    */
   left(groupId: string): void {
+    let journal: Journal
     try {
-      const journal = this.load()
-      const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
-      const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
-      if (!space) return
-      this.spaces.delete(groupId)
-      if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
+      journal = this.load()
     } catch {
       // Whether it was hosted can't be read: the other devices find it gone at their next look.
       return
+    }
+    const made = Object.values(journal.creations).find((c) => c.state === 'created' && c.groupId === groupId)
+    const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
+    if (!space) return
+    this.spaces.delete(groupId)
+    try {
+      if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
+    } catch {
+      /* it still left */
     }
     this.moved?.()
   }
