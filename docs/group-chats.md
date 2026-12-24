@@ -37,8 +37,12 @@ this adapter.
   once: new messages, how far the Group was read elsewhere, and its details if its revision changed. After access was
   refused twice within a minute, Mousse waits until the list of Groups changes or the window comes back.
 - MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
-  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client, or an older
-  server, watches the first 8 channels; the others are read when they are opened and when the window comes back.
+  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
+  8 channels; the others are read when they are opened and when the window comes back.
+- A server without `watch-resume` takes 8 channels in a watch, and 8 watches from everyone together, so a Group with more
+  can't be live as a whole there. The channel on screen always is: opening another one moves the watch to it. The others
+  are marked in the list as not live until the server is updated (`notLive`). Its restart ends the watch, and the next
+  one covers them all.
 - A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
   after the one on screen. Each word about one has its unread counts read once.
 - A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
