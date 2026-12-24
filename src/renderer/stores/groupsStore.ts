@@ -521,6 +521,8 @@ export interface GroupsState {
   transfer: TransferPort | null
   transferSignal: number
   bumpTransferSignal(): void
+  /** Counts how often MMS said that this profile's Groups changed. */
+  words: number
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -606,6 +608,7 @@ const initial = {
   devices: null,
   transfer: null,
   transferSignal: 0,
+  words: 0,
   creation: null,
   chat: null,
   edits: null,

@@ -1057,6 +1057,7 @@ export function profileGroups(profile: string) {
     useGroupsStore.subscribe(follow),
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile) return
+      useGroupsStore.setState((now) => ({ words: now.words + 1 }))
       if (change.reason === 'list') {
         owed++
         return void relist()
