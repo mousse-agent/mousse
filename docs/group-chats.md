@@ -14,13 +14,15 @@ this adapter.
 
 - Plus says which Groups an account has, and lets another device of the account in only while
   `PLUS_SPACES_AUTO_BIND_DEVICES` is on there. Without that, nothing here shows them.
-- A window on screen asks Plus every 30 seconds, and when it comes back to the front.
-- A device that made, joined, left or deleted a Group tells the connected devices of its Mousse ID at once, and they
-  ask Plus, a few times over half a minute: Plus lists a new Group only once its host settled it, which can take 15
-  seconds. The word travels in the lists a computer already shares (`ListsState.groups`, `GroupsMark`). It is random,
-  names no Group and gives no access. A paired device outside the Mousse ID is neither told nor heard.
-- A device that was away learns of it from the mark when it connects again. One that isn't connected, or may not use
-  the other computer, finds it at its next look.
+- Plus tells each signed-in computer when the account's Groups changed: the networking helper keeps one stream open and
+  passes on a number (`plus.groups`). MMS lists the Groups once for each new number (`ManagedHosted.heardFromPlus`), and
+  has the windows read theirs when one was added or removed. The number also moves while a computer is away, so it lists
+  once when it is back, and not at all when nothing changed.
+- Nothing asks on a timer. A list that failed is owed until Plus says something, the stream connects again, or a window
+  opens or comes back to the front.
+- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back. A
+  device that made, joined, left or deleted a Group also tells the connected devices of its Mousse ID
+  (`ListsState.groups`, `GroupsMark`), and they ask Plus once. That word is random, names no Group and gives no access.
 
 ## Reading and sending
 
