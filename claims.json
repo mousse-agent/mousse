@@ -13,18 +13,6 @@
       ],
       "claimedAt": "2026-12-24T05:16:12.573Z",
       "expiresAt": "2026-12-24T07:16:12.573Z"
-    },
-    {
-      "task": "provider-conversation-wal-checkpoint",
-      "session": "pc-edd4ed-c5dfe6",
-      "machine": "pc-edd4ed",
-      "branch": "provider-conversation-wal-checkpoint",
-      "paths": [
-        "src/mms/harness/acp/presets/antigravity/idleConversations.ts",
-        "src/mms/MmsProfileServices.ts"
-      ],
-      "claimedAt": "2026-12-24T04:36:52.521Z",
-      "expiresAt": "2026-12-24T06:36:52.521Z"
     }
   ]
 }
