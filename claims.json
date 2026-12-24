@@ -49,7 +49,7 @@
         "src/mms/bridge/routed/BotRouter.ts"
       ],
       "claimedAt": "2026-12-24T20:11:41.991Z",
-      "expiresAt": "2026-12-24T22:11:41.991Z"
+      "expiresAt": "2026-12-24T23:20:08.763Z"
     },
     {
       "task": "fix-bot-question-lifecycle",
