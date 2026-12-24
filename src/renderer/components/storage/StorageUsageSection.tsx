@@ -22,6 +22,7 @@ import {
 } from '../../lib/storageUsage'
 import { isThreadShownOrOpening, openThread } from '../../lib/openThread'
 import { useAppStore } from '../../stores/appStore'
+import { announceHandedFileRead } from '../handedFiles/handedFileReads'
 import { SettingsGroup } from '../settings/SettingsRow'
 import { ARCHIVED_FILES_COPY } from '../../lib/storageCopy'
 import { ipcErrorLine } from '../../lib/errorText'
@@ -277,6 +278,7 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
     void window.mousse.storage.removeArchivedFiles()
       .catch((error: unknown) => showToast({ key: 'storage-archived-files', tone: 'error', message: ipcErrorLine(error) }))
       .then(() => {
+        announceHandedFileRead()
         if (!mounted.current) return
         setRemoving(undefined)
         return load(machine, true)

@@ -6,6 +6,7 @@ import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
 import { isRemoteAttachment } from "./remote-attachments";
 import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
+import { onHandedFileRead } from "../../../components/handedFiles/handedFileReads";
 import { FileTileMark, MessageFileTile } from "./message-file-tile";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
@@ -175,7 +176,12 @@ function useRemovedFiles(paths: string[]): [ReadonlySet<string>, (path: string) 
     return gone;
   }, []);
   const key = paths.join("\n");
-  useEffect(() => { if (key) for (const path of key.split("\n")) void look(path); }, [key, look]);
+  useEffect(() => {
+    if (!key) return;
+    const all = () => { for (const path of key.split("\n")) void look(path); };
+    all();
+    return onHandedFileRead((threadId) => { if (threadId === undefined) all(); });
+  }, [key, look]);
   return [removed, look];
 }
 
@@ -234,7 +240,7 @@ export const UserMessage = memo(function UserMessage({
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
   const openFile = async (path: string) => {
     if (local && isSentFilePath(path) && (await lookAgain(path))) {
-      showToast({ key: "file-removed", tone: "error", message: fileRemovedText(files.find((file) => file.path === path)?.filename ?? fileNameOf(path)) });
+      showToast({ key: "file-removed", message: fileRemovedText(files.find((file) => file.path === path)?.filename ?? fileNameOf(path)) });
       return;
     }
     if (videos.has(path)) setVideoPath(path);

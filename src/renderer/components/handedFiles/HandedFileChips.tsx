@@ -94,7 +94,7 @@ function useHandedFileStates(threadId: string | null, messageId: string | undefi
   }, [threadId, messageId, ids])
   // A read of one of these files in the Files panel may have found it gone: ask again.
   useEffect(() => onHandedFileRead((readThreadId, readMessageId) => {
-    if (readThreadId === threadId && readMessageId === messageId) void refresh()
+    if (readThreadId === undefined || (readThreadId === threadId && readMessageId === messageId)) void refresh()
   }), [threadId, messageId, refresh])
   return [states, refresh]
 }
@@ -148,7 +148,8 @@ function HandedFileTile({ file, now, threadId, remote, onOpen, refresh }: {
     // Asked again: it may have changed, or gone, since the tile was drawn, or be back (a worktree restored).
     void refresh().then((states) => {
       const found = states ? states.get(file.id) : now
-      if (found?.state === 'gone') showToast({ key: 'handed-file-gone', tone: 'error', message: found.removed ? fileRemovedText(file.name) : handedFileGoneText(`${file.name} is no longer there.`, file.size) })
+      if (found?.removed) showToast({ key: 'handed-file-gone', message: fileRemovedText(file.name) })
+      else if (found?.state === 'gone') showToast({ key: 'handed-file-gone', tone: 'error', message: handedFileGoneText(`${file.name} is no longer there.`, file.size) })
       else show(found?.path ?? file.path)
     })
   }

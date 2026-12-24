@@ -20,6 +20,7 @@ vi.mock('../../src/renderer/utils/chatLinks', async (load) => ({ ...(await load<
 
 const { UserMessage } = await import('../../src/renderer/chat/components/agent-elements/user-message')
 const { HandedFileChips, forgetHandedFileStates, handedPictureUrl } = await import('../../src/renderer/components/handedFiles/HandedFileChips')
+const { announceHandedFileRead } = await import('../../src/renderer/components/handedFiles/handedFileReads')
 const { resetBotFileImages } = await import('../../src/renderer/components/bots/fileImageCache')
 const { collectThreadImages } = await import('../../src/renderer/chat/components/agent-elements/image-sources')
 const { TranscriptThread } = await import('../../src/renderer/chat/components/agent-elements/thread-images')
@@ -178,10 +179,17 @@ it('says why only of a file that was too large to keep, once it is gone', async 
 it('says a file was removed to free space on its tile, a person’s and an agent’s, and at a click opens nothing', async () => {
   const kept = '/home/me/.mousse/threads/t1/sent-files/mousse-attachments/t1'
   const { render } = localReply(async () => ({ files: [{ id: 'hf_a', state: 'gone', removed: true }] }))
-  const removed = vi.fn(async (path: string) => path.endsWith('plan.pdf') || path.endsWith('clip.mp4'))
+  let gone = false
+  const removed = vi.fn(async (path: string) => gone && !path.endsWith('here.txt'))
   Object.assign((window as unknown as { mousse: { localFiles: object } }).mousse.localFiles, { removed })
   const marks = () => [...host.querySelectorAll<HTMLElement>('.composer-attachment-status')].map((mark) => [mark.textContent, mark.title])
   await show(messageWith(file('plan.pdf', `${kept}/0a1b2c3d-plan.pdf`), file('clip.mp4', `${kept}/0a1b2c3d-clip.mp4`), file('here.txt', `${kept}/0a1b2c3d-here.txt`), file('mine.txt', '/home/me/project/mine.txt')))
+  expect(removed).toHaveBeenCalledTimes(3)
+  expect(marks()).toEqual([])
+  // The thread is open behind Settings while they are removed there.
+  gone = true
+  removed.mockClear()
+  await act(async () => announceHandedFileRead())
   await vi.waitFor(() => expect(marks()).toEqual([['Removed to free space', 'clip.mp4 was removed to free space.'], ['Removed to free space', 'plan.pdf was removed to free space.']]))
   // Only the files kept with the thread are asked about.
   expect(removed.mock.calls.map(([path]) => path.split('/').pop()).sort()).toEqual(['0a1b2c3d-clip.mp4', '0a1b2c3d-here.txt', '0a1b2c3d-plan.pdf'])
