@@ -387,6 +387,14 @@ describe('OpenRouter and addresses the person added', () => {
     web[list] = { data: [] }
     await service.refreshVoices()
     expect(requests.map((request) => request.url)).toContain(list)
+    // Two hours later the other lists come in again, and this one does not: they are joined with the prices kept.
+    const later = Date.now() + 2 * 3_600_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+    onTestFinished(() => clock.mockRestore())
+    delete web[list]
+    requests = []
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).toContain(`${OR}/audio/transcriptions/models`)
     expect(price()).toEqual({ listen: expect.closeTo(0.36) })
   })
 
