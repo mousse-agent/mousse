@@ -297,6 +297,7 @@ Mousse Main Service / daemon options (used by CLI and launch-on-startup work-gro
 |-----|------|---------|-------------|
 | `mms.autostart` | `boolean` | `false` | Whether MMS should register for OS login startup |
 | `mms.logLevel` | `"debug"` \| `"info"` \| `"warn"` \| `"error"` | `"info"` | MMS log verbosity |
+| `mms.spareWorktrees` | `boolean` | `true` | Keep a spare worktree for each repository in use ([disk usage](DISK_USAGE.md#spare-worktrees)). Set it in Settings → Storage; a change in this file counts from the next start |
 
 ---
 

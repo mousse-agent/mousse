@@ -46,6 +46,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Claude sign-in of a local proxy that hit its limit no longer shows as "Sign-in expired" when Mousse may not read its usage. It shows its last known limits, or "Limit reached".
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
+- New threads start sooner in projects with many files: Mousse keeps a spare worktree ready for each project you use. Settings → Storage shows them with their size, and turns them off.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
 - Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
 - Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.

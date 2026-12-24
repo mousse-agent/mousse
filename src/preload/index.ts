@@ -1181,7 +1181,11 @@ const api = {
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),
-    resetWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:resetWorktreeFolder')
+    resetWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:resetWorktreeFolder'),
+    spareWorktrees: (): Promise<import('../shared/storage').SpareWorktrees> => storageInvoke('storage:spareWorktrees'),
+    /** Off deletes every spare worktree; both answer the list as it is after. */
+    setSpareWorktrees: (on: boolean): Promise<import('../shared/storage').SpareWorktrees> => storageInvoke('storage:setSpareWorktrees', on),
+    removeSpareWorktree: (id: string): Promise<import('../shared/storage').SpareWorktrees> => storageInvoke('storage:removeSpareWorktree', id)
   },
   workspace: {
     getStatus: (threadId: string, fresh?: boolean): Promise<unknown> => invoke('workspace:getStatus', threadId, fresh),
