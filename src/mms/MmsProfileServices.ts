@@ -19,6 +19,7 @@ import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
+import { clearInterruptedSpares, setSpareWorktrees } from './worktree/spareWorktree'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
@@ -168,6 +169,7 @@ import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
+import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -247,6 +249,7 @@ import { threadPlacement } from './workspace/threadPlacement'
 import { onThreadBranchChanged, threadHead } from './workspace/threadHeads'
 import { FollowedFolders, type FollowedPlace } from './files/FollowedFolders'
 import { schedulePlaceSweep } from './harness/oneShot/sweep'
+import { scheduleConversationSettle } from './harness/acp/presets/antigravity/idleConversations'
 import { ANTIGRAVITY_LEFTOVER_RULES } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
 import { meterToolList } from './bots/activation/toolListMeter'
@@ -466,6 +469,11 @@ export class MmsProfileServices {
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
+  /** What the other devices of this Mousse ID hear when this computer's Groups change. */
+  readonly groupsMark = new GroupsMark(
+    () => this.netEngine.plus.linked(),
+    () => this.netEngine.peerRows()
+  )
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
   private browserHostInstance?: BrowserHostTransport
@@ -722,6 +730,8 @@ export class MmsProfileServices {
   private startupWorkStopped = false
   /** Cancels the post-ready sweep of single requests' places, while it waits. */
   private cancelPlaceSweep?: () => void
+  /** Cancels the passes that checkpoint Antigravity's idle conversations. */
+  private cancelConversationSettle?: () => void
   private readonly requests = new OwnedWorkBarrier()
   private stopOperation?: Promise<void>
   private readonly ownerHandle: MmsOwnerHandle | null
@@ -1178,6 +1188,7 @@ export class MmsProfileServices {
         get: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId),
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
+        setPaused: (botId, scheduleId, paused) => this.botSchedules?.setPaused(botId, scheduleId, paused) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
         exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
         importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) }
@@ -2023,7 +2034,8 @@ export class MmsProfileServices {
       spacesTransport,
       this.groups,
       this.homeDir,
-      () => readIssuers(spacesTransport)
+      () => readIssuers(spacesTransport),
+      () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
@@ -3330,6 +3342,7 @@ export class MmsProfileServices {
     // The start's deferred passes stop at their next step; what waits for the lifecycle pass goes on (and is refused).
     this.startupWorkStopped = true
     this.cancelPlaceSweep?.()
+    this.cancelConversationSettle?.()
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
@@ -3341,6 +3354,8 @@ export class MmsProfileServices {
     this.dropWorktreeUseCheck?.()
     void this.storageUsage.stop()
     void this.threadDeletes.stop()
+    // Spare worktrees are the installation's, as the worktree list is.
+    if (this.getInstallationHost()) void setSpareWorktrees(false)
     this.requests.beginShutdown()
     // Ends open and late window speech waits now, even when Net never started and so never closes
     // the relay.
@@ -3499,6 +3514,12 @@ export class MmsProfileServices {
 
   /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
   private async checkWorktreeList(stopping: () => boolean): Promise<void> {
+    // What building or taking a spare worktree left when Mousse was stopped in the middle.
+    if (this.getInstallationHost()) {
+      const cleared = await clearInterruptedSpares(this.installationHome)
+      if (cleared) logInfo('startup', `spare worktrees: ${cleared} interrupted folders deleted`)
+      if (stopping()) return
+    }
     try {
       const report = await this.worktreeList.checkAtStart({ stopping })
       logInfo('startup', `worktree list: ${report.records} records, ${report.adopted} added, ${report.live} live, ${report.trimmed} trimmed, ${report.saved} saved, ${report.lost} lost, ${report.unchanged} left as they were, in ${report.ms} ms`)
@@ -3594,6 +3615,8 @@ export class MmsProfileServices {
       stopped: stopping,
       rules: ANTIGRAVITY_LEFTOVER_RULES
     })
+    // The write-ahead logs an ended `agy` left beside its saved conversations go back into them, two minutes after ready.
+    if (!stopping()) this.cancelConversationSettle = scheduleConversationSettle(this.homeDir)
     await startupBackgroundTimed('threadRuntimes', () => this.threadRuntimes.settleRestartedThreads(stopping), log)
   }
 
@@ -4245,6 +4268,18 @@ export class MmsProfileServices {
     } catch {
       return false
     }
+  }
+
+  /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
+  groupsMovedOn(node: NodeId): boolean {
+    if (!this.groupsMark.shared(node)) return false
+    this.managedHosted?.heard()
+    return true
+  }
+
+  /** This profile deleted or left that Group. */
+  groupLeft(groupId: string): void {
+    this.managedHosted?.left(groupId)
   }
 
   /** What the bots keep from each chat Group, apart from their private memory. */

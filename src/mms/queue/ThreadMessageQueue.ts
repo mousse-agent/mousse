@@ -8,7 +8,8 @@ import type {
   QueuedMessage,
   QueuedMessageClaim,
   QueuedMessageIntent,
-  QueuedMessageState
+  QueuedMessageState,
+  ThreadSetupFailure
 } from '../../shared/types'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
@@ -416,6 +417,19 @@ export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
  */
 export function listTurnMessages(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice && !item.heldAfterStop))
+}
+
+/**
+ * Whether the queue goes on by itself, so a thread with no turn yet still works: a message that starts a turn
+ * (`listTurnMessages`), one just taken for the turn that is being set up, or a steer that a live turn or the next one
+ * reads. Not one that waits for a person: held by a Stop, of unknown delivery, or, unless sent with Send now, behind a
+ * message kept for Retry (`failure`).
+ */
+export function queueGoesOn(items: QueuedMessage[], failure?: ThreadSetupFailure): boolean {
+  if (items.some((item) => item.state === 'claimed' && !item.heldAfterStop)) return true
+  const next = listTurnMessages(items)
+  if (failure?.retryable && !failure.passed) return Boolean(next[0]?.sentNow)
+  return next.length > 0 || items.some((item) => item.state === 'steering' && !item.heldAfterStop)
 }
 
 /** Claimed normal items still reserved by an owner. */

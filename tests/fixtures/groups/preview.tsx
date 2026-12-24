@@ -75,6 +75,7 @@ const panels: Record<string, Panel> = {
 useChatsStore.getState().activate('preview')
 const creating = [
   'new-group',
+  'join-side',
   'zero',
   'ready',
   'server',
@@ -82,6 +83,11 @@ const creating = [
   'connected',
   'signin',
   'pending',
+  'pending-slow',
+  'failed',
+  'full',
+  'refused',
+  'latency',
   'consent',
   'invite-created'
 ].includes(mode)
@@ -113,8 +119,28 @@ if (inviting) {
 }
 if (creating) {
   const creation = api.enableCreation()
-  if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
-  if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
+  // Both sides, as the services offer them today: none can add agents yet.
+  if (mode === 'new-group' || mode === 'join-side') {
+    enableJoin(api)
+    delete creation.addsAgents
+  }
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  if (mode === 'signin') creation.signedIn = false
+  if (mode === 'pending' || mode === 'pending-slow') creation['groups.create'] = () => new Promise(() => {})
+  if (mode === 'failed') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
+  if (mode === 'full') creation.usage = async () => ({ used: 3, limit: 3 })
+  if (mode === 'refused') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'limit' })
+  // Made-up service times: ?view=latency&prepare=600&create=4000&read=300
+  if (mode === 'latency') {
+    const ms = (name: string) => Number(params.get(name) ?? 0)
+    const { 'groups.prepare': prepare, 'groups.create': create } = creation
+    creation['groups.prepare'] = async (input) => (await wait(ms('prepare')), prepare(input))
+    creation['groups.create'] = async (input) => (await wait(ms('create')), create(input))
+    for (const method of ['groups.info', 'groups.channels.info'] as const) {
+      const read = api[method] as (input: never) => Promise<never>
+      api[method] = (async (input: never) => (await wait(ms('read')), read(input))) as never
+    }
+  }
   useAppStore.setState({
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })
@@ -159,16 +185,19 @@ if (creating || inviting || joining) {
     await frame()
   }
   const primary = '.group-creation .modal-footer .settings-btn:last-child'
-  if (creating) await click('[aria-label="Create a new Group"]')
+  if (creating) await click('[aria-label="Create or Join"]')
+  if (mode === 'join-side') await click('#group-entry-join-tab')
   if (mode === 'invite-created') {
     await type('Group name', 'atlas-launch')
     await click(primary)
-  } else if (creating && mode !== 'new-group' && mode !== 'zero') {
+  } else if (creating && !['new-group', 'join-side', 'zero', 'latency', 'full'].includes(mode)) {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
-    await click('.group-creation [aria-label="Pip"]')
-    await click('.group-creation [aria-label="Scout"]')
+    if (!mode.startsWith('pending') && mode !== 'failed' && mode !== 'refused') {
+      await click('.group-creation [aria-label="Pip"]')
+      await click('.group-creation [aria-label="Scout"]')
+    }
     if (['server', 'review', 'connected'].includes(mode)) {
       await click('.group-selfhost')
       if (mode !== 'server') {
@@ -177,7 +206,7 @@ if (creating || inviting || joining) {
         if (mode === 'connected') await click(primary)
       }
     }
-    if (['signin', 'pending', 'consent'].includes(mode)) await click(primary)
+    if (['signin', 'pending', 'pending-slow', 'failed', 'refused', 'consent'].includes(mode)) await click(primary)
   }
   if (inviting) {
     if (mode === 'invite-settings') await find('.group-info-actions')
@@ -195,7 +224,7 @@ if (creating || inviting || joining) {
   }
   if (joining) {
     const next = '.group-join .ui-btn-primary'
-    await click('[aria-label="Join Group"]')
+    await click('[aria-label="Create or Join"]')
     if (mode !== 'join') {
       await type('Group invitation', exampleInvite)
       await click(next)
@@ -217,6 +246,10 @@ if (creating || inviting || joining) {
         if (mode === 'join-approved') await click(next)
       }
     }
+  }
+  if (mode === 'pending-slow') {
+    const { useGroupCreations } = await import('../../../src/renderer/stores/groupCreations')
+    useGroupCreations.setState((s) => ({ items: s.items.map((item) => ({ ...item, slow: true as const })) }))
   }
   document.body.dataset.preview = mode
 }

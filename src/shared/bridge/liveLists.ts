@@ -112,6 +112,11 @@ export interface ListsState {
   models?: string
   /** Moves when the computer's Settings → Devices change; never the values. */
   devices?: string
+  /**
+   * Moves when the computer made, joined, left or deleted a Group, so the reader asks Plus for its Groups again. Random:
+   * it says nothing of a Group. Only for a reader on the same Mousse ID.
+   */
+  groups?: string
 }
 
 /** One change of the lists: a thread's row (none: it left the lists), or one of the other parts, whole. */
@@ -121,6 +126,7 @@ export type ListsChange =
   | { type: 'lists.bots'; data: ListsBot[] }
   | { type: 'lists.models'; data: string | null }
   | { type: 'lists.devices'; data: string | null }
+  | { type: 'lists.groups'; data: string | null }
 
 /** The lists after `changes`. `held` is left as it is, and what did not change keeps its object. */
 export function applyLists(held: ListsState, changes: readonly LiveChange[]): ListsState {
@@ -144,6 +150,9 @@ export function applyLists(held: ListsState, changes: readonly LiveChange[]): Li
         break
       case 'lists.devices':
         next.devices = change.data ?? undefined
+        break
+      case 'lists.groups':
+        next.groups = change.data ?? undefined
         break
     }
   }

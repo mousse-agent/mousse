@@ -83,6 +83,7 @@
     "tests/run/restoreSafety.test.ts",
     "tests/run/threadFork.test.ts",
     "tests/running/runningRegistry.test.ts",
+    "tests/spareWorktree.test.ts",
     "tests/supportDaemon.test.ts",
     "tests/threadWorkspace.test.ts",
     "tests/threadWorktreeToggle.test.ts",

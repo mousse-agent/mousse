@@ -70,6 +70,7 @@ import { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { coalescedRunner } from '../mms/coalescedRunner'
 export { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { MmsProtocolError } from '../../mms/protocol/client'
+import { queueGoesOn } from '../../mms/queue/ThreadMessageQueue'
 import { DELETE_TOO_LONG } from '../../shared/resourceLifecycle'
 import { guiChatRequestError, guiPlatformRequestError, guiSendFailureAnswer } from '../mms/requestErrors'
 import { createQuestionAnswerSender } from '../questionAnswerSender'
@@ -1620,7 +1621,7 @@ export function registerGuiIpc(
     if (event.type === 'ui.notify') {
       const change = event.data as { kind?: unknown; reason?: unknown } | null
       // Opening history updates the read position. Never feed it back into another open.
-      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
+      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
       if (change?.kind === 'groups.forgotten') {
@@ -3199,14 +3200,15 @@ export function registerGuiIpc(
     // Selecting a thread must not reset an activity state already tracked for it. The
     // snapshot only fills in a state when this GUI has not observed that thread yet;
     // otherwise an older/partial snapshot can dismiss its sidebar spinner.
+    // Messages wait in the queue of an idle thread too (a Stop holds them): only a queue that goes on by itself counts,
+    // since nothing would clear the spinner of one that waits for a person.
     // Skip rebroadcasting the full activity map when we already track this thread —
     // that re-render used to hitch every switch even for idle chats.
     if (activityTrackerFor().getState(threadId) === undefined) {
       const hasPendingWork =
         snap.activeTurn.active ||
         snap.activeTurn.running ||
-        snap.queue.length > 0 ||
-        snap.claimed.length > 0
+        queueGoesOn([...snap.queue, ...snap.claimed] as QueuedMessage[], (snap.thread as Thread | null | undefined)?.setupFailure)
       const activity: import('../../shared/types').ThreadActivityState =
         full.activity && full.activity !== 'idle'
           ? full.activity

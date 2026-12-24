@@ -45,6 +45,10 @@ export type ReadingPlace = { messageId: string; offset: number }
 const SHOWN_CHANNELS = 20
 /** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
 const OWNER_RETRY_MS = [2000, 4000, 8000, 15_000, 30_000]
+/** How often a window on screen asks Plus for Groups made on another device. */
+const DISCOVERY_MS = 30_000
+/** A list that could not be read when MMS said it changed is read again after this, then ever later. */
+const RELIST_MS = 1000
 /** Older pages read to close a gap before starting over at the latest messages. */
 const GAP_PAGES = 4
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -365,7 +369,8 @@ function conversation(
       if (!drafts.size && !history.size && !liveMentions.size && !held.size) return
       const kept = new Map([...drafts].filter(([id]) => allowed.has(id)))
       // A Group that is not listed can be back. One listed without the channel, or with another membership, says it is gone.
-      const listed = new Set(groups.filter((g) => !g.discovered).map((g) => g.groupId))
+      // One without any channel says nothing: it is only offered, or cannot be read right now.
+      const listed = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
       for (const [id, text] of drafts) if (!listed.has(JSON.parse(id)[0])) held.set(id, join(held.get(id), text))
       for (const [id, text] of [...held]) {
         if (!listed.has(JSON.parse(id)[0]) || (allowed.has(id) && unsure)) continue
@@ -711,13 +716,29 @@ export function profileGroups(profile: string) {
     watching = target
     openWatch(target)
   }
+  // Plus tells nobody of a Group made on another device, so a window on screen asks: at once when it comes back, and
+  // while it stays there. MMS has the windows read their Groups again when there is a new one.
   let lastFocusSync = 0
   function onFocusSync() {
     if (pageHidden() || !current() || !ready || !hostedState?.linked) return
     const now = Date.now()
-    if (now - lastFocusSync < 30_000) return
+    if (now - lastFocusSync < DISCOVERY_MS) return
     lastFocusSync = now
     void call('groups.hosted.sync', {}).catch(() => undefined)
+  }
+  // MMS says once that the list changed. It is owed until a list from after that was read: the window may still be
+  // connecting, reading an older list, or without an answer.
+  let owed = 0
+  let owedTimer: ReturnType<typeof setTimeout> | undefined
+  async function relist(wait = RELIST_MS) {
+    clearTimeout(owedTimer)
+    const asked = owed
+    // A first page kept from before is no answer either.
+    first = undefined
+    const done = current() && (await state().relist())
+    if (asked !== owed || !owed) return
+    if (done) owed = 0
+    else owedTimer = setTimeout(() => void relist(Math.min(wait * 2, DISCOVERY_MS)), wait)
   }
   function onVisibilityChange() {
     if (pageHidden()) return
@@ -971,8 +992,9 @@ export function profileGroups(profile: string) {
         // restarts by itself, and that says nothing about the Groups shown.
         if (!changed) {
           useGroupsStore.setState({
-            creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null,
-            ...(next ? {} : { pendingCreation: null })
+            creation: port.creation
+              ? { port: port.creation, scope: port.creation.recoveryScope, ...(next ? {} : { away: true as const }) }
+              : null
           })
           if (waiting) void state().refresh()
         } else {
@@ -1008,12 +1030,18 @@ export function profileGroups(profile: string) {
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
+  const discovery = setInterval(onFocusSync, DISCOVERY_MS)
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
   if (typeof window !== 'undefined') {
     window.addEventListener('focus', onFocusSync)
     window.addEventListener('beforeunload', onUnload)
   }
   const off = [
+    () => {
+      clearInterval(discovery)
+      clearTimeout(owedTimer)
+      owed = 0
+    },
     () => {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
       if (typeof window !== 'undefined') {
@@ -1032,7 +1060,12 @@ export function profileGroups(profile: string) {
     }),
     useGroupsStore.subscribe(follow),
     chats?.onGroupsChanged?.((change) => {
-      if (!current() || change.profileId !== profile || !notify) return
+      if (!current() || change.profileId !== profile) return
+      if (change.reason === 'list') {
+        owed++
+        return void relist()
+      }
+      if (!notify) return
       if (change.reason === 'send') chat.invalidate()
       else {
         const wasReady = ready

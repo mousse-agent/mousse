@@ -288,6 +288,8 @@ describe('joining through the dialog with a version 2 client', () => {
     return b
   }
   const click = (label: string) => act(async () => button(label).click())
+  // Only Join is offered here, so the dialog opens on it.
+  const openJoin = () => click('Create or Join')
   const type = (name: string, value: string) =>
     act(async () => {
       const input = document.body.querySelector<HTMLInputElement>('input[aria-label="' + name + '"]')!
@@ -320,7 +322,7 @@ describe('joining through the dialog with a version 2 client', () => {
       root.render(createElement('div', null, createElement(Link, { id: 'dialog' }), createElement(ChatsSidebar), createElement(ChatDialogsHost)))
     })
     await act(async () => undefined)
-    await click('Join Group')
+    await openJoin()
     // The dialog sits above the workspace, not inside the sidebar's isolated stacking.
     expect(document.querySelector('[role="dialog"]')!.closest('.chats-sidebar-content')).toBeNull()
     await type('Group invitation', 'mousse://spaces/join#msj2_ZXhhbXBsZS1vbmx5')
@@ -374,7 +376,7 @@ describe('joining through the dialog with a version 2 client', () => {
       root.render(createElement('div', null, createElement(Link, { id: 'retry' }), createElement(ChatsSidebar), createElement(ChatDialogsHost)))
     })
     await act(async () => undefined)
-    await click('Join Group')
+    await openJoin()
     await type('Group invitation', 'mousse://spaces/join#msj2_ZXhhbXBsZS1vbmx5')
     await click('Review invitation')
     await click('Continue')

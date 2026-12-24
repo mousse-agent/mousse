@@ -149,6 +149,8 @@ export interface BotScheduleJobs {
   createJob(input: Parameters<import('./ScheduledJobStore').ScheduledJobStore['createJob']>[0], options?: Parameters<import('./ScheduledJobStore').ScheduledJobStore['createJob']>[1]): ScheduledJob
   updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   deleteJob(id: string): boolean
+  pauseJob(id: string): ScheduledJob | null
+  resumeJob(id: string): ScheduledJob | null
   wake(): void
 }
 
@@ -333,6 +335,13 @@ export class BotScheduleBook {
     const removed = this.options.jobs.deleteJob(entry.jobId)
     if (removed) this.options.jobs.wake()
     return removed
+  }
+
+  /** Pauses or resumes one schedule, as Automations' Pause does; false when the bot has none with that id. */
+  setPaused(botId: string, scheduleId: string, paused: boolean): boolean {
+    const entry = this.get(botId, scheduleId)
+    if (!entry) return false
+    return Boolean(paused ? this.options.jobs.pauseJob(entry.jobId) : this.options.jobs.resumeJob(entry.jobId))
   }
 
   /** Every schedule of a bot goes (its purge). */

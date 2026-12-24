@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type PointerEvent } from 'react'
 import { Clock, Pause, Play, X } from '../../lib/icons'
 import { useBotsStore, watchBotDetail } from '../../stores/botsStore'
-import { qualifyId } from '../../../shared/threadRef'
 import type { BotReminderItem, BotRunItem } from '../../../shared/bots/personal/chat'
 import { errorText } from '../../lib/errorText'
 import { currentProfileBinding, isCurrentProfileBinding } from '../../lib/providerSnapshots'
@@ -18,17 +17,15 @@ import './botReminderRows.css'
  * Cancel. Cancel acts at once (a reminder is cancelled, an automation paused, so neither goes off meanwhile) and says
  * "Cancelled … Undo" for a moment; then an automation is removed. One the owner made or snoozed shows with no buttons.
  * Nothing in a row changes its height: the words wrap in full, the time keeps one width, and the buttons always have
- * their place.
+ * their place. Only a refusal does: it says why on a line of its own, under the words.
  */
 export function BotReminderRows({ botId, cards }: { botId: string; cards: readonly ReminderRowCard[] }) {
   useEffect(() => watchBotDetail(botId), [botId])
   const detail = useBotsStore((s) => s.details[botId])
-  // A bot of another computer set it up there: Pause names it as this computer names that computer's.
-  const there = useBotsStore((s) => s.bots.find((bot) => bot.id === botId)?.lives?.node)
   useSyncExternalStore(subscribeCancels, cancelsVersion)
   // Before the bot's runs are read, a row shows its card as it is.
   return <ul className="bot-reminder-rows" aria-label="Reminders">
-    {cards.map((card) => <ReminderRowItem key={rowKeyOf(card)} botId={botId} card={card} runs={detail?.runs} reminders={detail?.reminders} loaded={Boolean(detail)} there={there} />)}
+    {cards.map((card) => <ReminderRowItem key={rowKeyOf(card)} botId={botId} card={card} runs={detail?.runs} reminders={detail?.reminders} />)}
   </ul>
 }
 
@@ -52,8 +49,8 @@ function useRowClock(dueAt: number | undefined): void {
   }, [dueAt])
 }
 
-function ReminderRowItem({ botId, card, runs, reminders, loaded, there }: {
-  botId: string; card: ReminderRowCard; runs: readonly BotRunItem[] | undefined; reminders: readonly BotReminderItem[] | undefined; loaded: boolean; there?: string
+function ReminderRowItem({ botId, card, runs, reminders }: {
+  botId: string; card: ReminderRowCard; runs: readonly BotRunItem[] | undefined; reminders: readonly BotReminderItem[] | undefined
 }) {
   const key = `${botId}\u0000${rowKeyOf(card)}`
   const rowAt = (at: number) => (card.type === 'automation' ? automationRow(card, runs, new Date(at)) : reminderRow(card, reminders, new Date(at)))
@@ -81,39 +78,35 @@ function ReminderRowItem({ botId, card, runs, reminders, loaded, there }: {
     if (undoing && item.current?.contains(document.activeElement)) undo.current?.focus({ preventScroll: true })
   }, [undoing])
 
+  /** A step of the row's own; when it is refused, the row says why. */
+  const saying = (step: Promise<unknown>) => step.catch((cause: unknown) => { setFailed(errorText(cause)); throw cause })
   const togglePause = () => {
-    if (busy || card.type !== 'automation') return
+    if (busy || !row.scheduleId) return
     setBusy(true)
     setFailed(null)
-    const jobId = there ? qualifyId(there, card.jobId) : card.jobId
-    const scheduled = window.mousse.scheduled
-    void (paused ? scheduled.resume(jobId) : scheduled.pause(jobId))
-      .then(() => store().loadDetail(botId))
-      .catch((cause: unknown) => setFailed(errorText(cause)))
-      .finally(() => setBusy(false))
+    void saying(store().setSchedulePaused(botId, row.scheduleId, !paused)).catch(() => undefined).finally(() => setBusy(false))
   }
   const cancel = () => {
+    setFailed(null)
     // The profile the window is on now: what is left to do after Undo's moment is done only while it still is, never in
     // a profile the window moved to meanwhile.
     const binding = currentProfileBinding()
     const here = () => isCurrentProfileBinding(binding)
     if (card.type === 'reminder') {
       cancelLater(key, {
-        now: () => store().cancelReminder(botId, card.reminderId),
-        undo: () => (here() ? store().restoreReminder(botId, card.reminderId) : Promise.resolve()),
+        now: () => store().cancelReminder(botId, card.reminderId).then((cancelled) => { if (!cancelled) throw new Error('not cancelled') }),
+        undo: () => (here() ? saying(store().restoreReminder(botId, card.reminderId)) : Promise.resolve()),
         finish: () => Promise.resolve()
       })
       return
     }
     const scheduleId = row.scheduleId
-    if (!scheduleId || !loaded) return
-    const jobId = there ? qualifyId(there, card.jobId) : card.jobId
-    const scheduled = window.mousse.scheduled
+    if (!scheduleId) return
     // Paused at once, so it doesn't run while the row says "Cancelled"; one already paused stays as it is.
     const pausing = state === 'on'
     cancelLater(key, {
-      now: () => (pausing ? scheduled.pause(jobId).then(() => store().loadDetail(botId)) : Promise.resolve()),
-      undo: () => (pausing && here() ? scheduled.resume(jobId).then(() => store().loadDetail(botId)) : Promise.resolve()),
+      now: () => (pausing ? saying(store().setSchedulePaused(botId, scheduleId, true)) : Promise.resolve()),
+      undo: () => (pausing && here() ? saying(store().setSchedulePaused(botId, scheduleId, false)) : Promise.resolve()),
       finish: () => (here() ? store().removeSchedule(botId, scheduleId) : Promise.resolve())
     })
   }
@@ -127,7 +120,7 @@ function ReminderRowItem({ botId, card, runs, reminders, loaded, there }: {
   }
 
   return <li ref={item} className="bot-reminder-row" data-testid="bot-reminder-row" data-state={state} data-soon={time.soon || undefined} data-revealed={revealed || undefined} data-undoing={undoing || undefined}
-    tabIndex={-1} onPointerDown={reveal} onBlur={hide} title={failed ?? undefined}>
+    tabIndex={-1} onPointerDown={reveal} onBlur={hide}>
     <span className="bot-reminder-icon" aria-hidden="true"><Clock size={14} /></span>
     <p className="bot-reminder-text">
       <span className="bot-reminder-title">{row.title}</span>
@@ -153,6 +146,7 @@ function ReminderRowItem({ botId, card, runs, reminders, loaded, there }: {
         </button>
       </span>}
     </span>
+    {failed && <p className="bot-reminder-failed" role="alert">{failed}</p>}
     {undoing && <div className="bot-reminder-undo" role="status">
       <span className="bot-reminder-undo-text">Cancelled <span className="bot-reminder-undo-name">{row.title}</span></span>
       <button ref={undo} type="button" className="bot-reminder-undo-button" disabled={cancelUndoing(key)} onClick={() => undoCancel(key)}>Undo</button>

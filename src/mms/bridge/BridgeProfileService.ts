@@ -613,6 +613,7 @@ export class BridgeProfileService {
       // the bot its first message was sent as, else the bot whose turn ran the launch (a launch to a computer that takes
       // no bot in the message keeps none in its record).
       launchedBotOf: (node, threadId) => launchRecordBot(services.runEngine.remoteLaunches.getByRemoteThread(node, threadId), (runId) => services.personalBots?.botOfRun(runId)),
+      groupsMoved: (node) => services.groupsMovedOn(node),
       botRowsChanged: (rows) => {
         // After the lists took the change, so the bot reads the rows and statuses as they are now; by the bot the row
         // names, which is the launcher's bot, or the recorded one once the launcher is no longer a bot's.

@@ -14,7 +14,11 @@ export type SpacesReply = { status: number; body: Uint8Array }
 
 /** A failure before Plus answered, by the helper's fixed code (`not_linked`, `unavailable`, ...). */
 export class SpacesTransportError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    /** About this computer or its account, so it holds for every hosted Group: Plus gave no answer, or refused the sign-in. */
+    readonly everyGroup = false
+  ) {
     super(code)
   }
 }
@@ -47,7 +51,7 @@ export interface HostedCreator {
   owns(opId: string): boolean
   create(request: GroupCreateRequest): Promise<CreationResult>
   status(opId: string): Promise<CreationResult>
-  sync?(): Promise<HostedSyncResult>
+  syncShared?(): Promise<HostedSyncResult>
   requestSync?(): void
   /** Whose Groups the client holds; undefined while that can't be told. */
   groupsOwner?(): string | undefined
@@ -124,13 +128,13 @@ export class HostedGroups {
   }
 
   async cancel(operationId: string): Promise<CancelCreation> {
-    if (!this.creator?.owns(operationId)) return { state: 'cancelled' }
-    return this.creator.cancel(operationId)
+    // Also one it never received: the create can still be on its way, from this window or another.
+    return this.creator ? this.creator.cancel(operationId) : { state: 'cancelled' }
   }
 
   async sync(): Promise<HostedSyncResult> {
-    if (!this.creator?.sync) return { synced: false, active: 0, pruned: 0 }
-    return this.creator.sync()
+    if (!this.creator?.syncShared) return { synced: false, active: 0, pruned: 0 }
+    return this.creator.syncShared()
   }
 
   requestSync(): void {

@@ -203,10 +203,9 @@ describe('reminder rows under a reply', () => {
   }
   afterEach(() => { act(() => resetCancels()); vi.useRealTimers() })
 
+  const called = (name: string) => fake.calls.filter(([each]) => each === name).map(([, ...args]) => args)
+
   it('shows the name once, in full, with no "Says" line or "Automation" label; Pause pauses it, and the row reads paused and offers Resume', async () => {
-    const pause = vi.fn(async (jobId: string) => { fake.details.shop = { summary: shop, permissions: [], runs: [run({ paused: true, nextAt: undefined })] }; return jobId })
-    const resume = vi.fn(async () => undefined)
-    installPreload(fake, { fs: { readAsset }, scheduled: { pause, resume } })
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
     await open([carded(1, 'Set up.', [AUTOMATION])])
     expect(row().querySelector('.bot-reminder-text')!.textContent).toBe(DERMA)
@@ -215,35 +214,26 @@ describe('reminder rows under a reply', () => {
     expect(restOf(row())).toMatch(/^Thu /)
     await act(async () => { button('Pause')!.click() })
     await settle()
-    expect(pause).toHaveBeenCalledWith('job-1')
+    expect(called('setSchedulePaused')).toEqual([['shop', 's1', true]])
     expect(row().dataset.state).toBe('paused')
     expect(restOf(row())).toBe('paused')
     await act(async () => { button('Resume')!.click() })
     await settle()
-    expect(resume).toHaveBeenCalledWith('job-1')
+    expect(called('setSchedulePaused').at(-1)).toEqual(['shop', 's1', false])
+    expect(row().dataset.state).toBe('on')
   })
-
-  /** Automations as the service pauses and resumes them: the run in About follows. */
-  const scheduled = () => {
-    const set = (paused: boolean) => vi.fn(async (_jobId: string) => { fake.details.shop = { ...fake.details.shop!, runs: [run(paused ? { paused: true, nextAt: undefined } : {})] } })
-    const api = { pause: set(true), resume: set(false) }
-    installPreload(fake, { fs: { readAsset }, scheduled: api })
-    return api
-  }
-  const called = (name: string) => fake.calls.filter(([each]) => each === name).map(([, ...args]) => args)
 
   it('Cancel pauses an automation at once and says "Cancelled … Undo"; Undo resumes it, and without Undo it is removed after a moment', async () => {
     fakeTime()
-    const { pause, resume } = scheduled()
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
     await openFaked([carded(1, 'Set up.', [AUTOMATION])])
     await act(async () => { button('Cancel')!.click() })
     const line = row().querySelector('[role="status"]')!
     expect(line.textContent).toContain(`Cancelled ${DERMA}`)
-    expect(pause).toHaveBeenCalledExactlyOnceWith('job-1')
+    expect(called('setSchedulePaused')).toEqual([['shop', 's1', true]])
     await act(async () => { button('Undo', line)!.click() })
     await pass(0)
-    expect(resume).toHaveBeenCalledExactlyOnceWith('job-1')
+    expect(called('setSchedulePaused').slice(1)).toEqual([['shop', 's1', false]])
     expect(row().querySelector('[role="status"]')).toBeNull()
     await pass(UNDO_MS + 100)
     expect(called('removeSchedule')).toEqual([])
@@ -259,15 +249,42 @@ describe('reminder rows under a reply', () => {
     expect(button('Pause')).toBeUndefined()
   })
 
+  it('says in the row why Pause or Resume did not work, until the next try', async () => {
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await open([carded(1, 'Set up.', [AUTOMATION])])
+    vi.mocked(fake.client.setSchedulePaused).mockRejectedValueOnce(new Error('Studio Mac is offline.'))
+    await act(async () => { button('Pause')!.click() })
+    await settle()
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe('Studio Mac is offline.')
+    expect(row().dataset.state).toBe('on')
+    await act(async () => { button('Pause')!.click() })
+    await settle()
+    expect(row().querySelector('[role="alert"]')).toBeNull()
+    expect(row().dataset.state).toBe('paused')
+  })
+
+  it('a Cancel that did not work never says "Cancelled", says why, and removes nothing', async () => {
+    fakeTime()
+    fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
+    await openFaked([carded(1, 'Set up.', [AUTOMATION])])
+    vi.mocked(fake.client.setSchedulePaused).mockRejectedValueOnce(new Error('Studio Mac is offline.'))
+    await act(async () => { button('Cancel')!.click() })
+    await pass(0)
+    expect(row().querySelector('[role="status"]')).toBeNull()
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe('Studio Mac is offline.')
+    await pass(UNDO_MS + 100)
+    expect(called('removeSchedule')).toEqual([])
+    expect(row().dataset.state).toBe('on')
+  })
+
   it('Undo on an automation that was paused already leaves it paused', async () => {
     fakeTime()
-    const { pause, resume } = scheduled()
     fake.details.shop = { summary: shop, permissions: [], runs: [run({ paused: true, nextAt: undefined })] }
     await openFaked([carded(1, 'Set up.', [AUTOMATION])])
     await act(async () => { button('Cancel')!.click() })
     await act(async () => { button('Undo')!.click() })
     await pass(0)
-    expect([pause.mock.calls, resume.mock.calls]).toEqual([[], []])
+    expect(called('setSchedulePaused')).toEqual([])
     expect(row().dataset.state).toBe('paused')
   })
 
@@ -290,14 +307,13 @@ describe('reminder rows under a reply', () => {
 
   it('a profile switch while "Cancelled … Undo" shows sends nothing to the other profile', async () => {
     fakeTime()
-    const { resume } = scheduled()
     fake.details.shop = { summary: shop, permissions: [], runs: [run()] }
     await openFaked([carded(1, 'Set up.', [AUTOMATION])])
     await act(async () => { button('Cancel')!.click() })
     await act(async () => { beginProfileSwitch()(true) })
     await pass(UNDO_MS + 100)
     expect(called('removeSchedule')).toEqual([])
-    expect(resume).not.toHaveBeenCalled()
+    expect(called('setSchedulePaused')).toEqual([['shop', 's1', true]])
   })
 
   it('waits for the bot\'s runs before an automation can be cancelled, and gives the owner\'s own no buttons', async () => {

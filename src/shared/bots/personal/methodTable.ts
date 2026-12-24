@@ -192,6 +192,8 @@ export const BOT_METHODS = {
   // `model`: a model by name, which the bot's computer saves as a pick on an entry of its own that offers it.
   'bots.schedules.add': { level: 'full', local: chat(['botId', 'when', 'prompt', 'model']), remote: writes(['botId', 'when', 'prompt'], ['model']), refs: BY_BOT },
   'bots.schedules.remove': { level: 'full', local: chat(['botId', 'scheduleId']), remote: writes(['botId', 'scheduleId']), refs: BY_BOT },
+  // Pause and Resume on an automation's row. `scheduled.pause` never answers another device for a bot's automation.
+  'bots.schedules.setPaused': { level: 'full', local: chat(['botId', 'scheduleId', 'paused']), remote: writes(['botId', 'scheduleId', 'paused']), refs: BY_BOT },
   // Runs on: the bot's models and the entries they are on, as the bot's computer has them.
   'bots.model.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']), refs: BY_BOT },
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']), refs: BY_BOT },
