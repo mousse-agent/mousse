@@ -34,7 +34,7 @@ export function captureChatSelection() {
   const choice = selection
   return () => choice === selection
 }
-const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
+export const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
 export const useChatsStore = create<ChatsState>((set, get) => ({
   profileId: null, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false,

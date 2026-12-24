@@ -404,7 +404,12 @@ async function applyChange(
 }
 
 // A new connection always has a distinct identity, even when the port is reused.
-export type CreationSession = { port: GroupCreationAdapter; scope: string }
+export type CreationSession = {
+  port: GroupCreationAdapter
+  scope: string
+  /** The helper is away, so `scope` does not say who is signed in: only a private server can be used. */
+  away?: true
+}
 
 // One immutable request per Group in this connection. Never retain the
 // locator, the response or a roster in recovery state.
@@ -545,11 +550,13 @@ interface GroupsState {
     input: { action: 'approve'; requestId: string } | { action: 'revoke'; deviceId: string }
   ): Promise<void>
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
+  /** Verifies a Group just made or joined and lists it. Opens it too, unless `shown` says the person is elsewhere. */
   openReceipt(
     groupId: string,
     channelId: string | undefined,
     current: () => boolean,
-    joinedMemberId?: string
+    joinedMemberId?: string,
+    shown?: () => boolean
   ): Promise<boolean>
   profile: string | null
   chat: ProfileChat | null
@@ -1576,7 +1583,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     closeJoin() {
       set({ joinOpen: false })
     },
-    async openReceipt(groupId, channelId, current, joinedMemberId) {
+    async openReceipt(groupId, channelId, current, joinedMemberId, shown = () => true) {
       const port = api
       if (!port || !current() || !groupId) return false
       const owner = session
@@ -1605,6 +1612,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const currentSummary = groups.find((g) => g.groupId === groupId)!
       const view = checkDetails(currentSummary, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
+      if (!shown()) {
+        expand(groupId, true)
+        set({ groups })
+        // A list already being read can be older than this Group and would drop it again.
+        if (get().refreshing) void get().refresh()
+        return true
+      }
       resetRetry()
       navigation++
       read++
