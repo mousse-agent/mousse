@@ -15,7 +15,7 @@ import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
-import type { HandedFileState } from '../shared/handedFiles'
+import type { HandedFileNow } from '../shared/handedFiles'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
@@ -1353,7 +1353,7 @@ const api = {
      * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
      * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
      */
-    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
+    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
     /**
      * A video a reply of another computer's thread hands the person, copied whole to this computer and streamed from the
@@ -1376,8 +1376,8 @@ const api = {
      */
     saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
       invoke('threads:saveAttachedFile', threadId, path, name, shown),
-    /** What each file a reply hands is now: as handed, changed since, or no longer there. */
-    handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
+    /** Whether each file a reply hands can be opened, and on this computer where: the file itself, or its kept copy once it changed or went. */
+    handedFileStates: (threadId: string, messageId: string): Promise<{ files: HandedFileNow[] }> =>
       invoke('threads:handedFileStates', threadId, messageId),
     /**
      * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,

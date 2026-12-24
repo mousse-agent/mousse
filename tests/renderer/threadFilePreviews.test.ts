@@ -10,6 +10,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { UIMessage } from 'ai'
+import { MAX_STAGED_FILE_BYTES } from '../../src/shared/attachedFilesMarker'
+import type { HandedFileNow } from '../../src/shared/handedFiles'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -87,7 +89,7 @@ it('never reads a file another computer’s reply attached by its path, and open
 const handedPicture = (id: string, name: string) => ({ id, name, path: `/home/me/${name}`, size: 9, modifiedAt: '2026-12-22T00:00:00Z', type: 'image' as const })
 
 /** Shows a reply of this computer's thread with `files`; its pictures can be read, and `states` says what each file is. */
-function localReply(states: () => Promise<{ files: Array<{ id: string; state: string }> }>) {
+function localReply(states: () => Promise<{ files: HandedFileNow[] }>) {
   let made = 0
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:picture-${++made}`, revokeObjectURL: () => undefined }))
   const readAsset = vi.fn(async (_path: string) => ({ mimeType: 'image/png', data: [1], size: 9, mtimeMs: 1 }))
@@ -101,13 +103,13 @@ function localReply(states: () => Promise<{ files: Array<{ id: string; state: st
 }
 
 it('reads an attached picture only once its file is known to still be the one attached', async () => {
-  let answer: (read: { files: Array<{ id: string; state: string }> }) => void = () => undefined
+  let answer: (read: { files: HandedFileNow[] }) => void = () => undefined
   const { readAsset, render } = localReply(() => new Promise((resolve) => { answer = resolve }))
   await render([handedPicture('hf_a', 'here.png'), handedPicture('hf_b', 'elsewhere.png')])
   expect(host.querySelectorAll('.chat-file-tile')).toHaveLength(2)
   expect(readAsset).not.toHaveBeenCalled()
   // The second one's path leads to another file now.
-  await act(async () => answer({ files: [{ id: 'hf_a', state: 'ready' }, { id: 'hf_b', state: 'gone' }] }))
+  await act(async () => answer({ files: [{ id: 'hf_a', state: 'ready', path: '/home/me/here.png' }, { id: 'hf_b', state: 'gone' }] }))
   await vi.waitFor(() => expect(host.querySelectorAll('.chat-file-tile img')).toHaveLength(1))
   expect(readAsset).toHaveBeenCalledTimes(1)
   expect(readAsset.mock.calls[0]![0]).toContain('here.png')
@@ -117,7 +119,7 @@ it('shows the preview of a file attached later to the same reply', async () => {
   const first = handedPicture('hf_a', 'one.png')
   const second = handedPicture('hf_b', 'two.png')
   let there = [first]
-  const { render } = localReply(async () => ({ files: there.map(({ id }) => ({ id, state: 'ready' })) }))
+  const { render } = localReply(async () => ({ files: there.map(({ id, path }) => ({ id, state: 'ready' as const, path })) }))
   await render([first])
   await vi.waitFor(() => expect(host.querySelectorAll('.chat-file-tile img')).toHaveLength(1))
   there = [first, second]
@@ -129,11 +131,11 @@ it('leaves a picture whose file is gone out of the thread’s previous and next 
   const picture = handedPicture('hf_a', 'shot.png')
   const reply = { id: 'reply-1', role: 'assistant', parts: [{ type: 'data-handed-files', id: 'reply-1', data: [picture] }] } as unknown as UIMessage
   const gallery = () => collectThreadImages([reply], undefined, handedPictureUrl).map((image) => image.filename)
-  let state = 'ready'
-  const { render } = localReply(async () => ({ files: [{ id: 'hf_a', state }] }))
+  let now: HandedFileNow = { id: 'hf_a', state: 'ready', path: picture.path }
+  const { render } = localReply(async () => ({ files: [now] }))
   await render([picture])
   await vi.waitFor(() => expect(gallery()).toEqual(['shot.png']))
-  state = 'gone'
+  now = { id: 'hf_a', state: 'gone' }
   // The reply shown again later, once its states are no longer fresh. The picture read before is still kept.
   act(() => root.unmount())
   forgetHandedFileStates()
@@ -141,4 +143,34 @@ it('leaves a picture whose file is gone out of the thread’s previous and next 
   await render([picture])
   await vi.waitFor(() => expect(host.textContent).toContain('No longer there'))
   expect(gallery()).toEqual([])
+})
+
+// Which file opens is asked at the click: the tile may have been drawn before the file changed or went.
+it('opens an attached file where it is while it is as it was attached, else the copy kept with the thread', async () => {
+  const file = { ...handedPicture('hf_a', 'report.md'), type: 'text' as const }
+  const copy = '/home/me/.mousse/threads/t1/shown-files/0123abcd/report.md'
+  let path = file.path
+  const { render } = localReply(async () => ({ files: [{ id: 'hf_a', state: 'ready', path }] }))
+  await render([file])
+  const click = async () => {
+    openFileInPanel.mockClear()
+    await act(async () => host.querySelector<HTMLButtonElement>('.chat-file-tile')!.click())
+    await vi.waitFor(() => expect(openFileInPanel).toHaveBeenCalledTimes(1))
+    return openFileInPanel.mock.calls[0]![0].path
+  }
+  expect(await click()).toBe(file.path)
+  path = copy
+  expect(await click()).toBe(copy)
+  // No words for it: the tile reads as it did.
+  expect(host.querySelector('.composer-attachment-status')).toBeNull()
+})
+
+it('says why only of a file that was too large to keep, once it is gone', async () => {
+  const small = { ...handedPicture('hf_a', 'small.bin'), type: 'other' as const }
+  const large = { ...handedPicture('hf_b', 'large.bin'), type: 'other' as const, size: MAX_STAGED_FILE_BYTES + 1 }
+  const { render } = localReply(async () => ({ files: [{ id: 'hf_a', state: 'gone' }, { id: 'hf_b', state: 'gone' }] }))
+  await render([small, large])
+  await vi.waitFor(() => expect(host.querySelectorAll('.composer-attachment-status')).toHaveLength(2))
+  const said = [...host.querySelectorAll<HTMLElement>('.composer-attachment-status')].map((mark) => [mark.textContent, mark.title.includes('It was too large to keep.')])
+  expect(said).toEqual([['No longer there', false], ['No longer there', true]])
 })

@@ -24,6 +24,7 @@ import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
 import { fileTabTarget, fileWorkspaceScope, handedFileTabPath, handedFileTarget, isHandedFileTabPath, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
 import { HandedFileTab } from './handedFiles/HandedFileViewer'
+import { isShownFilePath } from '../../shared/handedFiles'
 import { SerializedAutosave, normalizeWorkspacePath, reconcileWithDisk } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
@@ -127,6 +128,8 @@ function message(error: unknown): string {
 
 const errorCode = (error: unknown): string => String((error as { code?: unknown } | null)?.code ?? '')
 
+/** Shown, never changed: text that is not UTF-8, and the copy kept of a file an agent handed over. */
+const readOnlyFile = (file: OpenFileState): boolean => file.notUtf8 === true || isShownFilePath(logicalFilePath(file.target))
 /** The editor shows the file as it is on disk, with nothing of its own left to save. */
 const asOnDisk = ({ content, revision, notUtf8 }: FileText): Partial<OpenFileState> =>
   ({ content, savedContent: content, revision, notUtf8, disk: undefined, saveState: 'saved', error: null })
@@ -911,7 +914,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const updateContent = useCallback((value: string) => {
     if (!selectedKey) return
     const current = filesRef.current[selectedKey]
-    if (!current || current.loading || current.initialLoadFailed || current.notUtf8 || current.profileId !== useAppStore.getState().profileId) return
+    if (!current || current.loading || current.initialLoadFailed || readOnlyFile(current) || current.profileId !== useAppStore.getState().profileId) return
     const conflicted = current.saveState === 'conflict'
     patchFile(selectedKey, conflicted
       ? { content: value }
@@ -1229,9 +1232,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           : selected && selected.kind === 'image' && selected.assetUrl ? <ImageViewer key={selectedKey ?? selected.path} src={selected.assetUrl} alt={selected.path} />
           : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><VideoPlayer url={selected.assetUrl} label={basename(selected.path)} /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
-          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} readAloudKey={selectedPath ? markdownFileSpeechKey(scope, selectedPath) : undefined} keepModel readOnly={selected.notUtf8} value={selected.content} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
+          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} readAloudKey={selectedPath ? markdownFileSpeechKey(scope, selectedPath) : undefined} keepModel readOnly={readOnlyFile(selected)} value={selected.content} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
-          : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off', readOnly: selected.notUtf8 === true }} /></div>
+          : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off', readOnly: readOnlyFile(selected) }} /></div>
           : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
         </region.Provider>
