@@ -372,7 +372,7 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     await give(owner, node, FULL)
     owner.fake!.answer('peer.forget', () => ({ error: 'busy', reason: 'refused by the test' }))
     refuse(owner, caller)
-    await eventually(() => expect(peersOf(owner).get(node)).toMatchObject({ state: 'connected', forgetting: true }))
+    await eventually(() => expect(peersOf(owner).get(node)).toMatchObject({ state: 'removing' }))
     expect(saved(owner, node)).toMatchObject(WORK)
     expect(await byHand(owner, caller, way)).toMatchObject({ ...WORK, blocked: false })
   }, 90_000)
