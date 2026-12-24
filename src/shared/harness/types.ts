@@ -613,7 +613,7 @@ export interface ProviderAddOption {
   instanceId: string
   /** Already an entry of this profile (removed entries are not). */
   added: boolean
-  /** A key for it is saved on this device already (shared by the profiles), so no key needs typing. */
+  /** A key for it is saved in this profile already, so no key needs typing. */
   hasSavedKey: boolean
   /** Mousse runs this provider as that agent (Anthropic → Claude Code): it is added as the agent, not as a model API. */
   runsAs?: HarnessDriverKind

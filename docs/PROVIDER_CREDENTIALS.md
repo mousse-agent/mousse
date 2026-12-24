@@ -18,6 +18,8 @@ Where each provider's sign-in and keys live, what Mousse does with them, and how
 - **Sign out** on an entry Mousse set up (a home of its own, a key Mousse keeps, ChatGPT in Mousse) signs that entry out for real: Mousse runs the agent's own sign-out in its home, or deletes and revokes what it keeps.
 - **Sign out** on an entry on your own setup is a sign-out in Mousse only (the card says "Not signed in"): Mousse stops using the entry and keeps it signed out across restarts, and your sign-in on this computer is unchanged, for your terminal and for other profiles. Sign in on the card to use it again. This includes the first Antigravity entry and every ACP agent, also when Mousse installed them.
 
+- **From a terminal, also over SSH:** `mousse-cli --profile <name> config providers add | sign-in | sign-out`, see [CLI](CLI.md#config-providers).
+
 ## What the provider card says
 
 The card's words, from `describeStatus` in `src/shared/harness/status.ts`:

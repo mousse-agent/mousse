@@ -5674,10 +5674,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
       const method = asOptionalString(p.method, 64)
-      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. Read
-      // from the connection, never from the call.
+      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. With
+      // `mousse-cli` they may be too (over SSH). Read from the connection, never from the call.
       const instances = harnessGateway(ctx).instances
-      const operation = ctx.connection?.clientType === 'bridge' ? await instances.signIn(instanceId, method, { remote: true }) : await instances.signIn(instanceId, method)
+      const { clientType, lifetime } = ctx.connection ?? {}
+      const operation = await (clientType === 'bridge' ? instances.signIn(instanceId, method, { remote: true })
+        : clientType === 'cli' && lifetime ? instances.signIn(instanceId, method, { terminal: lifetime })
+        : instances.signIn(instanceId, method))
       return { operation }
     }
     case 'providers.instances.respondSignIn': {
