@@ -497,6 +497,11 @@ class Session {
     else if (this.queue.length) queueMicrotask(() => this.dispatch())
   }
 
+  /** It takes nothing more. */
+  get over(): boolean {
+    return this.stopped
+  }
+
   private retire() {
     if (this.stopped) return
     this.stopped = true
@@ -566,6 +571,12 @@ type Watch = {
 const PASS_END_CODES = new Set(['pass_required', 'pass_expired', 'pass_invalid'])
 /** A watch that can't go on says these itself, whatever ended the one before. */
 const LOST = new Set(['access_denied', 'reset_required'])
+/** Failures that can pass: what was asked is worth asking once more when something changed. */
+const CAN_PASS = new Set(['unavailable', 'busy', 'storage_unavailable', 'access_denied', 'pass_required', 'pass_expired', 'pass_invalid', 'stale_generation'])
+/** Those that say something about the way to the Group's server, or the server itself. */
+const OF_SERVER = new Set(['unavailable', 'busy', 'storage_unavailable'])
+const REVIVE_FIRST_MS = 2_000
+const REVIVE_LONGEST_MS = 60_000
 const TERMINAL_DENIAL_CODES = new Set([
   'access_denied',
   'revoked',
@@ -594,6 +605,14 @@ export class GroupService {
   private disposed = false
   /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
   private listRefused = false
+  /** A request found every slot taken: the windows ask again when one is free. */
+  private slotRefused = false
+  /** The Groups a request failed for in a way that can pass; `''` when it was for none. Cleared by `mayWorkNow`. */
+  private readonly failedFor = new Set<string>()
+  /** The Groups whose live connection was made again for such a failure, until a request for them works. */
+  private readonly remade = new Set<string>()
+  private reviving?: NodeJS.Timeout
+  private reviveWait = REVIVE_FIRST_MS
   /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
   private slots = { active: 0 }
 
@@ -724,10 +743,17 @@ export class GroupService {
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
-      if (method === 'groups.list') this.listRefused = true
+      this.failedFor.add('')
+      this.slotRefused = true
       throw failure('busy')
     }
-    const session = this.connect()
+    let session: Session
+    try {
+      session = this.connect()
+    } catch (error) {
+      this.failedOnce(undefined, input, error)
+      throw error
+    }
     const slots = this.slots
     slots.active++
     const cancel = () => session.stop()
@@ -754,6 +780,7 @@ export class GroupService {
           else this.discoveredIds.delete(group.groupId)
         }
       }
+      this.worked(input)
       this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
@@ -767,10 +794,15 @@ export class GroupService {
       if (method === 'groups.list' && error instanceof DomainRpcError && error.code === 'busy') this.listRefused = true
       if (error instanceof DomainRpcError && error.code === 'access_denied')
         this.remember((messages) => messages.refused(method, input))
+      if (!signal?.aborted) this.failedOnce(this.session === session ? session : undefined, input, error)
       throw error
     } finally {
       signal?.removeEventListener('abort', cancel)
       slots.active--
+      if (this.slotRefused) {
+        this.slotRefused = false
+        this.mayWorkNow()
+      }
     }
   }
 
@@ -809,7 +841,11 @@ export class GroupService {
         channels: watchInput.channelIds.map((channelId) => ({ channelId, head: '0' })),
         windows: new Map(),
         ready: this.startWatch(session, watchInput, cancel.signal).then(
-          (ack) => this.acked(created, ack),
+          (ack) => {
+            this.acked(created, ack)
+            // The windows hear that it is live first.
+            queueMicrotask(() => this.mayWorkNow(input.groupId))
+          },
           (error: unknown) => {
             if (this.watches.get(input.groupId) === created) this.watches.delete(input.groupId)
             throw error
@@ -1226,6 +1262,62 @@ export class GroupService {
     return { page: this.messages?.read(input.groupId, input.channelId, !!input.includeMeta) ?? null }
   }
 
+  /**
+   * Something changed that can make a failed request work: the client runs again, a live connection to `groupId` was
+   * made, or Plus answered. The windows and bots then ask once more, and never by themselves or on a timer.
+   */
+  mayWorkNow(groupId?: string) {
+    if (this.disposed || !this.failedFor.size) return
+    if (groupId !== undefined && !this.failedFor.has(groupId) && !this.failedFor.has('')) return
+    this.failedFor.clear()
+    this.relist()
+  }
+
+  private failedOnce(session: Session | undefined, input: unknown, error: unknown) {
+    const code = error instanceof DomainRpcError ? error.code : ''
+    if (this.disposed || !CAN_PASS.has(code)) return
+    const groupId = (input as { groupId?: unknown } | null)?.groupId
+    const of = typeof groupId === 'string' ? groupId : ''
+    this.failedFor.add(of)
+    if (!session || session.over) this.revive()
+    else if (OF_SERVER.has(code) && of) this.remake(session, of)
+  }
+
+  private worked(input: unknown) {
+    this.reviveWait = REVIVE_FIRST_MS
+    const groupId = (input as { groupId?: unknown } | null)?.groupId
+    if (typeof groupId === 'string') this.remade.delete(groupId)
+  }
+
+  /** The client ended or did not start: starts it again after growing waits, for what failed meanwhile. */
+  private revive() {
+    if (this.reviving || this.disposed) return
+    this.reviving = setTimeout(() => {
+      this.reviving = undefined
+      if (!this.failedFor.size) return
+      this.capabilities().then(
+        () => this.mayWorkNow(),
+        () => this.revive()
+      )
+    }, this.reviveWait)
+    this.reviving.unref?.()
+    this.reviveWait = Math.min(this.reviveWait * 2, REVIVE_LONGEST_MS)
+  }
+
+  /**
+   * A request failed although the Group's live connection seems to work. It is made again, once until a request works:
+   * when that succeeds the way to the server is good, and when it does not the watch ends and is tried like any lost one.
+   */
+  private remake(session: Session, groupId: string) {
+    const watch = this.watches.get(groupId)
+    if (!watch?.resumes || watch.session !== session || watch.renewing || watch.leaving || !watch.windows.size || this.remade.has(groupId)) return
+    this.remade.add(groupId)
+    this.widen(session, watch, [])
+    void watch.ready.then(() => {
+      if (this.watches.get(groupId) === watch) this.mayWorkNow(groupId)
+    })
+  }
+
   /** Every operation the client listed, for MMS's own hosted Group work. Empty when it cannot start. */
   async listed(): Promise<string[]> {
     if (this.disposed) return []
@@ -1271,6 +1363,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    clearTimeout(this.reviving)
     await this.session?.close()
   }
 }
