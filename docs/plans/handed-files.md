@@ -1,6 +1,6 @@
 # Files a model hands the user
 
-Design level 2, crossing the run engine's tools, thread and bot storage, the remote routes and the window. Two proposals were written independently; this one (B below) was chosen. Written against master `fb14a9e29`. Slices 1 (threads) and 2 (bots) are built; the rest is planned in section 8.
+Design level 2, crossing the run engine's tools, thread and bot storage, the remote routes and the window. Two proposals were written independently; this one (B below) was chosen. Written against master `fb14a9e29`. Slices 1 (threads) and 2 (bots) are built; the rest is planned in section 8. A thread now keeps a copy of each file its agent hands over ([files in chats last](binary-attachments.md)); the text below says so where it matters.
 
 ## 1. Problem
 
@@ -12,7 +12,7 @@ Design level 2, crossing the run engine's tools, thread and bot storage, the rem
 2. **Bot hands a file.** A bot makes a spreadsheet in its scratch folder, or finds a PDF in a folder its owner allowed, and hands it over. Its next chat message shows the chip. A click opens the file inside the bot's chat view; the window never leaves the chat.
 3. **Agent chat in Chats.** Same as flow 1, but a click opens the file without moving the window out of Chats.
 4. **From another computer.** The person views that thread or bot from a second computer. The chip shows the same name, size and picture. Open reads the file from the computer that has it, in pages, and shows it read-only; Save as… saves a copy; Show in folder says the file is on that computer.
-5. **File changed or gone.** The person clicks a chip days later. A file that changed since it was handed is still opened, with a "Changed since" mark. A file that was deleted, or whose worktree was removed, shows "No longer there" and does not open.
+5. **File changed or gone.** The person clicks a chip days later. The file opens where it is while it is as it was handed, so an edit reaches the real one. Once it changed, was deleted or lost its worktree, the copy the thread kept opens, read-only and with no words about it. Only a file with no copy (over 200 MB, in a folder of sign-ins, or no room on the disk) opens as it is now, or shows "No longer there".
 6. **Refused hand-over.** The model names a folder, a missing file, a file it may not read, or more files than a message holds. The tool answers with the reason for each, and the person sees nothing for that file. The model never gets "shown" for a file the person does not see.
 7. **Subagent and bot work.** A subagent hands a file: it shows in the subagent's own thread, and the parent's result notice names it so the parent can hand it on. A bot's work thread hands a file: the bot's next message to its owner carries it, as work pictures do today.
 
@@ -23,7 +23,7 @@ Design level 2, crossing the run engine's tools, thread and bot storage, the rem
 3. Every file the tool reports as shown is shown to the person, on the message of the turn that handed it.
 4. Opening a handed file opens it where the message is (the thread's Files panel, the bot's chat, the Chats view). It never changes the sidebar mode, the active thread or the active bot.
 5. Another computer reads only a file that a stored message hands, by that message and the file's id, never by a path it supplies, and only with its access to that thread or bot checked on every page.
-6. A read checks the file against its record. A changed file is marked; a missing one is reported as gone; a path that now resolves somewhere else (a swapped link) is refused.
+6. A read checks the file against its record. A file that changed, is missing, or whose path now resolves somewhere else (a swapped link) is read from the thread's copy; with no copy, a changed one is read as it is and the others are gone.
 7. A bot hands only files its file check lets it read, and every file a bot hands lives in its files folder, so its owner's other devices can read it the way they read its pictures today.
 8. Deleting or clearing a thread or a bot chat drops its records and any copies Mousse made for them.
 
@@ -143,7 +143,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 2. The tool step in the transcript draws the chips from the tool's answer at once, so the person sees them while the turn runs.
 3. When the turn ends, the orchestrator writes the staged records to the final assistant row. A turn that ends with no reply row (a Stop before any text) gets a row of its own with no text and the files, so rule 3 holds.
 4. A subagent's result notice lists its handed files by name and path, so a parent can hand them on with `files_attach`.
-5. Forks and handoffs copy the field with the message. Purge drops it with the thread; there are no copies.
+5. Forks and handoffs copy the field with the message. The copies are in the thread's own folder (`shown-files/<hash>/<name>`, named by the record's `kept`), so they go wherever it goes. A fork has none of its own yet.
 
 ### Bot pipeline
 
@@ -155,8 +155,8 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 ### Reading from another computer
 
 - **Bot:** unchanged. Every handed file is in the files folder, so `bots.chat.file` reads it, with the access gate it has.
-- **Thread:** a new routed read, `thread.handedFile { threadId, messageId, fileId, offset, length }`. It reads the message (loaded or from the thread database, as `thread.replyImage` does), finds the record, checks the real path and fingerprint, reads a piece through `fileService.readAssetRange`, and reads the message again after the piece, so a deleted thread hands nothing over. Same piece size as other remote reads; the 25 MB limit was later moved to the viewing window (see "Opening like a local file" below). A file whose fingerprint changed is still read and marked changed.
-- As built (slice 4): the record also keeps `realPath`, where its path led when it was handed; a read refuses the path once it leads elsewhere, which catches a folder on the way swapped for a link as well as the file itself. The read is its own code rather than `fileService.readAssetRange`, which takes only preview types; it still applies the routed guard. A second read, `thread.handedFileStates { threadId, messageId }`, says for every file of one reply whether it is as handed, changed since or gone, so chips ask once per reply.
+- **Thread:** a new routed read, `thread.handedFile { threadId, messageId, fileId, offset, length }`. It reads the message (loaded or from the thread database, as `thread.replyImage` does), finds the record, checks the real path and fingerprint, reads a piece through `fileService.readAssetRange`, and reads the message again after the piece, so a deleted thread hands nothing over. Same piece size as other remote reads; the 25 MB limit was later moved to the viewing window (see "Opening like a local file" below). A file whose fingerprint changed is read from the thread's copy.
+- As built (slice 4): the record also keeps `realPath`, where its path led when it was handed; a read does not follow the path once it leads elsewhere, which catches a folder on the way swapped for a link as well as the file itself. The read is its own code rather than `fileService.readAssetRange`, which takes only preview types; it still applies the routed guard. A second read, `thread.handedFileStates { threadId, messageId }`, says for every file of one reply whether it can be opened, and to a window of the thread's own computer where, so chips ask once per reply. A piece read from the copy names the write time the original had, so a read under way when the original changes goes on as the same version.
 - A viewer from before this change does not show thread chips; the reply's words still stand. Known limit until it updates, as with web pictures.
 - Opening like a local file: the viewing window copies a remote handed file whole into the same local cache as a remote thread's attached files (`src/main/ipc/remoteAttachments.ts`, by reply and file id), at most 25 MiB, and opens the copy as the Files panel would: a video plays in the chat's video player, Markdown renders and code shows in the code editor. Save as… does not go through the copy: it reads the file from its computer a piece at a time and writes each piece to disk, so it has no 25 MiB limit. The thread's computer reads a handed file over 25 MiB only in pieces of at most 1 MiB, as Save as… asks for them, and still refuses a whole-file preview of one (a window from before this change asks in 8 MiB pieces). A piece of a file written to while it is read is refused, so no piece mixes two versions. Save as… compares the bytes it wrote with the preview's when the preview read them (a hash), not only the size and write time. A thread's computer from before this change still refuses one, and Save as… says to update Mousse there.
 
@@ -168,7 +168,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
   - bot chat: the existing `BotFilesHost.open`;
   - Chats: a read-only viewer in place.
   None of them switch sidebar mode or the active thread (rule 4).
-- State per chip: ready, changed since, no longer there, too large to open here ("Open it on <computer>"), or failed with a reason. A stat on show is batched and never blocks drawing the message.
+- State per chip: ready, no longer there, too large to open here ("Open it on <computer>"), or failed with a reason. A stat on show is batched and never blocks drawing the message.
 - Right-click: Open, Show in folder (this computer only), Save as…, Copy path. Keyboard and accessible name: "File report.pdf, 2.1 MB".
 
 ### Guidance
@@ -200,7 +200,7 @@ Answer: `{ attached: [{ id, name, size }], refused: [{ path, reason }] }` plus o
 
 Slice 1 builds the recommended answers to 1, 2 and 4, and slice 2 the answer to 3 (50 MB); each can still change.
 
-1. **Live file or copy, for threads?** Recommended: point at the live file, so edits show and the Files panel edits the real file; a removed worktree then means "No longer there". The other choice is a copy per hand-over (more disk, never lost).
+1. **Live file or copy, for threads?** Recommended: point at the live file, so edits show and the Files panel edits the real file; a removed worktree then means "No longer there". The other choice is a copy per hand-over (more disk, never lost). Decided later: both. The live file opens while it is unchanged, else the copy.
 2. **Folders.** Recommended: not in the first version (a folder opens in Files or Show in folder only). Say if models should hand folders.
 3. **Size cap for a bot's copy.** Recommended: 50 MB, as owner attachments to bots. Larger files are refused with the reason, and the bot says where the file is in words.
 4. **Tool name.** `files_attach` is proposed. `files_share` and `send_file` were considered.

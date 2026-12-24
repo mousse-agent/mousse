@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { HandedFile } from '../../../shared/handedFiles'
+import { handedFileGoneText, type HandedFile } from '../../../shared/handedFiles'
 import type { FileAsset } from '../../../shared/types'
 import { attachmentFailureText, saveFailureText, threadComputerName } from '../../chat/components/agent-elements/remote-attachments'
 import { ipcErrorLine } from '../../lib/errorText'
@@ -30,17 +30,16 @@ const MAX_TEXT_BYTES = 512 * 1024
 const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 const ThreadFileText = lazy(() => import('./ThreadFileText'))
-const CHANGED_NOTICE = 'Changed since it was handed over.'
 
 type Read =
   | { state: 'loading' }
   | { state: 'failed'; message: string; saveable: boolean }
-  | { state: 'ready'; data: Uint8Array; mimeType: string; changed: boolean; size: number; mtimeMs?: number; hash?: string }
+  | { state: 'ready'; data: Uint8Array; mimeType: string; size: number; mtimeMs?: number; hash?: string }
 
 /** What the viewer shows a file by: its name, its path on its computer (for its kind) and, for a handed file, its type. */
 type ShownFile = Pick<HandedFile, 'name' | 'path'> & { type?: HandedFile['type'] }
-/** A read of the whole file: its bytes, and whether it changed since it was handed. */
-type ReadFile = () => Promise<FileAsset & { changed?: boolean; hash?: string }>
+/** A read of the whole file: its bytes. */
+type ReadFile = () => Promise<FileAsset & { hash?: string }>
 /** The version of the file a preview showed: Save as… is refused once the file is no longer it. */
 type Shown = { size: number; mtimeMs?: number; hash?: string }
 /** Saves a copy where the person picks, refused when the file is no longer the version shown; `onProgress` hears the bytes written so far. */
@@ -117,27 +116,27 @@ const codeOf = (error: unknown): unknown => (error && typeof error === 'object' 
  * Why a handed file can't be opened here, in plain words. One too large to preview here can still be saved: Save as…
  * reads it a piece at a time.
  */
-function handedFailureText(error: unknown, name: string, computer: string): string {
-  return codeOf(error) === 'file_too_large'
-    ? `${name} is too large to open here. Save a copy, or open it on ${computer}.`
-    : attachmentFailureText(error, name, computer)
+function handedFailureText(error: unknown, name: string, computer: string, size?: number): string {
+  if (codeOf(error) === 'file_too_large') return `${name} is too large to open here. Save a copy, or open it on ${computer}.`
+  const text = attachmentFailureText(error, name, computer)
+  return codeOf(error) === 'file_gone' ? handedFileGoneText(text, size) : text
 }
 
 /** What a handed file's tab has read: the file's bytes, or the stream of a video (null: it can't be streamed here). */
 type TabRead =
   | { state: 'loading' }
   | { state: 'failed'; message: string; saveable: boolean }
-  | { state: 'ready'; changed: boolean; shown?: Shown; file?: Extract<Read, { state: 'ready' }>; videoUrl?: string | null }
+  | { state: 'ready'; shown?: Shown; file?: Extract<Read, { state: 'ready' }>; videoUrl?: string | null }
 
 /**
  * A file a reply of another computer's thread handed the person, in its read-only tab of the Files panel. It is read
  * from that computer by the reply and the file's id, wherever the file is, never by its path. A video streams from
- * there; its stream is let go when the tab closes, reads again or goes off screen. The tab says when the file changed
- * since it was handed, offers Save as…, and one too large to show here can still be saved. What a read finds goes to
- * the reply's chips, which ask again whether the file changed or is gone.
+ * there; its stream is let go when the tab closes, reads again or goes off screen. It offers
+ * Save as…, and one too large to show here can still be saved. What a read finds goes to
+ * the reply's chips, which ask again whether the file is gone.
  */
 export function HandedFileTab({ file }: { file: HandedFileTarget }) {
-  const { threadId, messageId, fileId, name, path } = file
+  const { threadId, messageId, fileId, name, path, size } = file
   const computer = threadComputerName(threadId)
   const video = viewKindForPath(path) === 'video'
   const [read, setRead] = useState<TabRead>({ state: 'loading' })
@@ -148,7 +147,7 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
     const release = (handle: string) => { void window.mousse.fs.releaseMediaUrl(handle).catch(() => undefined) }
     const settled = () => announceHandedFileRead(threadId, messageId)
     const failed = (error: unknown) => {
-      if (live) setRead({ state: 'failed', message: handedFailureText(error, name, computer), saveable: codeOf(error) === 'file_too_large' })
+      if (live) setRead({ state: 'failed', message: handedFailureText(error, name, computer, size), saveable: codeOf(error) === 'file_too_large' })
       settled()
     }
     setRead({ state: 'loading' })
@@ -161,10 +160,10 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
         url = opened?.url
         setRead(opened
           ? {
-            state: 'ready', changed: opened.changed === true, videoUrl: opened.url,
+            state: 'ready', videoUrl: opened.url,
             ...(opened.size !== undefined ? { shown: { size: opened.size, ...(opened.mtimeMs !== undefined ? { mtimeMs: opened.mtimeMs } : {}) } } : {})
           }
-          : { state: 'ready', changed: false, videoUrl: null })
+          : { state: 'ready', videoUrl: null })
         settled()
       }, failed)
     } else {
@@ -174,8 +173,7 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
         if (live) {
           const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
           const shown: Shown = { size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}), ...(typeof asset.hash === 'string' ? { hash: asset.hash } : {}) }
-          const changed = asset.changed === true
-          setRead({ state: 'ready', changed, shown, file: { state: 'ready', data, mimeType: asset.mimeType, changed, ...shown } })
+          setRead({ state: 'ready', shown, file: { state: 'ready', data, mimeType: asset.mimeType, ...shown } })
         }
         settled()
       }, failed)
@@ -185,7 +183,7 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
       if (url) release(url)
     }
     // A new target (the file opened again from its reply) reads it again, so Save as… names the version now shown.
-  }, [file, threadId, messageId, fileId, path, name, computer, video, attempt])
+  }, [file, threadId, messageId, fileId, path, name, size, computer, video, attempt])
   const save: SaveFile = (shown, onProgress) => window.mousse.threads.saveHandedFile(threadId, messageId, fileId, name, shown, onProgress)
   const saveAs = <SaveAs name={name} save={save} shown={read.state === 'ready' ? read.shown : undefined} className="btn btn-sm"
     failureText={(error) => saveFailureText(error, name, computer)} />
@@ -204,7 +202,6 @@ export function HandedFileTab({ file }: { file: HandedFileTarget }) {
   return (
     <div className="files-handed">
       <div className="files-handed-bar">
-        {read.changed && <span className="files-handed-notice" role="status">{CHANGED_NOTICE}</span>}
         {saveAs}
       </div>
       <div className="files-handed-body">
@@ -249,7 +246,7 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
       (asset) => {
         if (!live) return
         const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data as ArrayLike<number>)
-        setRead({ state: 'ready', data, mimeType: asset.mimeType, changed: asset.changed === true, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}), ...(typeof asset.hash === 'string' ? { hash: asset.hash } : {}) })
+        setRead({ state: 'ready', data, mimeType: asset.mimeType, size: asset.size, ...(typeof asset.mtimeMs === 'number' ? { mtimeMs: asset.mtimeMs } : {}), ...(typeof asset.hash === 'string' ? { hash: asset.hash } : {}) })
       },
       (error: unknown) => {
         if (live) setRead({ state: 'failed', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t open ${file.name}.`, saveable: saveableFailure?.(error) === true })
@@ -276,7 +273,6 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
         <SaveAs name={file.name} save={save} shown={shown} {...(saveFailure ? { failureText: saveFailure } : {})} />
       </>}
     >
-      {read.state === 'ready' && read.changed && <p className="handed-file-viewer-state">{CHANGED_NOTICE}</p>}
       {read.state === 'loading' ? <DelayedLoader label="Opening" />
         : read.state === 'failed' ? <p className="handed-file-viewer-state" role="alert">{read.message}</p>
         : <div ref={region.ref} tabIndex={-1} className={`handed-file-region file-view-region${region.fullScreen ? ' is-file-full-screen' : ''}`} onKeyDown={region.onKeyDown}>

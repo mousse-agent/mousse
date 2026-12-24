@@ -36,6 +36,7 @@ import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile, webImageAddress } from '../../../shared/replyImages'
 import type { HeardPart } from '../../../shared/heardReply'
+import type { VoiceValues } from '../../../shared/voiceAsk'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -1687,6 +1688,11 @@ export class BotChatService {
   noteHeard(botId: string, parts: HeardPart[]): Record<string, never> {
     this.engine.ownerHeard(botId, parts)
     return {}
+  }
+
+  /** `bots.chat.voiceAnswer`: what a device answers the bot's voice tools; only the one that was asked is taken. */
+  voiceAnswer(botId: string, askId: string, values: VoiceValues, from?: string): { taken: boolean } {
+    return { taken: this.engine.ownerVoiceAnswer(botId, askId, values, from) }
   }
 
   /** `bots.chat.markRead`: the owner has read up to `seq`. */
