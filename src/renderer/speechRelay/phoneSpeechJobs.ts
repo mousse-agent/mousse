@@ -35,7 +35,7 @@ import {
 } from '../../shared/speechRelay'
 import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
-import { forOlderComputer } from '../speech/olderComputer'
+import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
 import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
@@ -413,7 +413,7 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   const manifest = named.source === 'local' ? localManifests(kind).find((model) => model.id === named.modelId) : undefined
   if (manifest && (await localStates(kind, deps)).get(manifest.id)?.status === 'downloaded')
     return { source: 'local', modelId: manifest.id, label: manifest.label } as ChosenModel<K>
-  return refuse('no_model', `The computer that runs speech does not have ${manifest?.label ?? named.modelId} ready. Choose another model in Settings, Speech.`)
+  return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
 }
 
 async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
@@ -636,7 +636,7 @@ function chooseThere(choice: PhoneSpeechChoice, offer: PhoneSpeechOptions): Remo
     const model = offer.local.find((entry) => entry.id === choice.modelId && entry.state.status === 'downloaded')
     return model ? { model: choice, label: model.label } : null
   }
-  const model = offer.providers.find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
+  const model = [...offer.providers, ...(offer.onlyWhenPicked ?? [])].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
   return model ? { model: choice, label: `${model.providerLabel} · ${model.label}` } : null
 }
 
@@ -649,17 +649,26 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
   const onAbort = (): void => stop.abort()
   io.signal.addEventListener('abort', onAbort, { once: true })
   let answeredAny = false
+  const readOffer = async (): Promise<Partial<PhoneSpeechOptions>> => {
+    const offer = await route.call(node, PHONE_SPEECH_METHODS.options, { kind: job.kind }, { signal: stop.signal })
+    const refusal = refusalOf(offer)
+    if (refusal) throw new RemoteSpeechError(refusal.code, refusal.error)
+    return offer as Partial<PhoneSpeechOptions>
+  }
   /** Asks again without the newest fields when that computer is too old for them (`forOlderComputer`). */
   const call = async (method: PhoneSpeechMethod, params: Record<string, unknown>, onProgress?: (data: unknown) => void): Promise<unknown> => {
     try {
       return await route.call(node, method, params, { signal: stop.signal, ...(onProgress ? { onProgress } : {}) })
     } catch (error) {
-      const fewer = answeredAny || stop.signal.aborted ? null : forOlderComputer(params, error)
+      const fewer = answeredAny || stop.signal.aborted ? null : await forOlderComputer(params, error, readOffer)
       if (!fewer) throw error
       return call(method, fewer, onProgress)
     }
   }
   const kind = job.kind
+  /** A refusal from there, with the name of the model this computer asks for when that one is not ready. */
+  const worded = (refusal: PhoneSpeechRefusal): PhoneSpeechRefusal =>
+    refusal.code === 'no_model' && mine && !job.params.model ? refuse('no_model', notReadyText(mine.label)) : forwardedRefusal(refusal, name, kind)
   const mine = deps.preferences().remoteModels?.[node]?.[kind]
   const named = namedFor(job, mine)
   const modelId = String(job.params.modelId ?? '')
@@ -670,8 +679,9 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         answer = await call(PHONE_SPEECH_METHODS.options, { kind, ...(named ? { model: named.model } : {}) })
         break
       case 'choose': {
-        const offer = mine && deps.setRemoteModel ? ((await call(PHONE_SPEECH_METHODS.options, { kind })) as Partial<PhoneSpeechOptions> | null) : null
-        if (!offer?.ok || !offer.takesModel) {
+        // Not told what that computer takes, this throws: a guess could change the choice made there.
+        const offer = mine && deps.setRemoteModel ? await readOffer() : null
+        if (!offer?.takesModel) {
           answer = await call(PHONE_SPEECH_METHODS.choose, { kind, selection: job.params.selection })
           break
         }
@@ -724,19 +734,19 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
     }
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(answer)
-    if (refusal) return forwardedRefusal(refusal, name, kind)
+    if (refusal) return worded(refusal)
     // Only the other computer's switch counts; an older one that does not report it serves speech.
     if (job.op === 'options' && answer && typeof answer === 'object') {
-      const { serveRemoteSpeech, takesModel } = answer as Partial<PhoneSpeechOptions>
+      const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
-      const used = mine && takesModel ? { selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
+      const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
       return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false }
     }
     return answer
   } catch (error) {
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(error)
-    if (refusal) return forwardedRefusal(refusal, name, kind)
+    if (refusal) return worded(refusal)
     const feature = kind === 'dictation' ? 'dictation' : 'read aloud'
     return refuse('unavailable', `${ipcErrorMessage(error) || `${name} did not answer.`} It runs ${feature} for this computer.`)
   } finally {

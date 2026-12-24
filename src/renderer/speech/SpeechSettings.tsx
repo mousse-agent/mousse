@@ -26,7 +26,7 @@ import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSet
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { useAppStore } from '../stores/appStore'
-import { RemoteModelSelect, useModelsThere, type ModelsThere } from './RemoteModelSelect'
+import { modelThereText, RemoteModelSelect, useModelsThere } from './RemoteModelSelect'
 import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
 import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences, voiceFor } from './speechPreferences'
 import { VocabularySetting, rescoresVocabulary, usesVocabulary } from './VocabularySetting'
@@ -73,12 +73,6 @@ function serviceSelectOptions(
     options.push({ value: savedNode, label: 'Unavailable computer (offline)' })
   }
   return options
-}
-
-/** What a speech row says about the model another computer runs for this one. */
-function askedModelText(name: string, there: ModelsThere, own: string): string {
-  if (there.offer && !there.offer.takesModel) return `${own} To pick a model here, update Mousse on ${name}.`
-  return there.asked ? `Runs on ${name}. Its own choice stays as it is.` : own
 }
 
 /** The dropdown's value for this computer (an empty value would read as nothing chosen). */
@@ -257,7 +251,7 @@ function ReadAloudSpeechSettings({
           anchor="speech-read-aloud-service"
           description={
             remoteNode
-              ? `Reads messages using ${remoteComputer?.name ?? 'another computer'}'s read aloud model.`
+              ? `Reads messages aloud on ${remoteComputer?.name ?? 'another computer'}.`
               : 'Choose which computer turns text into speech.'
           }
           htmlFor={serviceSelectId}
@@ -287,7 +281,7 @@ function ReadAloudSpeechSettings({
             ) : !remoteComputer ? (
               'This computer is no longer available. Switch back to this computer or pick another.'
             ) : (
-              askedModelText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`)
+              modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s read aloud model and voice, at this computer's speed.`)
             )
           }
           control={
@@ -508,7 +502,7 @@ function DictationSpeechSettings({
               ? `${remoteComputer.name} is offline. Reconnect it or switch back to this computer.`
               : !remoteComputer
                 ? 'This computer is no longer available. Switch back to this computer or pick another.'
-                : askedModelText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s dictation model and vocabulary.`)
+                : modelThereText(remoteComputer.name, there, `Uses ${remoteComputer.name}'s dictation model and vocabulary.`)
           }
           control={
             remoteComputer ? (

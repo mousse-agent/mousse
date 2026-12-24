@@ -23,19 +23,10 @@ import { trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
-import { forOlderComputer } from './olderComputer'
-import { currentSpeechPreferences } from './speechPreferences'
+import { forOlderComputer, notReadyText, RemoteSpeechError } from './olderComputer'
+import { currentSpeechPreferences, type RemoteSpeechModel } from './speechPreferences'
 
-/** Error raised when a remote computer refuses a speech operation (e.g. `no_host`, `no_model`, `unavailable`). */
-export class RemoteSpeechError extends Error {
-  constructor(
-    readonly code: PhoneSpeechErrorCode,
-    message: string
-  ) {
-    super(message)
-    this.name = 'RemoteSpeechError'
-  }
-}
+export { RemoteSpeechError }
 
 const progressHandlers = new Map<string, (data: unknown) => void>()
 let unsubscribeProgress: (() => void) | null = null
@@ -118,9 +109,13 @@ export async function remoteSpeechCall<T>(
 }
 
 /** The model this computer asks `node` for; undefined for that computer's own choice. */
-function modelAskedOf(node: string, kind: PhoneSpeechKind): NamedSpeechModel | undefined {
-  const asked = currentSpeechPreferences().remoteModels?.[node]?.[kind]
-  return asked && { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) }
+function modelAskedOf(node: string, kind: PhoneSpeechKind): RemoteSpeechModel | undefined {
+  return currentSpeechPreferences().remoteModels?.[node]?.[kind]
+}
+
+/** `error`, with the picked model's name (`label`) when it says that model is not ready there. */
+function withName(error: unknown, label: string | undefined): unknown {
+  return label && error instanceof RemoteSpeechError && error.code === 'no_model' ? new RemoteSpeechError('no_model', notReadyText(label)) : error
 }
 
 /** What `node` offers for `kind`; with `model`, also the voice and voices of that model. */
@@ -131,13 +126,18 @@ export async function fetchRemoteSpeechOptions(
   model?: PhoneSpeechChoice
 ): Promise<PhoneSpeechOptions> {
   const ask = (params: Record<string, unknown>) => remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.options, params, { signal })
-  const params = { kind, ...(model ? { model } : {}) }
-  const answer = await ask(params).catch((error: unknown) => {
-    const fewer = forOlderComputer(params, error)
-    if (!fewer || signal?.aborted) throw error
-    return ask(fewer)
-  })
-  return unwrapSpeechAnswer<PhoneSpeechOptions>(answer, 'Could not read speech settings from the remote computer.')
+  const read = async (params: Record<string, unknown>) =>
+    unwrapSpeechAnswer<PhoneSpeechOptions>(await ask(params), 'Could not read speech settings from the remote computer.')
+  if (!model) return read({ kind })
+  try {
+    return await read({ kind, model })
+  } catch (error) {
+    const plain = signal?.aborted ? null : await forOlderComputer({ kind, model }, error, async () => ({}))
+    if (!plain) throw error
+    // The voices in this answer are those of that computer's own choice, not of `model`.
+    const { voice: _voice, modelVoices: _voices, ...offer } = await read(plain)
+    return offer
+  }
 }
 
 export async function chooseRemoteSpeechModel(
@@ -245,7 +245,8 @@ export async function transcribeOnRemoteComputer(
     throw new Error('The recording is too long to transcribe remotely. Record a shorter message.')
   }
   const upload = nextRequestId('rec')
-  let model = options.model ?? modelAskedOf(node, 'dictation')?.model
+  const asked = options.model ? undefined : modelAskedOf(node, 'dictation')
+  let model = options.model ?? asked?.model
   const parts = Math.ceil(bytes.byteLength / RAW_UPLOAD_CHUNK_BYTES)
   for (let index = 0; index < parts; index += 1) {
     options.signal?.throwIfAborted()
@@ -253,9 +254,9 @@ export async function transcribeOnRemoteComputer(
     const send = (params: Record<string, unknown>) =>
       remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.upload, params, { signal: options.signal })
     const piece = { upload, index, data: bytesToBase64(slice), ...(model && index === 0 ? { model } : {}) }
-    const uploadResult = await send(piece).catch((error: unknown) => {
-      const fewer = forOlderComputer(piece, error)
-      if (!fewer || options.signal?.aborted) throw error
+    const uploadResult = await send(piece).catch(async (error: unknown) => {
+      const fewer = options.signal?.aborted ? null : await forOlderComputer(piece, error, () => fetchRemoteSpeechOptions(node, 'dictation', options.signal))
+      if (!fewer) throw error
       model = undefined
       return send(fewer)
     })
@@ -274,11 +275,11 @@ export async function transcribeOnRemoteComputer(
       }
     }
   )
-  const ok = unwrapSpeechAnswer<{ ok: true; text: string }>(
-    answer,
-    'Dictation failed on the remote computer.'
-  )
-  return ok.text
+  try {
+    return unwrapSpeechAnswer<{ ok: true; text: string }>(answer, 'Dictation failed on the remote computer.').text
+  } catch (error) {
+    throw withName(error, asked?.label)
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -549,15 +550,21 @@ function fetchSegment(
         return null
       } catch (error) {
         if (signal.aborted) return null
-        const fewer = kept === 0 ? forOlderComputer(params, error) : null
-        if (fewer) {
-          for (const field of Object.keys(params)) if (!(field in fewer)) unsupported.add(field)
-          attempt -= 1
-          continue
+        let failure = error
+        try {
+          const fewer = kept === 0 ? await forOlderComputer(params, error, () => fetchRemoteSpeechOptions(node, 'readAloud', signal)) : null
+          if (fewer) {
+            for (const field of Object.keys(params)) if (!(field in fewer)) unsupported.add(field)
+            attempt -= 1
+            continue
+          }
+        } catch (refused) {
+          if (signal.aborted) return null
+          failure = refused
         }
-        const final = error instanceof RemoteSpeechError && FINAL_REFUSALS.has(error.code)
-        if (final || attempt >= retryDelays.length) return error
-        console.warn(`[read aloud] part failed, trying again (${attempt + 1}/${retryDelays.length})`, error)
+        const final = failure instanceof RemoteSpeechError && FINAL_REFUSALS.has(failure.code)
+        if (final || attempt >= retryDelays.length) return failure
+        console.warn(`[read aloud] part failed, trying again (${attempt + 1}/${retryDelays.length})`, failure)
         await sleep(retryDelays[attempt]!, signal)
         if (signal.aborted) return null
       }
@@ -613,8 +620,10 @@ async function playRemoteSegments(
   node: string,
   nextSegment: (signal: AbortSignal) => Promise<RemoteSegment | null>,
   options: SpeakOptions,
-  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep, named = modelAskedOf(node, 'readAloud') }: RemoteSpeakTuning
+  { retryDelays = REMOTE_SPEAK_RETRY_DELAYS_MS, wait = sleep, named }: RemoteSpeakTuning
 ): Promise<void> {
+  const asked = named === undefined ? modelAskedOf(node, 'readAloud') : undefined
+  const wished = asked ? { model: asked.model, ...(asked.voice ? { voice: asked.voice } : {}) } : named
   let started = false
   let playError: unknown = null
   // Ends the fetches of this reading however it ends, so no part is read on the other computer for nobody.
@@ -640,7 +649,7 @@ async function playRemoteSegments(
     if (!segment || signal.aborted) return null
     const speed = options.speed()
     return {
-      fetch: fetchSegment(node, segment.text, { speed, ...named }, unsupported, signal, retryDelays),
+      fetch: fetchSegment(node, segment.text, { speed, ...wished }, unsupported, signal, retryDelays),
       pauseAfter: segment.pauseAfter / Math.max(1, speed),
       spans: segment.spans
     }
@@ -683,7 +692,7 @@ async function playRemoteSegments(
       const failure = await part.fetch.outcome
       if (failure) {
         console.warn('[read aloud] skipped a part after retries', failure)
-        if (!started) throw failure
+        if (!started) throw withName(failure, asked?.label)
       }
       // Counts from the end of this part, while the next one arrives.
       silence = part.pauseAfter > 0 ? wait(part.pauseAfter * 1000, signal) : Promise.resolve()

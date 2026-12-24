@@ -24,7 +24,7 @@ export type PhoneSpeechChoice =
  * The model a request names (`speech.speak`, `speech.warm`, and `speech.upload` with `speech.transcribe`), and for
  * reading aloud one of its voices. It runs once with that model and changes no choice on the computer that runs it;
  * without a name the computer uses its own choice. A computer older than this refuses the extra fields as a bad
- * request, so the sender asks again without them; `PhoneSpeechOptions.takesModel` says beforehand.
+ * request, and the sender asks again without them only when its options lack `takesModel`.
  */
 export interface NamedSpeechModel {
   model: PhoneSpeechChoice

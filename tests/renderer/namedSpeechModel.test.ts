@@ -20,6 +20,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { DictationSelection } from '../../src/shared/dictation'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
+import { speaks, tellVoiceAbility } from '../../src/shared/voiceModels'
 import type { PhoneSpeechKind, SpeechJobInput, SpeechRemoteProgressEvent } from '../../src/shared/speechRelay'
 
 const STUDIO = 'node_studio'
@@ -56,6 +57,7 @@ function studio({ old = false } = {}) {
   const request: SpeechHostRequest = (method, params) => registry.dispatch(host, method, params ?? {}) as never
   const ran: string[] = []
   const asked: Array<{ method: string; params: Record<string, unknown> }> = []
+  const refusing: { with?: (method: string, params: Record<string, unknown>) => string | false | undefined } = {}
   const setDictationSelection = vi.fn()
   const setReadAloudSelection = vi.fn()
   const preferences: SpeechPreferences = { ...DEFAULT_SPEECH_PREFERENCES, voices: { 'provider:openai:tts-1': 'nova' } }
@@ -86,6 +88,8 @@ function studio({ old = false } = {}) {
   /** One request from a device over Net, as this computer admits it. */
   const net = async (method: string, params: Record<string, unknown>, progress: (data: unknown) => void = () => undefined): Promise<unknown> => {
     asked.push({ method, params })
+    const refused = refusing.with?.(method, params)
+    if (refused) throw Object.assign(new Error('refused'), { code: refused })
     if (old && Object.keys(params).some((field) => !OLD_FIELDS[method]!.includes(field))) throw Object.assign(new Error('bad request'), { code: 'bad_request' })
     const row = phoneSpeechMethods(relay, () => true).find((entry) => entry.method === method)!
     const answer = await row.handle(row.validate(params), {
@@ -98,7 +102,7 @@ function studio({ old = false } = {}) {
     const { takesModel: _takesModel, modelVoices: _modelVoices, ...before } = answer as Record<string, unknown>
     return old ? before : answer
   }
-  return { ran, asked, net, deps, choices: [setDictationSelection, setReadAloudSelection], ready: () => vi.waitFor(() => expect(relay.hostAttached()).toBe(true)), close: () => { stop(); relay.shutdown() } }
+  return { ran, asked, net, refusing, deps, choices: [setDictationSelection, setReadAloudSelection], ready: () => vi.waitFor(() => expect(relay.hostAttached()).toBe(true)), close: () => { stop(); relay.shutdown() } }
 }
 
 const speaking = (): SpeakOptions => ({ signal: new AbortController().signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1.5, pause: new PauseGate(), onLevels: vi.fn() })
@@ -198,9 +202,34 @@ describe('a request that names the model another computer runs', () => {
     await connect()
     ask('dictation', { model: { source: 'local', modelId: 'parakeet-tdt-110m' }, label: 'Parakeet' })
     ask('readAloud', { model: { source: 'provider', providerId: 'groq', modelId: 'playai-tts' }, label: 'PlayAI' })
-    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toMatchObject({ code: 'no_model', message: expect.stringMatching(/does not have Parakeet .* ready/) })
-    await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('playai-tts') })
+    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('does not have Parakeet ready') })
+    await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('does not have PlayAI ready') })
     expect(there.ran).toEqual([])
+  })
+
+  it.each([
+    ['this computer still runs its old service', 'invalid_params', /Restart Mousse to use/],
+    ['the other computer refuses the request', 'bad_request', /could not use the model picked/]
+  ])('never falls back to the choice there when %s', async (_case, code, words) => {
+    await connect()
+    ask('dictation', TINY)
+    ask('readAloud', TTS1)
+    there.refusing.with = (_method, params) => 'model' in params && code
+    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toThrow(words)
+    await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [0] })).rejects.toThrow(words)
+    expect(there.ran).toEqual([])
+    expect(there.asked.filter(({ method, params }) => method !== 'speech.options' && !('model' in params))).toEqual([])
+  })
+
+  it('sends nothing without the model when that computer does not say whether it takes one', async () => {
+    await connect()
+    ask('dictation', TINY)
+    ask('readAloud', TTS1)
+    there.refusing.with = (method, params) => (method === 'speech.options' ? 'net_down' : 'model' in params && 'bad_request')
+    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toThrow(/nothing was sent to another one/)
+    await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })).rejects.toThrow(/nothing was sent to another one/)
+    expect(there.ran).toEqual([])
+    expect(there.asked.filter(({ method, params }) => method !== 'speech.options' && !('model' in params))).toEqual([])
   })
 
   it('transcribes the whole recording when the text is asked of another model than the one that listened', async () => {
@@ -281,6 +310,18 @@ describe('what a computer says about its models', () => {
     }
   })
 
+  it('leaves out a list of voices too long for one answer', async () => {
+    await connect()
+    there.deps.onlineModels = async () => ['few', 'many'].map((modelId) => ({ providerId: 'local-studio', providerLabel: 'Studio', modelId, label: modelId }))
+    tellVoiceAbility('local-studio', 'few', speaks(['Ava']))
+    tellVoiceAbility('local-studio', 'many', speaks(Array.from({ length: 5_000 }, (_, n) => `A voice with a long name, number ${n}`)))
+    const about = (modelId: string) => fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, { source: 'provider', providerId: 'local-studio', modelId })
+    expect((await about('few')).modelVoices).toEqual(['Ava'])
+    const many = await about('many')
+    expect(many).toMatchObject({ ok: true, takesModel: true })
+    expect(many.modelVoices).toBeUndefined()
+  })
+
   it('takes a voice with spaces, and refuses a voice without a model or a name with control characters', () => {
     const validate = (method: string, params: unknown) => phoneSpeechMethods(new SpeechRelay({ now: () => 0, setTimeout: () => ({ cancel: () => undefined }) })).find((row) => row.method === method)!.validate(params)
     expect(validate('speech.speak', { text: 'Hi', model: TTS1.model, voice: 'English (US): Ava' })).toBeTruthy()
@@ -326,6 +367,20 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
     expect(setRemoteModel).toHaveBeenCalledWith(STUDIO, 'dictation', { model: { source: 'local', modelId: 'moonshine-base' }, label: expect.any(String) })
     expect(await phone('choose', 'dictation', { selection: { source: 'local', modelId: 'parakeet-tdt-110m' } })).toMatchObject({ ok: false, code: 'invalid' })
     expect(setRemoteModel).toHaveBeenCalledTimes(1)
+    for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
+  })
+
+  it('is told, and nothing else runs or changes there, when the picked model cannot be used', async () => {
+    await connect()
+    const { phone, setRemoteModel } = laptop({ readAloud: TTS1, dictation: { model: { source: 'provider', providerId: 'groq', modelId: 'whisper-9' }, label: 'Whisper 9' } })
+    expect(await phone('transcribe', 'dictation', { mimeType: 'audio/webm' }, 'AAAA')).toMatchObject({ ok: false, code: 'no_model', error: expect.stringContaining('does not have Whisper 9 ready') })
+    there.refusing.with = (_method, params) => 'model' in params && 'invalid_params'
+    expect(await phone('speak', 'readAloud', { text: 'Hello.' })).toMatchObject({ ok: false, error: expect.stringContaining('Restart Mousse') })
+    there.refusing.with = (method, params) => (method === 'speech.options' ? 'net_down' : 'model' in params && 'bad_request')
+    expect(await phone('speak', 'readAloud', { text: 'Hello.' })).toMatchObject({ ok: false, error: expect.stringContaining('nothing was sent to another one') })
+    expect(await phone('choose', 'readAloud', { selection: { source: 'local', modelId: 'kokoro-82m' } })).toMatchObject({ ok: false })
+    expect(there.ran).toEqual([])
+    expect(setRemoteModel).not.toHaveBeenCalled()
     for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
   })
 
