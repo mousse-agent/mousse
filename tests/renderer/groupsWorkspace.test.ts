@@ -167,6 +167,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
+    if (live === 'groups.hosted.sync' && options.hosted) return { synced: true, active: 0, pruned: 0 }
     if (live === 'agentDefinitions.list') return agents
     switch (method) {
       case 'groups.list': {
@@ -4389,6 +4390,32 @@ it('shows the Group until the bot opened from it is ready, not the New bot scree
   await act(async () => { messages.resolve(); await opening })
   expect(openChannel()).toBeNull()
   expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+})
+
+it('looks for Groups made on other devices while the window is on screen and signed in, and only then', async () => {
+  let linked = true
+  const client = profileClient(undefined, [], { watch: true, hosted: () => ({ available: true, linked, recoveryScope: linked ? 'mina' : 'signed-out', displayName: 'Mina' }) })
+  const asked = () => client.request.mock.calls.filter(([method]) => (method as string) === 'groups.hosted.sync').length
+  vi.useFakeTimers()
+  try {
+    await openDesign()
+    const minute = () => act(async () => vi.advanceTimersByTimeAsync(60_000))
+    let before = asked()
+    await minute()
+    expect(asked()).toBeGreaterThan(before)
+    const shown = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    before = asked()
+    await minute()
+    expect(asked()).toBe(before)
+    shown.mockRestore()
+    linked = false
+    await client.accountChanged()
+    before = asked()
+    await minute()
+    expect(asked()).toBe(before)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 // The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never

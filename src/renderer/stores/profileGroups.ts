@@ -45,6 +45,8 @@ export type ReadingPlace = { messageId: string; offset: number }
 const SHOWN_CHANNELS = 20
 /** While MMS can't tell whose Groups these are, it is asked again after these waits, then after the last one. */
 const OWNER_RETRY_MS = [2000, 4000, 8000, 15_000, 30_000]
+/** How often a window on screen asks Plus for Groups made on another device. */
+const DISCOVERY_MS = 30_000
 /** Older pages read to close a gap before starting over at the latest messages. */
 const GAP_PAGES = 4
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -712,11 +714,13 @@ export function profileGroups(profile: string) {
     watching = target
     openWatch(target)
   }
+  // Plus tells nobody of a Group made on another device, so a window on screen asks: at once when it comes back, and
+  // while it stays there. MMS has the windows read their Groups again when there is a new one.
   let lastFocusSync = 0
   function onFocusSync() {
     if (pageHidden() || !current() || !ready || !hostedState?.linked) return
     const now = Date.now()
-    if (now - lastFocusSync < 30_000) return
+    if (now - lastFocusSync < DISCOVERY_MS) return
     lastFocusSync = now
     void call('groups.hosted.sync', {}).catch(() => undefined)
   }
@@ -1009,12 +1013,14 @@ export function profileGroups(profile: string) {
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
+  const discovery = setInterval(onFocusSync, DISCOVERY_MS)
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
   if (typeof window !== 'undefined') {
     window.addEventListener('focus', onFocusSync)
     window.addEventListener('beforeunload', onUnload)
   }
   const off = [
+    () => clearInterval(discovery),
     () => {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
       if (typeof window !== 'undefined') {
