@@ -15,21 +15,6 @@
       "expiresAt": "2026-12-24T09:44:27.415Z"
     },
     {
-      "task": "online-voice-models",
-      "session": "pc-aa00cb-6",
-      "machine": "pc-aa00cb",
-      "branch": "online-voice-models",
-      "paths": [
-        "src/mms/providers/voice",
-        "src/mms/providers/local/LocalConnections.ts",
-        "src/renderer/speechRelay/phoneSpeechJobs.ts",
-        "src/shared/voiceModels.ts",
-        "tests/voiceModels.test.ts"
-      ],
-      "claimedAt": "2026-12-24T06:25:33.783Z",
-      "expiresAt": "2026-12-24T14:25:33.783Z"
-    },
-    {
       "task": "speech-models-not-for-chat",
       "session": "pc-aa00cb-8",
       "machine": "pc-aa00cb",
