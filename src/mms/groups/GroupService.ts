@@ -601,6 +601,8 @@ export class GroupService {
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
+  /** The windows (`connection`) that nobody can see now. */
+  private readonly away = new Set<string>()
   private ignoredEvents = false
   private disposed = false
   /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
@@ -904,8 +906,20 @@ export class GroupService {
     if (watch?.windows.delete(connection)) this.release(groupId, watch)
   }
 
+  /** A window was hidden, or shows again. While hidden, no `groups.open` of it goes out: that marks messages as read. */
+  setAway(connection: string, away: boolean) {
+    if (away) this.away.add(connection)
+    else this.away.delete(connection)
+  }
+
+  /** Whether that window can be seen, as far as it said. Asked right before a request of it is written. */
+  seen(connection: string): boolean {
+    return !this.away.has(connection)
+  }
+
   /** A window closed: it leaves every watch. */
   forget(connection: string) {
+    this.away.delete(connection)
     for (const [groupId, watch] of [...this.watches]) if (watch.windows.delete(connection)) this.release(groupId, watch)
   }
 

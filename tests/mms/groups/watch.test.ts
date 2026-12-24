@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
 import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
-import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { registerGroupMethods, registerGroupWatch } from '../../../src/mms/groups/registerMethods'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
@@ -582,6 +582,48 @@ describe('groups.watch dispatch', () => {
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
     expect(win.connection!.emitConnectionEvent).toHaveBeenCalledTimes(1)
     await domains.dispatch(ctx(), 'groups.unwatch', { groupId })
+    await groups.close()
+  })
+
+  it('sends no waiting read of a window that was hidden meanwhile, and answers it so', async () => {
+    const { child, groups } = await started()
+    const domains = new DomainHandlerRegistry()
+    registerGroupWatch(domains, async () => groups)
+    registerGroupMethods(domains, async () => groups)
+    const lifetime = new AbortController()
+    const win = ctx({ lifetime: lifetime.signal })
+    const second = ctx({ id: 'other window' } as never)
+    const ops = () => child.requests.map((r) => r.op).filter((op) => op !== 'hello')
+    const open = { groupId, channelId }
+    const page = { groupId, channelId, head: '0', messages: [] }
+    // Another request keeps the client, and both windows wait.
+    const slow = domains.dispatch(win, 'groups.info', { groupId }).catch(() => undefined)
+    await tick()
+    const mine = domains.dispatch(win, 'groups.open', open)
+    const theirs = domains.dispatch(second, 'groups.open', open)
+    const refused = expect(mine).rejects.toMatchObject({ code: 'withdrawn' })
+    await tick()
+    await domains.dispatch(win, 'groups.away', { away: true })
+    child.receive({ re: child.requests.at(-1)!.id, error: 'busy' })
+    await slow
+    await refused
+    await tick()
+    expect(ops()).toEqual(['groups.info', 'groups.open'])
+    child.receive({ re: child.requests.at(-1)!.id, result: page })
+    await expect(theirs).resolves.toEqual(page)
+    // It shows again.
+    await domains.dispatch(win, 'groups.away', { away: false })
+    const again = domains.dispatch(win, 'groups.open', open)
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: page })
+    await expect(again).resolves.toEqual(page)
+    for (const params of [{}, { away: 1 }, { away: true, more: 1 }])
+      await expect(domains.dispatch(win, 'groups.away', params)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(domains.dispatch(ctx({ clientType: 'cli' }), 'groups.away', { away: true })).rejects.toMatchObject({ code: 'access_denied' })
+    // A window that closed leaves nothing behind.
+    await domains.dispatch(win, 'groups.away', { away: true })
+    lifetime.abort()
+    expect(groups.seen(win.connection!.id)).toBe(true)
     await groups.close()
   })
 

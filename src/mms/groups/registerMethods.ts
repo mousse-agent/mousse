@@ -4,7 +4,7 @@ import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
-import type { GroupService } from './GroupService'
+import type { GroupSendGuard, GroupService } from './GroupService'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
 import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validWatchInput } from './validation'
@@ -117,10 +117,12 @@ export function registerGroupMethods(
             .then((hosted) => hosted.requestSync?.())
             .catch(() => undefined)
         }
+        // It can wait behind other requests, and the window be hidden meanwhile.
+        const guard: [] | [GroupSendGuard] = method === 'groups.open' && connection ? [{ still: () => groups.seen(connection.id) }] : []
         const result =
           method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
             ? { groups: [] }
-            : await groups.call(method, params, lifetime, connection?.clientType === 'gui')
+            : await groups.call(method, params, lifetime, connection?.clientType === 'gui', ...guard)
         if (method === 'groups.delete' || method === 'groups.leave') {
           try {
             await onLeft?.(binding.profileId, (params as { groupId: string }).groupId)
@@ -181,7 +183,8 @@ export function registerGroupCapabilities(
 /**
  * Live updates for the Group a window shows (issue #3287): `groups.watch` subscribes this window, and the client's
  * changes arrive as `groups.watch` events on this window's own connection only. `groups.unwatch` drops the window
- * (the client's watch stays until the client ends it), as does closing the window. `groups.cached` answers with the
+ * (the client's watch stays until the client ends it), as does closing the window. `groups.away` says that the window
+ * was hidden or shows again: a read of it that still waits is not sent while nobody can see it. `groups.cached` answers with the
  * messages kept from earlier reads, to the same local windows only.
  */
 export function registerGroupWatch(
@@ -211,6 +214,20 @@ export function registerGroupWatch(
     if (groups.profileId !== profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
     return { connection, groups }
   }
+  /** Forgets the window once it closes. */
+  const track = (groups: GroupService, connection: string, lifetime?: AbortSignal) => {
+    const key = `${groups.profileId}\n${connection}`
+    if (tracked.has(key)) return
+    tracked.add(key)
+    lifetime?.addEventListener(
+      'abort',
+      () => {
+        tracked.delete(key)
+        groups.forget(connection)
+      },
+      { once: true }
+    )
+  }
   const groupOnly = (params: unknown) =>
     !!params &&
     typeof params === 'object' &&
@@ -231,18 +248,7 @@ export function registerGroupWatch(
     async handle(context, params, binding) {
       const { connection, groups } = await local(context, binding?.profileId)
       const lifetime = connection.lifetime
-      const key = `${groups.profileId}\n${connection.id}`
-      if (!tracked.has(key)) {
-        tracked.add(key)
-        lifetime?.addEventListener(
-          'abort',
-          () => {
-            tracked.delete(key)
-            groups.forget(connection.id)
-          },
-          { once: true }
-        )
-      }
+      track(groups, connection.id, lifetime)
       if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
       const reply = await groups.watch(
         params,
@@ -277,6 +283,25 @@ export function registerGroupWatch(
     async handle(context, params, binding) {
       const { groups } = await local(context, binding?.profileId)
       return groups.cached(params)
+    }
+  })
+  domains.register<{ away: boolean }>({
+    method: 'groups.away',
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      const away = (params as { away?: unknown } | null)?.away
+      if (typeof away !== 'boolean' || Reflect.ownKeys(params as object).length !== 1)
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { away }
+    },
+    async handle(context, params, binding) {
+      const { connection, groups } = await local(context, binding?.profileId)
+      track(groups, connection.id, connection.lifetime)
+      groups.setAway(connection.id, params.away)
+      return {}
     }
   })
   domains.register<{ groupId: string }>({

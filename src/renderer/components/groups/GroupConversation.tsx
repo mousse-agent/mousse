@@ -8,7 +8,7 @@ import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
-import type { ProfileChat, ShownHistory } from '../../stores/profileGroups'
+import { pageHidden, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
@@ -723,6 +723,9 @@ export function GroupConversation({
     // A read failed: it is done once more when something says that it may work now, never by time. A refusal waits for
     // the list or the live connection, as another request that worked says nothing about it.
     let owed: 'words' | 'openings' | undefined
+    // Reading marks as read: while nobody can see the window it waits until it shows again, whatever asked for it.
+    let held = false
+    let refusedShown = false
     // More is new than can be joined to what is shown: the next read starts over at the latest messages.
     let latest = false
     const read = () => {
@@ -730,6 +733,8 @@ export function GroupConversation({
         again = true
         return
       }
+      held = pageHidden()
+      if (held) return
       owed = undefined
       reading = true
       const startOver = latest
@@ -738,6 +743,7 @@ export function GroupConversation({
       void chat.open(view, startOver).then(
         () => {
           refused.delete(id)
+          refusedShown = false
           chat.outbox.admit(view.group.groupId)
           chat.outbox.admit(id)
           if (!live) return
@@ -746,6 +752,13 @@ export function GroupConversation({
         },
         (error) => {
           if (!live || useGroupsStore.getState().view !== view) return
+          if (error?.code === 'withdrawn' && !refusedShown) {
+            // The window was hidden before this went out. It may show again already: then once more, now.
+            latest ||= startOver
+            refusedShown = again = !pageHidden()
+            held = !again
+            return
+          }
           if (error?.code === 'access_denied' && !refused.has(id)) {
             // Lost, or refused for a moment: the Group's own details say which. Refused again although they were read,
             // it is tried again below like any other failure.
@@ -777,7 +790,7 @@ export function GroupConversation({
     }
     const visible = () => {
       // Without live updates, coming back to the window is what brings new messages.
-      if (document.visibilityState === 'hidden' || (!owed && chat.store.getState().live === 'on')) return
+      if (document.visibilityState === 'hidden' || (!held && !owed && chat.store.getState().live === 'on')) return
       read()
     }
     read()

@@ -49,6 +49,8 @@ this adapter.
   connection to that Group was made, or Plus answered. When a read fails although the live connection seems to work, that
   connection is made again once. A server that stays busy after that is asked again at the next of these words.
 - Only a broken connection is tried again with growing pauses: the client process, and the live connection to a Group.
+- Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
+  a read of it that still waits in the service is not sent either. It reads once when it shows again.
 - More new messages than one page holds are read as up to four older pages. If that
   does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New

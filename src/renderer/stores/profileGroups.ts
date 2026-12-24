@@ -53,13 +53,16 @@ const channelKey = (group: GroupSummary, channelId: string) =>
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
+export const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
 function conversation(
   call: <M extends GroupMethod | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   includeMeta: () => boolean = () => false,
   online: () => boolean = () => true,
   readsOlder: () => boolean = () => false,
-  parked?: ParkedMessages
+  parked?: ParkedMessages,
+  /** Until MMS knows that the window shows again: it would refuse what is asked before. */
+  shown: () => Promise<unknown> | undefined = () => undefined
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -194,6 +197,10 @@ function conversation(
   async function read(view: GroupView, since: string, after?: string) {
     const groupId = view.group.groupId,
       channelId = view.channel.channelId
+    const told = shown()
+    if (told) await told
+    // Reading marks as read, and nobody can see it: MMS answers the same for one that was on its way.
+    if (pageHidden()) throw Object.assign(new Error(), { code: 'withdrawn' })
     const page = await ask(view, 'groups.open', {
       groupId,
       channelId,
@@ -586,10 +593,11 @@ export function profileGroups(profile: string) {
     if (!current() || token !== generation) throw offline()
     return result
   }
+  let showing: Promise<unknown> | undefined
   let botLook = false
   let messageMeta = false
   let olderPages = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile))
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile), () => showing)
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -602,7 +610,6 @@ export function profileGroups(profile: string) {
     showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Close again to close anyway.' })
   }
   const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
-  const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
   let watchable = false
   // The Group this window asked to watch; it stays set while reconnecting, until the window opens another Group.
@@ -619,7 +626,7 @@ export function profileGroups(profile: string) {
   // This watch replaces one that stopped, so what came between them is read once.
   let interrupted = false
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
-  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
+  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
   // The other listed Groups, for their unread counts.
   const others = otherGroups({
@@ -841,6 +848,16 @@ export function profileGroups(profile: string) {
     if (!owed || state().chat !== chat) return
     if ((before.refreshing && !now.refreshing) || (now.connected && !before.connected) || (now.online && !before.online))
       void relist()
+  }
+  /** Tells MMS whether anyone can see this window, before anything else is asked. An older service does not know it. */
+  function sayVisible() {
+    if (!current() || !ready || !requested) return
+    const away = pageHidden()
+    const said: Promise<unknown> = request('groups.away', { away }).catch(() => undefined)
+    showing = away ? undefined : said
+    void said.then(() => {
+      if (showing === said) showing = undefined
+    })
   }
   function onVisibilityChange() {
     if (pageHidden()) return
@@ -1159,7 +1176,10 @@ export function profileGroups(profile: string) {
     if (up && notify) void rehost()
   }
   const { app, chats, netEngine } = window.mousse
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', sayVisible, true)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
   if (typeof window !== 'undefined') {
     window.addEventListener('focus', onFocusSync)
     window.addEventListener('beforeunload', onUnload)
@@ -1170,7 +1190,10 @@ export function profileGroups(profile: string) {
     },
     useGroupsStore.subscribe(owedCanRun),
     () => {
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', sayVisible, true)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', onFocusSync)
         window.removeEventListener('beforeunload', onUnload)

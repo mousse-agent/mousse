@@ -178,7 +178,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       const ids = options.covers ?? watch.channelIds
       return { groupId: watch.groupId, ...(options.revision ? { revision: options.revision() } : {}), channels: ids.map((channelId) => ({ channelId, head: '2' })) }
     }
-    if (live === 'groups.unwatch') return {}
+    if (live === 'groups.unwatch' || live === 'groups.away') return {}
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
@@ -606,6 +606,86 @@ it('reads a channel without live updates again when the window comes back, never
     vi.useRealTimers()
   }
 })
+
+/** Hides and shows the window for as long as `run` takes. */
+async function withVisibility(run: (show: (visible: boolean) => Promise<void>, settle: (ms?: number) => Promise<void>) => Promise<void>) {
+  vi.useFakeTimers()
+  const before = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+  let hidden = false
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') })
+  const settle = (ms = 20) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  try {
+    await run(async (visible) => {
+      hidden = !visible
+      await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+    }, settle)
+  } finally {
+    if (before) Object.defineProperty(document, 'visibilityState', before)
+    else Reflect.deleteProperty(document, 'visibilityState')
+    vi.useRealTimers()
+  }
+}
+const message = (head: string) => ({ groupId: 'atlas', channelId: 'design', reason: 'message', head }) as const
+
+it('reads nothing while the window is hidden, as that marks it read, and once when it shows again, with live updates on', () =>
+  withVisibility(async (show, settle) => {
+    const { open, push, relist } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle()
+    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
+    const reads = open.mock.calls.length
+    await show(false)
+    await push(message('2'))
+    await push(message('3'))
+    await relist()
+    await settle(2 * 3_600_000)
+    expect(open).toHaveBeenCalledTimes(reads)
+    await show(true)
+    await settle()
+    expect(open).toHaveBeenCalledTimes(reads + 1)
+    // Nothing is due any more: hidden and shown again, it asks nothing.
+    await show(false)
+    await show(true)
+    await settle()
+    expect(open).toHaveBeenCalledTimes(reads + 1)
+  }))
+
+it('holds the next read when the window hides during one, and one that was turned back, until the window shows', () =>
+  withVisibility(async (show, settle) => {
+    const { open, push, request } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await settle()
+    const reads = open.mock.calls.length
+    const first = Promise.withResolvers<Awaited<ReturnType<typeof open>>>()
+    open.mockImplementationOnce(() => first.promise)
+    await push(message('2'))
+    await push(message('3'))
+    expect(open).toHaveBeenCalledTimes(reads + 1)
+    await show(false)
+    // MMS had not sent it yet, and did not.
+    first.reject({ code: 'withdrawn' })
+    await settle(3_600_000)
+    expect(open).toHaveBeenCalledTimes(reads + 1)
+    expect(host.querySelector('.group-history-actions [role="alert"]')).toBeNull()
+    expect(host.textContent).toContain('Notes for design')
+    // MMS hears that it shows before it is asked.
+    const asked = request.mock.calls.length
+    await show(true)
+    await settle()
+    expect(open).toHaveBeenCalledTimes(reads + 2)
+    const since = request.mock.calls.slice(asked).map(([method]) => method as string)
+    expect(since.indexOf('groups.away')).toBeLessThan(since.indexOf('groups.open'))
+    expect(since).toContain('groups.away')
+    // Turned back although it shows: once more, then it says so instead of asking on and on.
+    open.mockRejectedValue({ code: 'withdrawn' })
+    await push(message('4'))
+    await settle(3_600_000)
+    expect(open).toHaveBeenCalledTimes(reads + 4)
+  }))
 
 it('asks what the client offers once, and again only when MMS says that it runs', async () => {
   vi.useFakeTimers()
