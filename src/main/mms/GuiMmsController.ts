@@ -33,6 +33,7 @@ import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
 import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
 import type { GitSetup } from '../../shared/gitSetup'
 import {
+  askedToLeave,
   clearStopRequest,
   DAEMON_OWNER_TOKEN_ENV,
   pollUntilServiceReady,
@@ -40,6 +41,7 @@ import {
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS,
   sleepAsync,
+  UNRESPONSIVE_STOP_REASON,
   writeStopRequest
 } from '../../cli/mmsRuntime'
 import {
@@ -129,6 +131,8 @@ export type GuiMmsConnectionState =
   | 'idle'
   | 'starting_daemon'
   | 'connecting'
+  /** The service holds the home but has answered nothing for a minute: waiting for it to answer or to be replaced. */
+  | 'slow'
   | 'ready'
   | 'reconnecting'
   | 'failed'
@@ -152,11 +156,12 @@ export const UNRESPONSIVE_SERVICE_MS = 60_000
 /** ...and only after at least this many handshakes in a row, all to that same service, went unanswered. */
 export const UNRESPONSIVE_SERVICE_ATTEMPTS = 3
 /**
- * How long an unresponsive service asked to stop gets to exit before it is ended from here. Its own watchdog thread
- * ends it 8 s after the stop request (`DAEMON_EXIT_DEADLINE_MS` plus the watchdog's slack), main thread or not; this
- * is for a service whose watchdog cannot run either (the whole process is frozen) or that predates it.
+ * How long an unresponsive service asked to stop gets before it is ended from here. One whose main thread is stuck is
+ * ended long before, by its own watchdog thread (8 s after the stop request). One still there is held as a whole:
+ * the computer is so short of memory that it runs no part of the service, which goes on once it can. Ending it loses
+ * all running work, so it gets minutes. Counted in this app's own polls, since the same shortage holds the app too.
  */
-export const UNRESPONSIVE_STOP_GRACE_MS = 15_000
+export const UNRESPONSIVE_STOP_GRACE_MS = 5 * 60_000
 /**
  * A connected service that has sent nothing for this long is asked whether it still answers (`health`, a read every
  * service version has; any reply counts, an error too). A connection with traffic is never asked. Probes left without
@@ -245,6 +250,8 @@ interface UnansweredService {
   pid: number
   since: number
   attempts: number
+  /** It took back a stop asked for because it answered nothing, and has answered nothing since. */
+  tookBackStop?: true
 }
 
 export interface ThreadSnapshotResult {
@@ -1483,6 +1490,10 @@ export class GuiMmsController extends EventEmitter {
    * with a stop request, which its own watchdog thread acts on even while its main thread is stuck; one still there
    * after `UNRESPONSIVE_STOP_GRACE_MS` is ended (`endDaemonProcess`), after checking it is still that same process.
    * The next service then starts the usual way, and recovers the turns that were running, as after any restart.
+   *
+   * A service that runs again meanwhile takes the request back (`UNRESPONSIVE_STOP_REASON`) and is kept, its work with
+   * it. One that took a request back and still answers nothing for as long again runs but cannot serve: the next
+   * request is one it does not take back.
    */
   private async replaceUnresponsiveService(owner: MmsOwnerRecord, unanswered: UnansweredService, noticedBy: string): Promise<void> {
     if (!this.replacing) {
@@ -1495,30 +1506,36 @@ export class GuiMmsController extends EventEmitter {
 
   private async endUnresponsiveService(owner: MmsOwnerRecord, unanswered: UnansweredService, noticedBy: string): Promise<void> {
     const since = Date.now()
-    this.setState('connecting')
+    this.setState('slow')
     this.log('service.unresponsive', {
       noticedBy,
       pid: owner.pid,
       attempts: unanswered.attempts,
       unansweredMs: since - unanswered.since
     })
-    writeStopRequest(this.homeDir, owner.token)
-    let endBy = since + this.unresponsiveStopGraceMs
+    writeStopRequest(this.homeDir, owner.token, unanswered.tookBackStop ? undefined : UNRESPONSIVE_STOP_REASON)
     let ended = false
-    while (this.ownerHolds(owner.token)) {
+    for (let waited = 0; ; waited += SERVICE_POLL_INTERVAL_MS) {
       this.assertMayConnect()
-      if (Date.now() >= endBy) {
-        if (ended) {
-          throw linkError('service_unresponsive', 'The Mousse service stopped answering and could not be ended')
-        }
-        ended = true
-        endBy = Date.now() + this.unresponsiveStopGraceMs
+      // Read each time, so a service that runs again is kept up to the moment it would be ended; and before the home,
+      // since a service that stops lets go of the home first.
+      const asked = readStopRequest(this.homeDir, owner.token)
+      if (!this.ownerHolds(owner.token)) break
+      if (!asked) {
+        this.unanswered = { ...unanswered, since: Date.now(), attempts: 0, tookBackStop: true }
+        this.log('service.answers-again', { pid: owner.pid, waitedMs: Date.now() - since })
+        return
+      }
+      if (waited >= this.unresponsiveStopGraceMs) {
         // Only the very process that went unanswered: the record is read again, and the pid must still be its pid.
         const current = runningService(this.homeDir)
         if (current && current.token === owner.token && current.pid === owner.pid) {
           this.log('service.ending', { pid: owner.pid })
           await this.endServiceProcess(owner.pid)
         }
+        ended = true
+        await this.waitForServiceToLeave(owner.token, Date.now() + EXITING_SERVICE_WAIT_MS)
+        break
       }
       await sleepAsync(SERVICE_POLL_INTERVAL_MS)
     }
@@ -1582,7 +1599,7 @@ export class GuiMmsController extends EventEmitter {
       if (!service) return this.startDaemonForHome()
       const { token } = service
       // A service asked to stop keeps the home until it exits: wait for it, then look again.
-      if (readStopRequest(this.homeDir, token)) {
+      if (askedToLeave(this.homeDir, token)) {
         await this.waitForServiceToLeave(token, leaveBy)
         continue
       }
@@ -1593,7 +1610,7 @@ export class GuiMmsController extends EventEmitter {
       // Still starting. The wait ends early when that service leaves or is asked to stop: the next pass waits for it to
       // go, or starts the next service.
       this.setState('connecting')
-      const stillStarting = (): boolean => this.ownerHolds(token) && !readStopRequest(this.homeDir, token)
+      const stillStarting = (): boolean => this.ownerHolds(token) && !askedToLeave(this.homeDir, token)
       const ready = await pollUntilServiceReady(this.homeDir, {
         timeoutMs: SERVICE_START_TIMEOUT_MS,
         intervalMs: SERVICE_POLL_INTERVAL_MS,

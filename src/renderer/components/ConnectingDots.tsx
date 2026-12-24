@@ -2,9 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { scaleMotionMs } from '../lib/motion'
 import './connecting-dots.css'
 
-/** A composer's placeholder while the app is not connected to its service (`useServiceConnecting`). */
-export const CONNECTING_TEXT = 'Connecting…'
-
 /** How long the dots take to fade out once connected; matches the fade in connecting-dots.css. */
 const FADE_MS = 240
 /** As the empty chat's glow (AmbientGlow): a focused window left alone stops drawing after this long. */
