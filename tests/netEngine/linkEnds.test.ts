@@ -96,6 +96,26 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(owner.mms.netEngine.status().devices).toEqual([])
   }, 60_000)
 
+  it.each(['is connected', 'is off'])('keeps one that only uses this computer when it is blocked while it %s, and it works again once unblocked', async (when) => {
+    const owner = await computer(fabric, `${when}-block-owner`),
+      caller = await computer(fabric, `${when}-block-caller`)
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    const block = (blocked: boolean) => owner.dispatch('bridge.policy', { node: callerOnOwner, blocked }, true)
+    const opens = () => caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })
+    await fabric.connect(caller, ownerOnCaller)
+    if (when === 'is off') await fabric.away(caller)
+    await block(true)
+    if (when === 'is off') await fabric.back(caller)
+    await fabric.connect(caller, ownerOnCaller)
+    // Longer than a refusal waits for its second dial.
+    await sleep(1_000)
+    await expect(opens()).rejects.toMatchObject({ code: 'computer_forbidden' })
+    expect(caller.mms.netEngine.status()).toMatchObject({ devices: [{ node: ownerOnCaller, state: 'connected' }] })
+    await block(false)
+    await eventually(async () => expect(await opens()).toBeTruthy())
+    expect(device(caller, ownerOnCaller)?.state).toBe('connected')
+  }, 60_000)
+
   it('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
