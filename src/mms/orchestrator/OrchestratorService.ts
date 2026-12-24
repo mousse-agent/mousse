@@ -1323,6 +1323,9 @@ function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd)
   } as AgentActivityItem
 }
 
+/** How long a command that was reported as ended may take to have its exit code in its output file. */
+const COMMAND_END_WAIT_MS = 1_000
+
 /** The runtime's word for an outcome read from a command's output file; `unknown` when the file has no end. */
 function commandEndStatus(end: CommandEnd | undefined): string {
   return !end ? 'unknown' : 'killed' in end ? 'stopped' : end.exitCode === 0 ? 'completed' : 'failed'
@@ -2870,10 +2873,7 @@ export class OrchestratorService extends EventEmitter {
       backgroundTasks: (threadId, tasks) => this.setProviderBackgroundTasks(threadId, tasks),
       continuationStarted: (threadId, info) => this.startProviderContinuation(threadId, info),
       notice: (threadId, text) => this.noteProviderNotice(threadId, text),
-      taskEnded: (threadId, info) => {
-        this.recordMovedCommandEnd(threadId, info)
-        this.noteProviderTaskEnded(threadId, info)
-      },
+      taskEnded: (threadId, info) => this.providerTaskEnded(threadId, info),
       movedCommand: (threadId, event) => this.noteMovedCommand(threadId, event)
     })
   }
@@ -4375,6 +4375,22 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn('a moved command could not be recorded', { threadId, event: event.kind, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * A task ended. The report can come just before the command's output file has its last lines and exit code (seen on
+   * Claude Code): the row and the record wait for them, `COMMAND_END_WAIT_MS` at most.
+   */
+  private providerTaskEnded(threadId: string, info: ProviderTaskEnd, until = Date.now() + COMMAND_END_WAIT_MS): void {
+    const finished = info.status === 'completed' || info.status === 'failed'
+    const row = finished && info.outputFile ? this.loadedSession(threadId)?.messages.find((message) => message.activity?.callId === info.toolUseId) : undefined
+    const written = row?.activity?.kind === 'command' ? readCommandOutput(info.outputFile) : undefined
+    if (written && !written.end && Date.now() < until && !this.lifecycle.stopping) {
+      setTimeout(() => this.providerTaskEnded(threadId, info, until), 50).unref?.()
+      return
+    }
+    this.recordMovedCommandEnd(threadId, info)
+    this.noteProviderTaskEnded(threadId, info)
   }
 
   private recordMovedCommandEnd(threadId: string, info: ProviderTaskEnd): void {

@@ -113,6 +113,22 @@ describe('a command that went on in the background', () => {
     expect(await next(w.d, w.id)).toBe('next')
   })
 
+  // Seen on the real Claude Code under load.
+  it('its end is reported before the output file says so: the row still gets the whole output and the exit code', async () => {
+    const w = await start()
+    w.d.cli.last.emit(
+      roster(),
+      { ...notification('t1', 'failed'), summary: 'Background command "npm test" failed with exit code 1', tool_use_id: 'c1', run_id: 'r1', output_file: w.output },
+      messageStart(),
+      textDelta('One test failed.'),
+      { ...resultFrame(), origin: { kind: 'task-notification', runId: 'r1' } }
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    w.write('test 2 failed\n\n[exited with code 1]\n')
+    await waitFor(() => row(w.d, w.id).status !== 'done', 'the row to have its end')
+    expect(row(w.d, w.id)).toMatchObject({ status: 'failed', exitCode: 1, output: 'test 1 ok\ntest 2 failed\n' })
+  })
+
   it.each([
     ['still ran', '', 'was stopped before it finished', { status: 'interrupted', summary: 'Stopped', interruptedBy: 'stop' }],
     // Seen on the real Claude Code: resumed, it told its model that this command "didn't finish".

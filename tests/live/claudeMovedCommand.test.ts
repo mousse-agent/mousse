@@ -163,6 +163,8 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     expect(requests[2]).toMatch(/exit code 3/)
     expect(requests[2]).toContain(w.output)
     expect(readFileSync(w.output, 'utf8')).toMatch(/^first line\nlast line\n/)
+    // The report can come before the file has the exit code: the row waits for it, a second at most.
+    await waitFor(() => w.row().status !== 'done', 'the row to have its end')
     expect(w.row()).toMatchObject({ status: 'failed', exitCode: 3, output: 'first line\nlast line\n' })
     await waitFor(() => !w.d.orch.isActiveTurnRunning(w.id), 'the reply to end', 60_000)
     // Claude Code told it: Mousse says nothing more.
