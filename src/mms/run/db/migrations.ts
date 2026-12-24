@@ -4,6 +4,7 @@ import type { Migration } from './ProfileDatabase'
  * The run database's schema (docs/run-engine/SPEC.md §3): the starting schema, version 25, which a new database gets
  * whole, then one step for each later version. A database below the starting schema is refused before it is opened
  * (`OLDEST_SCHEMA` in `ProfileDatabase.ts`). The next step goes at the end with the next version.
+ * Do not add a column to a big table (`thread_events`): SQLite then reads the whole table (STRICT). A step that must sets `readsAll`.
  */
 export const RUN_MIGRATIONS: readonly Migration[] = [
   {
@@ -750,6 +751,7 @@ CREATE TABLE provider_background_work(
     // `packed`: a large event's JSON, compressed (`eventPayload.ts`); null when `payload` holds it, as in every row before
     // this. Adding the column changes no row. `restoreTextPayloads` goes back to 40.
     version: 41,
+    readsAll: true,
     sql: `
 ALTER TABLE thread_events ADD COLUMN packed BLOB;
 `
