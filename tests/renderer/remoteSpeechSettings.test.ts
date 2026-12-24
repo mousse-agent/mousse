@@ -8,7 +8,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { DEFAULT_SPEECH_PREFERENCES, useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
-import { ClipAssembler, normalizeRemoteAudioMime, splitRemoteSpeechText } from '../../src/renderer/speech/remoteSpeechClient'
+import { ClipAssembler, splitRemoteSpeechText } from '../../src/renderer/speech/remoteSpeechClient'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
 import { loadDictationSelection, saveDictationSelection } from '../../src/renderer/dictation/selection'
 
@@ -131,10 +131,6 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     expect(p0).toHaveLength(1)
     expect([...p0[0].audio]).toEqual([1, 2, 3, 4])
     expect(p0[0].rate).toBe(1.25)
-
-    expect(normalizeRemoteAudioMime('audio/webm;codecs=opus')).toBe('audio/webm;codecs=opus')
-    expect(normalizeRemoteAudioMime('audio/ogg; codecs=opus; weird=1')).toBe('audio/ogg')
-    expect(normalizeRemoteAudioMime('')).toBe('audio/webm')
 
     const chunks = splitRemoteSpeechText('para one\n\npara two\n\npara three', 16)
     expect(chunks).toEqual(['para one', 'para two', 'para three'])

@@ -198,6 +198,8 @@ export function warmRemoteDictation(node: string): void {
   void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }).catch(() => undefined)
 }
 
+const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code)
+
 /** Codes of a call that did not get through, or whose answer was lost: that computer's link, or this one's own service. */
 const LINK_BROKE: ReadonlySet<string> = new Set([
   'computer_offline', 'computer_connecting', 'rate_limited', 'deadline_exceeded', 'service_reconnecting', 'service_connection_lost', 'service_timeout'
@@ -219,10 +221,13 @@ export function sendRecording(
       try {
         return unwrapSpeechAnswer(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
       } catch (error) {
+        // `bad_request` is that computer, `invalid_params` this one's own service, while it runs an older version.
+        if (['bad_request', 'invalid_params'].includes(codeOf(error)))
+          throw new RemoteSpeechError('invalid', 'Dictation on another computer needs the same version of Mousse on both. Update and restart Mousse on both computers.')
         throw withName(error, asked?.label)
       }
     },
-    linkBroke: (error) => LINK_BROKE.has(String((error as { code?: unknown } | null)?.code)),
+    linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
     encode: bytesToBase64
   }, { mimeType, ...(named ? { model: named } : {}) }, onWords)
 }

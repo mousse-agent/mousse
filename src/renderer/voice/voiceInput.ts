@@ -207,7 +207,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     signal.throwIfAborted()
     prepareToListen(selection)
     if (selection.source !== 'provider') {
-      const hearing = {
+      const feed = {
         onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words) },
         capture: async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
           appendLive = onSamples
@@ -216,9 +216,9 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         }
       }
       live = selection.source === 'remote'
-        ? await listenThere(selection.node, stream, { ...hearing, holdSeconds: HOLD_SECONDS })
+        ? await listenThere(selection.node, stream, { ...feed, holdSeconds: HOLD_SECONDS })
         // Short pieces keep the wait at the end of a turn short.
-        : await startLiveTranscription(selection, stream, { ...hearing, chunks: LIVE_CHUNKS })
+        : await startLiveTranscription(selection, stream, { ...feed, chunks: LIVE_CHUNKS })
     }
     signal.throwIfAborted()
     pcm = await capturePcm(stream, VAD_SAMPLE_RATE, receive)
