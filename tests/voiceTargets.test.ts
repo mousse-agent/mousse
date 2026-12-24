@@ -421,3 +421,42 @@ describe('a bot: one turn, one answer', () => {
     expect(target.status().stalled).toBeUndefined()
   })
 })
+
+describe('words refused after they held an answer back', () => {
+  it.each([
+    { late: 'before its turn ends', steps: ['row', 'end', 'refuse'], ends: ['t1', 't1'] },
+    { late: 'after its turn ended', steps: ['end', 'row', 'refuse'], ends: ['t1', 't1'] },
+    { late: 'only after the refusal', steps: ['end', 'refuse', 'row'], ends: ['t1', 't1', 't1'] },
+    { late: 'after a turn that ended before the words', steps: ['row', 'refuse'], endedBefore: true, ends: ['t1', 't1'] }
+  ])('hand on the answer once: written $late', async ({ steps, endedBefore, ends }) => {
+    const first: ChatMessage = { id: 'u1', turnId: 't1', role: 'user', content: 'One.', timestamp: AT }
+    const turn = (phase: string) => useAppStore.setState({ turnStates: { thread: { turnId: 't1', phase } } as never })
+    vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+    useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [] })
+    const send = vi.fn<VoiceTarget['send']>(async () => {})
+    const target = createThreadVoiceTarget('thread', send)
+    const replies = read(target)
+    await target.send('One.')
+    turn('streaming')
+    useAppStore.setState({ messages: [first] })
+    if (endedBefore) turn('completed')
+
+    const held = Promise.withResolvers<void>()
+    const refused = expect(target.send('Two.', { after: held.promise })).rejects.toThrow('Busy')
+    send.mockRejectedValueOnce(new Error('Busy'))
+    for (const step of steps) {
+      if (step === 'row') useAppStore.setState({ messages: [first, assistant('a1', 't1', 'The first answer.')] })
+      else if (step === 'end') turn('completed')
+      else {
+        expect(replies.texts().filter((text) => !text.startsWith('end'))).toEqual([])
+        held.resolve()
+        await refused
+      }
+    }
+    expect(replies.texts().filter((text) => !text.startsWith('end'))).toEqual(['The first answer.'])
+    expect(replies.texts().at(-1)).toBe('end t1')
+    expect(replies.texts().filter((text) => text.startsWith('end'))).toEqual(ends.map((id) => `end ${id}`))
+    expect(target.status().awaiting).toBe(false)
+    replies.stop()
+  })
+})
