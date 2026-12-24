@@ -6,12 +6,13 @@ import { ENGINE_HELP } from '../help'
 import { createInstallationPaths } from '../../mms/profiles/paths'
 import { ProfileManager } from '../../mms/profiles/ProfileManager'
 import { RunFsck, type FsckFinding } from '../../mms/run/fsck/RunFsck'
+import { prepareDowngrade } from '../../mms/run/prepareDowngrade'
 import { MOUSSE_MCP_TOKEN_ENV } from '../../mms/run/mcp/attachment'
 import { runStdioBridge } from '../../mms/run/mcp/stdioBridge'
 
 /**
  * Local Run Engine maintenance commands. These read the profile's run state directly from disk
- * and do not need a daemon connection.
+ * and do not need a daemon connection. `prepare-downgrade` writes, and only while no service runs.
  */
 export async function runEngine(args: ParsedArgs): Promise<void> {
   const { globals, subcommand } = args
@@ -33,6 +34,17 @@ export async function runEngine(args: ParsedArgs): Promise<void> {
         ])
       })
       if (findings.some((finding) => finding.severity === 'error')) process.exitCode = 1
+      break
+    }
+    case 'prepare-downgrade': {
+      const result = await prepareDowngrade({ homeDir: resolveMousseHome(globals.homeDir || undefined), profile: globals.profile })
+      writeOutput(globals.mode, result, () =>
+        result.schema === null
+          ? 'This profile has no run database. Nothing to do.'
+          : result.restored === 0
+            ? `The run database is ready for the earlier version (schema ${result.schema}).`
+            : `The run database is ready for the earlier version (schema ${result.schema}). Compressed events put back as text: ${result.restored}.`
+      )
       break
     }
     case 'mcp-stdio': {

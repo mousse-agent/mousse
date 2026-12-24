@@ -171,10 +171,17 @@ says why.
 
 export const ENGINE_HELP = `Usage:
   mousse-cli [--profile <id|slug>] engine fsck [--json]
+  mousse-cli [--profile <id|slug>] engine prepare-downgrade [--json]
   mousse-cli engine mcp-stdio --url <http://127.0.0.1:port/mcp> [--token <token>]
 
 fsck reads the selected profile's run state from disk (no daemon connection) and
 lists inconsistencies. Exits 1 when any finding has severity error.
+
+prepare-downgrade makes the selected profile's run database open in the version of
+Mousse from before compressed run events (schema 40). Quit Mousse and stop its service
+first: it refuses while a service runs. Nothing is lost, and stopping it halfway leaves
+the database as it was. Run it once per profile, then install the earlier version before
+starting Mousse again, or this version upgrades the database again.
 
 mcp-stdio relays a stdio MCP client to the daemon's Mousse MCP server. The bearer
 token is read from MOUSSE_MCP_TOKEN unless --token is given.

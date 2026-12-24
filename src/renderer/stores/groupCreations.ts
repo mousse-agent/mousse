@@ -466,7 +466,7 @@ useChatsStore.subscribe((next, previous) => {
   if (next.activeBotId && next.activeBotId !== previous.activeBotId && state().shown) useGroupCreations.setState({ shown: null })
 })
 // Another window tried this failed one again, or removed it: trying it here too would make a second Group.
-window.addEventListener?.('storage', ({ key, newValue }) => {
+if (typeof window !== 'undefined') window.addEventListener?.('storage', ({ key, newValue }) => {
   if (newValue !== null) return
   const item = state().items.find((other) => keyOf(other) === key)
   if (item?.error) drop(item.request.opId)

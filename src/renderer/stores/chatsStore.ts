@@ -20,7 +20,7 @@ interface ChatsState {
    * header while the sidebar stays on Chats. Opening any bot or Group ends it.
    */
   botThread: { botId: string; threadId: string } | null
-  /** Create a new Group is open. */
+  /** Create or join a Group is open. */
   newChatOpen: boolean
   activate(profileId: string): void
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>

@@ -745,5 +745,13 @@ CREATE TABLE provider_background_work(
   updated_at  TEXT NOT NULL
 ) STRICT;
 `
+  },
+  {
+    // `packed`: a large event's JSON, compressed (`eventPayload.ts`); null when `payload` holds it, as in every row before
+    // this. Adding the column changes no row. `restoreTextPayloads` goes back to 40.
+    version: 41,
+    sql: `
+ALTER TABLE thread_events ADD COLUMN packed BLOB;
+`
   }
 ]

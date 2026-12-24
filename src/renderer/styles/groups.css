@@ -296,9 +296,132 @@
   color: var(--text-primary);
   user-select: text;
 }
-.group-join .modal,
-.group-creation .modal {
-  width: min(390px, 100%);
+/* Create or join a Group: a tab each, what to know on the left, the form on the right. */
+.group-entry {
+  /* As in Settings: every control is 28px. */
+  --settings-control-h: 28px;
+}
+.group-entry .modal {
+  width: min(620px, 100%);
+}
+.group-entry .modal.untitled > .modal-header {
+  gap: 8px;
+  padding: 12px 12px 12px 16px;
+}
+.group-entry-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.group-entry-tabs .threads-sidebar-tab {
+  gap: 6px;
+  font-size: 12.5px;
+}
+/* Each side scrolls between the tabs and its own buttons, so the dialog's body only holds them. */
+.group-entry .modal > .modal-body {
+  overflow: hidden;
+  padding: 0;
+  mask-image: none;
+}
+.group-entry .modal > .modal-body > *,
+.group-entry-sides > *,
+.group-pane {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 0;
+}
+.group-entry-sides > [hidden] {
+  display: none;
+}
+.group-pane {
+  --group-about: 236px;
+  --group-about-fill: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+/* With tabs, one height for every short step, so changing tabs does not move the tabs. A window too short for it
+   (zoomed in) scrolls the text and keeps the buttons: 58px is the tabs' row. */
+.group-entry .modal.untitled .group-pane {
+  min-height: min(236px, calc(80vh - 58px));
+}
+.group-pane > .modal-body {
+  flex: 1;
+}
+.group-pane-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  margin-left: -6px;
+}
+.group-pane-heading h4 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.group-pane-heading h4:only-child {
+  margin-left: 6px;
+}
+.group-about,
+.group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.group-pane :is(.group-about, .group-form) > * {
+  flex-shrink: 0;
+  margin-block: 0;
+}
+.group-fact {
+  display: flex;
+  gap: 8px;
+}
+.group-fact > svg {
+  flex: none;
+  margin-top: 3px;
+}
+.group-pane.is-split > .modal-body {
+  display: grid;
+  grid-template-columns: var(--group-about) minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+}
+.group-pane.is-split .group-about {
+  padding: 12px 16px 4px;
+  background: var(--group-about-fill);
+}
+.group-pane.is-split .group-form {
+  padding: 12px 16px 4px;
+}
+/* The left side's fill runs on under the buttons, which stay in view while the rest scrolls. */
+.group-pane.is-split > .modal-footer {
+  background: linear-gradient(90deg, var(--group-about-fill) var(--group-about), transparent var(--group-about));
+}
+/* Waiting for a name, the one main action dims but keeps its colour. */
+html .group-pane .modal-footer .ui-btn-primary:disabled {
+  border-color: var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  opacity: 0.6;
+}
+/* No room for two columns: the form comes first, then what to know. */
+@media (max-width: 640px) {
+  .group-entry .modal {
+    width: min(390px, 100%);
+  }
+  .group-pane {
+    --group-about-fill: transparent;
+  }
+  .group-pane.is-split > .modal-body {
+    display: flex;
+    gap: 12px;
+    padding: 0 16px 4px;
+  }
+  .group-pane.is-split :is(.group-about, .group-form) {
+    display: contents;
+  }
+  .group-pane .group-fact {
+    order: 1;
+  }
 }
 .group-creation .group-project {
   display: grid;
@@ -330,20 +453,6 @@
 .group-creation .group-destination button {
   margin-left: auto;
   flex: none;
-}
-.group-creation .group-join-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ui-line);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-.group-creation .group-join-option .settings-btn {
-  flex: none;
-  padding-inline: var(--space-12, 12px);
 }
 .group-join .modal-footer .settings-btn,
 .group-creation .modal-footer .settings-btn {

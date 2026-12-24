@@ -6,10 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID by itself, usually within seconds. A brand new one can take up to about 20 seconds.
+- The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
 - A message is no longer lost when Mousse restarts while it is still making the chat's worktree. It runs after the restart.
 - A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - While Mousse is on screen, a Group that becomes available from another of your devices now shows up by itself, usually within half a minute. Before, it could take several presses of Refresh Groups.
+- A Group you make, join, leave or delete on one computer now shows on your other connected computers of the same Mousse ID by itself, usually within seconds. A brand new one can take up to about 20 seconds.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - A chat no longer refuses Archive because of a queued message that nobody can see.
 - Antigravity chats take much less disk space on Windows. Leftover log files from chats that have ended are now folded back into the saved chat in the background, and your chats stay as they were.
@@ -546,6 +547,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
 - When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
 - Typing, streaming replies and switching chats are smoother.
+- The record Mousse keeps of its runs now grows more slowly on disk. An earlier version can open it after `mousse-cli engine prepare-downgrade`.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
