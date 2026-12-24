@@ -415,6 +415,7 @@ export class ManagedHosted {
   private syncInFlightGen?: number
   private syncLastAttemptAt = 0
   private syncLast?: Promise<HostedSyncResult>
+  private sharedTimer?: NodeJS.Timeout
   private disposed = false
   /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
   private backoff = 0
@@ -425,6 +426,7 @@ export class ManagedHosted {
     clearTimeout(this.syncTimer)
     this.syncTimer = undefined
     clearTimeout(this.recheckTimer)
+    clearTimeout(this.sharedTimer)
   }
 
   /**
@@ -573,10 +575,19 @@ export class ManagedHosted {
     void this.sync().catch(() => undefined)
   }
 
-  /** What a window on screen asks for again and again: the last discovery while it is recent, whoever asked for it. */
+  /**
+   * What a window on screen asks for again and again: the last discovery while it is recent, whoever asked for it. Plus
+   * is then asked once that is over, not only when the window asks next: what changed meanwhile would wait twice.
+   */
   syncShared(): Promise<HostedSyncResult> {
-    const recent = this.syncLastAttemptAt && Date.now() - this.syncLastAttemptAt < SYNC_SHARED_MS
-    return recent && this.syncLast ? this.syncLast : this.sync()
+    const left = this.syncLastAttemptAt + SYNC_SHARED_MS - Date.now()
+    if (!this.syncLast || left <= 0) return this.sync()
+    clearTimeout(this.sharedTimer)
+    this.sharedTimer = setTimeout(() => {
+      if (this.syncLastAttemptAt + SYNC_SHARED_MS <= Date.now()) void this.sync()
+    }, left)
+    this.sharedTimer.unref?.()
+    return this.syncLast
   }
 
   /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */

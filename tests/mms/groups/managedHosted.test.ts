@@ -1811,7 +1811,23 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await managed.onLinkChanged(gen, true, 'another account')
       expect(asked).toBe(1)
       expect(changed).toHaveBeenCalledWith('list')
+      // A window that got a shared answer does not wait for its own next turn: Plus is asked once that answer is old.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      await managed.sync()
+      changed.mockClear()
+      asked = 0
+      await vi.advanceTimersByTimeAsync(20_000)
+      await managed.syncShared()
+      await managed.syncShared()
+      listed = [own, made, 'c'.repeat(32)]
+      expect(asked).toBe(0)
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(asked).toBe(1)
+      expect(changed).toHaveBeenCalledWith('list')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(asked).toBe(1)
     } finally {
+      vi.useRealTimers()
       managed.dispose()
       await groups.close()
     }
