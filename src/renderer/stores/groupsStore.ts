@@ -682,6 +682,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
+  let relists = 0
   let session = 0,
     navigation = 0,
     read = 0
@@ -1578,13 +1579,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // A read under way has a list from before: this one comes after it.
       if (!port || get().refreshing) return false
       const token = read
+      // The newest one counts: an older list that comes back after it would take away what it added.
+      const turn = ++relists
       const rows: GroupSummary[] = []
       try {
         const seen = new Set<string>()
         let cursor: string | undefined
         do {
           const page = await port['groups.list'](cursor ? { cursor } : {})
-          if (api !== port || owner !== session || token !== read || page.chatUnavailable) return false
+          if (api !== port || owner !== session || token !== read || turn !== relists || page.chatUnavailable) return false
           rows.push(...page.groups)
           cursor = page.next
           if (cursor && seen.has(cursor)) return false

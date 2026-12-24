@@ -4507,6 +4507,24 @@ it.each([
   }
 })
 
+it('keeps a Group of another device when an older list comes back after the one that showed it', async () => {
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const older = { groups: (await api['groups.list']({})).groups.slice(0, 1) }
+  const slow = Promise.withResolvers<typeof older>()
+  const list = vi.spyOn(api, 'groups.list').mockImplementationOnce(() => slow.promise)
+  await client.relist()
+  list.mockResolvedValue({ groups: [...older.groups, made as never] })
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  await act(async () => slow.resolve(older))
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+})
+
 // The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never
 // says which it is, so it hides the Group's content and is asked about again; it never opens another screen.
 it.each([
