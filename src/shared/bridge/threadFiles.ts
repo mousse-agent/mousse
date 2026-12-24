@@ -2,8 +2,8 @@
  * Files another of the user's devices (a paired phone or computer) sends with a message to a thread here: documents,
  * text, code, data, archives and short videos, beside the images a message already carries. They go up as the routed
  * send's `files` value (`orchestrator.send` version 11, `queue.enqueue` version 4; videos from `ROUTED_VIDEO_FILES_SINCE`),
- * staged like images when large, and are written to the thread's attachment folder, where a file pasted into the
- * thread's composer is kept too. The message then names each one by its path in an `[Attached files: …]` marker
+ * staged like images when large, and are kept in the thread's own folder, as a file attached in the thread's
+ * composer here is. The message then names each one by its path in an `[Attached files: …]` marker
  * (`attachedFilesMarker.ts`), as a file attached here does, so the thread's agent reads it the same way. No Node imports: `net.info` and the phone spec read these too.
  */
 
@@ -20,8 +20,7 @@ export const ROUTED_VIDEO_FILES_SINCE = { 'orchestrator.send': 12, 'queue.enqueu
 /**
  * The key of a routed send that names files sent raw with it (`sentFiles: [{ name, stage }]`): each file is its own value
  * of the call's send (`routed.send.open`), its bytes on the bulk lane, written to disk as they come and kept in the
- * thread's own folder (`THREAD_SENT_FILES_FOLDER`), never read whole or held in memory. Never beside `files`. An interim
- * for large files and videos: the `attachments` of `docs/plans/binary-attachments.md` (slice 3a) replaces it.
+ * thread's own folder (`THREAD_SENT_FILES_FOLDER`), never read whole or held in memory. Never beside `files`.
  */
 export const ROUTED_SENT_FILES_KEY = 'sentFiles'
 /** The row versions that added `sentFiles`. */
@@ -30,11 +29,12 @@ export const ROUTED_SENT_FILES_SINCE = { 'orchestrator.send': 14, 'queue.enqueue
 export const THREAD_SENT_FILE_BYTES = 2 * 1024 * 1024 * 1024
 export const THREAD_SENT_FILES_BYTES = 4 * 1024 * 1024 * 1024
 /**
- * Where in a thread's own folder its sent files are kept: `<thread folder>/sent-files/mousse-attachments/<threadId>/
- * <unique>-<name>`, so they go with the thread (trash, restore, purge, copies) and their paths read as a thread's
- * attachments (`isThreadAttachmentPath`).
+ * Where in a thread's own folder the files of its messages are kept: `<thread folder>/sent-files/mousse-attachments/
+ * <threadId>/<unique>-<name>`, so they go with the thread (trash, restore, purge, copies) and their paths read as a
+ * thread's attachments (`isThreadAttachmentPath`).
  */
 export const THREAD_SENT_FILES_FOLDER = 'sent-files'
+export const THREAD_ATTACHMENTS_FOLDER = 'mousse-attachments'
 
 /** Files in one message. */
 export const THREAD_FILES_MAX = 10
@@ -46,10 +46,6 @@ export const THREAD_FILES_MAX_BYTES = 18 * 1024 * 1024
 /** The longest file name a device may give. */
 export const THREAD_FILE_NAME_MAX = 255
 
-/** Where a thread's attached files are kept: `<temp>/mousse-attachments/<threadId>/<unique>-<name>`. */
-export const THREAD_ATTACHMENTS_FOLDER = 'mousse-attachments'
-/** A thread's attachment folder untouched this long is removed: a week after its last file. */
-export const THREAD_ATTACHMENTS_KEEP_MS = 7 * 24 * 60 * 60 * 1000
 /** A thread id as a folder name: nothing that leaves the folder. */
 export const THREAD_ATTACHMENTS_THREAD = /^[A-Za-z0-9_-]{1,128}$/
 
