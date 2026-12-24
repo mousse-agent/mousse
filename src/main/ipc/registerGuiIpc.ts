@@ -1620,7 +1620,7 @@ export function registerGuiIpc(
     if (event.type === 'ui.notify') {
       const change = event.data as { kind?: unknown; reason?: unknown } | null
       // Opening history updates the read position. Never feed it back into another open.
-      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
+      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
       if (change?.kind === 'groups.forgotten') {

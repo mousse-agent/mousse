@@ -168,6 +168,7 @@ export function atlas() {
       recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
       servers: true,
+      addsAgents: true,
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
       'groups.connect': async () => ({
@@ -179,6 +180,7 @@ export function atlas() {
       }),
       'groups.confirm': async (input) => {
         if (input.decision === 'connect') return { state: 'ready', serverHandle: 'atlas-server' }
+        if (input.decision === 'sign_in') creation.signedIn = true
         if (input.decision === 'add_agents') {
           const op = operations.get(input.operationId)!
           op.group.bots = (op.request.agentIds ?? []).map((botId) => ({
@@ -213,7 +215,7 @@ export function atlas() {
         const op = operations.get(operationId)
         return op
           ? { state: 'created', groupId: op.group.groupId, channelId: 'general' }
-          : { state: 'retry' }
+          : { state: 'failed', errorCode: 'not_found' }
       }
     }
     api.creation = creation

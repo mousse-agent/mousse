@@ -28,6 +28,7 @@ import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
 import { GroupJoinDialog } from '../groups/GroupJoinDialog'
 import { GroupsTree } from '../groups/GroupsTree'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { useGroupsStore } from '../../stores/groupsStore'
 import { createGroupTurningNetworkingOn, networkingNoLongerOff, useGroupsNetworking } from '../../stores/groupsNetworking'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
@@ -238,7 +239,7 @@ export function ChatsSidebar() {
   const [botsOpen, toggleBots] = useSectionOpen('bots')
   const groupSession = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
-  const pendingCreation = useGroupsStore((s) => s.pendingCreation)
+  const pendingGroups = useGroupCreations((s) => s.items.length)
   const profileChat = useGroupsStore((s) => s.chat)
   // Networking is off and would bring Group creation: Create a new Group turns it on first.
   const { status: engine } = useEngineStatus()
@@ -252,7 +253,7 @@ export function ChatsSidebar() {
     if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
     wasNetworkingFirst.current = networkingFirst
   }, [networkingFirst, turningOn])
-  const groupAction = pendingCreation ? 'Check Group creation' : 'Create a new Group'
+  const groupAction = 'Create a new Group'
   const newGroup = () => {
     if (networkingFirst) void createGroupTurningNetworkingOn()
     else useChatsStore.setState({ newChatOpen: true })
@@ -314,10 +315,10 @@ export function ChatsSidebar() {
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
     <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{join ? <button type="button" className="chat-section-join" aria-label="Join Group" title="Join a Group" onClick={openJoin}><Link2 size={14} /><span>Join</span></button> : null}{(creation || networkingFirst) && <button aria-label={groupAction} title={groupAction} disabled={turningOn} aria-busy={turningOn || undefined} onClick={newGroup}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={showGroupsSection} itemCount={groupCount + (networkingError ? 1 : 0)}>
+      <Collapse open={showGroupsSection} itemCount={groupCount + pendingGroups + (networkingError ? 1 : 0)}>
         {networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={chatsWorkspace && !opening} searchQuery={searchQuery} />}
-        {!groupCount && !groupsRefreshing && !groupsError && !pendingCreation && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
+        {!groupCount && !groupsRefreshing && !groupsError && !pendingGroups && <p className="chat-empty-hint">{searching ? 'No matching groups' : 'No groups'}</p>}
       </Collapse>
     </section>
     {/* Portaled: the sidebar isolates its stacking, which would put the dialog under the workspace. */}

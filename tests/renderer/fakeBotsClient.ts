@@ -301,6 +301,12 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.details[botId] = next
       return next
     })),
+    // A paused schedule has no next run; one resumed runs again in an hour.
+    setSchedulePaused: vi.fn((botId, scheduleId, paused) => record('setSchedulePaused', [botId, scheduleId, paused], () => {
+      const next = { ...detail(botId), runs: detail(botId).runs.map(({ paused: _was, nextAt, ...item }) => item.id !== scheduleId ? { ...item, ...(_was ? { paused: _was } : {}), ...(nextAt ? { nextAt } : {}) } : { ...item, ...(paused ? { paused: true as const } : { nextAt: new Date(Date.now() + 3 * 86_400_000).toISOString() }) }) }
+      fake.details[botId] = next
+      return next
+    })),
     cancelReminder: vi.fn((botId, reminderId) => record('cancelReminder', [botId, reminderId], () => {
       const gone = (detail(botId).reminders ?? []).find((item) => item.id === reminderId)
       if (gone) cancelledReminders.set(`${botId}\n${reminderId}`, gone)

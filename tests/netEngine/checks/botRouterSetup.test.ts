@@ -74,6 +74,7 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.memory.edit', { botId, id: 'm999999', text: 'Changed' }],
     ['bots.memory.forget', { botId, id: 'm999999' }],
     ['bots.schedules.remove', { botId, scheduleId: 'no-such-schedule' }],
+    ['bots.schedules.setPaused', { botId, scheduleId: 'no-such-schedule', paused: true }],
     ['bots.reminders.cancel', { botId, reminderId: 'rem_00000000-0000-4000-8000-000000000000' }],
     ['bots.permissions.revoke', { botId, permissionId: 'no-such-permission' }],
     ['bots.asks.answer', { botId, askId: 'esc_00000000-0000-4000-8000-000000000000', answer: 'not_now' }],
@@ -355,6 +356,13 @@ describe('setting up a bot of another computer from a window', () => {
     const known = new Set(detail.runs.map((run: { id: string }) => run.id))
     const added = service().get(keeper).runs.find((run) => known.has(run.id) && run.does?.includes('Check the servers'))
     expect(added).toBeDefined()
+    // Pause and Resume on its row: Automations' own pause never answers another computer for a bot's automation.
+    expect(await refused(viewer.dispatch('scheduled.pause', { id: qualifyId(ownerOnViewer, added!.jobId!) }))).toMatchObject({ code: 'job_not_found' })
+    const pausedRun = async (paused: boolean) => (await viewer.dispatch('bots.schedules.setPaused', { botId: q, scheduleId: added!.id, paused })).runs.find((run: { id: string }) => run.id === added!.id)
+    expect(await pausedRun(true)).toMatchObject({ paused: true })
+    expect(owner.mms.scheduled.getJob(added!.jobId!)?.state).toBe('paused')
+    expect((await pausedRun(false)).paused).toBeUndefined()
+    expect(owner.mms.scheduled.getJob(added!.jobId!)?.state).not.toBe('paused')
     await viewer.dispatch('bots.schedules.remove', { botId: q, scheduleId: added!.id })
     expect(service().get(keeper).runs).toHaveLength(before)
   }, 120_000)

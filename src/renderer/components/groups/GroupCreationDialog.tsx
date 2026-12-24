@@ -7,6 +7,7 @@ import {
   useGroupsStore,
   validName
 } from '../../stores/groupsStore'
+import { useGroupCreations } from '../../stores/groupCreations'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
@@ -19,14 +20,11 @@ const titles = {
   draft: 'Create a new Group',
   link: 'Connect your server',
   review: 'Confirm your server',
-  signIn: 'Sign in to create your Group',
-  check: 'Creating your Group',
-  consent: 'Add agents to your Group?',
-  finished: 'Group not created'
+  signIn: 'Sign in to create your Group'
 }
 
 /** This computer's published agents, under the names they were published with, read once as the dialog opens. */
-function useSavedAgents(): { id: string; name: string; available: boolean }[] {
+export function useSavedAgents(): { id: string; name: string; available: boolean }[] {
   const [agents, setAgents] = useState<AgentDefinitionSummary[]>([])
   useEffect(() => {
     let current = true
@@ -52,16 +50,17 @@ export function GroupCreationDialog({
   const { step, busy, server, candidate, input, codeInput, error } = flow
   const agents = useSavedAgents()
   const projects = useLocalProjects()
-  const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
   const join = useGroupsStore((s) => s.join)
   const [usage, setUsage] = useState<{used: number; limit: number}>()
+  const refusals = useGroupCreations((s) => s.refusals)
   useEffect(() => {
     if (step !== 'draft' || server || !online) return
     let current = true
     void session.port.usage?.().then(value => { if (current) setUsage(value) }).catch(() => {})
     return () => { current = false }
-  }, [session, step, server, online])
+  }, [session, step, server, online, refusals])
+  const full = !server && !!usage && usage.used >= usage.limit
   const [name, setName] = useState('')
   const [projectId, setProject] = useState('')
   const [selected, setSelected] = useState<string[]>([])
@@ -76,8 +75,8 @@ export function GroupCreationDialog({
     [input]
   )
   const valid = validName(name, false)
-  // Adding agents is not offered on your own server yet: its client has no consent step for them.
-  const localAgents = server ? [] : agents
+  // Only where they can be added afterwards: never on your own server, whose client has no consent step for them.
+  const localAgents = server || !session.port.addsAgents ? [] : agents
   const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
   const choicesValid =
     // Agents are not offered on your own server, so a choice made before picking it does not count there.
@@ -102,8 +101,8 @@ export function GroupCreationDialog({
 
   function submit() {
     if (!valid) return nameField.current?.focus()
-    if (disabled || !choicesValid) return
-    void flow.create({
+    if (disabled || full || !choicesValid) return
+    flow.create({
       name: normalizeName(name),
       ...(projectId ? { projectId } : {}),
       ...(selected.length && !server ? { agentIds: selected } : {})
@@ -159,7 +158,7 @@ export function GroupCreationDialog({
               {action(
                 server ? 'Create on ' + server.host : 'Create Group',
                 submit,
-                disabled || !valid || !choicesValid
+                disabled || full || !valid || !choicesValid
               )}
             </>
           )}
@@ -177,23 +176,6 @@ export function GroupCreationDialog({
               {action('Continue in browser', () => flow.signIn(false))}
             </>
           )}
-          {step === 'check' && pending?.request.target === 'hosted' && (
-            <button className="settings-btn" disabled={disabled} onClick={flow.cancelCreation}>Cancel creation</button>
-          )}
-          {step === 'check' && action('Check status', flow.check)}
-          {step === 'consent' && (
-            <>
-              <button className="settings-btn" onClick={busy ? flow.dismiss : flow.finish}>
-                {busy ? 'Close' : 'Not now'}
-              </button>
-              {action(
-                'Add agents',
-                flow.addAgents,
-                disabled || !flow.draft?.agentIds?.every(available)
-              )}
-            </>
-          )}
-          {step === 'finished' && action('Done', flow.dismiss, false)}
         </>
       }
     >
@@ -334,26 +316,6 @@ export function GroupCreationDialog({
             Signing in links this device to your account so you can create and open Groups here.
           </p>
           {secret('Paste code', () => flow.signIn(true))}
-        </>
-      )}
-      {step === 'check' && pending && (
-        <p>
-          {pending.request.name} · {pending.host ?? 'Mousse servers'}. You can close this window and
-          check again from Groups.
-        </p>
-      )}
-      {step === 'consent' && (
-        <>
-          <p>
-            Everyone in this Group can ask these agents to work. Agents can read messages in
-            #general.
-          </p>
-          <strong>
-            {flow.draft?.agentIds
-              ?.map((id) => localAgents.find((a) => a.id === id)?.name ?? 'Unavailable agent')
-              .join(', ')}
-          </strong>
-          <p>Your Group is ready even if you skip this step.</p>
         </>
       )}
       {error && <p role="alert">{error}</p>}

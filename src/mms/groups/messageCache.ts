@@ -168,10 +168,11 @@ export class GroupMessageCache {
     const before = cursor === undefined ? { started: ++this.started, seen: [] } : this.listings.get(cursor)
     const seen = before && new Set(before.seen)
     for (const group of page.groups) {
-      // Offered to this account, but this device is not in it.
-      if (group.discovered) this.forget(group.groupId)
+      // Offered to this account, but this device is not in it, or was refused.
+      if (group.discovered || group.unreachable === 'access_denied') this.forget(group.groupId)
       else {
-        this.allow(group)
+        // One that cannot be read for another reason says nothing about access.
+        if (!group.unreachable) this.allow(group)
         seen?.add(group.groupId)
       }
     }

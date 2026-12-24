@@ -2261,6 +2261,12 @@ export class BotChatService {
     return this.detailOf(botId)
   }
 
+  /** `bots.schedules.setPaused`: Pause and Resume on an automation's row, from this computer or another device. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): BotDetail {
+    if (!this.engine.setSchedulePaused(botId, scheduleId, paused)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
+    return this.detailOf(botId)
+  }
+
   /** The profile's bot memory, for one of its bots (`bots.memory.*`, through `botMemoryMethods`). */
   memoryFor(botId: string): BotMemoryAdmin {
     this.engine.definitionOf(botId)
