@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ describe('Vitest default Mousse home', () => {
   it('routes a default provider store to disposable test data', async () => {
     const home = getMousseHomeDir()
     expect(home).not.toBe(join(homedir(), '.mousse'))
-    expect(relative(tmpdir(), home)).toMatch(/^mousse-vitest-/)
+    expect(relative(realpathSync(tmpdir()), home)).toMatch(/^mousse-vitest-/)
     const service = new ProviderAuthService()
     try {
       await service.credentials.modify('fixture', async () => ({ type: 'api_key', key: 'synthetic-test-only' }))

@@ -16,6 +16,8 @@ interface Evidence {
     bareLabel: { left: number; width: number }
     btn: { display: string; justify: string; background: string }
   }
+  /** The width of a short page, by what its style says of the page's overflow. */
+  widths: Record<'plain' | 'visible' | 'auto' | 'hidden', number>
   wheel: Record<'body' | 'innerWithRoom' | 'innerAtEnd' | 'innerAtTopGoingUp' | 'containAtEnd' | 'control', Turn>
   watchdog: { timersPaused: boolean; pausedErrors: string[]; pausedAlive: boolean; loopStoppedAfterMs: number | null; loopError: string | null }
 }
@@ -72,6 +74,15 @@ describe('buttons in an applet', () => {
 
   it('keep the host .btn control as it was', () => {
     expect(evidence.layout.btn).toMatchObject({ display: 'inline-flex', justify: 'center' })
+  })
+})
+
+describe('the page of an applet', () => {
+  it('keeps room for its scrollbar while it is short, so content fitted to the width cannot flip the scrollbar on and off', () => {
+    const { widths } = evidence
+    expect(widths.plain).toBeLessThan(600)
+    // Also where its own style lets it overflow; one that hides its overflow never has a scrollbar.
+    expect(widths).toEqual({ plain: widths.plain, visible: widths.plain, auto: widths.plain, hidden: 600 })
   })
 })
 

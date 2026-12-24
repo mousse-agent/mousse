@@ -1376,6 +1376,11 @@ export interface QueuedMessage {
    * queue when the next turn of the thread starts.
    */
   heldAfterStop?: true
+  /**
+   * With `heldAfterStop`: the conversation it was written after has changed since (an edited prompt, another version,
+   * Undo, Redo, `/clear`), so a turn that starts does not end the hold. It runs only when the person sends it (Send now).
+   */
+  heldForChangedHistory?: true
   /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
   sentNow?: true
   /**

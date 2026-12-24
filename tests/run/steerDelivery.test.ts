@@ -18,7 +18,7 @@
  *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it;
  * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -142,7 +142,7 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
   })
 
   const world = (capabilities?: ProviderCapabilities) => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-steer-delivery-'))
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-steer-delivery-')))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     mkdirSync(join(home, 'project'))

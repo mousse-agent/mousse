@@ -9,9 +9,9 @@
  * - text selected in the chat when its page covers the chat
  * The surfaces are mounted together over one transcript, as the window draws them; only the bridge is stubbed.
  */
-import { act, createElement, Fragment } from 'react'
+import { createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BackgroundWorkRow } from '../../src/renderer/components/BackgroundWorkRow'
 import { NativeSubagentPage } from '../../src/renderer/components/NativeSubagentPage'
 import { SubagentSidePanel } from '../../src/renderer/components/sideChats/SubagentSidePanel'
@@ -23,6 +23,7 @@ import { BACKGROUND_SUMMARY, type AgentActivityItem } from '../../src/shared/age
 import type { ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { ChatMessage } from '../../src/shared/types'
 import { workflowAgentLog } from '../../src/mms/harness/vendors/claude/workflowAgentLog'
+import { act } from './testAct'
 
 // The side panel's thread column brings the composer, and with it dictation's audio graph, which jsdom lacks.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -85,6 +86,9 @@ const AGENT_TRANSCRIPT = [
 let host: HTMLDivElement
 let root: Root
 const log = vi.fn(async (_file: string, _agent: string, rootId: string) => workflowAgentLog(AGENT_TRANSCRIPT, rootId))
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   log.mockClear()

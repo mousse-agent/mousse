@@ -7,14 +7,15 @@
  * plain words. A thread of this computer keeps this computer's. Mounted over a stubbed bridge; that computer answers
  * `bridge.hub.composerOptions` and `threads.setPermissionMode`.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SkillDescriptor } from '../../src/shared/integrations'
 import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
 import type { ContextUsageSnapshot, Thread } from '../../src/shared/types'
 import { setContextRingInComposer } from '../../src/renderer/lib/contextRingSetting'
 import { resetComputerModelsForTest } from '../../src/renderer/lib/computerModels'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -148,6 +149,9 @@ async function click(element: Element | undefined | null): Promise<void> {
   await act(async () => { (element as HTMLElement).click() })
   await settle(3)
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/OrchestratorChat') }, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

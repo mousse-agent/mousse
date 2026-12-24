@@ -659,7 +659,7 @@ export function TurnProgressRow({
         <Collapse open={open} className="overflow-hidden pt-2" itemCount={run.count}>
           <div
             ref={scrollRef}
-            className="an-tool-group-scroll"
+            className="an-tool-group-scroll scroll-fade"
             data-tool-group-scroll
             onScroll={(event) => {
               const box = event.currentTarget;

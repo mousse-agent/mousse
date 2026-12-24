@@ -39,7 +39,8 @@ const MAX_HOPS = 32
  *   `queueRunPrefix`, when it drains), a promotion to a steer (it joins the run it steers, or goes back to the queue and
  *   runs as its own turn when that run ends before reading it);
  * - a message that joined a running reply goes on in the run that read it (`RunOutcome.joinedRunId`);
- * - a queued message that left the queue before it ran (removed, cleared by a Stop) ended as `removed`.
+ * - a queued message that left the queue before it ran (removed, cleared by a Stop) ended as `removed`;
+ * - one still in the queue that only a person sends any more, because the conversation changed, ended as `held_back`.
  */
 export function followMessage(target: WatchTarget, threadId: string, runId: string | null, queueItemId: string | null): Followed {
   let current = runId
@@ -74,6 +75,7 @@ export function followMessage(target: WatchTarget, threadId: string, runId: stri
         continue
       }
       const item = target.queueItem(threadId, queueItemId)
+      if (item?.heldForChangedHistory) return { kind: 'ended', runId: current, status: 'held_back' }
       if (item && item.state !== 'claimed') {
         // A steer joins the run it was promoted into (the active run, for one promoted before runs were bound).
         const steered = item.state === 'steering' ? item.steerRunId ?? target.activeRun(threadId)?.runId : undefined

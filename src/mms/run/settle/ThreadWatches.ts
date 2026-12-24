@@ -29,7 +29,7 @@ export interface ThreadWatchRecord {
   state: ThreadWatchState
   needsInput: NoticeDelivery | null
   endNotice: NoticeDelivery | null
-  /** How the work ended: a run status, `removed` when the message left the queue before it ran, or `deleted`. */
+  /** How the work ended: a run status, `removed` when the message left the queue before it ran, `held_back` when only a person sends it any more, or `deleted`. */
   endStatus: string | null
   createdAt: string
   expiresAt: string

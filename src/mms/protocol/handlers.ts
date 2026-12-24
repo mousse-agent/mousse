@@ -3244,6 +3244,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       await localActionRun(ctx, threadId, 'clear', async () => {
+        // What a Stop left waiting was written for the context that goes: only the person sends it now.
+        ctx.mms.orchestrator.holdForChangedConversation(threadId)
         ctx.mms.orchestrator.clearConversationContext(threadId)
         ctx.mms.orchestrator.heardReplies.forget(threadId)
       })
@@ -6051,7 +6053,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const { branch, notice } = await service.edit(workspace.worktreePath, sourceBranchId, actionId, name, {
           expectedJournalRevision: operation.currentGeneration,
           assertIdle,
-          saveContext: (leaving) => saveConversationState(ctx, operation.threadId, operation.threadDirectory, leaving),
+          saveContext: (leaving) => {
+            // Before the first step: if the queue can't be saved, nothing has changed.
+            ctx.mms.orchestrator.holdForChangedConversation(operation.threadId)
+            saveConversationState(ctx, operation.threadId, operation.threadDirectory, leaving)
+          },
           created: savedFor,
           restoreContext: (selected) => {
             const state = loadConversationState(operation.threadDirectory, selected.id)
@@ -6095,7 +6101,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { branch, notice } = await branches.activate(workspace.worktreePath, branchId, operation.currentGeneration, () => {
         const state = target ?? loadConversationState(operation.threadDirectory, branchId)
         ctx.mms.orchestrator.replaceConversationState(operation.threadId, state.messages)
-      }, (left) => saveConversationState(ctx, operation.threadId, operation.threadDirectory, left),
+      }, (left) => {
+        // Before the first step: if the queue can't be saved, nothing has changed.
+        ctx.mms.orchestrator.holdForChangedConversation(operation.threadId)
+        saveConversationState(ctx, operation.threadId, operation.threadDirectory, left)
+      },
       // Checked under the thread's locks: a turn that started first holds them, and none can start after the check
       // until the switch is done. Before them, a switch could land after a turn, or switch files under it.
       () => assertHistoryIdle(ctx, operation.threadId))

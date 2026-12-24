@@ -4,16 +4,17 @@
  * and a theme saved on the page starts from the saved list, so it never drops the agent's. The real Settings page,
  * over a real settings store standing in for the service.
  */
-import { act, createElement } from 'react'
+import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { asSettingsPartial } from '../../src/mms/protocol/validators'
 import { THEME_OPTIONS, type MousseSettings, type MousseSettingsUpdate, type SettingsOptions } from '../../src/shared/settings'
+import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -33,6 +34,9 @@ function anything(): unknown {
     apply: () => anything()
   })
 }
+
+// Loading the app can take longer than a test may, so it has its own time.
+beforeAll(async () => { await import('../../src/renderer/components/SettingsPage') }, 120_000)
 
 describe('an open Settings page and a theme an agent changes', () => {
   let root: Root
