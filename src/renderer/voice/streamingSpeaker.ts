@@ -26,6 +26,7 @@ export interface StreamingSpeaker {
    * shows, and the words that point to it, are not among them.
    */
   heard: () => SpokenSentence[]
+  signal: AbortSignal
   done: Promise<void>
 }
 
@@ -459,6 +460,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       text,
       heard: heard >= weight * (ended ? WHOLE_SHARE_WHEN_DONE : WHOLE_SHARE) ? 'whole' : heard > 0 ? 'cut' : 'none'
     })),
+    signal: session.signal,
     done: session.done
   }
 }

@@ -201,7 +201,7 @@ beforeEach(() => {
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
+    return { done, signal: new AbortController().signal, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
 })
 
@@ -400,7 +400,7 @@ it('closes after the closing reply finishes playing when voice.end targets this 
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
+    return { done, signal: new AbortController().signal, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
   const snapshots: string[] = []
   session = new VoiceSession({ target: chat.target, onChange: (snap) => snapshots.push(snap.state), endGraceMs: 0 })
