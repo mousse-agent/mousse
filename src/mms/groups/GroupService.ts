@@ -561,6 +561,8 @@ export class GroupService {
   private readonly discoveredIds = new Set<string>()
   private ignoredEvents = false
   private disposed = false
+  /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
+  private listRefused = false
   /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
   private slots = { active: 0 }
 
@@ -691,6 +693,7 @@ export class GroupService {
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
+      if (method === 'groups.list') this.listRefused = true
       throw failure('busy')
     }
     const session = this.connect()
@@ -724,8 +727,13 @@ export class GroupService {
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
         this.changed(method === 'groups.send' ? 'send' : 'open')
+      if (this.listRefused) {
+        this.listRefused = false
+        this.relist()
+      }
       return result
     } catch (error) {
+      if (method === 'groups.list' && error instanceof DomainRpcError && error.code === 'busy') this.listRefused = true
       if (error instanceof DomainRpcError && error.code === 'access_denied')
         this.remember((messages) => messages.refused(method, input))
       throw error

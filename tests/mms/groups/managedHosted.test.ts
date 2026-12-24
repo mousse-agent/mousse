@@ -1288,7 +1288,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     managed.dispose()
   })
 
-  it('retries hosted discovery after a failed sign-in attempt, stops on unlink/dispose/gen change, and avoids overlapping syncs', async () => {
+  it('owes a discovery that failed until Plus or a window says something, never by time, and does not overlap syncs', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(1_000_000)
     const spaceA = 'a'.repeat(32)
@@ -1361,36 +1361,42 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       return { generation: 1, issuers: [ISSUER] }
     })
     try {
-      // 1. Sign in while list returns 503 → retries with backoff and succeeds without restart.
+      // 1. Sign in while the list fails: nothing asks again by itself, however long it takes.
       await managed.onLinkChanged(gen, true, 'account-a')
+      expect(listCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(3_600_000)
       expect(listCalls).toBe(1)
       expect(syncedInputs).toHaveLength(0)
 
-      // Fails again on first retry (30 s), then succeeds on doubled backoff (60 s).
+      // The stream connects: what is owed is read, and is still owed when that fails too.
       failList = 'throw'
-      await vi.advanceTimersByTimeAsync(30_000)
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.waitFor(() => expect(listCalls).toBe(2))
+      await vi.advanceTimersByTimeAsync(3_600_000)
       expect(listCalls).toBe(2)
-      expect(syncedInputs).toHaveLength(0)
 
+      // A window comes back.
       failList = 'ok'
-      await vi.advanceTimersByTimeAsync(60_000)
+      managed.requestSync()
+      await vi.waitFor(() => expect(syncedInputs).toHaveLength(1))
       expect(listCalls).toBe(3)
-      expect(syncedInputs).toHaveLength(1)
       expect(syncedInputs[0]).toMatchObject({
         complete: true,
         spaces: [{ spaceId: spaceA, state: 'active', epoch: 0, owned: true }]
       })
 
-      // 2. Unlink stops any pending retry timer immediately.
+      // 2. Nothing is asked after signing out.
       failList = 'http503'
       await managed.onLinkChanged(++gen, true, 'account-b')
       expect(listCalls).toBe(4)
       linked = false
       await managed.onLinkChanged(++gen, false, undefined)
+      managed.heardFromPlus({ live: true, seq: 9 })
+      managed.requestSync()
       await vi.advanceTimersByTimeAsync(600_000)
       expect(listCalls).toBe(4)
 
-      // 3. Stale generation mid-flight does not arm a retry; issuer failure while linked does retry.
+      // 3. An answer for an earlier sign-in counts for nothing.
       linked = true
       holdList = () => undefined
       const stale = managed.sync()
@@ -1418,7 +1424,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       ])
       expect(listCalls).toBe(6)
 
-      // 5. Issuer failure on a new profile retries when issuers recover.
+      // 5. An issuer failure on a new profile is owed as well.
       failIssuers = true
       const dir2 = mkdtempSync(join(tmpdir(), 'hosted-retry-issuers-'))
       dirs.push(dir2)
@@ -1458,7 +1464,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         await managed2.onLinkChanged(gen, true, 'account-b')
         expect(listCalls).toBe(6)
         failIssuers = false
-        await vi.advanceTimersByTimeAsync(30_000)
+        managed2.heardFromPlus({ live: true, seq: 1 })
+        await vi.waitFor(() => expect(syncedInputs).toHaveLength(3))
         expect(listCalls).toBe(7)
         expect(syncedInputs).toHaveLength(3)
       } finally {
@@ -1473,7 +1480,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('debounces directory-refresh discovery triggers without overlapping an in-flight sync', async () => {
+  it('asks Plus for a window that opens or comes back only while the stream cannot tell', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(2_000_000)
     const spaceA = 'a'.repeat(32)
@@ -1530,18 +1537,28 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       issuers: [ISSUER]
     }))
     try {
+      // No stream (an older Plus, or not connected): each time it opens or comes back, and once for several at a time.
       managed.requestSync()
       managed.requestSync()
       await vi.waitFor(() => expect(listCalls).toBe(1))
-      // Inside debounce window: ignored.
-      await vi.advanceTimersByTimeAsync(5_000)
-      managed.requestSync()
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(listCalls).toBe(1)
-      // Past debounce window: runs again.
-      await vi.advanceTimersByTimeAsync(10_000)
-      managed.requestSync()
-      await vi.waitFor(() => expect(listCalls).toBe(2))
+      await managed.syncShared()
+      expect(listCalls).toBe(2)
+      // Live and nothing new: what is listed is all there is.
+      managed.heardFromPlus({ live: true, seq: 4 })
+      await vi.waitFor(() => expect(listCalls).toBe(3))
+      for (let i = 0; i < 5; i++) {
+        managed.requestSync()
+        managed.heard()
+        expect(await managed.syncShared()).toMatchObject({ synced: true })
+        await vi.advanceTimersByTimeAsync(60_000)
+      }
+      expect(listCalls).toBe(3)
+      // Disconnected: it can't tell again.
+      managed.heardFromPlus({ live: false })
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(listCalls).toBe(3)
+      await managed.syncShared()
+      expect(listCalls).toBe(4)
     } finally {
       managed.dispose()
       await groups.close()
@@ -1810,32 +1827,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await told()).toBe(1)
       expect(await names()).toEqual([])
       expect(await told()).toBe(0)
-      // Several windows that ask one after another share one answer. After an account switch it is asked anew.
+      // After an account switch it is asked anew.
       asked = 0
-      await managed.syncShared()
-      await managed.syncShared()
-      expect(asked).toBe(0)
       gen++
       enrollment = 1
       changed.mockClear()
       await managed.onLinkChanged(gen, true, 'another account')
       expect(asked).toBe(1)
       expect(changed).toHaveBeenCalledWith('list')
-      // A window that got a shared answer does not wait for its own next turn: Plus is asked once that answer is old.
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-      await managed.sync()
-      changed.mockClear()
-      asked = 0
-      await vi.advanceTimersByTimeAsync(20_000)
-      await managed.syncShared()
-      await managed.syncShared()
-      listed = [own, made, 'c'.repeat(32)]
-      expect(asked).toBe(0)
-      await vi.advanceTimersByTimeAsync(5_100)
-      expect(asked).toBe(1)
-      expect(changed).toHaveBeenCalledWith('list')
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(1)
     } finally {
       vi.useRealTimers()
       managed.dispose()
@@ -1843,10 +1842,11 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('told by another device of a Group, asks Plus until it shows, a few times at most, and not after an account switch', async () => {
+  it('lists the Groups once for each change Plus tells, also one missed while away, and nothing by time', async () => {
     let listed: string[] = []
     let gen = 1
     let asked = 0
+    let hold: Promise<void> | undefined
     const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
     dirs.push(dir)
     const child = new Child((req) => {
@@ -1863,45 +1863,88 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       linkGeneration: () => gen,
       post: async () => {
         asked++
+        // What Plus had when it was asked, however late the answer comes.
         const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        await hold
         return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
       }
     }
     const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
+    const settled = () => vi.advanceTimersByTimeAsync(100)
     try {
-      await managed.sync()
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      await managed.onLinkChanged(gen, true, 'account')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await settled()
       asked = 0
-      // Plus hears of it a little later than the device that made it does.
-      managed.heard()
-      managed.heard()
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(asked).toBe(1)
-      expect(changed).not.toHaveBeenCalledWith('list')
-      const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
-      await vi.advanceTimersByTimeAsync(4_000)
-      expect(told()).toBe(0)
-      // Two were made. Its host settles a new one every 15 seconds, so they can show one after the other.
+      // Longer than every wait there used to be, up to the hourly one.
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(asked).toBe(0)
       listed = ['a'.repeat(32)]
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(told()).toBe(1)
-      await vi.advanceTimersByTimeAsync(6_000)
-      listed = ['a'.repeat(32), 'b'.repeat(32)]
-      await vi.advanceTimersByTimeAsync(6_000)
-      expect(told()).toBe(2)
-      // It is not asked for without end.
-      await vi.advanceTimersByTimeAsync(120_000)
-      const all = asked
-      expect(all).toBeLessThanOrEqual(6)
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(all)
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await settled()
+      expect([asked, told()]).toEqual([1, 1])
+      // Said twice, or by another device as well: the same change.
+      managed.heardFromPlus({ live: true, seq: 2 })
       managed.heard()
-      gen++
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(all)
+      await settled()
+      expect(asked).toBe(1)
+      // Two more changes while an older answer is on its way: exactly one more read, which has both.
+      let release = () => undefined as void
+      hold = new Promise((resolve) => (release = resolve))
+      managed.heardFromPlus({ live: true, seq: 3 })
+      await settled()
+      expect(asked).toBe(2)
+      listed = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 4 })
+      managed.heardFromPlus({ live: true, seq: 5 })
+      hold = undefined
+      release()
+      await settled()
+      expect([asked, told()]).toEqual([3, 2])
+      // Away, and back with nothing missed; then with something missed.
+      managed.heardFromPlus({ live: false })
+      managed.heardFromPlus({ live: true, seq: 5 })
+      await settled()
+      expect(asked).toBe(3)
+      managed.heardFromPlus({ live: false })
+      listed = [...listed, 'd'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 6 })
+      await settled()
+      expect([asked, told()]).toEqual([4, 3])
+      // Another account's numbers mean nothing for this one: it is listed even though the number is the same.
+      await managed.onLinkChanged(++gen, true, 'other')
+      asked = 0
+      managed.heardFromPlus({ live: true, seq: 6 })
+      await settled()
+      expect(asked).toBe(1)
     } finally {
       vi.useRealTimers()
       managed.dispose()
+      await groups.close()
+    }
+  })
+
+  it('has the windows list again once the client answers, after it had no time for a list', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-busy-'))
+    dirs.push(dir)
+    let release = () => undefined as void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const child = new Child(() => ({ result: { groups: [] } }), CAPS, (op) => (op === 'groups.list' ? held : undefined))
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    try {
+      const under = Array.from({ length: 8 }, () => groups.call('groups.list', {}))
+      await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'busy' })
+      expect(changed).not.toHaveBeenCalled()
+      release()
+      await Promise.all(under)
+      // Once for all of them, and an answered list says nothing more.
+      expect(changed.mock.calls).toEqual([['list']])
+      await groups.call('groups.list', {})
+      expect(changed).toHaveBeenCalledTimes(1)
+    } finally {
       await groups.close()
     }
   })
@@ -2317,16 +2360,24 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     try {
       let run = start()
       expect(await run.names()).toEqual([])
-      // Still refused at the first look: nothing to show, so the window is left alone.
-      await vi.advanceTimersByTimeAsync(65_000)
+      // Nothing looks again by time.
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(lists).toBe(1)
+      // Still refused when Plus says something changed: nothing to show, so the window is left alone.
+      let seq = 0
+      const moved = async () => {
+        run.managed.heardFromPlus({ live: true, seq: ++seq })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await moved()
       expect(lists).toBe(2)
       expect(changed).not.toHaveBeenCalled()
       // Left out of one list altogether, as the client does when access changes while it reads the Group.
       omitted = true
-      await vi.advanceTimersByTimeAsync(260_000)
+      await moved()
       expect(lists).toBe(3)
       omitted = refused = false
-      await vi.advanceTimersByTimeAsync(1_040_000)
+      await moved()
       expect(changed).toHaveBeenCalledTimes(1)
       expect(await run.names()).toEqual(['Plans'])
       // From now on it stays, whatever Plus says about enrollment, and after a restart.
@@ -2336,18 +2387,6 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await run.groups.close()
       run = start()
       expect(await run.names()).toEqual(['Group 222222'])
-      run.managed.dispose()
-      await run.groups.close()
-      // One that stays refused is looked at ever less often, down to once an hour.
-      writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
-      changed.mockClear()
-      run = start()
-      expect(await run.names()).toEqual([])
-      lists = 0
-      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
-      expect(lists).toBeGreaterThan(20)
-      expect(lists).toBeLessThan(30)
-      expect(changed).not.toHaveBeenCalled()
       run.managed.dispose()
       await run.groups.close()
     } finally {
