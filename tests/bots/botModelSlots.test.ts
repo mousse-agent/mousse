@@ -157,6 +157,10 @@ describe('a pick runs on its own entry or not at all', () => {
     expect(await chooser.resolve({ botId: 'b', pick: onKey, policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'medium' } })
     expect(await chooser.resolve({ botId: 'b', pick: { ...onKey, effort: 'high' }, policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'high' } })
     expect(await chooser.resolve({ botId: 'b', pick: onSub, policy })).toEqual({ selection: { instanceId: 'claude', model: 'acme-big-2', effort: 'medium' } })
+    // A level the model no longer offers: its default, or on a local server the nearest one the server has.
+    expect(await chooser.resolve({ botId: 'b', pick: { ...onKey, effort: 'max' }, policy })).toMatchObject({ selection: { effort: 'medium' } })
+    const local = resolver([snapshot('pi:local-llamacpp', 'llama.cpp')], { 'pi:local-llamacpp': MODELS['pi:key']! })
+    expect(await local.resolve({ botId: 'b', pick: { instanceId: 'pi:local-llamacpp', model: 'acme-big-2', effort: 'max' }, policy })).toMatchObject({ selection: { effort: 'high' } })
     // A pick saved before it remembered the sign-in has nothing to compare, and runs.
     expect(await chooser.resolve({ botId: 'b', pick: { instanceId: 'claude', model: 'acme-big-2' }, policy })).toMatchObject({ selection: { instanceId: 'claude' } })
   })

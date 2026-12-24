@@ -40,7 +40,7 @@ function commonProjectModels(catalogues: readonly ModelCatalogue[]) {
       return [{
         ...model,
         efforts,
-        defaultEffort: model.defaultEffort && efforts?.includes(model.defaultEffort) ? model.defaultEffort : undefined,
+        defaultEffort: model.defaultEffort && (model.defaultEffort === 'off' || efforts?.includes(model.defaultEffort)) ? model.defaultEffort : undefined,
         thinkingOff: peers.some((peer) => peer.thinkingOff === false) ? false as const : undefined
       }]
     })
