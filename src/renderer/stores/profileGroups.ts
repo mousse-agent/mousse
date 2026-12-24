@@ -875,6 +875,7 @@ export function profileGroups(profile: string) {
       covered = null
       chat.store.setState({ live: 'off' })
     } else if (event.error === 'access_denied') {
+      others.refused(event.groupId)
       clearWatchRetry()
       covered = null
       chat.store.setState({ live: 'off' })

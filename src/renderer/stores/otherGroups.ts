@@ -6,7 +6,7 @@ const RETRY_LONGEST_MS = 5 * 60_000
 /**
  * Live updates of the Groups this window lists but does not show, for their unread counts. A Group is read once after its
  * watch starts and once for each word about it, never on a timer. A lost connection is tried again after growing waits;
- * a refused watch waits for `wake`. One request goes out at a time, and none while `held()`: the shown Group comes first.
+ * a refused watch and a failed read wait for `wake`. One request goes out at a time, and none while `held()`: the shown Group comes first.
  */
 export function otherGroups(deps: {
   watch: (groupId: string, channelIds: string[]) => Promise<unknown>
@@ -18,6 +18,10 @@ export function otherGroups(deps: {
   // `lost` waits for the timer, `refused` for a word.
   const watches = new Map<string, { channelIds: string[]; state: 'due' | 'on' | 'lost' | 'refused' }>()
   const unread = new Set<string>()
+  // Reads that failed: done at the next word about the Group, or at `wake`.
+  const owed = new Set<string>()
+  // The read on its way. `void`: access to the Group ended since it was asked for.
+  let reading: { groupId: string; void?: true } | undefined
   let era = 0
   let working = false
   let attempt = 0
@@ -40,10 +44,14 @@ export function otherGroups(deps: {
     const [groupId] = unread
     if (groupId !== undefined) {
       unread.delete(groupId)
-      // Not tried again: when the connection is lost its watch ends too, and the Group is read once that is back.
+      owed.delete(groupId)
+      const mine: typeof reading = (reading = { groupId })
       const info = await deps.read(groupId).catch(() => undefined)
+      if (reading === mine) reading = undefined
+      if (started !== era || mine.void) return true
+      if (!info) owed.add(groupId)
       // Something was said meanwhile: the next read has it.
-      if (info && started === era && !unread.has(groupId)) deps.show(info)
+      else if (!unread.has(groupId)) deps.show(info)
       return true
     }
     const due = [...watches].find(([, w]) => w.state === 'due')
@@ -78,6 +86,7 @@ export function otherGroups(deps: {
         if (id === shown) watches.delete(id)
         else if (!listed.has(id)) {
           watches.delete(id)
+          owed.delete(id)
           deps.unwatch(id)
         }
       }
@@ -92,16 +101,28 @@ export function otherGroups(deps: {
     changed(event: GroupWatchEvent) {
       const watch = watches.get(event.groupId)
       if (!watch) return
-      if (event.reason === 'ended') watch.state = event.error === 'unwatched' ? 'refused' : lost(event.error)
-      else this.read(event.groupId)
+      if (event.reason === 'ended') {
+        if (event.error === 'access_denied' || event.error === 'trust_failed') this.refused(event.groupId)
+        watch.state = event.error === 'unwatched' ? 'refused' : lost(event.error)
+      } else this.read(event.groupId)
     },
     /** The Group's counts may have changed. */
     read(groupId: string) {
       unread.add(groupId)
       void work()
     },
-    /** Something changed that can lift a refusal, or the person is back. */
-    wake: () => retry('refused', 'lost'),
+    /** Access to the Group ended: what was asked of it before is not shown any more. */
+    refused(groupId: string) {
+      unread.delete(groupId)
+      owed.delete(groupId)
+      if (reading?.groupId === groupId) reading.void = true
+    },
+    /** Something changed that can lift a refusal or let a failed read work, or the person is back. */
+    wake() {
+      for (const groupId of owed) unread.add(groupId)
+      owed.clear()
+      retry('refused', 'lost')
+    },
     /** Everything asked before counts for nothing. */
     reset(tell = false) {
       era++
@@ -111,6 +132,7 @@ export function otherGroups(deps: {
       if (tell) for (const id of watches.keys()) deps.unwatch(id)
       watches.clear()
       unread.clear()
+      owed.clear()
     }
   }
 }
