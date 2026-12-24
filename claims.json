@@ -29,6 +29,17 @@
       "expiresAt": "2026-12-25T08:38:06.912Z"
     },
     {
+      "task": "known-mac-failures",
+      "session": "pc-d706ba-34516d",
+      "machine": "pc-d706ba",
+      "branch": "known-mac-failures",
+      "paths": [
+        "tests/known-failures.json"
+      ],
+      "claimedAt": "2026-12-24T13:15:28.517Z",
+      "expiresAt": "2026-12-24T15:15:28.517Z"
+    },
+    {
       "task": "moved-command-true-result",
       "session": "pc-d706ba-92801e",
       "machine": "pc-d706ba",
