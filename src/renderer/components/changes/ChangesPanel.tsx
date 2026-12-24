@@ -16,6 +16,7 @@ import { isQualifiedId } from '../../../shared/threadRef'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { dismissToastByKey, showToast } from '../ui/Toast'
+import { Checkbox } from '../ui/Tick'
 import { useGitActionRunner } from '../git/useGitActionRunner'
 import { runSync, whileFolder, type SyncRequest } from '../git/gitSyncActions'
 import { IDLE_SYNC_ACTIVITY, syncLabel, syncState, type SyncActivity } from '../git/gitSyncLogic'
@@ -972,16 +973,12 @@ export function ChangesPanel() {
                 }}
               >
                 {showChecks && included !== null && row.api && (
-                  <input
-                    type="checkbox"
-                    className="changes-row-check"
+                  <Checkbox
                     aria-label={`Include ${row.path}`}
                     checked={included === 'yes'}
                     disabled={!canInclude}
                     title={canInclude ? undefined : offReason ?? undefined}
-                    ref={(element) => {
-                      if (element) element.indeterminate = included === 'partial'
-                    }}
+                    partial={included === 'partial'}
                     onClick={(event) => event.stopPropagation()}
                     onChange={(event) => row.api && void include(row.api, event.target.checked)}
                   />

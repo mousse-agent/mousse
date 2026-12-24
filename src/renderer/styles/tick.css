@@ -1,0 +1,116 @@
+/* The app's on/off mark (ui/Tick.tsx): a flat, dim line that folds into a lit tick. No track and no box, so on and off
+   differ in shape as well as in light. A Switch shows it at 21x15, a Checkbox at 17x12. */
+.toggle-switch,
+.tick-box {
+  --tick-off: color-mix(in srgb, var(--text-primary) 42%, transparent);
+  --tick-hover: color-mix(in srgb, var(--text-primary) 66%, transparent);
+  --tick-on: color-mix(in srgb, var(--accent) 38%, var(--text-primary));
+  --tick-glow: color-mix(in srgb, var(--accent) 60%, transparent);
+  position: relative;
+  flex-shrink: 0;
+  color: var(--tick-off);
+}
+
+html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
+  --tick-off: color-mix(in srgb, var(--text-primary) 65%, transparent);
+  --tick-hover: var(--text-primary);
+  --tick-on: var(--text-primary);
+  --tick-glow: transparent;
+}
+
+.toggle-switch {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: content-box;
+  width: 21px;
+  height: 16px;
+  /* A larger hit area, which also takes the keyboard focus fill, in the same 21x16 of the row. */
+  padding: 6px 7px;
+  margin: -6px -7px;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background: none;
+  cursor: pointer;
+}
+
+.tick-box {
+  display: inline-block;
+  width: 17px;
+  height: 12px;
+}
+
+.tick-mark {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.tick-mark path {
+  d: path('M1.5 7.5L7.5 7.5L19.5 7.5');
+  transition:
+    d calc(300ms * var(--ui-motion-scale, 1)) cubic-bezier(0.3, 1.25, 0.45, 1),
+    stroke var(--ui-dur-slow, 200ms),
+    filter var(--ui-dur-slow, 200ms);
+}
+
+/* The real tick box lies over its mark, unseen: it takes the clicks, the keys and the focus. */
+.tick-box input[type='checkbox'] {
+  appearance: none;
+  position: absolute;
+  inset: -4px;
+  z-index: 1;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-row-radius);
+  background-color: transparent;
+  cursor: inherit;
+}
+
+.toggle-switch:hover:not(:disabled, .on),
+label:hover .tick-box:has(:enabled:not(:checked)),
+.tick-box:has(:enabled:not(:checked):hover) {
+  color: var(--tick-hover);
+}
+
+.toggle-switch.on,
+.tick-box:has(:checked, :indeterminate) {
+  color: var(--tick-on);
+}
+
+.toggle-switch.on path,
+.tick-box :checked + .tick-mark path {
+  d: path('M1.5 7.5L7.5 13.5L19.5 1.5');
+  filter: drop-shadow(0 0 4px var(--tick-glow));
+}
+
+/* Half done: the first arm has folded, the second still lies flat. */
+.tick-box :indeterminate + .tick-mark path {
+  d: path('M1.5 4.5L7.5 10.5L19.5 10.5');
+}
+
+.tick-box input:focus-visible {
+  background-image: var(--ui-focus-layer);
+}
+
+.toggle-switch:disabled,
+.tick-box:has(:disabled) {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (forced-colors: active) {
+  :is(.toggle-switch, .tick-box) { --tick-off: ButtonText; --tick-hover: Highlight; --tick-on: Highlight; --tick-glow: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tick-mark path { transition: none; }
+}

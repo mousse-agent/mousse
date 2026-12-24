@@ -494,8 +494,6 @@
   font-size: 13px;
 }
 
-.extension-consent input { accent-color: var(--accent); }
-
 /* Sources dialog. */
 .extension-registry-form {
   display: flex;
