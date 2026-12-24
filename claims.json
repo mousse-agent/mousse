@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "attachments-own-edit",
+      "session": "pc-0db3bc-8e3ff3",
+      "machine": "pc-0db3bc",
+      "branch": "attachments-own-edit",
+      "paths": [
+        "src/mms/handedFiles",
+        "src/shared/handedFiles.ts"
+      ],
+      "claimedAt": "2026-12-24T21:42:26.638Z",
+      "expiresAt": "2026-12-24T23:42:26.638Z"
+    },
+    {
       "task": "bot-device-key",
       "session": "pc-0db3bc-d4bd25",
       "machine": "pc-0db3bc",
