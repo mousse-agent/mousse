@@ -117,6 +117,16 @@ it('never goes on with an online model from before that computer, until the pers
   expect(missingSpeechModel()).toBeNull()
 })
 
+it('picks no online model by itself for someone who only ever chose that computer', async () => {
+  const listed = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: { live: false } } }]
+  await after(null)
+  ;(window as unknown as { mousse: unknown }).mousse = bridge({ 'settings.getOptions': async () => ({ voiceModels: listed }) })
+  expect(await firstDictationModel(() => undefined)).toBeNull()
+  // With nothing chosen before, the first recording takes it, as ever.
+  useSpeechPreferences.getState().setDictationNode(null)
+  expect(await firstDictationModel(() => undefined)).toMatchObject({ providerId: 'openai' })
+})
+
 it('goes on with a local model of this computer', async () => {
   useDictationStore.getState().setSelection(LOCAL.dictation)
   useReadAloudStore.getState().setSelection(LOCAL.readAloud)
