@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A new Group opens as soon as you press Create, and Mousse sets it up while you go on. Before, a window stayed in the way and asked you to check on it.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - A message waiting in a chat with no messages yet now shows, and you can send, edit or remove it. Before, for example after you pressed Stop on the first message, the next one waited there without you knowing.
 - When an agent needs you to sign in or solve a captcha in its browser, a question card now shows in the thread, on your phone too. It stays after the agent stops, and once you press Done, hand the tab back or the sign-in page closes itself, the agent goes on by itself. Before, the request was lost when the agent's turn ended.
