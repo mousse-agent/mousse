@@ -19,9 +19,8 @@ export function SettingsPageTitle({ title, description }: { title: string; descr
 }
 
 /**
- * A section heading on the page, then its rows on one subtle group surface
- * (.settings-group-rows). With no rows there is no surface; inside a dialog
- * the rows stay flat.
+ * A section heading, then its rows (.settings-group-rows): flat on the pane in Settings
+ * and inside a dialog, on one subtle group surface elsewhere. With no rows there is no surface.
  */
 export function SettingsGroup({
   title,

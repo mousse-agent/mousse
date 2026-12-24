@@ -1,7 +1,7 @@
 /*
  * The frameless shell. The rail, the title bar and the threads sidebar keep the theme's own colours and draw no lines
  * (the dividers stay as drag handles that light up on hover). The chat pane in the middle (a thread, a bot's thread or a
- * bot's chat) and the right panel's content card are rounded surfaces a step brighter than the canvas, lit at their
+ * bot's chat), Settings' page and the right panel's content card are rounded surfaces a step brighter than the canvas, lit at their
  * edges by a dim sheen instead of a border. Everything inside them that paints the pane's colour (the transcript's
  * fades, bubbles, the composer) takes it from `--pane-surface`, which a user theme can set in its colours.
  *
@@ -40,7 +40,7 @@ html[data-acrylic='true'] {
 }
 
 /* ---------- The pane ---------- */
-html[data-theme] .app :is(.sidebar, .chat-workspace) {
+html[data-theme] :is(.app :is(.sidebar, .chat-workspace), .settings-pane) {
   position: relative;
   margin: 0 8px 8px 0;
   border-radius: var(--pane-radius);
@@ -67,7 +67,7 @@ html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) :
 }
 
 /* The edge light: a 1px ring painted over the pane's content, shaped by the pane's corners. */
-html[data-theme] .app :is(.sidebar, .chat-workspace)::after,
+html[data-theme] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
 html[data-theme] .app .main-area > :not(.header)::after,
 html[data-theme] .app .browser-dock-host::after {
   content: '';
@@ -86,7 +86,7 @@ html[data-theme] .app .browser-dock-host::after {
 /* In software (Chromium lost the GPU: data-software-rendering, set by the main process), a mask over the whole pane
    is blended on the CPU each time anything under it repaints, such as streaming text. The edge light is then two inset
    shadows, the same lit top over a dimmer ring, which paint as plain rounded rectangles. */
-html[data-theme][data-software-rendering='true'] .app :is(.sidebar, .chat-workspace)::after,
+html[data-theme][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
 html[data-theme][data-software-rendering='true'] .app .main-area > :not(.header)::after,
 html[data-theme][data-software-rendering='true'] .app .browser-dock-host::after {
   padding: 0;
@@ -96,7 +96,7 @@ html[data-theme][data-software-rendering='true'] .app .browser-dock-host::after 
   box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-mid);
 }
 
-html[data-theme='high-contrast'][data-software-rendering='true'] .app :is(.sidebar, .chat-workspace)::after,
+html[data-theme='high-contrast'][data-software-rendering='true'] :is(.app :is(.sidebar, .chat-workspace), .settings-pane)::after,
 html[data-theme='high-contrast'][data-software-rendering='true'] .app .main-area > :not(.header)::after,
 html[data-theme='high-contrast'][data-software-rendering='true'] .app .browser-dock-host::after {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4);
