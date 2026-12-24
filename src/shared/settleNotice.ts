@@ -18,7 +18,7 @@ export interface SettleNoticeItem {
   event: SettleNoticeEvent
   /**
    * With `ended`: the status the work ended with (a run status), `removed` when the message left the thread's queue
-   * before it ran, `deleted` when the thread was deleted, or `unreachable` when the thread is on another computer that
+   * before it ran, `held_back` when it waits there and only a person sends it any more (the conversation changed), `deleted` when the thread was deleted, or `unreachable` when the thread is on another computer that
    * stopped answering this one's reads (it refused this device, stopped sharing, is too old) and Mousse stopped watching.
    */
   status?: string

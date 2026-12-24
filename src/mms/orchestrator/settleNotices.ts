@@ -449,6 +449,7 @@ function endPhrase(status: string, error: string | undefined, computer?: string)
     // A thread on another computer that it no longer shares (`remote_thread_gone`): deleted there, or made private.
     case 'deleted': return computer ? `ended: ${computer} no longer shares that thread with this computer (it was deleted there, or made private)` : 'ended: that thread was deleted'
     case 'removed': return 'never ran: your message left that thread\'s queue first (a person removed it, or stopped the thread)'
+    case 'held_back': return 'has not run: that thread\'s conversation changed while your message waited (a prompt was edited, another version opened, Undo, Redo or /clear). It stays in the queue there and runs only when a person sends it'
     default: return `ended (${status})`
   }
 }
@@ -498,7 +499,7 @@ export function planSettleNotice(input: {
   const total = Math.max(reply.length, input.resultChars ?? 0)
   const cut = shown.length > 0 && shown.length < total
   const said = endPhrase(status, run?.error, input.computer)
-  const ref = run && !unreachable && status !== 'removed' && status !== 'deleted' ? run.runId : undefined
+  const ref = run && !unreachable && status !== 'removed' && status !== 'held_back' && status !== 'deleted' ? run.runId : undefined
   const parts: NoticePart[] = [`${about} ${said}${said.endsWith('.') ? '' : '.'}`]
   if (shown) parts.push(quoted('its reply', shown))
   if (cut) parts.push(`The reply is cut at ${SETTLE_NOTICE_RESULT_CHARS.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} characters; read the rest with thread_read on thread ${watch.targetThreadId}.`)
