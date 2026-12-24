@@ -37,6 +37,8 @@ export interface ActiveTurnControl {
   runId?: string
   /** The turn the runtime started on its own that this one shows (`ContinuationInfo.id`). */
   continuationId?: string
+  /** Set while the turn is over but for a command its reply waits for (`TurnStatus`): ends that wait, and the turn. */
+  endWait?: () => void
   /** The turn's delivery of queued steers, notes and notices (`DeliveryController`), once its provider is called. */
   delivery?: DeliveryController
   /**

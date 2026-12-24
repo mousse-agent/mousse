@@ -3187,6 +3187,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly pendingContinuations = new Map<string, { threadId: string; reserved: boolean; done: Promise<{ runId: string | null }>; settle: (runId: string | null) => void }>()
   /** Removes the listeners that route a subagent's questions to its parent (`routeSubagentQuestions`). */
   private questionRouterOff: (() => void) | null = null
+  /** Stops watching the threads' queues for replies that wait for a command (`letQueueGoOn`). */
+  private queueWatchOff: (() => void) | null = null
   /** The settle notice (`notify`): the watches of messages agents sent, followed on this computer (SPEC §15.1). */
   private settleNotices: SettleNotices | undefined
   /** The first wait of a settle watch on another computer after a round that did not reach it (tests shorten it). */
@@ -3972,6 +3974,8 @@ export class OrchestratorService extends EventEmitter {
     this.runEngine.store.setUnreadSteers(null)
     this.questionRouterOff?.()
     this.questionRouterOff = null
+    this.queueWatchOff?.()
+    this.queueWatchOff = null
     this.settleNotices?.stop()
     this.settleNotices = undefined
     this.unbindApprovals()
@@ -4087,6 +4091,7 @@ export class OrchestratorService extends EventEmitter {
     // Input (5): steers a live turn has not read yet become a follow-up turn only after its terminal write.
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
     this.questionRouterOff = this.routeSubagentQuestions(engine)
+    this.queueWatchOff = engine.queue.onChange((threadId) => this.letQueueGoOn(threadId))
     this.settleNotices = this.startSettleNotices(engine)
     // The cards of chains held before a restart, and the watches of held messages Continue sent before it.
     for (const root of engine.chains.heldRoots()) this.showChainHold(root)
@@ -4979,6 +4984,7 @@ export class OrchestratorService extends EventEmitter {
    * that turn's end drains them.
    */
   private drainAfterAnswer(threadId: string): void {
+    this.letQueueGoOn(threadId)
     try {
       const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
       if (!session || session.deleted || session.isTurnRunning() || !listPendingQueue(session.queue).length) return
@@ -4986,6 +4992,26 @@ export class OrchestratorService extends EventEmitter {
       this.scheduleQueueDrain(session)
     } catch (error) {
       console.warn('the messages waiting behind an answered request could not be drained', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * A reply that is over but for a command it waits for holds back nothing that waits in the thread's queue: once the queue
+   * has something that would start now, or a steer the turn refused, the reply ends and that starts its own turn. The command
+   * runs on, and the new turn's reply waits for it in turn.
+   */
+  private letQueueGoOn(threadId: string): void {
+    const session = this.loadedSession(threadId)
+    const turn = session?.activeTurn
+    if (!session || !turn?.endWait) return
+    try {
+      if (this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) return
+      // A steer the turn takes goes into the reply instead.
+      const refused = turn.delivery?.refusesSteers === true && turn.runId !== undefined && this.runEngine.queue.steersOf(threadId, turn.runId).some((row) => row.state === 'queued')
+      const items = this.pendingQueueOf(threadId)
+      if (refused || (listTurnMessages(items).length > 0 && !this.queueIsHeld(session, items))) turn.endWait?.()
+    } catch (error) {
+      console.warn('a reply that waits for a command could not make way for the queue', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -19079,6 +19105,7 @@ export class OrchestratorService extends EventEmitter {
         },
         progress: () => {
           providerProgress = true
+          turn.endWait = undefined
           // The model answers a prompt that held them: now the agent knows.
           for (const callId of movedNote?.callIds ?? []) this.noteMovedCommand(session.threadId, { kind: 'told', callId })
           movedNote = undefined
@@ -19088,8 +19115,15 @@ export class OrchestratorService extends EventEmitter {
           endRetries('recovered')
         },
         status: (status) => {
-          // A runtime may name its session again once it writes; waiting is only before output.
-          if (status === 'waiting' && this.turnStates.get(session.threadId)?.phase !== 'thinking') return
+          turn.endWait = typeof status === 'object' ? status.end : undefined
+          if (typeof status === 'object') {
+            this.setTurnStep(session.threadId, { kind: 'command', command: status.command })
+            return this.letQueueGoOn(session.threadId)
+          }
+          // A runtime may name its session again once it writes; waiting is only before output, or once a command the
+          // reply waited for is over.
+          const state = this.turnStates.get(session.threadId)
+          if (status === 'waiting' && state?.phase !== 'thinking' && state?.step?.kind !== 'command') return
           this.setTurnStep(session.threadId, { kind: status })
         },
         // Usage statistics, as each runtime reports them; an automation run's turn adds it to the run in the inbox.
@@ -20986,7 +21020,10 @@ export class OrchestratorService extends EventEmitter {
 
   /** Whether a thread has a turn admitted or running. */
   private scheduledThreadBusy(threadId: string): boolean {
-    return this.sessions.get(threadId)?.isTurnRunning() ?? false
+    const session = this.sessions.get(threadId)
+    // A reply that only waits for a command makes way: the scheduler asks again soon.
+    session?.activeTurn?.endWait?.()
+    return session?.isTurnRunning() ?? false
   }
 
   /**

@@ -87,7 +87,7 @@ import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
-import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, TurnDeliveryPort, TurnStatus } from '../../adapter'
 import type { ContinuationInfo, MovedCommandEvent, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
@@ -347,8 +347,8 @@ export type ClaudeSubscriptionChatInput = {
   onTextSeparator?: (atOffset: number, sep: string) => void
   /** A separator of the frames' own in the cumulative thinking (`TurnFrameSink.onThinkingSeparator`). */
   onThinkingSeparator?: (atOffset: number, sep: string) => void
-  /** What Claude is doing while it shows nothing (`TurnFrameSink.onStatus`). */
-  onStatus?: (status: 'waiting' | 'reasoning') => void
+  /** What Claude is doing while it shows nothing (`TurnSink.status`). */
+  onStatus?: (status: TurnStatus) => void
   /** Claude Code tries a failed request again. */
   onRetry?: (retry: { attempt: number; maxAttempts?: number; delayMs?: number; noResponse?: boolean; cause?: string }) => void
   /** Claude Code compacts the session inside the turn (`TurnFrameSink.onCompaction`). */
@@ -3576,7 +3576,10 @@ export class ClaudeSubscriptionProviderService {
         // While a person is asked about the call it does not run: a steer waits for their answer instead, and never gives it.
         const asking = <T>(ask: () => Promise<T>): Promise<T> => {
           input.onToolAwaiting?.(context.toolUseID, true)
-          return ask().finally(() => input.onToolAwaiting?.(context.toolUseID, false))
+          return ask().finally(() => {
+            this.live.get(input.threadId)?.callAllowed(context.toolUseID)
+            input.onToolAwaiting?.(context.toolUseID, false)
+          })
         }
         // Mousse's own tools are scoped by the run's credential (caller thread, read-only child);
         // the server refuses what the run may not do, so they need no extra prompt.
@@ -4145,7 +4148,7 @@ export class ClaudeSubscriptionProviderService {
     // Stop remains distinct, and the result that follows is read as the usage limit.
     const endHeldTurn = () => {
       const seen = liveRun ? liveRun.rateLimits : frames.rateLimits
-      if (seen.hold || controller.signal.aborted || (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen))) return
+      if (seen.hold || controller.signal.aborted || (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen || liveRun.wait))) return
       if (!seen.held(Date.now(), this.dependencies.usageLimitHoldMs ?? USAGE_LIMIT_HOLD_MS)) return
       seen.hold = true
       if (live && liveRun) void live.interrupt().catch(() => undefined)
@@ -4555,6 +4558,8 @@ export class ClaudeSubscriptionProviderService {
       }
       if (live && liveRun) {
         liveRun.onRead = steerRead
+        const [session, waiting] = [live, liveRun]
+        liveRun.onWaiting = (command) => input.onStatus?.(command === undefined ? 'waiting' : { command, end: () => session.releaseWait(waiting) })
         liveRun.onTaken = (id) => {
           const entry = pushedSteers.get(id)
           if (entry && !entry.settled) input.delivery?.taken(entry.token)
@@ -4807,6 +4812,7 @@ export class ClaudeSubscriptionProviderService {
         // and only a request that starts from it continues on this process (see `reusableLive`).
         if (!success && liveRun.ids.size > 0) live.meta.pushedFailed = true
         liveRun.onRead = undefined
+        liveRun.onWaiting = undefined
         liveRun.onTaken = undefined
       } else query?.close()
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends

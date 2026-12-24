@@ -45,6 +45,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
 - A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
 - When Claude Code lets a long command run on in the background, the agent now always learns how it really ended, also after you press Stop, undo a turn or Mousse restarts. The command's line in the thread shows its exit code and its output.
+- When Claude Code lets a long command run on in the background, the reply now stays open for up to 10 minutes and says what it waits for. The agent's answer about the result comes in the same reply. A message you send meanwhile is answered right away and the command keeps running; if it starts a reply of its own, that one waits for the result instead.
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - While you use a terminal on your phone, this computer now shows the same picture, smaller where it must be, until you click or type there. Before, long lines and vim looked broken.
