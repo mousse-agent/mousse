@@ -21,7 +21,7 @@ The schema examples below describe the configuration sections, whose ownership i
 
 ## Claude Subscription provider
 
-In **Settings → Providers → Add provider → Subscription**, choose **Claude Subscription**. Connect uses the official Claude Code executable and its own Claude account login. Install Claude Code first if it is unavailable. The existing Anthropic API-key provider remains a separate option.
+In **Settings → Providers → Add provider → Subscription**, choose **Claude Subscription**. Connect uses the official Claude Code executable and its own Claude account login. When Claude Code is not on this computer, **Install** runs Anthropic's own installer. The existing Anthropic API-key provider remains a separate option.
 
 Every profile uses the sign-in from your terminal: the same `claude` configuration (`~/.claude`, or an inherited `CLAUDE_CONFIG_DIR`) you use outside Mousse. Sign in with `claude auth login` in a terminal; Mousse never runs it for you. Any sign-in `claude auth status` reports counts, whatever its method (a Claude account, an OAuth token or proxy set in Claude Code's own `settings.json`, an API key). Claude Code owns credential storage and renewal; Mousse does not copy tokens into `auth.json`. Profiles that had a separate sign-in from an older version switch to the terminal sign-in; their old `providers/claude-subscription/claude-config` directory is left on disk untouched.
 
