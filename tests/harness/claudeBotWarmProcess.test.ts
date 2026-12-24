@@ -192,14 +192,31 @@ describe("a bot's warm chat process", () => {
     await turn(lockedTurn())
     service.releaseBotProcess('bot-home')
     const reply = cli.reply!
-    cli.reply = (message, process) => process.options.resume ? process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' }) : reply(message, process)
+    // A message of the owner's reaches the turn while that process starts: it is handed back, never read there.
+    const settled: string[] = []
+    let offer: ((batch: never, trigger: never) => void) | undefined
+    const delivery = {
+      register: (port: { offer: typeof offer }) => { offer = port.offer; return () => { offer = undefined } },
+      atBoundary: async () => undefined,
+      ...Object.fromEntries(['taken', 'providerOwned'].map((name) => [name, () => undefined])),
+      ...Object.fromEntries(['consumed', 'rejected', 'held', 'uncertain'].map((name) => [name, (token: string) => { settled.push(`${name} ${token}`) }]))
+    }
+    let offered = false
+    cli.reply = (message, process) => {
+      if (!process.options.resume) return reply(message, process)
+      if (offered) return
+      offered = true
+      offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'mid_turn' as never)
+      process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' })
+    }
     const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
-    const next = (head: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'hi', locked: lockedTurn(), headEntryId: head, turnPreamble: 'Only what is new.', replacement, onText: vi.fn() })
+    const next = (head: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'hi', locked: lockedTurn(), headEntryId: head, turnPreamble: 'Only what is new.', replacement, delivery: delivery as never, onText: vi.fn() })
     await expect(next('h1')).resolves.toBe('reply to 1')
     expect(cli.processes).toHaveLength(3)
     expect(cli.processes[1]!.closed).toBe(true)
     expect(await canUse(cli.processes[1]!.options)).toMatchObject({ behavior: 'deny' })
     expect(cli.last.text(0)).toContain('Whole pack.')
+    expect(settled).toEqual(['rejected m1'])
     service.commitConversation('bot-home', 'h2')
     await next('h2')
     expect(cli.processes).toHaveLength(3)

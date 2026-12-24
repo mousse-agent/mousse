@@ -202,6 +202,46 @@ it.each([
   f.service.stop()
 })
 
+// The refusal can come after a tool already ran without a word written: sending the turn again would run it twice.
+it('a missing session reported after the model called a tool fails the turn, and never sends it again', async () => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  f.cli.reply = (_message, process) => process.emit(toolStart('t1', 'Read'), toolUse('t1', 'Read'), resultFrame({ error: `No conversation found with session ID: ${SESSION}` }))
+  const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'again', replacement })).rejects.toThrow('No conversation found')
+  expect(f.cli.processes).toHaveLength(2)
+  expect(replacement).not.toHaveBeenCalled()
+  f.service.stop()
+})
+
+it('a message that waited in the abandoned session is handed back once, not read there', async () => {
+  const f = fixture()
+  const locked = lockedTurn()
+  await f.chat({ locked, cwd: locked.cwd })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  const seen: string[] = []
+  let offer: ((batch: never, trigger: never) => void) | undefined
+  const delivery = {
+    register: (port: { offer: typeof offer }) => { offer = port.offer; return () => { offer = undefined } },
+    atBoundary: async () => undefined,
+    ...Object.fromEntries(['taken', 'consumed', 'rejected', 'held', 'uncertain', 'providerOwned'].map((name) => [name, (token: string) => { seen.push(`${name} ${token}`) }]))
+  }
+  f.cli.reply = (message, process) => {
+    if (!process.options.resume) return process.answer(String(message.uuid), 'With memory.')
+    offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'mid_turn' as never)
+    process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' })
+  }
+  await expect(f.chat({ locked, cwd: locked.cwd, headEntryId: 'h1', prompt: 'again', delivery: delivery as never, replacement: () => ({ turnPreamble: 'Whole pack.', history: '' }) })).resolves.toBe('With memory.')
+  expect(seen.filter((entry) => !entry.startsWith('providerOwned'))).toEqual(['rejected m1'])
+  f.service.stop()
+})
+
 it('a turn stopped as Claude Code names another session is not started again', async () => {
   const f = fixture()
   const locked = lockedTurn()
