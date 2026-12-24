@@ -29,17 +29,6 @@
       "expiresAt": "2026-12-25T08:38:06.912Z"
     },
     {
-      "task": "electron-launch-list",
-      "session": "pc-d706ba-5e5ee2",
-      "machine": "pc-d706ba",
-      "branch": "electron-launch-list",
-      "paths": [
-        "tests/electronFixturesWithoutGpu.test.ts"
-      ],
-      "claimedAt": "2026-12-24T13:29:23.149Z",
-      "expiresAt": "2026-12-24T15:29:23.149Z"
-    },
-    {
       "task": "moved-command-true-result",
       "session": "pc-d706ba-92801e",
       "machine": "pc-d706ba",
