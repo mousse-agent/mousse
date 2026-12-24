@@ -17,6 +17,7 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { decodePayload } from '../../../src/mms/data/threadDb/payloadCodec'
 
 export interface RealThread {
   /** The thread's folder, for finding it again inside a script. Never print it. */
@@ -52,9 +53,9 @@ export function* realThreads(home = process.env.MOUSSE_HOME ?? join(homedir(), '
       try {
         const rows = handle
           .prepare("SELECT payload FROM items WHERE coll = 'm' AND hidden = 0 ORDER BY ord, rid")
-          .all() as Array<{ payload: string }>
+          .all() as Array<{ payload: string | Uint8Array }>
         const dir = db.slice(0, -'/thread.db'.length)
-        yield { dir, id: dir.split('/').at(-1)!, messages: rows.map((row) => JSON.parse(row.payload)) }
+        yield { dir, id: dir.split('/').at(-1)!, messages: rows.map((row) => JSON.parse(decodePayload(row.payload))) }
       } finally {
         handle.close()
       }
