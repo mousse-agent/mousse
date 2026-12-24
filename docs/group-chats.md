@@ -39,6 +39,8 @@ this adapter.
 - MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
   there when it renews a pass or adds a new channel, so nothing in between is missed. An older client, or an older
   server, watches the first 8 channels; the others are read when they are opened and when the window comes back.
+- A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
+  after the one on screen. Each word about one has its unread counts read once.
 - A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
   looked at when a message arrives, and once when its time is over.
 - A read that failed is tried again with growing pauses of up to 30 seconds.

@@ -286,8 +286,11 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
 }
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+/** What was asked about Atlas. It is watched once as a listed Group, and again when it is opened. */
 const watchCalls = (request: ReturnType<typeof profileClient>['request'], method: string) =>
-  request.mock.calls.filter(([m]) => (m as string) === method).map(([, input]) => input)
+  request.mock.calls
+    .filter(([m, input]) => (m as string) === method && (!/^groups\.(watch|unwatch|info)$/.test(method) || (input as { groupId: string }).groupId === 'atlas'))
+    .map(([, input]) => input)
 
 it('watches nothing when the client did not advertise live updates', async () => {
   const { request } = profileClient()
@@ -304,7 +307,7 @@ it('watches the open Group and reads again what changed', async () => {
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
-  expect(watchCalls(request, 'groups.watch')).toEqual([{ groupId: 'atlas', channelIds: ['design', 'general'] }])
+  expect(watchCalls(request, 'groups.watch').at(-1)).toEqual({ groupId: 'atlas', channelIds: ['design', 'general'] })
   // While the live watch is connected and healthy, the manual refresh button and bar stay hidden.
   expect(host.querySelector('.group-history-actions')).toBeNull()
   expect(host.textContent).not.toContain('Refresh messages')
@@ -319,7 +322,7 @@ it('watches the open Group and reads again what changed', async () => {
   const infos = watchCalls(request, 'groups.info').length
   await push({ groupId: 'atlas', reason: 'revision', revision: '9' })
   expect(watchCalls(request, 'groups.info').length).toBe(infos + 1)
-  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(2)
   expect(host.textContent).toContain('Notes for design')
   // Ended on purpose (`groups.unwatch`): no Reconnecting…, and nothing to press.
   await push({ groupId: 'atlas', reason: 'ended', error: 'unwatched' })
@@ -477,7 +480,7 @@ it('does not call a channel outside the watch live', async () => {
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
-  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(2)
   expect(useGroupsStore.getState().chat?.store.getState().live).toBe('off')
   await click('Open #general')
   await settle()
@@ -490,6 +493,7 @@ it('reads the Groups again and watches again once when only the chat Group clien
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
+  const watchesBefore = watchCalls(request, 'groups.watch').length
   const listsBefore = watchCalls(request, 'groups.list').length
   const infosBefore = watchCalls(request, 'groups.info').length
   await disconnect(useGroupsStore.getState().profile!)
@@ -498,7 +502,7 @@ it('reads the Groups again and watches again once when only the chat Group clien
   // Two Groups paginate groups.list across 2 pages per single refresh (previously refreshed twice = 4 calls).
   expect(watchCalls(request, 'groups.list').length).toBe(listsBefore + 2)
   expect(watchCalls(request, 'groups.info').length).toBe(infosBefore + 1)
-  expect(watchCalls(request, 'groups.watch')).toHaveLength(2)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(watchesBefore + 1)
   expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 })
 
@@ -612,7 +616,7 @@ it('watches again with backoff after a watch drops, reads nothing until it is ba
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20)
     })
-    expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+    expect(watchCalls(request, 'groups.watch')).toHaveLength(2)
     expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
 
     // The watch drops: show Reconnecting…, do not flash Loading messages…, and watch again.
@@ -712,7 +716,7 @@ it('watches again when the initial groups.watch call fails, then reads what came
   try {
     const { request, open } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
     const baseImpl = request.getMockImplementation()!
-    let failFirst = true
+    let failFirst = false
     request.mockImplementation(async (method: string, input: unknown) => {
       if (method === 'groups.watch' && failFirst) {
         failFirst = false
@@ -722,6 +726,7 @@ it('watches again when the initial groups.watch call fails, then reads what came
     })
     await mount('profile')
     await click('Expand Atlas')
+    failFirst = true
     await click('Open #design')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20)
@@ -772,6 +777,95 @@ it.each([
     })
     expect(watchCalls(request, 'groups.info')).toHaveLength(infos + reads)
     expect(host.textContent).toContain('Notes for design')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('counts new messages of Groups and channels not on screen as they come, and never by time', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, push } = profileClient(undefined, [], { watch: true })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    const all = (method: string) => request.mock.calls.filter(([m]) => (m as string) === method).map(([, input]) => (input as { groupId: string }).groupId)
+    expect(all('groups.watch')).toContain('second')
+    const info = api['groups.info']
+    let unread = 3
+    vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+      const now = await info(input)
+      return { ...now, channels: now.channels.map((c) => ({ ...c, unread })) }
+    })
+    const counts = (groupId: string) => useGroupsStore.getState().groups.find((g) => g.groupId === groupId)!.channels.map((c) => c.unread)
+    const asked = request.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    await push({ groupId: 'second', channelId: useGroupsStore.getState().groups.find((g) => g.groupId === 'second')!.channels[0].channelId, reason: 'message', head: '9' })
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    // One read, of that Group only.
+    expect(request.mock.calls.slice(asked)).toEqual([['groups.info', { groupId: 'second' }]])
+    expect(counts('second').every((n) => n === 3)).toBe(true)
+    // Another channel of the Group on screen: the open one stays read, and its view is not touched.
+    const { view } = useGroupsStore.getState()
+    unread = 5
+    await push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '9' })
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    const atlas = useGroupsStore.getState().groups.find((g) => g.groupId === 'atlas')!
+    expect(atlas.channels.find((c) => c.channelId === 'general')!.unread).toBe(5)
+    expect(atlas.channels.find((c) => c.channelId === 'design')!.unread).toBe(0)
+    expect(useGroupsStore.getState().view).toBe(view)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['access_denied', 'trust_failed'])('shows nothing of a listed Group once its live updates end with %s, until it answers again', async (error) => {
+  vi.useFakeTimers()
+  try {
+    const { request, push } = profileClient(undefined, [], { watch: true })
+    const base = request.getMockImplementation()!
+    let denied = false
+    request.mockImplementation(async (method: string, input: unknown) => {
+      if (denied && method !== 'groups.list' && (input as { groupId?: string }).groupId === 'second') throw Object.assign(new Error(), { code: 'access_denied' })
+      return base(method as never, input as never)
+    })
+    const info = api['groups.info']
+    vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+      const now = await info(input)
+      return { ...now, channels: now.channels.map((c) => ({ ...c, unread: 3 })) }
+    })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    const second = () => [...host.querySelectorAll('.groups-tree section')].filter((s) => s.getAttribute('aria-label') === 'Atlas')[1]
+    await act(async () => second().querySelector<HTMLElement>('[aria-label="Expand Atlas"]')!.click())
+    await push({ groupId: 'second', channelId: 'general', reason: 'message', head: '8' })
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    expect(second().textContent).toContain('general')
+    expect(second().textContent).toContain('3')
+    // A read of it is on its way when access ends.
+    denied = true
+    await push({ groupId: 'second', channelId: 'general', reason: 'message', head: '9' })
+    await push({ groupId: 'second', reason: 'ended', error })
+    expect(second().textContent).toContain('No access')
+    expect(second().textContent).not.toContain('general')
+    expect(second().textContent).not.toContain('3')
+    const asked = request.mock.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(2 * 3_600_000))
+    expect(request.mock.calls.slice(asked)).toEqual([])
+    expect(second().textContent).toContain('No access')
+    // The person comes back to the window: still refused, then allowed again.
+    const back = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(20) })
+    await back()
+    expect(second().textContent).toContain('No access')
+    denied = false
+    await back()
+    expect(second().textContent).not.toContain('No access')
+    expect(second().textContent).toContain('general')
+    expect(second().textContent).toContain('3')
   } finally {
     vi.useRealTimers()
   }
