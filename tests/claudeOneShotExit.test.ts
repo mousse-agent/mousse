@@ -108,6 +108,33 @@ function lockedTurn(): ClaudeBotTurn {
   return { authority, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined } }
 }
 
+// A bot's chat turn carries only what is new since its last one; a Claude Code session that holds none of the chat must
+// get the whole pack instead, and not the thread's transcript beside it (the pack holds the recent chat).
+it.each([
+  { when: 'the chat it held is not the chat now', head: 'edited', prompts: ['Whole pack.'] },
+  { when: 'its system text changed: Claude Code resumes the session under the new one', systemPrompt: 'The owner allows more now.', prompts: ['Only what is new.'] },
+  { when: 'nothing changed', prompts: ['Only what is new.'] }
+])('a bot turn on a saved Claude Code session: $when', async ({ head, systemPrompt, prompts }) => {
+  const f = fixture()
+  const locked = lockedTurn()
+  const cwd = locked.cwd
+  await f.chat({ locked, cwd, turnPreamble: 'Whole pack one.' })
+  f.service.commitConversation('thread', 'h1')
+  f.cli.processes[0].end()
+  f.cli.lingersAfterClose = false
+  const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+  await expect(f.chat({ locked: { ...locked, ...(systemPrompt ? { systemPrompt } : {}) }, cwd, headEntryId: head ?? 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', prompt: 'again', replacement })).resolves.toBe('reply to 1')
+  const sent = f.cli.processes.slice(1).map((process) => process.text(0))
+  expect(sent.map((text) => ['Only what is new.', 'Whole pack.'].filter((pack) => text.includes(pack)))).toEqual(prompts.map((pack) => [pack]))
+  expect(sent.join('\n')).not.toContain('The old transcript.')
+  expect(replacement).toHaveBeenCalledTimes(prompts.includes('Whole pack.') ? 1 : 0)
+  if (systemPrompt) {
+    expect(f.cli.last.options.resume).toBe(SESSION)
+    expect(JSON.stringify(f.cli.last.options.systemPrompt)).toContain(systemPrompt)
+  }
+  f.service.stop()
+})
+
 const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }
 const SIGNED_OUT = { loggedIn: false }
 // The turn needs its own successful reading even if the status check last saw a sign-in.
