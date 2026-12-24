@@ -79,6 +79,7 @@ export function registerGroupMethods(
     domains.register<GroupCalls[GroupMethod][0]>({
       method,
       refs: refs[method],
+      ...(method === 'groups.channels.create' || method === 'groups.channels.update' ? { largeParams: true } : {}),
       scope: 'profile',
       capability: CHAT_CAPABILITY,
       requiredCapabilities: [CHAT_CAPABILITY],
@@ -366,6 +367,7 @@ export function registerGroupBotBindings(
   domains.register<GroupBotBindingRecord>({
     ...common,
     method: 'groups.bots.bindings.set',
+    largeParams: true,
     validate: bindingInput,
     async handle(context, params, bound) {
       const { bindings, groups, localBot, note } = await local(context, bound?.profileId)
