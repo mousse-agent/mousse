@@ -346,6 +346,22 @@ describe('queued images', () => {
     expect(readdirSync(imagesDir).sort()).toEqual([staysFile, staged].sort())
   })
 
+  it('what a crash left goes after the start, in the queue pass that runs then, not while the start is held up', async () => {
+    const f = fixture()
+    enqueue(f, 'stays', { images: [{ name: 'b.png', mimeType: 'image/png', data: png('b') }] })
+    f.store.setThreadArchived(f.thread.id, true)
+    const imagesDir = join(f.dir, QUEUE_IMAGES_DIR)
+    const kept = readdirSync(imagesDir)
+    const orphan = join(imagesDir, queueImageFileName(randomUUID(), 0, png('d')))
+    writeFileSync(orphan, png('d'))
+    const old = new Date(Date.now() - 2 * 60 * 60_000)
+    utimesSync(orphan, old, old)
+    f.orch.recoverQueueOnBoot()
+    expect(existsSync(orphan)).toBe(true)
+    await f.orch.recoverStartupQueues()
+    expect(readdirSync(imagesDir)).toEqual(kept)
+  })
+
   it('a consumed message keeps its files until its transcript write is finished, and the write carries the image', () => {
     const f = fixture()
     const data = png('e')
