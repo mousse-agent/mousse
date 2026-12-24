@@ -146,16 +146,14 @@ export const BOT_METHODS = {
   'bots.personal.pause': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.personal.resume': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input', 'requestId']), refs: BY_BOT },
-  'bots.browser.view': { level: 'use', remote: reads(['botId'], ['tabId']), refs: BY_BOT },
-  // The phone apps released before the native browser (`legacyBotBrowser.ts`): the state of a bot's browser, a hold of
-  // the tab a view follows, the hold's numbered input and Show of a tab. Version 2 of `send`: typed text carries the
+  // A bot's browser on phones and other computers (`legacyBotBrowser.ts`): its state, a hold of the tab a view follows,
+  // the hold's numbered input, and Show or Close of a tab (Close at Full, checked there). Version 2 of `send`: typed text carries the
   // focus generation it was typed for and is refused as `focus-changed` once that moved on. Pictures come on a
   // `mousse.botview` stream of their own, never in a call.
   'bots.browser.get': { level: 'use', remote: reads(['botId'], ['viewId']), refs: BY_BOT },
   'bots.browser.hold': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.send': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
-  'bots.browser.tab': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
+  'bots.browser.tab': { level: 'use', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.resume': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   'bots.browser.resumeAsk': { level: 'full', local: chat(['botId', 'workId', 'askId']), refs: BY_BOT },
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },

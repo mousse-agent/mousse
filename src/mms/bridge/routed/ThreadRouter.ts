@@ -48,7 +48,7 @@ import {
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { AttachedThreads, type AttachedThreadsOptions } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
-import { RemoteThreadBrowsers } from './remoteThreadBrowser'
+import { RemoteBrowsers } from './remoteBrowsers'
 import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../../shared/bots/personal/remoteBrowser'
 import type { PeerDirectory } from '../peers'
 
@@ -117,7 +117,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'gone' | 'onStatus' | 'accountDevices' | 'isEngine' | 'openThreadView'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'gone' | 'onStatus' | 'accountDevices' | 'isEngine' | 'openBrowserView'>>
   /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -180,9 +180,10 @@ export class ThreadRouter implements ThreadRouterPort {
     this.terminals = new AttachedTerminals({ services, client: this.client })
     const peers = options.peers
     // The browsers of those threads, watched and used from a window here on the threads' own wire.
-    this.browsers = peers.openThreadView
-      ? new RemoteThreadBrowsers({
-          open: (node) => peers.openThreadView!(node),
+    this.browsers = peers.openBrowserView
+      ? new RemoteBrowsers({
+          whose: 'thread',
+          open: (node) => peers.openBrowserView!(node, 'thread'),
           // Sent at most once: a lost reply is never followed by the same input again.
           call: (node, method, params, signal) => this.client.call(node, method, params, { noRetry: true, ...(signal ? { signal } : {}) })
         })
@@ -193,7 +194,7 @@ export class ThreadRouter implements ThreadRouterPort {
   }
   private offClosed?: () => void
   private readonly offStatus?: () => void
-  private readonly browsers?: RemoteThreadBrowsers
+  private readonly browsers?: RemoteBrowsers
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
 

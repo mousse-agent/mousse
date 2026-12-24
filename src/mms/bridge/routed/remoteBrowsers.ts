@@ -14,22 +14,24 @@ import {
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { Channel, type EngineStream } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
-import { THREAD_VIEW_WATCH } from '../remote/legacyBotBrowser'
+import { LEGACY_HOLD_LEASE_MS, THREAD_VIEW_WATCH } from '../remote/legacyBotBrowser'
+import { isOwnersNo } from './computerErrors'
 
 /**
- * A window here watching and using the browser of a thread on another computer (issue #2726), shown as a bot's remote
- * browser is (`BotRemoteBrowser`): one picture per call (`threads.remote.browserView`), and take, hand back and input
- * (`threads.remote.browserControl`). Underneath it speaks the thread's own wire, which every computer since #2706
- * answers, a native browser's (`LegacyThreadBrowsers`) or one before it: a view stream on the thread's lane whose first
- * message is a `browser.watch`, and the routed rows `browser.view.hold`, `send` and `tab`.
+ * A window here watching and using a browser of another computer, a thread's (issue #2726) or a bot's: one picture per
+ * call (`threads.remote.browserView`, `bots.remote.browserView`), and take, hand back and input
+ * (`threads.remote.browserControl`, `bots.remote.browserControl`). Underneath it is the live view the phones watch
+ * (`LegacyBrowsers`): a view stream whose first message is a watch, and the rows `hold`, `send`, `tab` and `resume`.
  *
- * - One stream per thread while a window asks for pictures; it ends once none was asked for in `idleMs`.
+ * - One stream per browser while a window asks for pictures; it ends once none was asked for in `idleMs`.
  * - A hold is taken and given back only when the person says so; it is renewed while its stream lasts. When the stream
  *   ends the hold is left to run out there, never handed back on the person's behalf.
- * - Each input carries its own number and goes once: a lost reply is never sent again (the routed row is not durable),
- *   and the next input goes on from the number the other computer last took. Typed text carries the focus generation
- *   it was meant for, and a tap or scroll the picture it was made on, so the other computer refuses it once the field
- *   or the page moved on (`focus-changed`, `page-changed`).
+ * - A hold given back is given back again until the other computer answers: lost on its way, it would keep the tab, and
+ *   the agent waiting for it, until its lease ran out there.
+ * - Each input carries its own number and goes once: a lost reply is never sent again (the row is not durable), and the
+ *   next input goes on from the number the other computer last took. Typed text carries the focus generation it was
+ *   meant for, and a tap or scroll the picture it was made on, so the other computer refuses it once the field or the
+ *   page moved on (`focus-changed`, `page-changed`).
  */
 
 const WATCH_RENEW_MS = 5_000
@@ -37,6 +39,9 @@ const HOLD_RENEW_MS = 20_000
 const IDLE_MS = 20_000
 const FIRST_PICTURE_MS = 10_000
 const NEXT_PICTURE_MS = 2_000
+/** How long one try of giving a hold back waits for its answer, and the pause before the next. */
+const RELEASE_TRY_MS = 5_000
+const RELEASE_AGAIN_MS = 1_000
 /** Pictures a second a window asks for, as a released phone is sent at most (`LEGACY_VIEW_MAX_FPS`). */
 const VIEW_FPS = 10
 /** The page size a window asks for: the other computer lays a browser out at it where it can. */
@@ -44,10 +49,25 @@ const PAGE = { width: 1280, height: 800 }
 
 type Call = (node: NodeId, method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 
-export interface RemoteThreadBrowserOptions {
-  /** Opens a view stream to `node` (`PeerDirectory.openThreadView`). */
+/** Whose browsers: the watch that opens a view of one, the key that names it, and the start of its rows' names. */
+interface Wire {
+  whose: 'thread' | 'bot'
+  watch: string
+  key: 'threadId' | 'botId'
+  rows: 'browser.view' | 'bots.browser'
+  /** Take control also takes the page from another device or window. */
+  force?: true
+}
+const WIRES: Record<Wire['whose'], Wire> = {
+  thread: { whose: 'thread', watch: THREAD_VIEW_WATCH, key: 'threadId', rows: 'browser.view' },
+  bot: { whose: 'bot', watch: 'watch', key: 'botId', rows: 'bots.browser', force: true }
+}
+
+export interface RemoteBrowsersOptions {
+  whose: Wire['whose']
+  /** Opens a view stream to `node` (`PeerDirectory.openBrowserView`). */
   open(node: NodeId): EngineStream
-  /** Runs one routed row on `node` (`RoutedClient.call`). */
+  /** Runs one row on `node`, sent at most once (`RoutedClient.call`, `callBot`). */
   call: Call
   idleMs?: number
 }
@@ -64,7 +84,8 @@ interface Picture {
 
 interface View {
   node: NodeId
-  threadId: string
+  /** The thread or bot whose browser it is. */
+  id: string
   viewId: string
   watchId: string
   channel: Channel
@@ -72,8 +93,9 @@ interface View {
   picture?: Picture
   /** The tab the window chose (`show`), while it follows one rather than the agent. */
   chosen?: string
-  /** The picture each caller was last given, so the next call waits for a newer one. */
-  given?: number
+  /** Counts what the other computer said, and how far the last caller was told, so the next call waits for more. */
+  news: number
+  given: number
   /** Changes whenever control changes hands: a control call made for an older epoch is refused. */
   epoch: number
   /** Who held it when the epoch was last read (`rekey`). */
@@ -91,40 +113,124 @@ interface View {
   assembling?: { header: EngineMessage['header']; left: number; parts: Uint8Array[] }
 }
 
-const key = (node: string, threadId: string): string => `${node}\n${threadId}`
+const key = (node: string, id: string): string => `${node}\n${id}`
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
-export class RemoteThreadBrowsers {
+/** A tab's name as a window lists it: its title, else its site. */
+function tabTitle(tab: Record<string, unknown>): string {
+  const url = typeof tab.url === 'string' ? tab.url : ''
+  const title = typeof tab.title === 'string' && tab.title !== url ? tab.title : ''
+  const name = title || (URL.canParse(url) ? new URL(url).hostname : '') || 'New tab'
+  return Array.from(name).slice(0, MAX_REMOTE_BROWSER_TITLE_LENGTH).join('')
+}
+
+export class RemoteBrowsers {
+  private readonly wire: Wire
   private readonly views = new Map<string, View>()
+  /** Control epochs, always going up across views and restarts of this service: a window tells an old one by it. */
+  private epochs = Date.now()
+  /** The hold of each browser being given back, until the other computer answered. */
+  private readonly leaving = new Map<string, { attempt: Promise<void> }>()
 
-  constructor(private readonly options: RemoteThreadBrowserOptions) {}
+  constructor(private readonly options: RemoteBrowsersOptions) {
+    this.wire = WIRES[options.whose]
+  }
 
-  /** One picture of the thread's browser, a newer one than this view was given before when one comes soon. */
-  async view(node: NodeId, threadId: string, tabId: string | undefined, signal?: AbortSignal): Promise<RemoteBotBrowserViewResult> {
-    let view = this.watched(node, threadId)
+  /** One picture of the browser, once something is new since this view was given one, or after a moment. */
+  async view(node: NodeId, id: string, tabId: string | undefined, signal?: AbortSignal): Promise<RemoteBotBrowserViewResult> {
+    let view = this.watched(node, id)
     // Following the agent again after choosing a tab: the choice is the view's there, so a fresh view drops it. A view
     // that holds the tab keeps it (its hold is that view's).
     if (tabId === undefined && view.chosen && !view.hold) {
       this.end(view, new DomainRpcError('computer_offline', 'The view ended.'))
-      view = this.watched(node, threadId)
+      view = this.watched(node, id)
     }
-    if (tabId !== undefined && tabId !== view.browser.tabId) {
-      const answer = await this.options.call(node, 'browser.view.tab', { threadId, viewId: view.viewId, request: { op: 'show', tabId } }, signal)
-      this.told(view, answer)
-      view.chosen = tabId
-    }
-    const wanted = view.picture === undefined ? FIRST_PICTURE_MS : view.picture.n === view.given ? NEXT_PICTURE_MS : 0
-    if (wanted && view.browser.open !== false) await this.until(view, () => !!view.picture && view.picture.n !== view.given, wanted, signal)
+    if (tabId !== undefined && tabId !== view.browser.tabId) await this.show(view, tabId, signal)
+    await this.until(view, () => view.browser.open === false || (!!view.picture && view.news !== view.given), view.picture ? NEXT_PICTURE_MS : FIRST_PICTURE_MS, signal)
     if (view.ended) throw view.ended
+    view.given = view.news
     const tabs = Array.isArray(view.browser.tabs) ? view.browser.tabs.filter(isRecord).filter((tab) => isRemoteBrowserTabId(tab.id)) : []
     const result: RemoteBotBrowserViewResult = {
-      tabs: tabs.slice(0, MAX_REMOTE_BROWSER_TABS).map((tab) => ({ id: tab.id as string, title: Array.from(String(tab.title ?? '')).slice(0, MAX_REMOTE_BROWSER_TITLE_LENGTH).join('') }))
+      tabs: tabs.slice(0, MAX_REMOTE_BROWSER_TABS).map((tab) => ({ id: tab.id as string, title: tabTitle(tab) }))
     }
     const picture = view.picture
-    if (!picture || !isRemoteBrowserTabId(picture.tabId)) return result
-    view.given = picture.n
+    if (view.browser.open === false || !picture || !isRemoteBrowserTabId(picture.tabId)) return result
     const ask = this.askOf(view, picture.tabId)
-    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, control: this.controlOf(view), ...(ask ? { ask } : {}) } }
+    // A computer that lets this one only watch offers its view no Close.
+    const offered = view.browser.tabOperations
+    const mayUse = !Array.isArray(offered) || offered.includes('close')
+    return { ...result, frame: { tabId: picture.tabId, mimeType: picture.mimeType, width: picture.width, height: picture.height, documentVersion: this.version(view, picture.pageKey), data: picture.data, ...(mayUse ? { control: this.controlOf(view) } : {}), ...(ask ? { ask } : {}) } }
+  }
+
+  private call(view: View, row: 'hold' | 'send' | 'tab' | 'resume', params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.options.call(view.node, `${this.wire.rows}.${row}`, { [this.wire.key]: view.id, viewId: view.viewId, ...params }, signal)
+  }
+
+  /** The tab the view follows there from now on; its hold, if it has one, goes with it. */
+  private async show(view: View, tabId: string, signal?: AbortSignal): Promise<void> {
+    this.told(view, await this.call(view, 'tab', { request: { op: 'show', tabId } }, signal))
+    view.chosen = tabId
+  }
+
+  /** Takes the tab the person sees, never another one the agent went to meanwhile: the hold's id. */
+  private async take(view: View, tabId: string, force: boolean, signal?: AbortSignal): Promise<string> {
+    // A hold on its way back may be handed out again under the same id: its release settles first.
+    const at = key(view.node, view.id)
+    const leaving = this.leaving.get(at)
+    this.leaving.delete(at)
+    await leaving?.attempt.catch(() => undefined)
+    if (view.browser.tabId !== tabId) await this.show(view, tabId, signal)
+    const answer = await this.call(view, 'hold', { request: { op: 'take', ...(force ? { force: true } : {}) } }, signal)
+    const hold = isRecord(answer) && isRecord(answer.hold) ? answer.hold : undefined
+    if (!hold || typeof hold.id !== 'string') throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
+    view.hold = { id: hold.id }
+    view.seq = typeof hold.lastSeq === 'number' ? hold.lastSeq : 0
+    this.told(view, answer)
+    try {
+      if (view.browser.tabId !== tabId) await this.show(view, tabId, signal)
+      if (view.browser.tabId !== tabId) throw new DomainRpcError('conflict', 'Look at the page again.')
+    } catch (error) {
+      void this.giveBack(view).catch(() => undefined)
+      throw error
+    }
+    return view.hold.id
+  }
+
+  /** Gives this view's hold back: fails when the first try does, and goes on trying until the other computer answered. */
+  private async giveBack(view: View): Promise<void> {
+    const holdId = view.hold?.id
+    if (!holdId) return
+    view.hold = undefined
+    this.rekey(view)
+    this.wake(view)
+    const at = key(view.node, view.id)
+    const until = Date.now() + LEGACY_HOLD_LEASE_MS
+    const attempt = async (): Promise<void> => {
+      try {
+        this.told(view, await this.call(view, 'hold', { request: { op: 'release', holdId } }, AbortSignal.timeout(RELEASE_TRY_MS)))
+      } catch (error) {
+        // It has no such hold, or lets this computer have none: nothing is left to give back.
+        const code = error instanceof DomainRpcError ? error.code : undefined
+        if (code !== 'conflict' && code !== 'hold_ended' && !isOwnersNo(code)) throw error
+      }
+    }
+    const leaving = { attempt: attempt() }
+    this.leaving.set(at, leaving)
+    const settle = (): void => {
+      leaving.attempt.then(
+        () => { if (this.leaving.get(at) === leaving) this.leaving.delete(at) },
+        () => {
+          setTimeout(() => {
+            if (this.leaving.get(at) !== leaving) return
+            if (Date.now() > until) return void this.leaving.delete(at)
+            leaving.attempt = attempt()
+            settle()
+          }, RELEASE_AGAIN_MS).unref?.()
+        }
+      )
+    }
+    settle()
+    await leaving.attempt
   }
 
   private askOf(view: View, tabId: string): RemoteBotBrowserAsk | undefined {
@@ -137,54 +243,34 @@ export class RemoteThreadBrowsers {
   }
 
   /** Take, hand back, or one input, on the picture of `documentVersion` and only for control as of `epoch`. */
-  async control(node: NodeId, threadId: string, params: { tabId: string; epoch: number; documentVersion: number } & RemoteBotBrowserControlAction, signal?: AbortSignal): Promise<RemoteBotBrowserControl> {
-    const view = this.views.get(key(node, threadId))
+  async control(node: NodeId, id: string, params: { tabId: string; epoch: number; documentVersion: number } & RemoteBotBrowserControlAction, signal?: AbortSignal): Promise<RemoteBotBrowserControl> {
+    const view = this.views.get(key(node, id))
     if (!view || view.ended) throw new DomainRpcError('conflict', 'Look at the page again.')
     if (params.epoch !== view.epoch) throw new DomainRpcError('conflict', 'Who controls the page changed. Look again.')
     if (params.op === 'take') {
-      const answer = await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'take' } }, signal)
-      const hold = isRecord(answer) && isRecord(answer.hold) ? answer.hold : undefined
-      if (!hold || typeof hold.id !== 'string') throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
-      view.hold = { id: hold.id }
-      view.seq = typeof hold.lastSeq === 'number' ? hold.lastSeq : 0
-      this.told(view, answer)
+      await this.take(view, params.tabId, this.wire.force === true, signal)
       return this.controlOf(view)
     }
     if (params.op === 'close') {
-      const answer = await this.options.call(node, 'browser.view.tab', { threadId, viewId: view.viewId, request: { op: 'close', tabId: params.tabId } }, signal)
-      this.told(view, answer)
+      this.told(view, await this.call(view, 'tab', { request: { op: 'close', tabId: params.tabId } }, signal))
       return this.controlOf(view)
     }
     if (params.op === 'resume') {
       // If this viewer already holds the tab, Resume keeps the hold (master semantics). Otherwise take a short hold,
       // resume that ask, and hand it straight back to the waiting run; never steal another device's hold.
-      if (view.hold) {
-        const answer = await this.options.call(node, 'browser.view.resume', { threadId, viewId: view.viewId, holdId: view.hold.id, requestId: params.requestId }, signal)
-        this.told(view, answer)
-        return this.controlOf(view)
-      }
-      const taken = await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'take' } }, signal)
-      const tempHold = isRecord(taken) && isRecord(taken.hold) ? taken.hold : undefined
-      if (!tempHold || typeof tempHold.id !== 'string') throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
+      const held = view.hold?.id
+      const holdId = held ?? await this.take(view, params.tabId, false, signal)
       try {
-        const answer = await this.options.call(node, 'browser.view.resume', { threadId, viewId: view.viewId, holdId: tempHold.id, requestId: params.requestId }, signal)
-        this.told(view, answer)
+        this.told(view, await this.call(view, 'resume', { holdId, requestId: params.requestId }, signal))
       } finally {
-        const released = await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'release', holdId: tempHold.id } }, signal).catch(() => undefined)
-        if (released) {
-          this.told(view, released)
-        } else {
-          view.browser = { ...view.browser, control: 'bot', holder: 'bot' }
-          this.rekey(view)
-        }
+        if (held === undefined) await this.giveBack(view).catch(() => undefined)
       }
       return this.controlOf(view)
     }
     const hold = view.hold
     if (!hold) throw new DomainRpcError('conflict', 'Take control first.')
     if (params.op === 'release') {
-      view.hold = undefined
-      await this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'release', holdId: hold.id } }, signal)
+      await this.giveBack(view)
       return this.controlOf(view)
     }
     if (params.op !== 'input') throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
@@ -195,10 +281,14 @@ export class RemoteThreadBrowsers {
     // Its number is used now, whatever becomes of it: an input is never sent twice.
     const seq = ++view.seq
     const sent = { seq, ...(input.kind === 'type' ? (view.focus !== undefined ? { focus: view.focus } : {}) : { picture: picture.n }), input }
-    const answer = await this.options.call(node, 'browser.view.send', { threadId, viewId: view.viewId, holdId: hold.id, inputs: [sent] }, signal)
+    const answer = await this.call(view, 'send', { holdId: hold.id, inputs: [sent] }, signal)
     const ack = isRecord(answer) && Array.isArray(answer.acks) && isRecord(answer.acks[0]) ? answer.acks[0] : undefined
     if (isRecord(answer) && typeof answer.lastSeq === 'number' && answer.lastSeq > view.seq) view.seq = answer.lastSeq
-    if (ack?.status === 'applied' || ack?.status === 'duplicate') return this.controlOf(view)
+    if (ack?.status === 'applied' || ack?.status === 'duplicate') {
+      // The field it moved to: text typed right after goes there.
+      if (isRecord(ack.focus) && typeof ack.focus.generation === 'number') view.focus = ack.focus.generation
+      return this.controlOf(view)
+    }
     const reason = typeof ack?.reason === 'string' ? ack.reason : 'failed'
     const text = typeof ack?.text === 'string' ? ack.text : 'The page didn’t take that.'
     // A number the other computer never took goes on from the one it last took.
@@ -212,6 +302,7 @@ export class RemoteThreadBrowsers {
 
   /** Ends every view (the profile stops). */
   close(): void {
+    this.leaving.clear()
     for (const view of [...this.views.values()]) this.end(view, new DomainRpcError('computer_offline', 'The view ended.'))
   }
 
@@ -224,7 +315,7 @@ export class RemoteThreadBrowsers {
   private rekey(view: View): void {
     const held = `${view.hold?.id ?? ''}|${String(view.browser.holder ?? '')}`
     if (held === view.held) return
-    if (view.held !== undefined) view.epoch += 1
+    if (view.held !== undefined) view.epoch = ++this.epochs
     view.held = held
   }
 
@@ -239,7 +330,7 @@ export class RemoteThreadBrowsers {
     return version
   }
 
-  /** The thread's wire for an input of the bot viewer's: a point at the page's CSS pixels, text, a key, a scroll. */
+  /** The wire's shape of an input: a point at the page's CSS pixels, text, a key, a scroll. */
   private legacyInput(view: View, input: Extract<RemoteBotBrowserControlAction, { op: 'input' }>['input']): Record<string, unknown> {
     const size = isRecord(view.browser.viewport) && typeof view.browser.viewport.width === 'number' && typeof view.browser.viewport.height === 'number'
       ? { width: view.browser.viewport.width, height: view.browser.viewport.height }
@@ -259,11 +350,11 @@ export class RemoteThreadBrowsers {
     }
   }
 
-  /** The thread's view, its stream opened (and its watch sent) on first use; it ends once nobody asks for a while. */
-  private watched(node: NodeId, threadId: string): View {
-    let view = this.views.get(key(node, threadId))
+  /** The browser's view, its stream opened (and its watch sent) on first use; it ends once nobody asks for a while. */
+  private watched(node: NodeId, id: string): View {
+    let view = this.views.get(key(node, id))
     if (view?.ended) view = undefined
-    if (!view) view = this.watch(node, threadId)
+    if (!view) view = this.watch(node, id)
     clearTimeout(view.idle)
     const current = view
     current.idle = setTimeout(() => this.end(current, new DomainRpcError('computer_offline', 'The view ended.')), this.options.idleMs ?? IDLE_MS)
@@ -271,37 +362,35 @@ export class RemoteThreadBrowsers {
     return view
   }
 
-  private watch(node: NodeId, threadId: string): View {
+  private watch(node: NodeId, id: string): View {
     let stream: EngineStream
     try {
       stream = this.options.open(node)
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code
-      throw new DomainRpcError(code === 'incompatible_peer' ? 'computer_outdated' : 'computer_offline', code === 'incompatible_peer' ? 'Update Mousse on the other computer to watch its threads’ browsers here.' : 'The other computer is not connected.')
+      throw new DomainRpcError(code === 'incompatible_peer' ? 'computer_outdated' : 'computer_offline', code === 'incompatible_peer' ? `Update Mousse on the other computer to watch its ${this.wire.whose}s’ browsers here.` : 'The other computer is not connected.')
     }
-    const id = () => randomBytes(9).toString('base64url')
-    const view: View = { node, threadId, viewId: id(), watchId: id(), channel: new Channel(stream), browser: {}, epoch: 1, seq: 0, versions: new Map(), documents: 0, waiters: new Set(), timers: [] }
-    this.views.set(key(node, threadId), view)
+    const random = () => randomBytes(9).toString('base64url')
+    const view: View = { node, id, viewId: random(), watchId: random(), channel: new Channel(stream), browser: {}, news: 0, given: 0, epoch: ++this.epochs, seq: 0, versions: new Map(), documents: 0, waiters: new Set(), timers: [] }
+    this.views.set(key(node, id), view)
     const send = (): void => {
       if (view.ended) return
       try {
         // Omit `page` so a laptop viewer never forces mobile/emulated layout on the host tab.
-        view.channel.send({ t: THREAD_VIEW_WATCH, threadId, watchId: view.watchId, width: PAGE.width, fps: VIEW_FPS, viewId: view.viewId, acks: 1 })
+        view.channel.send({ t: this.wire.watch, [this.wire.key]: id, watchId: view.watchId, width: PAGE.width, fps: VIEW_FPS, viewId: view.viewId, acks: 1 })
       } catch {
         this.end(view, new DomainRpcError('computer_offline', 'The other computer is not connected.'))
       }
     }
     view.channel.onMessage((message) => this.heard(view, message))
-    view.channel.onEnd((reason) => this.end(view, reason === 'forbidden'
-      ? new DomainRpcError('forbidden', 'This device may not view this thread’s browser.')
-      : reason === 'stream_unknown' ? new DomainRpcError('stream_unknown', 'This thread is gone.') : new DomainRpcError('computer_offline', 'The other computer is not connected.')))
+    view.channel.onEnd((reason) => this.end(view, this.endedBy(reason)))
     send()
     view.timers.push(setInterval(send, WATCH_RENEW_MS))
     // The hold is kept while the view lasts: it runs out there only once nobody here watches.
     view.timers.push(setInterval(() => {
       const hold = view.hold
       if (!hold) return
-      void this.options.call(node, 'browser.view.hold', { threadId, viewId: view.viewId, request: { op: 'renew', holdId: hold.id } }).catch(() => {
+      void this.call(view, 'hold', { request: { op: 'renew', holdId: hold.id } }).catch(() => {
         if (view.hold !== hold) return
         view.hold = undefined
         this.rekey(view)
@@ -309,6 +398,13 @@ export class RemoteThreadBrowsers {
     }, HOLD_RENEW_MS))
     for (const timer of view.timers) timer.unref?.()
     return view
+  }
+
+  /** Why the other computer, or the link, ended a view. */
+  private endedBy(reason: unknown): DomainRpcError {
+    if (reason === 'forbidden') return new DomainRpcError(reason, `This device may not view this ${this.wire.whose}’s browser.`)
+    if (reason === 'stream_unknown') return new DomainRpcError(reason, `This ${this.wire.whose} is gone.`)
+    return new DomainRpcError('computer_offline', 'The other computer is not connected.')
   }
 
   private heard(view: View, message: EngineMessage): void {
@@ -326,7 +422,7 @@ export class RemoteThreadBrowsers {
       const error = isRecord(header.error) ? header.error : {}
       return this.end(view, new DomainRpcError(typeof error.code === 'string' ? error.code : 'refused', typeof error.message === 'string' ? error.message : 'The other computer refused the view.'))
     }
-    if (header.t === 'end') return this.end(view, new DomainRpcError(typeof header.reason === 'string' ? header.reason : 'computer_offline', 'The view ended.'))
+    if (header.t === 'end') return this.end(view, this.endedBy(header.reason))
     if (header.t !== 'update' || !isRecord(header.event)) return
     this.updated(view, header.event)
     if (typeof header.pieces === 'number' && header.pieces >= 1 && typeof header.n === 'number') {
@@ -339,22 +435,30 @@ export class RemoteThreadBrowsers {
   private told(view: View, answer: unknown): void {
     if (!isRecord(answer) || !isRecord(answer.browser)) return
     view.browser = { ...answer.browser }
-    this.rekey(view)
-    this.focus(view, view.browser.focus)
-    this.wake(view)
+    // A hold that moved to another tab with the view has a new id there, and its numbers start over.
+    const { hold } = answer.browser
+    if (view.hold && isRecord(hold) && typeof hold.id === 'string' && hold.id !== view.hold.id) {
+      view.hold = { id: hold.id }
+      view.seq = typeof hold.lastSeq === 'number' ? hold.lastSeq : 0
+    }
+    this.changed(view, view.browser.focus)
   }
 
   private updated(view: View, event: Record<string, unknown>): void {
     const { frame: _frame, watchId: _watchId, holdEnded, live: _live, ...rest } = event
+    // A picture alone: it is told once it is whole.
+    if (holdEnded === undefined && !Object.keys(rest).length) return
     view.browser = { ...view.browser, ...rest }
     if (holdEnded !== undefined) view.hold = undefined
-    this.rekey(view)
-    this.focus(view, event.focus)
-    this.wake(view)
+    this.changed(view, event.focus)
   }
 
-  private focus(view: View, focus: unknown): void {
+  private changed(view: View, focus: unknown): void {
+    this.rekey(view)
     if (isRecord(focus) && typeof focus.generation === 'number') view.focus = focus.generation
+    // Another tab followed: the picture before is not of it, so a window waits for that tab's own.
+    if (view.picture && view.picture.tabId !== view.browser.tabId) view.picture = undefined
+    this.wake(view)
   }
 
   private pictured(view: View, whole: NonNullable<View['assembling']>): void {
@@ -384,6 +488,7 @@ export class RemoteThreadBrowsers {
   }
 
   private wake(view: View): void {
+    view.news += 1
     for (const wake of [...view.waiters]) wake()
   }
 
@@ -410,7 +515,7 @@ export class RemoteThreadBrowsers {
     view.ended = why
     clearTimeout(view.idle)
     for (const timer of view.timers) clearInterval(timer)
-    if (this.views.get(key(view.node, view.threadId)) === view) this.views.delete(key(view.node, view.threadId))
+    if (this.views.get(key(view.node, view.id)) === view) this.views.delete(key(view.node, view.id))
     try {
       view.channel.end()
     } catch {

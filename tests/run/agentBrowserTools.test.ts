@@ -8,10 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBrowser, AgentBrowserError } from '../../src/mms/browser/AgentBrowser'
 import { BrowserHostTransport } from '../../src/mms/browser/BrowserHostTransport'
 import { MmsWorkflowBrowser } from '../../src/mms/platform/MmsWorkflowBrowser'
-import { botBrowserControl, botBrowserView, type BotBrowserSource } from '../../src/mms/bridge/remote/botBrowser'
+import { LegacyBotBrowsers, type LegacyBotBrowserSource } from '../../src/mms/bridge/remote/legacyBotBrowser'
 import { parseBrowserHostControlParams, type BrowserHostDownstreamMessage, type BrowserHostInput, type BrowserHostLiveTab } from '../../src/shared/browserHostTransport'
 import type { BrowserThreadFacts } from '../../src/shared/nativeBrowser'
-import type { RpcContext } from '../../src/mms/net/contracts'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { scheduledReceiptId, webhookOccurrenceKey } from '../../src/mms/scheduled/ScheduledJobStore'
@@ -194,27 +193,30 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
 const tabOf = (threadId: string, id: string, url = ''): BrowserHostLiveTab =>
   ({ id, threadId, url, title: '', loading: false, canGoBack: false, canGoForward: false, documentVersion: 1, openedBy: 'person', pageCount: 1 })
 
-/** The phone's control of a bot's tabs (`bots.browser.view` and `bots.browser.control`) over the same transport. */
+/** A phone's control of a bot's tabs (`bots.browser.hold` and `bots.browser.tab`) over the same transport. */
 function phone(transport: BrowserHostTransport, owns: (threadId: string) => boolean) {
-  const source: BotBrowserSource = {
+  const node = 'phone'
+  const source: LegacyBotBrowserSource = {
     controls: transport.controls,
     list: (signal) => transport.listTabs({ signal }),
     owns: (_botId, threadId) => owns(threadId),
-    input: async (threadId, tabId, version, input, signal) => { await transport.sendInput(threadId, tabId, version, input, { signal }) },
+    input: (threadId, tabId, version, input, signal) => transport.sendInput(threadId, tabId, version, input, { signal }),
     capture: (threadId, tabId, signal) => transport.captureFrame(threadId, tabId, { signal }),
     close: (threadId, tabId, signal) => transport.closeTab(threadId, tabId, { signal })
   }
-  const connection = new AbortController()
-  const context = (): RpcContext => ({ connection: connection.signal, id: 'rpc' as never, caller: {} as never, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000, progress: () => undefined })
-  const view = async (tabId: string) => {
-    const seen = await botBrowserView(source, 'bot', tabId, context(), () => true)
-    return seen.frame!
+  const views = new LegacyBotBrowsers({ source: () => source, bot: () => undefined })
+  let holdId = ''
+  const show = (tabId: string) => views.tab(node, 'bot', 'v1', { op: 'show', tabId })
+  return {
+    take: async (tabId: string) => {
+      await show(tabId)
+      const { browser, hold } = await views.hold(node, 'bot', 'v1', { op: 'take' })
+      holdId = hold!.id
+      return browser
+    },
+    release: async () => (await views.hold(node, 'bot', 'v1', { op: 'release', holdId })).browser,
+    close: async (tabId: string) => (await views.tab(node, 'bot', 'v1', { op: 'close', tabId })).browser
   }
-  const control = async (tabId: string, op: 'take' | 'release' | 'close') => {
-    const { documentVersion, control: state } = await view(tabId)
-    return botBrowserControl(source, 'bot', { op, tabId, epoch: state!.epoch, documentVersion }, context(), () => undefined)
-  }
-  return { view, take: (tabId: string) => control(tabId, 'take'), release: (tabId: string) => control(tabId, 'release'), close: (tabId: string) => control(tabId, 'close'), connection }
 }
 
 describe('agent browser tools', () => {
@@ -727,9 +729,9 @@ describe('agent browser tools', () => {
     await ok('bot-home', 'browser_open', { newTab: true })
     const person = phone(transport, (thread) => thread === 'bot-home')
     const other = phone(transport, (thread) => thread === 'bot-home')
-    expect(await other.take('tab-2')).toMatchObject({ held: true })
+    expect(await other.take('tab-2')).toMatchObject({ holder: 'this-view' })
     await expect(person.close('tab-2')).rejects.toMatchObject({ details: { reason: 'held_elsewhere' } })
-    expect(await person.close('tab-1')).toMatchObject({ held: false })
+    expect(await person.close('tab-1')).toMatchObject({ tabs: [{ id: 'tab-2' }] })
     expect(host.closed).toEqual(['tab-1'])
   })
 
@@ -875,7 +877,7 @@ describe('agent browser tools', () => {
     host.hold()
     const pending = call('bot-home', 'browser_act', { action: 'type', text: 'secret' })
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(await person.take('tab-1')).toMatchObject({ held: true })
+    expect(await person.take('tab-1')).toMatchObject({ holder: 'this-view' })
     expect(refusalOf(await pending)).toMatchObject({ refused: { code: 'conflict', retry: 'later', message: expect.stringMatching(/taken over/) } })
     expect(host.cancels).toHaveLength(1)
     host.release()
@@ -884,7 +886,7 @@ describe('agent browser tools', () => {
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: false, tab: { holder: 'person' }, note: expect.stringMatching(/taken over/) })
     expect(refusalOf(await call('bot-home', 'browser_act', { action: 'key', key: 'Enter' }))?.message).toMatch(/Observe the tab/)
 
-    expect(await person.release('tab-1')).toMatchObject({ held: false })
+    expect(await person.release()).toMatchObject({ holder: 'bot' })
     expect((await ok('bot-home', 'browser_tabs')).tabs).toEqual([expect.objectContaining({ holder: 'you' })])
     // The hand-back changed the tab: the run looks again before it acts.
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: true })
@@ -898,9 +900,11 @@ describe('agent browser tools', () => {
     const { ok, start, end, transport } = await setup()
     await start('bot-home')
     await ok('bot-home', 'browser_open')
-    const person = phone(transport, (thread) => thread === 'bot-home')
-    await person.take('tab-1')
-    person.connection.abort()
+    // A window of the desktop app, gone with the tab in hand.
+    const window = new AbortController()
+    const control = transport.controls.get('tab-1')!
+    control.takeOver(window.signal, control.current.epoch)
+    window.abort()
     expect(transport.controls.get('tab-1')?.current.kind).toBe('paused')
     expect(await ok('bot-home', 'browser_observe')).toMatchObject({ actionable: false, tab: { holder: 'paused' } })
     end('bot-home')
@@ -917,7 +921,7 @@ describe('agent browser tools', () => {
     await person.take('tab-1')
     const runId = runs.get('bot-home')!
     end('bot-home')
-    await person.release('tab-1')
+    await person.release()
     expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')
     await expect(browser.observe({ threadId: 'bot-home', runId }, undefined, { mayAct: true, signal: new AbortController().signal })).rejects.toThrow(/ended/)
     expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')

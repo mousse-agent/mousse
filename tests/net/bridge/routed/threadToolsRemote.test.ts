@@ -426,7 +426,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const theirs = personThread(`Person ${++seq}`)
     const calls = vi.spyOn(portOf(), 'call')
     const sent = await tool('thread_send', { threadId: t.qualified(theirs.id), content: 'Please run the tests.' })
-    expect(sent).toMatchObject({ isError: true, body: { ok: false, code: 'outside_agent_reach', reach: 'launched', level: 'work', computer: nameOf() } })
+    expect(sent).toMatchObject({ isError: true, body: { ok: false, code: 'outside_agent_reach', reach: 'launched', level: 'work', computer: nameOf(), refused: { retry: 'after_change' } } })
     expect(sent.body.message).toContain(`${nameOf()} gives this computer “Work on threads” access, which lets agents here change only the threads they started there.`)
     expect(sent.body.message).toContain('Settings → Devices')
     // Asked once, marked, and never again unmarked.

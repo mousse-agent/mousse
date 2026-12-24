@@ -81,8 +81,8 @@ export interface EngineDirectoryPort {
   computerStatus?(node: NodeId): ComputerStatus | undefined
   /** Hears each computer whose status changed, or went with its pairing. */
   onComputerStatus?(listener: (node: NodeId) => void): () => void
-  /** Opens one live view of a thread's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
-  openThreadView?(node: NodeId): EngineStream
+  /** Opens one live view of a thread's or bot's browser there (a bulk stream); `peer_offline` when not connected. */
+  openBrowserView?(node: NodeId, whose: 'thread' | 'bot'): EngineStream
   online(node: NodeId): boolean
 }
 
@@ -305,14 +305,14 @@ export class PeerDirectory {
   }
 
   /**
-   * One live view of a thread's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline` when it
-   * is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
+   * One live view of a thread's or a bot's browser on `node`: an engine pairing's alone; `peer_offline` when it is not
+   * connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
    */
-  openThreadView(node: NodeId): EngineStream {
+  openBrowserView(node: NodeId, whose: 'thread' | 'bot'): EngineStream {
     const engine = this.options.engine()
-    if (!engine?.isEngine(node) || !engine.openThreadView) throw new NetError('incompatible_peer')
+    if (!engine?.isEngine(node) || !engine.openBrowserView) throw new NetError('incompatible_peer')
     if (!engine.on()) throw new NetError('peer_offline')
-    return engine.openThreadView(node)
+    return engine.openBrowserView(node, whose)
   }
 
   /** A client for calls to `node`; `peer_offline` when none is open. */

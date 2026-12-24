@@ -6,9 +6,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
+- With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.
+- Add provider now finds Codex when you search for "ChatGPT", and no longer calls your first one "Codex 2". Close it and you are back where you were.
+- In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
+- Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
+- A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
+- When you press Resume or Hand back on a browser of another computer and the connection drops just then, the agent now goes on by itself. Before, it could wait for two minutes.
+- Take control on a browser of another computer always takes the tab you see, even when the agent has just moved to another one.
 - Files you paste, pick or send from another device now stay in the chat. Before, they were gone once your computer cleaned its temporary files, or when you moved or deleted the original.
 - Files an agent attaches to its reply now stay too, as they were when it attached them. Before, they were gone once the agent changed or deleted them, or its worktree was removed.
 - A fork and a side chat now have their own copies of the files in the chat. Before, they were gone from the fork once you deleted the first chat.
@@ -587,6 +595,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
+- An agent that another computer refused now tries again after you give it access there. Before, it was told never to try again.
 - A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
