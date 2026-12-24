@@ -126,7 +126,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const remove = vi.fn(async (input: { groupId: string; opId: string; expectedRevision: string }): Promise<unknown> => depart(input))
   const listeners = new Set<(state: string) => void>()
   let pushed: ((event: GroupWatchEvent) => void) | undefined
-  let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
+  let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
   const accounts = new Set<(change: object) => void>()
   let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
@@ -257,6 +257,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       }),
     forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
     accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
+    relist: () => act(async () => changed?.({ profileId: useGroupsStore.getState().profile!, reason: 'list' })),
     disconnect: (profileId: string) =>
       act(async () => {
         changed?.({ profileId, reason: 'disconnect' })
@@ -4416,6 +4417,38 @@ it('looks for Groups made on other devices while the window is on screen and sig
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('adds and removes Groups of another device without touching the open Group, its editor or the text being written', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  await typeMessage('Not sent yet')
+  await act(async () => useGroupsStore.setState({ panel: 'manage' }))
+  const before = useGroupsStore.getState()
+  const calls = client.request.mock.calls.length
+  const made = { groupId: 'd'.repeat(32), spaceId: 'e'.repeat(32), name: 'Bororo', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const real = api['groups.list'].bind(api)
+  const list = vi.spyOn(api, 'groups.list')
+  list.mockImplementation(async (input) => ({ groups: [...(await real(input)).groups, made as never] }))
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  // A list that fails takes nothing away.
+  list.mockRejectedValue(coded('unavailable'))
+  await client.relist()
+  await settle()
+  expect(host.textContent).toContain('Bororo')
+  list.mockImplementation(real)
+  await client.relist()
+  await settle()
+  expect(host.textContent).not.toContain('Bororo')
+  const after = useGroupsStore.getState()
+  expect(after.view).toBe(before.view)
+  expect(after.panel).toBe('manage')
+  expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
+  // Only the list was read: the open Group's live updates were never dropped.
+  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
 })
 
 // The client refuses for a moment too: while a sign-in is read, or when a new pass is refused twice. A refusal never

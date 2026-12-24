@@ -577,6 +577,8 @@ interface GroupsState {
   activate(profile: string | null): void
   connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
   refresh(): Promise<void>
+  /** Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is. */
+  relist(): Promise<void>
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   show(panel: Panel): void
@@ -1566,6 +1568,43 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
       })
       await load(target, true)
+    },
+    async relist() {
+      // A read of the open Group may be under way, with a list from before: this one then waits and reads again.
+      for (let tries = 0; tries < 5; tries++) {
+        if (tries) await new Promise((resolve) => setTimeout(resolve, 1000 * tries))
+        const port = api
+        const owner = session
+        if (!port) return
+        if (get().refreshing) continue
+        const token = read
+        const rows: GroupSummary[] = []
+        try {
+          const seen = new Set<string>()
+          let cursor: string | undefined
+          do {
+            const page = await port['groups.list'](cursor ? { cursor } : {})
+            if (api !== port || owner !== session) return
+            if (page.chatUnavailable) return
+            rows.push(...page.groups)
+            cursor = page.next
+            if (cursor && seen.has(cursor)) return
+            if (cursor) seen.add(cursor)
+          } while (cursor)
+          uniqueIds(rows.map((g) => g.groupId))
+          rows.forEach(checkSummary)
+        } catch {
+          // Nothing the person asked for: what is listed stays, and the next refresh reads it.
+          return
+        }
+        if (token !== read) continue
+        const listed = new Map(rows.map((g) => [g.groupId, g]))
+        const { groups, target } = get()
+        const kept = groups.filter((g) => !g.discovered || listed.has(g.groupId) || g.groupId === target?.groupId)
+        const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
+        if (added.length || kept.length < groups.length) set({ groups: [...kept, ...added] })
+        return
+      }
     },
     toggle(id) {
       expand(id, !get().expanded.has(id))

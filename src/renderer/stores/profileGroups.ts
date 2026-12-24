@@ -1041,6 +1041,7 @@ export function profileGroups(profile: string) {
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile || !notify) return
       if (change.reason === 'send') chat.invalidate()
+      else if (change.reason === 'list') void state().relist()
       else {
         const wasReady = ready
         // Only the client restarted: with live updates, read the Groups again once and watch again.
