@@ -40,19 +40,6 @@
       "expiresAt": "2026-12-24T22:46:58.620Z"
     },
     {
-      "task": "onboarding-first-start",
-      "session": "pc-0db3bc-bef64a",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/onboarding-first-start-dead-ends",
-      "paths": [
-        "src/renderer/components/onboarding",
-        "src/mms/harness/drivers/claudeCode.ts",
-        "src/renderer/components/providers/AddProviderDialog.tsx"
-      ],
-      "claimedAt": "2026-12-24T20:53:39.471Z",
-      "expiresAt": "2026-12-24T23:28:14.717Z"
-    },
-    {
       "task": "parallel-step-goes-on",
       "session": "pc-0db3bc-123d85",
       "machine": "pc-0db3bc",
