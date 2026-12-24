@@ -106,6 +106,13 @@ export interface PreparedBotTurn {
    */
   usableToolsHeld?(names: readonly string[]): boolean
   /**
+   * What the turn starts with when its runtime opens a new conversation instead of going on in the thread's (`history`
+   * `thread`, a chat turn): the preamble with the whole pack, which holds the recent chat, in place of `preamble` and the
+   * thread's history. `historyFrom`: of a continuation, when its activation began; only the thread's messages since then
+   * go with it. It may be called again for a retry.
+   */
+  replaced?(): { preamble: string; historyFrom?: string }
+  /**
    * What reaches the turn while it runs (a main dispatch only): the owner's notes to running work, and, after the
    * runtime compacted the turn's context, the memory pack and the job's brief again. The orchestrator offers it to the
    * runtime as a steer, at the next safe point; a runtime that cannot take one leaves it for the dispatch's end.

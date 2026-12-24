@@ -4181,7 +4181,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // edited the chat text, which then stands as they wrote it.
     const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !isGroupTurnKey(row.idempotencyKey) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
-    const preamble = [pack, readOnlyThreads, ifNeeded].filter(Boolean).join('\n\n') || undefined
+    const preambleWith = (memory: string | undefined): string => [memory, readOnlyThreads, ifNeeded].filter(Boolean).join('\n\n')
+    const preamble = preambleWith(pack) || undefined
+    // The conversation the turn goes on in may be gone (the runtime's session lost, or replaced because what the owner
+    // allows changed): the new one gets the whole pack, never only what was new.
+    const began = dispatch.kind === 'start' ? undefined : this.store.dispatch(row.id, 1)?.startedAt
+    const replaced = epoch && !cleared && this.host.context?.chatReplaced ? () => {
+      const whole = this.host.context!.chatReplaced!({
+        botId: row.botId, activationId: row.id, side: chatSideOf(row), selection: { instanceId: selection.instanceId, model: selection.model },
+        ...(profile === 'compact' ? { compact: true as const } : {})
+      }).text
+      this.packs.set(row.id, whole)
+      return { preamble: preambleWith(whole), ...(began ? { historyFrom: new Date(began).toISOString() } : {}) }
+    } : undefined
     // The measurement counts what the provider is sent, the orchestrator's read-aloud instruction included.
     const meteredPreamble = [preamble, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
@@ -4238,6 +4250,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: true as const } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
+      ...(replaced ? { replaced } : {}),
       // A Group turn takes nothing in while it runs: a runtime that starts over for a steer would have no session to go on with.
       ...(inGroupTurn ? {} : { steer: this.steerFor(row, dispatch.n) })
     }
@@ -4452,24 +4465,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * message the owner forgot since is not given back.
    */
   private regiveText(row: BotActivationRow): string {
-    // A turn on a running chat epoch holds only what was new in its own pack: it is given the whole pack.
-    const epoch = row.lane === 'chat' ? this.chatEpochs.get(row.id) : undefined
-    let whole: string | undefined
-    if (epoch && !epoch.fresh && this.host.context?.chatPackNow) {
+    // A chat turn is given the whole pack as it reads now: its own may hold only what was new, and memory saved since the
+    // turn began is in the summary at best. When that can't be read it is given none: its own may hold what the owner
+    // forgot since.
+    let pack = this.packs.get(row.id)
+    if (row.lane === 'chat' && this.host.context?.chatPackNow) {
+      pack = undefined
       try {
-        whole = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
+        pack = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
       } catch (error) {
         console.warn('the whole pack of a chat turn could not be read after a compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    const pack = (whole ?? this.packs.get(row.id))?.trim()
+    pack = pack?.trim()
     const request = this.store.dispatch(row.id, 1)?.prompt.text.trim()
     const notes = this.store.all('SELECT text, from_message FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NOT NULL ORDER BY id', row.id)
       .map((entry) => ({ text: String(entry.text).trim(), own: botAuthoredNote(entry.from_message as string | null) })).filter((entry) => entry.text)
     const added = notes.filter((note) => !note.own).map((note) => note.text)
     const passed = notes.filter((note) => note.own).map((note) => note.text)
     return [
-      '[Mousse] Your context was just summarised to make room. Here again is your memory and what you were asked, so you keep to them. Nothing about the job changed; carry on where you left off.',
+      `[Mousse] Your context was just summarised to make room. Here again is ${pack ? 'your memory and ' : ''}what you were asked, so you keep to ${pack ? 'them' : 'it'}. Nothing about the job changed; carry on where you left off, and do not do again what you already did. If you had already written your answer, it was not sent: what you write next replaces it, so write the whole answer again${pack ? ', in line with this memory' : ''}.`,
       ...(pack ? [pack] : []),
       ...(request ? [`What you were asked:\n${request}`] : []),
       ...(added.length ? [`What the owner added since:\n${added.map((text) => `- ${text}`).join('\n')}`] : []),

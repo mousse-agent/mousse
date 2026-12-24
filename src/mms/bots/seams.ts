@@ -421,6 +421,11 @@ export interface BotContextProvider {
    */
   chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
   /**
+   * The runtime opened a new conversation in place of the one the turn was to go on in: the whole pack, now the turn's
+   * own (a continuation sends it again), and the running epoch goes on from it.
+   */
+  chatReplaced?(input: Omit<BotChatContextInput, 'start' | 'keep'>): BotChatContext
+  /**
    * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
    * cleared context (`/clear`, a runtime compaction).
    */

@@ -247,6 +247,7 @@ export class CodexAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      ...(host.bridge?.replacement ? { replacement: host.bridge.replacement } : {}),
       headEntryId,
       history,
       // SPEC §15.2/§15.3: the Mousse MCP server in the thread's config, the session instructions as
@@ -299,6 +300,10 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onHeartbeat: () => ctl.heartbeat(),
       onLineEdits: (lines) => sink.lineEdits(lines),
+      onCompaction: (phase) => {
+        ctl.heartbeat()
+        sink.compaction(phase)
+      },
       onRetry: (attempt, detail) => {
         ctl.heartbeat()
         sink.retry(attempt, detail)

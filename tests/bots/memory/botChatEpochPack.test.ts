@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { botMessageRowText } from '../../../src/shared/bots/personal/botMessages'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, IN_FLIGHT_ROWS_LINE, SITUATION_UPDATE_HEADING } from '../../../src/mms/bots/memory/contextPack'
+import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, GROUP_TURN_PACK, IN_FLIGHT_ROWS_LINE, SITUATION_UPDATE_HEADING } from '../../../src/mms/bots/memory/contextPack'
 import { type BotChatEpoch, type BotChatEpochEnd } from '../../../src/mms/bots/memory/contextBudget'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
 import { disposeFixtures, memoryFixture } from './memoryFixture'
@@ -169,5 +169,60 @@ describe('a message another chat turn is answering stays out of the pack until t
     const text = packs.chatPackNow({ botId: 'ada', activationId: 'n1' })
     expect(text).not.toContain('Start the fix thread.')
     expect(text).toContain(IN_FLIGHT_ROWS_LINE)
+  })
+})
+
+describe('a running epoch whose conversation the runtime replaced', () => {
+  const replaced = (packs: ReturnType<typeof setup>['packs'], activationId: string) => packs.chatReplaced({ botId: 'ada', activationId, selection: SEL })
+
+  it('gives core memory, the summary, the recent chat and the situation as they are now, once; later turns add only what is new', async () => {
+    const handed: string[][] = []
+    const { fx, packs, turn, settle, epoch } = setup(undefined, { rowsHanded: (_id, rows) => { handed.push(rows.map((row) => row.text)) } })
+    for (let i = 0; i < 8; i++) fx.message({ botId: 'ada', id: `o-${i}`, author: 'owner', text: `Long ${i}. ${'word '.repeat(1_500)}`, activationId: `b${i}` })
+    const first = await turn('a1')
+    await settle('a1')
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: 'Never merge on a Friday.', activationId: 'a1' })
+    fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'Work report: the flat is booked.', activationId: 'w1' })
+    fx.message({ botId: 'ada', id: 'o9', author: 'owner', text: 'The new message.', activationId: 'a2' })
+    const delta = await turn('a2')
+    expect(delta.fresh).toBe(false)
+    expect(delta.text).not.toContain('Never merge on a Friday.')
+    const given = replaced(packs, 'a2')
+    expect(given).toMatchObject({ fresh: false, epochId: first.epochId })
+    for (const part of [BOT_MEMORY_PROTOCOL, BOT_EPOCH_PROTOCOL_LINE, 'Never merge on a Friday.', 'Chat summary', 'Recent chat (oldest first):', 'Situation:']) expect(given.text).toContain(part)
+    // Every row it holds is named, so a turn that reads someone else's words this way counts as having read them.
+    expect(handed.at(-1)).toContain('Work report: the flat is booked.')
+    // Once: the report the update held is in the recent chat, and the turn's own message is its request.
+    expect(given.text.split('Work report: the flat is booked.')).toHaveLength(2)
+    expect(given.text).not.toContain('The new message.')
+    // A continuation of the turn sends the same text again.
+    expect((await turn('a2', undefined, false)).text).toBe(given.text)
+    await settle('a2')
+    fx.message({ botId: 'ada', id: 'r2', author: 'bot', kind: 'run_report', text: 'Work report: the car is booked.', activationId: 'w2' })
+    const next = await turn('a3')
+    expect(next.epochId).toBe(first.epochId)
+    expect(next.text).toContain('the car is booked.')
+    for (const held of ['the flat is booked.', 'Never merge on a Friday.', 'Chat summary']) expect(next.text).not.toContain(held)
+    expect(epoch()?.ended).toBeUndefined()
+  })
+
+  it('an epoch that ended meanwhile stays ended, and the turn still has the whole pack', async () => {
+    const { fx, packs, turn, settle, epoch } = setup()
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: 'Never merge on a Friday.', activationId: 'a0' })
+    await turn('a1')
+    await settle('a1')
+    await turn('a2')
+    packs.endChatEpoch('ada', 'cleared')
+    expect(replaced(packs, 'a2').text).toContain('Never merge on a Friday.')
+    expect(epoch()?.ended).toBe('cleared')
+  })
+
+  it('a Group turn is given nothing of the owner\'s, and another bot\'s memory never shows', async () => {
+    const { fx, packs, turn } = setup(undefined, { scopedTurn: (_bot, id) => id === 'g1' })
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: 'Never merge on a Friday.', activationId: 'a0' })
+    fx.store.save('eve', { lane: 'chat', kind: 'owner', text: 'Eve only.', activationId: 'e0' })
+    await turn('a1')
+    expect(replaced(packs, 'g1').text).toBe(GROUP_TURN_PACK)
+    expect(replaced(packs, 'a1').text).not.toContain('Eve only.')
   })
 })
