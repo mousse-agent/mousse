@@ -51,17 +51,6 @@
       "expiresAt": "2026-12-24T09:53:10.628Z"
     },
     {
-      "task": "phone-picture-fits-page",
-      "session": "pc-0db3bc-36c81e",
-      "machine": "pc-0db3bc",
-      "branch": "phone-picture-fits-page",
-      "paths": [
-        "src/main/browser/NativeTabs.ts"
-      ],
-      "claimedAt": "2026-12-24T21:50:03.195Z",
-      "expiresAt": "2026-12-24T23:50:03.195Z"
-    },
-    {
       "task": "pictures-stay",
       "session": "pc-0db3bc-986cbc",
       "machine": "pc-0db3bc",
