@@ -4165,14 +4165,15 @@ export class NetEngineService implements EngineDirectoryPort {
       { details: { reason: 'needs_update' } }
     )
   }  /**
-   * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
-   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   * Opens one live view of a browser there, as bulk, so its pictures go behind chat, calls and terminals: a thread's on
+   * a `mousse.rpc` stream of the pairing's thread lane (`THREAD_VIEW_STREAM_METHOD`), a bot's on `mousse.botview`.
    */
-  openThreadView(node: NodeId): EngineStream {
+  openBrowserView(node: NodeId, whose: 'thread' | 'bot'): EngineStream {
     const started = this.started
     if (!started || !started.peers.serving(node) || this.isPhone(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
-    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
+    const { connection } = started.sessions.client(node)
+    return whose === 'bot' ? connection.open('mousse.botview') : connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
 
   client(node: NodeId): EngineClient {

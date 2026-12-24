@@ -311,11 +311,10 @@ describe('a window’s calls about a bot of another computer', () => {
       loading: false, canGoBack: false, canGoForward: false
     }])
     const capture = vi.spyOn(host, 'captureFrame').mockResolvedValue({
-      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png'
+      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png', viewport: { width: 400, height: 300 }
     })
     const input = vi.spyOn(host, 'sendInput').mockResolvedValue({ tabId, threadId, documentVersion })
     const view = () => viewer.dispatch('bots.remote.browserView', { botId: q })
-    const target = { botId: q, tabId, documentVersion }
     try {
       const initial = await view()
       expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
@@ -323,12 +322,13 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(initial.frame.control).toBeUndefined()
       await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
       const { frame } = await view()
+      const target = { botId: q, tabId, documentVersion: frame.documentVersion }
       const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
       expect(held.held).toBe(true)
       const from = fabric.crossed.length
       let dropped = false
       fabric.decide = row => {
-        if (row.from !== owner.endpoint || row.method !== 'bots.browser.control' || row.header.t !== 'result') return
+        if (row.from !== owner.endpoint || row.method !== 'bots.browser.send' || row.header.t !== 'result') return
         fabric.decide = undefined
         dropped = true
         viewer.kill()
@@ -343,7 +343,7 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(await reply).toMatchObject({ code: 'computer_offline' })
       await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
       expect((await view()).frame.control.held).toBe(false)
-      expect(sent(from).filter(method => method === 'bots.browser.control')).toHaveLength(1)
+      expect(sent(from).filter(method => method === 'bots.browser.send')).toHaveLength(1)
       expect(input).toHaveBeenCalledTimes(1)
     } finally {
       fabric.decide = undefined

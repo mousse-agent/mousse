@@ -134,8 +134,6 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.offers.outcome': { botId, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered' },
-    'bots.browser.control': { botId, tabId: 'a', op: 'take', epoch: 1, documentVersion: 1 },
-    'bots.browser.view': { botId },
     'bots.browser.get': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
     'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },

@@ -9,11 +9,8 @@ export const REMOTE_THREAD_BROWSER_METHODS = ['threads.remote.browserView', 'thr
 
 export const MAX_REMOTE_BROWSER_TABS = 48
 export const MAX_REMOTE_BROWSER_TITLE_LENGTH = 64
-export const MAX_REMOTE_BROWSER_PART_CHARS = 40 * 1024
 export const MAX_REMOTE_BROWSER_FRAME_BYTES = BROWSER_HOST_MAX_FRAME_BYTES
 export const MAX_REMOTE_BROWSER_FRAME_BASE64_CHARS = Math.ceil(MAX_REMOTE_BROWSER_FRAME_BYTES / 3) * 4
-export const MAX_REMOTE_BROWSER_PARTS = Math.ceil(MAX_REMOTE_BROWSER_FRAME_BASE64_CHARS / MAX_REMOTE_BROWSER_PART_CHARS) + 1
-export const MAX_REMOTE_BROWSER_EDGE = 8192
 export const MAX_REMOTE_BROWSER_TEXT = BROWSER_HOST_MAX_INPUT_TEXT_LENGTH
 export const MAX_REMOTE_BROWSER_DELTA = BROWSER_HOST_MAX_WHEEL_DELTA
 export const REMOTE_BOT_BROWSER_KEYS = BROWSER_HOST_INPUT_KEYS
@@ -72,7 +69,6 @@ export type RemoteBotBrowserControlParams = {
 
 const TAB_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 const REQUEST_ID_RE = /^[A-Za-z0-9:_-]{1,160}$/
-const MAX_ASK_REASON_LENGTH = 500
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -81,13 +77,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (proto !== Object.prototype && proto !== null) return false
   for (const key of Object.keys(value)) {
     if (FORBIDDEN_KEYS.has(key)) return false
-  }
-  return true
-}
-
-function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
-  for (const key of Object.keys(record)) {
-    if (!allowed.includes(key)) return false
   }
   return true
 }
@@ -101,33 +90,6 @@ export function isRemoteBrowserTabId(value: unknown): value is string {
 }
 
 export const parseRemoteBrowserInput = parseBrowserHostInput
-
-export function parseRemoteBrowserAsk(value: unknown): RemoteBotBrowserAsk | null {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['requestId', 'reason'])) return null
-  if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) return null
-  if (typeof value.reason !== 'string' || value.reason.length === 0 || value.reason.length > MAX_ASK_REASON_LENGTH) return null
-  return { requestId: value.requestId, reason: value.reason }
-}
-
-export function parseRemoteBrowserControl(value: unknown): RemoteBotBrowserControl | null {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['epoch', 'held'])) return null
-  if (!isPositiveInt(value.epoch) || typeof value.held !== 'boolean') return null
-  return { epoch: value.epoch, held: value.held }
-}
-
-export function parseRemoteBrowserTabs(value: unknown): RemoteBotBrowserTab[] | null {
-  if (!Array.isArray(value) || value.length > MAX_REMOTE_BROWSER_TABS) return null
-  const tabs: RemoteBotBrowserTab[] = []
-  const seen = new Set<string>()
-  for (const entry of value) {
-    if (!isPlainRecord(entry) || !hasOnlyKeys(entry, ['id', 'title'])) return null
-    if (!isRemoteBrowserTabId(entry.id) || seen.has(entry.id)) return null
-    if (typeof entry.title !== 'string' || Array.from(entry.title).length > MAX_REMOTE_BROWSER_TITLE_LENGTH) return null
-    seen.add(entry.id)
-    tabs.push({ id: entry.id, title: entry.title })
-  }
-  return tabs
-}
 
 export function parseRemoteBrowserControlAction(
   value: unknown
@@ -149,118 +111,6 @@ export function parseRemoteBrowserControlAction(
     return { tabId: value.tabId, epoch: value.epoch, documentVersion: value.documentVersion, op: 'input', input }
   }
   return null
-}
-
-export interface RemoteBrowserFrameAssembler {
-  push(chunk: unknown): boolean
-  finish(raw: unknown, requestedTabId?: string): RemoteBotBrowserViewResult | null
-  clear(): void
-}
-
-/**
- * Strictly reassembles ordered base64 progress chunks from `bots.browser.view` and validates final metadata,
- * part count, byte limit, canonical base64, and JPEG/PNG magic bytes. Holds chunks in memory only for the
- * lifetime of one call; always call `clear()` in a `finally` block.
- */
-export function createRemoteBrowserFrameAssembler(): RemoteBrowserFrameAssembler {
-  let parts: string[] = []
-  let totalChars = 0
-  let failed = false
-
-  const clear = (): void => {
-    parts = []
-    totalChars = 0
-    failed = false
-  }
-
-  return {
-    push(chunk: unknown): boolean {
-      if (failed) return false
-      if (!isPlainRecord(chunk) || !hasOnlyKeys(chunk, ['part', 'data'])) {
-        failed = true
-        parts = []
-        return false
-      }
-      if (chunk.part !== parts.length || parts.length >= MAX_REMOTE_BROWSER_PARTS) {
-        failed = true
-        parts = []
-        return false
-      }
-      if (typeof chunk.data !== 'string' || chunk.data.length === 0 || chunk.data.length > MAX_REMOTE_BROWSER_PART_CHARS) {
-        failed = true
-        parts = []
-        return false
-      }
-      const nextTotal = totalChars + chunk.data.length
-      if (nextTotal > MAX_REMOTE_BROWSER_FRAME_BASE64_CHARS) {
-        failed = true
-        parts = []
-        return false
-      }
-      parts.push(chunk.data)
-      totalChars = nextTotal
-      return true
-    },
-
-    finish(raw: unknown, requestedTabId?: string): RemoteBotBrowserViewResult | null {
-      try {
-        if (failed || !isPlainRecord(raw) || !hasOnlyKeys(raw, ['tabs', 'frame'])) return null
-        const tabs = parseRemoteBrowserTabs(raw.tabs)
-        if (!tabs) return null
-        if (raw.frame === undefined) {
-          return parts.length === 0 ? { tabs } : null
-        }
-        const meta = raw.frame
-        if (!isPlainRecord(meta) || !hasOnlyKeys(meta, ['tabId', 'mimeType', 'width', 'height', 'documentVersion', 'parts', 'control', 'ask'])) {
-          return null
-        }
-        if (!isRemoteBrowserTabId(meta.tabId)) return null
-        if (requestedTabId !== undefined && meta.tabId !== requestedTabId) return null
-        if (!tabs.some((tab) => tab.id === meta.tabId)) return null
-        if (meta.mimeType !== 'image/jpeg' && meta.mimeType !== 'image/png') return null
-        if (!isPositiveInt(meta.width, MAX_REMOTE_BROWSER_EDGE) || !isPositiveInt(meta.height, MAX_REMOTE_BROWSER_EDGE)) {
-          return null
-        }
-        if (!isPositiveInt(meta.documentVersion)) return null
-        if (!isPositiveInt(meta.parts, MAX_REMOTE_BROWSER_PARTS) || meta.parts !== parts.length) return null
-        let control: RemoteBotBrowserControl | undefined
-        if (meta.control !== undefined) {
-          const parsed = parseRemoteBrowserControl(meta.control)
-          if (!parsed) return null
-          control = parsed
-        }
-        let ask: RemoteBotBrowserAsk | undefined
-        if (meta.ask !== undefined) {
-          const parsed = parseRemoteBrowserAsk(meta.ask)
-          if (!parsed) return null
-          ask = parsed
-        }
-        const data = parts.join('')
-        if (!data || data.length > MAX_REMOTE_BROWSER_FRAME_BASE64_CHARS || !isCanonicalBase64(data)) return null
-        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
-        const bytes = (data.length / 4) * 3 - padding
-        if (bytes < 1 || bytes > MAX_REMOTE_BROWSER_FRAME_BYTES) return null
-        if (imageTypeOfBase64(data) !== meta.mimeType) return null
-        return {
-          tabs,
-          frame: {
-            tabId: meta.tabId,
-            mimeType: meta.mimeType,
-            width: meta.width,
-            height: meta.height,
-            documentVersion: meta.documentVersion,
-            data,
-            ...(control ? { control } : {}),
-            ...(ask ? { ask } : {})
-          }
-        }
-      } finally {
-        clear()
-      }
-    },
-
-    clear
-  }
 }
 
 /** Validates a fully assembled frame returned across the local IPC boundary before displaying it. */

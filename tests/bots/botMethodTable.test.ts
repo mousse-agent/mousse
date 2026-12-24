@@ -50,13 +50,12 @@ describe('the bot method table', () => {
   it('lets a Use device chat, answer, stop and read, and keeps every other remote action for Full', () => {
     expect(Object.fromEntries(REMOTE_BOT_METHOD_NAMES.map((name) => [name, rows[name].level]))).toEqual({
       'bots.get': 'use',
-      'bots.browser.control': 'full',
-      'bots.browser.view': 'use',
       'bots.browser.get': 'use',
       'bots.browser.hold': 'full',
       'bots.browser.resume': 'full',
       'bots.browser.send': 'full',
-      'bots.browser.tab': 'full',
+      // Showing another tab in its own view; Close asks for Full in the row itself.
+      'bots.browser.tab': 'use',
       'bots.chat.list': 'use',
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
