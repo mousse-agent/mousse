@@ -43,7 +43,8 @@ const row = (seq: number, author: 'bot' | 'owner', text: string, cards?: BotChat
   seq, id: `m${seq}`, at: new Date(now - (10 - seq) * 60_000).toISOString(), author, kind: 'text', chips: [],
   ...(cards ? { text: `${text}\n\n${plainCards(cards)}`, plainFrom: text.length, cards } : { text })
 })
-const LONG = 'I looked at your week: you stamped on Thursday, skipped minoxidil on Friday morning as planned, and stretched four days out of seven, which is a good start for the first week of the new routine.'
+// Its last line is about half full, so the time has room on it in a wider font too (a computer without the app's font).
+const LONG = 'I looked at your week: you stamped on Thursday, skipped minoxidil on Friday morning as planned, and stretched four days out of seven, which is a good start.'
 const MESSAGES: BotChatMessage[] = [
   row(1, 'owner', 'Remind me to derma stamp on Thursdays at 9pm and minoxidil every day at 9am.'),
   row(2, 'bot', 'Here are your reminders.', CARDS),

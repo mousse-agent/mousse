@@ -222,7 +222,6 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     candidate,
     input,
     codeInput,
-    dismiss,
     back,
     chooseServer,
     discover,

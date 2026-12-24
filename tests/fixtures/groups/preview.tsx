@@ -75,6 +75,7 @@ const panels: Record<string, Panel> = {
 useChatsStore.getState().activate('preview')
 const creating = [
   'new-group',
+  'join-side',
   'zero',
   'ready',
   'server',
@@ -118,6 +119,11 @@ if (inviting) {
 }
 if (creating) {
   const creation = api.enableCreation()
+  // Both sides, as the services offer them today: none can add agents yet.
+  if (mode === 'new-group' || mode === 'join-side') {
+    enableJoin(api)
+    delete creation.addsAgents
+  }
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
   if (mode === 'signin') creation.signedIn = false
   if (mode === 'pending' || mode === 'pending-slow') creation['groups.create'] = () => new Promise(() => {})
@@ -179,11 +185,12 @@ if (creating || inviting || joining) {
     await frame()
   }
   const primary = '.group-creation .modal-footer .settings-btn:last-child'
-  if (creating) await click('[aria-label="Create a new Group"]')
+  if (creating) await click('[aria-label="Create or Join"]')
+  if (mode === 'join-side') await click('#group-entry-join-tab')
   if (mode === 'invite-created') {
     await type('Group name', 'atlas-launch')
     await click(primary)
-  } else if (creating && mode !== 'new-group' && mode !== 'zero' && mode !== 'latency' && mode !== 'full') {
+  } else if (creating && !['new-group', 'join-side', 'zero', 'latency', 'full'].includes(mode)) {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
@@ -217,7 +224,7 @@ if (creating || inviting || joining) {
   }
   if (joining) {
     const next = '.group-join .ui-btn-primary'
-    await click('[aria-label="Join Group"]')
+    await click('[aria-label="Create or Join"]')
     if (mode !== 'join') {
       await type('Group invitation', exampleInvite)
       await click(next)
