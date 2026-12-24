@@ -24,6 +24,9 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * turn that is the silent marker, whole: the turn posts nothing. A reply older than a bot message the chat already
  * holds is never shown: it was posted already.
  *
+ * Where it shows: at the chat's end, until the owner writes again. What the owner sends after its first words goes under
+ * them (`place`), so the words of a turn that still works never sit below newer messages.
+ *
  * How it ends:
  * - its message is posted (a bot message of the same activation, after the reply began): it goes at once, even when
  *   the message comes before its first frame, and a late update of that reply never brings it back;
@@ -34,12 +37,23 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  *   when this window cannot tell how a turn ended, it never claims a Stop.
  */
 
+/** Where a reply's first words came in its chat: the owner's messages that were not there yet go under them. */
+export interface BotReplyPlace {
+  /** The reply message it stands for. */
+  messageId: string
+  /** The newest chat message held then. */
+  afterSeq: number
+  /** The owner's messages still being sent then, by row id: they were above the words, whatever seq they get. */
+  sending: readonly string[]
+}
+
 interface LiveReply {
   /** The reply message it follows. */
   messageId: string
   text: string
   /** When its first words came (ISO): where a stopped reply sits among the chat's rows. */
   startedAt: string
+  place: BotReplyPlace
   /** The chat turn it belongs to, once the bot's summary has named it. */
   activationId?: string
   /** Whether the turn answers another bot. */
@@ -106,6 +120,8 @@ interface Sources {
   bots(): readonly BotSummary[]
   /** The chat messages held for a bot. */
   messages(botId: string): readonly BotChatMessage[]
+  /** The owner's messages to a bot still being sent. */
+  sending?(botId: string): readonly BotChatMessage[]
 }
 let sources: Sources = { bots: () => [], messages: () => [] }
 
@@ -224,7 +240,8 @@ function flush(): void {
     } else {
       // A new reply of the turn (after a thought, or the next dispatch) replaces the one before.
       const activationId = update.activationId ?? bot?.chat?.activationId ?? (current && !current.ended ? current.activationId : undefined)
-      const reply: LiveReply = { ...update, startedAt: new Date().toISOString(), ...(activationId ? { activationId } : {}) }
+      const place = { messageId: update.messageId, afterSeq: update.afterSeq, sending: (sources.sending?.(botId) ?? []).map((message) => message.id) }
+      const reply: LiveReply = { ...update, startedAt: new Date().toISOString(), place, ...(activationId ? { activationId } : {}) }
       // Its message was posted before this frame: it never shows beside it.
       if (answered(botId, reply)) {
         finish(botId, reply.messageId)
@@ -479,9 +496,9 @@ export function useBotLiveReply(botId: string): { messageId: string; text: strin
   return useBot(botId, () => replies.get(botId))
 }
 
-/** Whether `botId` has a reply being written: renders only when that changes. */
-export function useHasBotLiveReply(botId: string): boolean {
-  return useBot(botId, () => replies.has(botId))
+/** Where the reply `botId` is writing began; the same object for all of a reply, so it renders nothing as the words grow. */
+export function useBotReplyPlace(botId: string): BotReplyPlace | undefined {
+  return useBot(botId, () => replies.get(botId)?.place)
 }
 
 const NO_CUTS: BotCutReply[] = []
