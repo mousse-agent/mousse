@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
+- In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
@@ -15,7 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
 - When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
 - Settings, Speech is now one short page. Picking a model also picks where it runs: on this computer, on another of yours, or online. "Browse all models" lists every model with its languages, size or price, and one click downloads it or switches to it. Voice chat's settings moved here from Pill.
-- OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both.
+- OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both and make saving a key take a minute.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
 - When this computer is so busy that Mousse stops for a while, Mousse now waits for it and your running work goes on. Before, it was restarted just as it came back, and everything running was cut off.
 - The + beside Groups is now Create or Join: one window with a tab for each, and what you typed stays when you switch. The Join button that was easy to press by mistake is gone.
@@ -567,6 +569,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread you stopped no longer shows as working when you open it again while a message still waits in it.
 - Saved threads can take less space on disk. Quit Mousse and stop its service, then run `mousse-cli engine compress-threads`. Older versions can't open a compressed thread until you run `mousse-cli engine restore-threads`.
 - On Linux, starting Mousse at login now works when it was set up from the AppImage. Before, Mousse didn't start at the next login. If you set it up that way, run `service install` once more.
+- A new chat you stop while its worktree is being made runs again with your next message. Chats that were already stuck with "Thread workspace requires restore or recovery" work again too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

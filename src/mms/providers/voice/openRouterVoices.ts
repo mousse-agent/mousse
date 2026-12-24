@@ -13,6 +13,7 @@ const PRICES = { '/audio/transcriptions/models': '/models?output_modalities=tran
 type ListPath = (typeof LISTS)[number]
 /** Voice models change rarely, and the lists are large. */
 const REFRESH_MS = 60 * 60_000
+const READ_TIMEOUT_MS = 20_000
 /** Models that take a whole file of requests and answer hours later. */
 const BATCH = /:batch$/
 
@@ -99,6 +100,7 @@ export class OpenRouterVoices {
   private lists: CacheFile['lists'] | undefined
   private prices: NonNullable<CacheFile['prices']> = {}
   private byId = new Map<string, ListedVoiceModel>()
+  private readonly reading = new Map<string, Promise<void>>()
 
   constructor(private readonly path: string) {}
 
@@ -143,41 +145,50 @@ export class OpenRouterVoices {
   }
 
   /**
-   * Reads each list again when its saved one is old, and calls `changed` as soon as one is in: neither waits for the
-   * other, which may never answer. A list that cannot be read, or comes back empty, leaves its saved models as they are
-   * and is asked again at the next refresh.
+   * Reads each list again when its saved one is old, and calls `changed` as soon as one is in: none waits for another,
+   * which may never answer. A list still being read is not asked for twice. One that cannot be read, or comes back
+   * empty, leaves its saved models as they are and is asked again at the next refresh.
    */
-  async refresh(baseUrl: string, signal: AbortSignal, changed: () => void): Promise<void> {
+  async refresh(baseUrl: string, stopped: AbortSignal, changed: () => void): Promise<void> {
     const saved = this.load()
     const now = Date.now()
-    const isOld = (list: { readAt: number } | undefined): boolean => now < (list?.readAt ?? 0) || now - (list?.readAt ?? 0) >= REFRESH_MS
-    const read = async (path: string, keep: (body: unknown) => boolean): Promise<void> => {
-      try {
-        const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
-        const body: unknown = response.ok ? await response.json() : undefined
-        if (signal.aborted || !response.ok || !keep(body)) return
-      } catch {
-        return
-      }
-      this.join()
-      atomicWriteJsonSync(this.path, { version: 1, lists: this.lists ?? {}, prices: this.prices } satisfies CacheFile)
-      changed()
+    const again = (path: string, list: { readAt: number } | undefined, keep: (body: unknown, readAt: number) => boolean): Promise<void> | undefined => {
+      const readAt = list?.readAt ?? 0
+      if (!this.reading.has(path) && now >= readAt && now - readAt < REFRESH_MS) return undefined
+      const reading = this.reading.get(path) ?? this.read(baseUrl, path, stopped, keep, changed).finally(() => this.reading.delete(path))
+      this.reading.set(path, reading)
+      return reading
     }
     await Promise.all([
-      ...LISTS.filter((path) => isOld(saved[path])).map((path) =>
-        read(path, (body) => {
+      ...LISTS.map((path) =>
+        again(path, saved[path], (body, readAt) => {
           const models = readRows(body)
-          if (models.length > 0) this.lists = { ...this.lists, [path]: { readAt: now, models } }
+          if (models.length > 0) this.lists = { ...this.lists, [path]: { readAt, models } }
           return models.length > 0
         })
       ),
-      ...LISTS.filter((path) => isOld(this.prices[path])).map((path) =>
-        read(PRICES[path], (body) => {
+      ...LISTS.map((path) =>
+        again(PRICES[path], this.prices[path], (body, readAt) => {
           const models = readPrices(path, body)
-          if (models.length > 0) this.prices = { ...this.prices, [path]: { readAt: now, models } }
+          if (models.length > 0) this.prices = { ...this.prices, [path]: { readAt, models } }
           return models.length > 0
         })
       )
     ])
+  }
+
+  private async read(baseUrl: string, path: string, stopped: AbortSignal, keep: (body: unknown, readAt: number) => boolean, changed: () => void): Promise<void> {
+    const signal = AbortSignal.any([stopped, AbortSignal.timeout(READ_TIMEOUT_MS)])
+    const readAt = Date.now()
+    try {
+      const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, { headers: { Accept: 'application/json' }, signal })
+      const body: unknown = response.ok ? await response.json() : undefined
+      if (signal.aborted || !response.ok || !keep(body, readAt)) return
+    } catch {
+      return
+    }
+    this.join()
+    atomicWriteJsonSync(this.path, { version: 1, lists: this.lists ?? {}, prices: this.prices } satisfies CacheFile)
+    changed()
   }
 }

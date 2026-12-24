@@ -243,7 +243,7 @@ describe('OpenRouter and addresses the person added', () => {
     web[`${OR}/audio/speech`] = audio
     web[`${OR}/audio/transcriptions`] = words
     await service.setApiKey('openrouter', 'sk-or-test')
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     requests = []
   }
 
@@ -271,7 +271,7 @@ describe('OpenRouter and addresses the person added', () => {
     service.stop()
     for (const url of Object.keys(web)) if (url.endsWith('/models')) delete web[url]
     service = new ProviderAuthService(join(dir, 'auth.json'))
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(listed('speak', [openRouter])).toHaveLength(3)
     expect(service.voiceModels([openRouter]).find((model) => model.modelId === 'sesame/csm-1b')!.can.speak!.maxChars).toBe(200)
     await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'gone/tts', text: 'Hi', voice: 'saved' })
@@ -286,12 +286,12 @@ describe('OpenRouter and addresses the person added', () => {
     rmSync(join(dir, 'openrouter-voices.json'))
     service.stop()
     service = new ProviderAuthService(join(dir, 'auth.json'))
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(requests.map((request) => request.url).filter((url) => url.includes('/audio/'))).toEqual([])
     expect(service.voiceModels([openRouter])).toEqual([])
     // What "Continue with OpenRouter" saves.
     await service.credentials.modify('openrouter', async () => ({ type: 'oauth', access: 'sk-or-browser', refresh: '', expires: Number.MAX_SAFE_INTEGER }))
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(listed('speak', [openRouter])).toHaveLength(3)
     await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'sesame/csm-1b', text: 'Hi' })
     expect(requests.at(-1)).toMatchObject({ url: `${OR}/audio/speech`, authorization: 'Bearer sk-or-browser' })
@@ -336,17 +336,17 @@ describe('OpenRouter and addresses the person added', () => {
     rmSync(voiceFile())
     restart()
     web[lists[1]] = bad
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(offeredNow()).toEqual([1, 0])
     // The same with an old saved list of each: neither is lost.
     for (const list of Object.values(saved.lists) as Array<{ readAt: number }>) list.readAt = 1
     writeFileSync(voiceFile(), JSON.stringify(saved))
     restart()
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(offeredNow()).toEqual([1, 3])
     requests = []
     web[lists[1]] = good
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(requests.map((request) => request.url).filter((url) => url.includes('/audio/'))).toEqual([lists[1]])
     expect(offeredNow()).toEqual([1, 3])
   })
@@ -361,14 +361,41 @@ describe('OpenRouter and addresses the person added', () => {
     web[`${OR}${silent}`] = (init: RequestInit | undefined) => new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
     const told = vi.fn()
     service.onCatalogChanged(told)
-    const refreshing = service.refreshDynamicModels()
+    const reading = service.refreshVoices()
+    // What saving a key waits for ends while the list is still silent.
+    await service.refreshDynamicModels()
     await vi.waitFor(() => expect(offeredNow()).toEqual(offered))
     expect(told).toHaveBeenCalled()
-    // Ends the wait, as the time limit does.
     service.stop()
-    await refreshing
+    await reading
     restart()
     expect(offeredNow()).toEqual(offered)
+  })
+
+  it('gives up on a silent list before long, and asks for it again at the next refresh', async () => {
+    const list = `${OR}/audio/speech/models`
+    await signInToOpenRouter()
+    rmSync(voiceFile())
+    restart()
+    const good = web[list]
+    const limits: AbortController[] = []
+    const limit = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => (limits.push(new AbortController()), limits.at(-1)!.signal))
+    onTestFinished(() => limit.mockRestore())
+    web[list] = (init: RequestInit | undefined) => new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
+    const reading = service.refreshVoices()
+    await vi.waitFor(() => expect(offeredNow()).toEqual([1, 0]))
+    requests = []
+    // Another refresh meanwhile does not ask twice.
+    const second = service.refreshVoices()
+    for (const one of limits) one.abort(new Error('too long'))
+    await Promise.all([reading, second])
+    expect(limit.mock.calls.map(([ms]) => ms)).toContain(20_000)
+    const asked = () => requests.map((request) => request.url).filter((url) => url.includes('/audio/'))
+    expect(asked()).toEqual([])
+    web[list] = good
+    await service.refreshVoices()
+    expect(asked()).toEqual([list])
+    expect(offeredNow()).toEqual([1, 3])
   })
 
   it('still speaks when the saved list is damaged in places, and reads that list again', async () => {
@@ -383,7 +410,7 @@ describe('OpenRouter and addresses the person added', () => {
     expect(offeredNow()).toEqual([1, 1])
     await service.synthesizeSpeech({ providerId: 'openrouter', modelId: 'hexgrad/kokoro-82m', text: 'Hi', voice: 'af_heart' })
     expect(JSON.parse(String(requests.at(-1)!.body))).toMatchObject({ model: 'hexgrad/kokoro-82m', voice: 'af_heart' })
-    await service.refreshDynamicModels()
+    await service.refreshVoices()
     expect(offeredNow()).toEqual([1, 3])
   })
 

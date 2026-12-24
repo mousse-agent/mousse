@@ -38,6 +38,22 @@ describe('Browse all models', () => {
     expect(place('This computer')!.textContent).toBe(`This computer${models().length}`)
   })
 
+  it('fills in the online models that come in while it is open, also when a second list comes late', async () => {
+    await openPage()
+    await opened()
+    const listed = async (voices: string, online: VoiceModel[]) => {
+      fakes.online = online
+      await act(async () => {
+        fakes.providersChanged(voices)
+        await vi.advanceTimersByTimeAsync(900)
+      })
+      return place('OpenRouter')?.textContent
+    }
+    expect(place('OpenRouter')).toBeFalsy()
+    expect(await listed('first list', ONLINE.slice(0, 2))).toBe('OpenRouter2')
+    expect(await listed('both lists', ONLINE)).toBe(`OpenRouter${ONLINE.length}`)
+  })
+
   it('uses a ready model with one click, and closes', async () => {
     fakes.ready = ['moonshine-base', 'whisper-small']
     await openPage({ dictation: BASE })

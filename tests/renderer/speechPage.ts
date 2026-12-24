@@ -10,6 +10,7 @@ import { useModelStates } from '../../src/renderer/speechModels/modelStates'
 import { SpeechHost } from '../../src/renderer/speechModels/SpeechHost'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { DictationSelection } from '../../src/shared/dictation'
+import type { ProviderSnapshotsEvent } from '../../src/shared/harness/status'
 import type { LocalModelState, LocalModelStatus } from '../../src/shared/localModels'
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
 import type { VoiceModel } from '../../src/shared/voiceModels'
@@ -41,7 +42,9 @@ export const fakes = {
   cancel: vi.fn(async (_modelId: string) => undefined),
   remove: vi.fn(async (modelId: string): Promise<LocalModelStatus> => ({ modelId, state: { status: 'not-downloaded' } })),
   progress: (_event: { requestId: string; node: string; data: unknown }): void => undefined,
-  status: (_status: LocalModelStatus): void => undefined
+  status: (_status: LocalModelStatus): void => undefined,
+  /** Tells every open list that the providers changed; `voices` stands for their voice models. */
+  providersChanged: (_voices: string): void => undefined
 }
 
 export const studioOffer = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -80,11 +83,14 @@ export function setUpPage(): void {
   fakes.download.mockImplementation(() => new Promise(() => undefined))
   const listeners = new Set<(status: LocalModelStatus) => void>()
   fakes.status = (status) => listeners.forEach((listener) => listener(status))
+  const watching = new Set<(event: ProviderSnapshotsEvent) => void>()
+  fakes.providersChanged = (voices) => watching.forEach((listener) => listener({ scope: { kind: 'device' }, snapshots: [], voices }))
   const list = async () => fakes.ready.map((modelId) => ({ modelId, state: { status: 'downloaded' } }))
   const onStatus = (listener: (status: LocalModelStatus) => void) => (listeners.add(listener), () => listeners.delete(listener))
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     'platformRequest.request': async (method: string, call: RemoteCall) => (method === 'speech.remote.call' ? fakes.studio(call) : undefined),
     'speech.onRemoteProgress': (listener: typeof fakes.progress) => ((fakes.progress = listener), () => undefined),
+    'providers.onSnapshots': (listener: (event: ProviderSnapshotsEvent) => void) => (watching.add(listener), () => watching.delete(listener)),
     'settings.getOptions': async () => ({ llmProviders: [], voiceModels: fakes.online }),
     ...Object.fromEntries(['dictation', 'readAloud'].flatMap((kind) => [
       [`${kind}.localModels`, list],
