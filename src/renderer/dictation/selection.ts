@@ -48,11 +48,20 @@ export function loadDictationSelection(profileId: string): DictationSelection | 
   }
 }
 
+/** Whether a model of this computer or a provider was ever chosen here, also one that was deleted since. */
+export function dictationWasChosen(profileId: string): boolean {
+  try {
+    return localStorage.getItem(profilePreferenceKey(profileId, PREFERENCE_NAME)) !== null
+  } catch {
+    return false
+  }
+}
+
 export function saveDictationSelection(profileId: string, selection: DictationSelection | null): void {
   try {
     const key = profilePreferenceKey(profileId, PREFERENCE_NAME)
-    if (selection) localStorage.setItem(key, JSON.stringify(selection))
-    else localStorage.removeItem(key)
+    // With no model any more, that there was one is kept (`dictationWasChosen`).
+    localStorage.setItem(key, JSON.stringify(selection))
     saveVoiceAbility(profileId, PREFERENCE_NAME, selection?.source === 'provider' ? selection : null)
   } catch {
     /* ignore quota / private mode */

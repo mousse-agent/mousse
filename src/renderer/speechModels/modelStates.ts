@@ -144,6 +144,9 @@ export async function downloadModel(kind: PhoneSpeechKind, node: string | null, 
   return state
 }
 
+const STOPPING_MS = 1_000
+const STOPPING_TRIES = 10
+
 export async function cancelDownload(kind: PhoneSpeechKind, node: string | null, modelId: string): Promise<void> {
   if (!node) return void (await SPEECH_KINDS[kind].api.cancelDownload(modelId).catch(() => undefined))
   const key = askedKey(kind, node, modelId)
@@ -151,7 +154,14 @@ export async function cancelDownload(kind: PhoneSpeechKind, node: string | null,
   running.delete(key)
   setAsked(key, null)
   answered(kind, node, modelId, { status: 'not-downloaded' })
-  await cancelRemoteSpeechDownload(node, kind, modelId).then((state) => answered(kind, node, modelId, state), () => undefined)
+  let state = await cancelRemoteSpeechDownload(node, kind, modelId).catch(() => undefined)
+  // While it is still stopping, that computer says "downloading": it is asked again until it has stopped.
+  for (let tries = 0; state?.status === 'downloading' && tries < STOPPING_TRIES; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, STOPPING_MS))
+    state = await fetchRemoteSpeechOptions(node, kind).then(({ local }) => local.find((model) => model.id === modelId)?.state, () => undefined)
+  }
+  // Started again meanwhile: that download says how it goes.
+  if (state && !running.has(key)) answered(kind, node, modelId, state)
 }
 
 /** Deletes a downloaded model; a failure throws, and the model stays as it was. */

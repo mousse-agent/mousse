@@ -26,7 +26,6 @@ interface PendingRead extends SpokenMessage {
 
 export interface ReadAloudOptions {
   inThread?: boolean
-  node?: string | null
   botId?: string
   surface?: SpeechSurface
   attachments?: SpeechAttachments
@@ -214,8 +213,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       const attachments = options?.attachments
       const botId = options?.botId ?? null
       const threadId = botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId
-      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
-      const route = speechRoute(targetNode, get().selection)
+      const route = speechRoute('readAloud', currentSpeechPreferences(), get().selection)
       const message: SpokenMessage = { markdown, surface, attachments }
       if (!markdownToSpeechText(markdown, { surface, attachments, capabilities: speechCapabilitiesFor(route) })) {
         endSession()
@@ -233,7 +231,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     startStreaming: (key, threadId, speak, lifecycle) => {
       get().syncProfile(useAppStore.getState().profileId)
       endSession()
-      const route = speechRoute(currentSpeechPreferences().readAloudNode, get().selection)
+      const route = speechRoute('readAloud', currentSpeechPreferences(), get().selection)
       if (!route) {
         get().openPicker()
         return null
@@ -274,7 +272,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
     confirmPicker: () => {
       const { pending } = get()
-      const route = speechRoute(currentSpeechPreferences().readAloudNode, get().selection)
+      const route = speechRoute('readAloud', currentSpeechPreferences(), get().selection)
       set({ pickerOpen: false, pending: null })
       if (!pending || !route) return
       beginSession(pending.key, pending.threadId, pending.botId, route, (speakOpts) => speakMessage(route, pending, speakOpts))

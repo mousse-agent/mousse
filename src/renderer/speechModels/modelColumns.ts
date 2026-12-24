@@ -24,7 +24,7 @@ export function priceText(kind: PhoneSpeechKind, price: ModelRow['price']): stri
   if (price === undefined) return ''
   if (price === 'varies') return 'Varies'
   if (price === 0) return 'Free'
-  if (kind === 'dictation') return price < 0.1 ? `$${price.toFixed(3).replace(/0$/, '')}` : `$${price.toFixed(2)}`
+  if (kind === 'dictation') return price < 0.0005 ? 'under $0.001' : price < 0.1 ? `$${price.toFixed(3).replace(/0$/, '')}` : `$${price.toFixed(2)}`
   const cents = price * REPLY_CHARACTERS * 100
   return cents < 0.05 ? 'under 0.1¢' : `${cents.toFixed(1)}¢`
 }

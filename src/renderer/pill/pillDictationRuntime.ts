@@ -29,8 +29,7 @@ export function dictationModel(): DictationRoute | null {
   useDictationStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
   // Also loads the custom words into the local engine.
-  const { dictationNode } = currentSpeechPreferences()
-  return speechRoute(dictationNode, useDictationStore.getState().selection)
+  return speechRoute('dictation', currentSpeechPreferences(), useDictationStore.getState().selection)
 }
 
 /** Claims the microphone for dictation. Throws `MicrophoneInUseError` naming the use that holds it (rule 7). */

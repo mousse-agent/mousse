@@ -70,6 +70,12 @@ function io(signal = new AbortController().signal, active = () => true) {
 }
 
 describe('phone speech jobs', () => {
+  it('lets a phone pick no online model by itself once the chosen dictation model was deleted', async () => {
+    const offer = (chosen: boolean) => runPhoneSpeechJob(job('options', 'dictation'), fakeDeps({ dictationWasChosen: () => chosen }).deps, io().io) as Promise<{ providers: unknown[]; onlyWhenPicked?: unknown[] }>
+    expect((await offer(false)).providers).toHaveLength(1)
+    expect(await offer(true)).toMatchObject({ providers: [], onlyWhenPicked: [{ providerId: 'openai' }] })
+  })
+
   it('tells a phone which online models there are, and nothing a phone does not read', async () => {
     const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
     expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
@@ -382,6 +388,17 @@ describe('phone speech jobs', () => {
       const { io: gone } = io(new AbortController().signal, () => false)
       expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hello' })), fake.deps, gone)).toMatchObject({ ok: false, code: 'failed' })
       expect(signal?.aborted).toBe(true)
+    })
+
+    it('refuses a phone while the chosen computer is gone and only an online model from before it is left, and serves another computer', async () => {
+      const fake = routed()
+      fake.setPreferences({ dictationNode: null, readAloudNode: null, gone: { dictation: MAC, readAloud: MAC }, names: { [MAC]: 'Studio Mac' } })
+      const refusal = { ok: false, code: 'no_model', error: 'Studio Mac is no longer connected. Choose another model.' }
+      expect(await runPhoneSpeechJob(fromPhone(job('transcribe', 'dictation', {}, 'AAAA')), fake.deps, io().io)).toEqual(refusal)
+      expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hello.' })), fake.deps, io().io)).toEqual(refusal)
+      expect([fake.transcribe.mock.calls, fake.synthesizeProvider.mock.calls]).toEqual([[], []])
+      const computer = { ...job('transcribe', 'dictation', {}, 'AAAA'), from: { node: 'nod_laptop', computer: true } }
+      expect(await runPhoneSpeechJob(computer, fake.deps, io().io)).toEqual({ ok: true, text: 'here' })
     })
 
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {

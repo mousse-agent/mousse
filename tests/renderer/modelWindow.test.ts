@@ -6,6 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { takePendingAddProvider, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { priceText } from '../../src/renderer/speechModels/modelColumns'
 import type { VoiceModel } from '../../src/shared/voiceModels'
 import { cells, click, closePage, dialog, fakes, model, models, openPage, pickModel, place, press, setUpPage, studioOffer, STUDIO, theirs, type, type RemoteCall } from './speechPage'
 
@@ -232,6 +233,50 @@ describe('Browse all models', () => {
     expect([...dialog()!.querySelectorAll('.sp-g')].map((title) => title.textContent)).toEqual(['OpenRouter, signed in on Studio. The text of replies is sent to OpenRouter and the model’s maker.'])
     await pickModel('Flash')
     expect(useSpeechPreferences.getState().preferences.remoteModels[STUDIO]!.readAloud).toEqual({ model: { source: 'provider', providerId: 'openrouter', modelId: 'el/flash' }, label: 'ElevenLabs: Flash' })
+  })
+
+  it('lists the own server of another computer, though this one has a server with the same id', async () => {
+    const server = { providerId: 'local-server', providerLabel: 'My server', modelId: 'speaker', label: 'speaker' }
+    fakes.studio = () => studioOffer({ providers: [server] })
+    fakes.online = [{ ...server, can: { speak: { voices: [] } } }]
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    expect(names()).toContain('speaker')
+  })
+
+  it('takes a cancelled download off its line though that computer still says it is downloading', async () => {
+    let state: 'downloading' | 'not-downloaded' = 'downloading'
+    let started = false
+    fakes.studio = (call) => {
+      if (call.method === 'speech.options') return studioOffer({ local: [theirs('kitten-tts-nano', 'Kitten TTS Nano', started ? state : 'not-downloaded')] })
+      if (call.method === 'speech.download') return (started = true, new Promise(() => undefined))
+      // Its answer to the cancel comes while it is still stopping.
+      return { ok: true, state: { status: 'downloading', receivedBytes: 15, totalBytes: 100 } }
+    }
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    await pickModel('Kitten TTS Nano')
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('0%')
+    await click(model('Kitten TTS Nano')!.querySelector('[aria-label="Cancel the download of Kitten TTS Nano"]'))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('90 MB')
+    await act(async () => vi.advanceTimersByTimeAsync(2_500))
+    state = 'not-downloaded'
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(cells(model('Kitten TTS Nano')!).at(-1)).toBe('90 MB')
+  })
+
+  it('says that it is reading the models of a computer that has yet to answer', async () => {
+    fakes.studio = () => new Promise(() => undefined)
+    await openPage({ studio: 'open' })
+    await opened('readAloud')
+    await click(place('Studio'))
+    expect(dialog()!.querySelector('[role=status]')!.textContent).toBe('Reading the models on Studio')
+  })
+
+  it('never shows a price as nothing', () => {
+    expect([0, 0.0001, 0.0005, 0.012, 0.36].map((price) => priceText('dictation', price))).toEqual(['Free', 'under $0.001', '$0.001', '$0.012', '$0.36'])
   })
 
   it('says why a computer that is away or shares nothing cannot be used, and does nothing on a click', async () => {

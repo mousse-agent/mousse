@@ -17,6 +17,7 @@ import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { useAppStore } from '../stores/appStore'
+import { NODE_OF } from './speechRoute'
 
 export { SPEECH_SPEEDS }
 
@@ -65,6 +66,8 @@ export interface SpeechPreferences {
   pickedOnline: Partial<Record<PhoneSpeechKind, PickedOnlineModel[]>>
   /** The stable id of each computer named above, by its node id: how one that is paired again is known. */
   devices: Record<string, string>
+  /** What each of them was last called, for when it is no longer listed. */
+  names: Record<string, string>
   /** The computer that was chosen to run each kind and is no longer paired: chosen again once it is, unless something else was picked. */
   gone: Partial<Record<PhoneSpeechKind, string>>
 }
@@ -84,10 +87,9 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   remoteModels: {},
   pickedOnline: {},
   devices: {},
+  names: {},
   gone: {}
 }
-
-const NODE_OF = { readAloud: 'readAloudNode', dictation: 'dictationNode' } as const satisfies Record<PhoneSpeechKind, keyof SpeechPreferences>
 
 const PREFERENCE_NAME = 'speech'
 
@@ -179,6 +181,9 @@ function parseNames(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1])))
 }
 
+/** Where a saved computer is now, with its name while it is listed. */
+export type NamedSpeechComputer = SpeechComputerNow & { name?: string }
+
 /** Every other computer `preferences` name, with its stable id where that is known. */
 export function savedSpeechComputers(preferences: SpeechPreferences): SavedSpeechComputer[] {
   const { readAloudNode, dictationNode, gone, remoteModels, pickedOnline, devices } = preferences
@@ -189,19 +194,22 @@ export function savedSpeechComputers(preferences: SpeechPreferences): SavedSpeec
 
 /**
  * `preferences` with each saved computer as it is now: one paired again under a new id is followed there, and one that is
- * no longer paired runs nothing, as if none was picked, until it is paired again. One whose place is not known stays.
+ * no longer paired runs nothing until it is paired again: a local model of this computer goes on meanwhile, an online one
+ * does not (`speechNode`). One whose place is not known stays.
  */
-export function followSpeechComputers(preferences: SpeechPreferences, computers: readonly SpeechComputerNow[]): SpeechPreferences {
-  const next = { ...preferences, remoteModels: { ...preferences.remoteModels }, devices: { ...preferences.devices }, gone: { ...preferences.gone } }
-  for (const { node, now, device } of computers) {
+export function followSpeechComputers(preferences: SpeechPreferences, computers: readonly NamedSpeechComputer[]): SpeechPreferences {
+  const next = { ...preferences, remoteModels: { ...preferences.remoteModels }, devices: { ...preferences.devices }, names: { ...preferences.names }, gone: { ...preferences.gone } }
+  for (const { node, now, device, name } of computers) {
     if (now && now !== node) {
       const models = next.remoteModels[node]
       if (models) next.remoteModels[now] = { ...models, ...next.remoteModels[now] }
       delete next.remoteModels[node]
       delete next.devices[node]
+      delete next.names[node]
       next.pickedOnline = Object.fromEntries(Object.entries(next.pickedOnline).map(([kind, models]) => [kind, models.map((model) => (model.node === node ? { ...model, node: now } : model))]))
     }
     if (device) next.devices[now ?? node] = device
+    if (name) next.names[now ?? node] = name
     for (const kind of PHONE_SPEECH_KINDS) {
       if (now === undefined || (next[NODE_OF[kind]] ?? next.gone[kind]) !== node) continue
       next[NODE_OF[kind]] = now
@@ -245,6 +253,7 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     remoteModels: parseRemoteModels(record.remoteModels),
     pickedOnline: parsePickedOnline(record.pickedOnline),
     devices: parseNames(record.devices),
+    names: parseNames(record.names),
     gone: parseNames(record.gone)
   }
 }
@@ -293,8 +302,10 @@ interface SpeechPreferencesState {
   setDictationNode: (node: string | null) => void
   setRemoteModel: (node: string, kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => void
   rememberOnline: (kind: PhoneSpeechKind, model: PickedOnlineModel) => void
+  /** A model of this computer was picked: a computer that is gone is not waited for any more. */
+  forgetGone: (kind: PhoneSpeechKind) => void
   /** Takes in where the saved computers are now (`followSpeechComputers`). */
-  followComputers: (computers: readonly SpeechComputerNow[]) => void
+  followComputers: (computers: readonly NamedSpeechComputer[]) => void
 }
 
 export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) => {
@@ -348,6 +359,9 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
     setReadAloudNode: (node) => choose('readAloud', node),
     setDictationNode: (node) => choose('dictation', node),
+    forgetGone: (kind) => {
+      if (get().preferences.gone[kind]) choose(kind, null)
+    },
     followComputers: (computers) => {
       const { preferences } = get()
       const next = followSpeechComputers(preferences, computers)

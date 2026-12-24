@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } fro
 import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { Modal } from '../components/ui/Modal'
 import { errorText } from '../lib/errorText'
-import { ArrowDown, ArrowUp, Check, Cloud, Download, Laptop, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
+import { ArrowDown, ArrowUp, Check, Cloud, Download, Laptop, Loader2, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
 import { openAddProvider } from '../lib/settingsNavigation'
 import { cancelDownload } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
@@ -127,6 +127,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
               </div>
             )))}
             {find && rows.length === 0 && <p className="sp-empty">No models match.</p>}
+            {!find && place.loading && rows.length === 0 && <p className="sp-empty sp-reading" role="status"><Loader2 size={13} className="icon-spin" aria-hidden="true" />Reading the models on {place.name}</p>}
           </div>
         </div>
       </div>

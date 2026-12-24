@@ -365,6 +365,12 @@
   color: var(--text-secondary);
 }
 
+.sp-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .sp-scroll {
   flex: 1;
   min-height: 0;

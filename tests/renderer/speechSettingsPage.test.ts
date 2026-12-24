@@ -105,6 +105,49 @@ describe('Settings, Speech', () => {
     expect(await openMenu('Listening')).toEqual(['Studio', '  Whisper Small', 'OpenRouter', '  Scribe', '  Browse all models'])
   })
 
+  it('says that the computer in use is gone rather than show or use an online model from before it, and goes on with the next pick', async () => {
+    fakes.online = [SCRIBE, { providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'hexgrad/kokoro', label: 'hexgrad: Kokoro Online', can: { speak: { voices: [] } } } as never]
+    const synthesize = vi.fn()
+    ;(window.mousse.readAloud as { synthesizeWithProvider?: unknown }).synthesizeWithProvider = synthesize
+    const there = { model: { source: 'local' as const, modelId: 'kokoro-82m' }, label: 'Kokoro 82M' }
+    await openPage({
+      dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/scribe', label: 'OpenRouter · ElevenLabs: Scribe' },
+      readAloud: { source: 'provider', providerId: 'openrouter', modelId: 'hexgrad/kokoro', label: 'OpenRouter · hexgrad: Kokoro Online' },
+      preferences: { gone: { dictation: STUDIO, readAloud: STUDIO }, names: { [STUDIO]: 'Studio' }, remoteModels: { [STUDIO]: { readAloud: there } } }
+    })
+    const reason = (title: string) => row(title)!.querySelector('.settings-item-desc')?.textContent
+    expect([menu('Listening')!.textContent, menu('Speaking')!.textContent]).toEqual(['Its own choiceStudio', 'Kokoro 82MStudio'])
+    expect([reason('Listening'), reason('Speaking')]).toEqual(Array(2).fill('Studio is no longer connected. Choose another model.'))
+    await act(async () => page.querySelector<HTMLElement>('[aria-label="Play sample"]')!.click())
+    expect(dialog()).not.toBeNull()
+    expect(synthesize).not.toHaveBeenCalled()
+    await act(async () => useReadAloudStore.getState().closePicker())
+    // The one from before is one click away.
+    await pick('Speaking', 'Kokoro Online')
+    expect([menu('Speaking')!.textContent, reason('Speaking'), preferences().gone.readAloud]).toEqual(['Kokoro OnlineOpenRouter', undefined, undefined])
+  })
+
+  it('goes on with the local model of this computer once the one in use is gone, and shows it', async () => {
+    fakes.ready = ['kokoro-82m']
+    await openPage({ readAloud: KOKORO, preferences: { gone: { readAloud: STUDIO }, names: { [STUDIO]: 'Studio' } } })
+    expect(menu('Speaking')!.textContent).toBe('Kokoro 82MThis computer')
+    expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('keeps an online model picked on another computer once this one has the same provider', async () => {
+    fakes.online = [SCRIBE]
+    const theirs = (modelId: string, label: string) => ({ providerId: 'openrouter', providerLabel: 'OpenRouter', modelId, label })
+    fakes.studio = () => studioOffer({ providers: [theirs('elevenlabs/scribe', 'ElevenLabs: Scribe'), theirs('nova/three', 'Nova: Three')] })
+    const picked = { model: { source: 'provider' as const, providerId: 'openrouter', modelId: 'elevenlabs/scribe' }, label: 'ElevenLabs: Scribe' }
+    await openPage({ studio: 'open', preferences: { dictationNode: STUDIO, remoteModels: { [STUDIO]: { dictation: picked } } } })
+    expect(menu('Listening')!.textContent).toBe('ScribeStudio')
+    expect(row('Listening')!.querySelector('.settings-item-desc')).toBeNull()
+    // It stays there to be picked again after another one; what was not picked is listed once, under this computer's provider.
+    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe', '  Browse all models'])
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role=option]')][0]!.click())
+    expect(await openMenu('Listening')).toEqual(['Studio', '  Kokoro 82M', '  Scribe', '  Browse all models'])
+  })
+
   it('leaves out a computer that is blocked', async () => {
     useComputersStore.setState({ devices: [{ node: STUDIO, name: 'Studio', kind: 'computer', state: 'open', policy: { blocked: true } }] as never })
     await openPage()

@@ -5,6 +5,7 @@ import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
 import { claimMicrophone } from '../speech/microphoneClaim'
+import { speechRoute } from '../speech/speechRoute'
 import { useDictationStore } from './dictationStore'
 import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
 import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
@@ -280,8 +281,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     if (isRecording || transcribing || disabled || capturePending.current || choosing.current) return
     const dictation = useDictationStore.getState()
     dictation.syncProfile(useAppStore.getState().profileId)
-    const remoteNode = currentSpeechPreferences().dictationNode
-    if (!remoteNode && !useDictationStore.getState().selection) {
+    if (!speechRoute('dictation', currentSpeechPreferences(), useDictationStore.getState().selection)) {
       setError(undefined)
       void chooseAndStart()
       return
