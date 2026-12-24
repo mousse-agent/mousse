@@ -109,6 +109,8 @@ describe('the routed method table', () => {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
+    // Another device never has a file here copied into a thread by its path (`keepAttachedFile.test.ts`).
+    expect(classifyRoutedMethod('thread.keepFile')).toMatchObject({ kind: 'local' })
     // The folder a shell starts in goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)

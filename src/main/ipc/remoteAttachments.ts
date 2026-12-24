@@ -7,7 +7,7 @@ import type { AssetPiece } from './assetPieces'
 
 /**
  * Files of another computer's thread, copied whole to this computer to be played or opened here: those kept in its
- * attachment folder (`<temp>/mousse-attachments/<threadId>/…` there; `thread.attachedFile`, never SVG), and those a
+ * attachment folder (`…/mousse-attachments/<threadId>/…` there; `thread.attachedFile`, never SVG), and those a
  * reply hands the person (`files_attach`; `thread.handedFile`, kept by `handedFileKey`). Each is read once from the
  * thread's computer, a page at a time, at most 25 MiB, and kept under `folder`. A copy is reused only while the
  * file there has the same size and write time; a file that changed is read again, and a thread's computer too old to

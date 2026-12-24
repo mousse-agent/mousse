@@ -194,7 +194,9 @@ html[data-theme='high-contrast'] .toggle-switch.on .switch-cap::before {
 
 @media (forced-colors: active) {
   :is(.toggle-switch, .tick-box) { --tick-off: ButtonText; --tick-hover: Highlight; --tick-on: Highlight; --tick-glow: transparent; }
-  .switch-cap { border: 1px solid currentColor; }
+  .switch-cap { forced-color-adjust: none; background: ButtonFace; box-shadow: inset 0 0 0 1px ButtonText; }
+  .toggle-switch.on { color: HighlightText; }
+  .toggle-switch.on .switch-cap::before { background: Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
