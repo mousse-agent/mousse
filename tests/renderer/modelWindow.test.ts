@@ -232,7 +232,7 @@ describe('Browse all models', () => {
     expect(names()).not.toContain('TTS One')
     expect([...dialog()!.querySelectorAll('.sp-g')].map((title) => title.textContent)).toEqual(['OpenRouter, signed in on Studio. The text of replies is sent to OpenRouter and the model’s maker.'])
     await pickModel('Flash')
-    expect(useSpeechPreferences.getState().preferences.remoteModels[STUDIO]!.readAloud).toEqual({ model: { source: 'provider', providerId: 'openrouter', modelId: 'el/flash' }, label: 'ElevenLabs: Flash' })
+    expect(useSpeechPreferences.getState().preferences.remoteModels[STUDIO]!.readAloud).toEqual({ model: { source: 'provider', providerId: 'openrouter', modelId: 'el/flash' }, label: 'OpenRouter · ElevenLabs: Flash' })
   })
 
   it('lists the own server of another computer, though this one has a server with the same id', async () => {
