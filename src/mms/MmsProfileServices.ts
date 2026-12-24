@@ -19,7 +19,7 @@ import { userAction } from './git/gitPolicy'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
-import { clearInterruptedSpares, setSpareWorktrees } from './worktree/spareWorktree'
+import { setSpareWorktrees, startSpares, tidySpares } from './worktree/spareWorktree'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
@@ -2282,6 +2282,7 @@ export class MmsProfileServices {
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
       onSpaceChanged: () => this.storageUsage.rescanSoon(),
+      tidySpares: () => tidySpares(shared.installationHome),
       quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
       // A project's own folder names to trim (Settings → Storage), for the worktree's thread.
       extraTrimFolders: (record) => {
@@ -3513,9 +3514,9 @@ export class MmsProfileServices {
 
   /** The worktree list's start-up check (`WorktreeList.checkAtStart`), once for the installation; what it found is logged. */
   private async checkWorktreeList(stopping: () => boolean): Promise<void> {
-    // What building or taking a spare worktree left when Mousse was stopped in the middle.
+    // Also deletes what building or taking a spare worktree left when Mousse was stopped in the middle.
     if (this.getInstallationHost()) {
-      const cleared = await clearInterruptedSpares(this.installationHome)
+      const cleared = await startSpares(this.installationHome)
       if (cleared) logInfo('startup', `spare worktrees: ${cleared} interrupted folders deleted`)
       if (stopping()) return
     }

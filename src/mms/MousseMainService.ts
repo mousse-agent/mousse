@@ -5,6 +5,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsProfileServices } from './MmsProfileServices'
+import { removeProjectSpare } from './worktree/spareWorktree'
 import type { MmsOptions } from './MmsOptions'
 import { ProviderAuthService } from './providers/ProviderAuthService'
 import { DomainHandlerRegistry } from './protocol/domainRegistry'
@@ -130,6 +131,8 @@ export class MousseMainService extends MmsProfileServices {
         configureServices: (profile) => {
           // A profile's networking switch is said in `endpoints.json`, which `mousse-helper pipe` reads.
           profile.netEngine.onSwitched = () => service!.sshEndpointsChanged()
+          // A project another profile still has keeps its repository's spare worktree.
+          profile.projects.onRemoved = ({ path }) => { void removeProjectSpare(home, path, host.liveServices().flatMap(({ projects }) => projects.listProjects().map((project) => project.path))) }
         },
         onProfilesChanged: () => service!.sshEndpointsChanged()
       })

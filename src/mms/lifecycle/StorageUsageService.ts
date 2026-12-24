@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { folderConnected, knownWorktreeFolders, worktreeContainers, WORKTREE_TRASH_FOLDER } from '../worktree/worktreeLayout'
+import { folderConnected, knownWorktreeFolders, spareWorktreeBases, worktreeContainers, WORKTREE_TRASH_FOLDER } from '../worktree/worktreeLayout'
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
@@ -701,6 +701,9 @@ export class StorageUsageService {
       await push('worktrees', [folder], record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? {} : owner(record.owner.threadId))
       yield step()
     }
+    // The repositories' spare worktrees, which no thread has: before the folders they are in, so they count once.
+    await push('worktrees', (await spareWorktreeBases(installationHome)).map(({ path }) => path), {}, { id: rootId('worktrees\0spare'), part: 'spare' })
+    yield step()
     // Browser data: each of the profile's native browser partitions (`browserPartition`), its cache apart from its site
     // data and sign-ins.
     if (this.deps.electronUserData && this.deps.browserPartitions) {

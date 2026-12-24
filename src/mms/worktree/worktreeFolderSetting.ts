@@ -3,6 +3,7 @@ import type { WorktreeFolderEntry } from '../../shared/settings'
 import type { WorktreeFolderStatus } from '../../shared/storage'
 import type { SettingsStore } from '../settings/SettingsStore'
 import { checkWorktreeFolder, folderConnected, setWorktreeFolders, shortWorktreeRoot, worktreeFolderStillNeeded } from './worktreeLayout'
+import { removeSparesIn, tidySpares } from './spareWorktree'
 import type { WorktreeList } from './WorktreeList'
 
 /** What Settings → Storage shows of the worktree folder. Each folder is looked at once its volume answers, never waited on. */
@@ -30,10 +31,13 @@ export async function chooseWorktreeFolder(settings: SettingsStore, profileHome:
   const candidates: WorktreeFolderEntry[] = []
   for (const entry of [worktreeFolder, ...previousWorktreeFolders]) if (entry && entry.path !== next?.path && !candidates.some((other) => other.path === entry.path)) candidates.push(entry)
   const named = await namedPaths()
+  // A folder is not kept known for a spare alone.
+  for (const { path } of candidates) await removeSparesIn(home, path, profileHome)
   const previous: WorktreeFolderEntry[] = []
   for (const candidate of candidates) if (await worktreeFolderStillNeeded(candidate, named)) previous.push(candidate)
   const saved = settings.set({ storage: { worktreeFolder: next, previousWorktreeFolders: previous } })
   setWorktreeFolders(profileHome, saved.storage)
+  void tidySpares(home)
   return await worktreeFolderStatus(settings, home, profileHome)
 }
 
