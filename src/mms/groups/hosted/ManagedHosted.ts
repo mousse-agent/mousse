@@ -77,7 +77,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'call'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -168,6 +168,8 @@ const DISCOVERY_MAX_PAGES = 32
 const SYNC_RETRY_BASE_MS = 30_000
 const SYNC_RETRY_MAX_MS = 600_000
 const SYNC_DEBOUNCE_MS = 10_000
+/** Windows ask every 30 seconds, each at its own time: one answer serves those that ask within this. */
+const SYNC_SHARED_MS = 25_000
 /** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
 const RECHECK_FIRST_MS = 65_000
 const RECHECK_MAX_MS = 3_600_000
@@ -285,13 +287,13 @@ export class ManagedHosted {
    * A discovery ended. Its Groups are only in the client's list, so the windows read theirs again when one is new to
    * them or one is gone. Each is told once: a Group the client leaves out must not make them read again and again.
    */
-  private tell(active: string[], pruned: number) {
+  private tell(active: string[], pruned: number, complete: boolean) {
     // The first one after a start: the windows list this device's own Groups without it.
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
-    this.told = new Set(active)
+    this.told = new Set(complete ? active : [...known, ...active])
     for (const space of fresh) this.hidden.delete(space)
-    if (fresh.length || pruned) this.child.stale()
+    if (fresh.length || pruned) this.child.relist()
   }
 
   private recheckLater() {
@@ -412,6 +414,7 @@ export class ManagedHosted {
   private syncInFlight?: Promise<HostedSyncResult>
   private syncInFlightGen?: number
   private syncLastAttemptAt = 0
+  private syncLast?: Promise<HostedSyncResult>
   private disposed = false
   /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
   private backoff = 0
@@ -570,6 +573,12 @@ export class ManagedHosted {
     void this.sync().catch(() => undefined)
   }
 
+  /** What a window on screen asks for again and again: the last discovery while it is recent, whoever asked for it. */
+  syncShared(): Promise<HostedSyncResult> {
+    const recent = this.syncLastAttemptAt && Date.now() - this.syncLastAttemptAt < SYNC_SHARED_MS
+    return recent && this.syncLast ? this.syncLast : this.sync()
+  }
+
   /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */
   async onLinkChanged(gen: number, linked: boolean, account?: string): Promise<void> {
     if (this.disposed || this.currentGen() !== gen) return
@@ -642,6 +651,7 @@ export class ManagedHosted {
         }
       })
     this.syncInFlight = run
+    this.syncLast = run
     this.syncInFlightGen = gen
     return run
   }
@@ -761,7 +771,7 @@ export class ManagedHosted {
         complete
       })
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
-      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned)
+      if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
       return {
         result: {
           synced: true,

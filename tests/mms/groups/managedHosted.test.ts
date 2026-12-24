@@ -1735,6 +1735,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     let reachable = true
     let gen = 1
     let during: (() => void) | undefined
+    let asked = 0
     let stored: string[] = []
     const dir = mkdtempSync(join(tmpdir(), 'hosted-told-'))
     dirs.push(dir)
@@ -1756,6 +1757,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       account: () => 'acc',
       linkGeneration: () => gen,
       post: async () => {
+        asked++
         during?.()
         if (!reachable) throw new SpacesTransportError('unavailable')
         const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
@@ -1768,6 +1770,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const told = async () => {
       changed.mockClear()
       await managed.sync()
+      // Only the list: a window that has to connect again would close what the person has open.
+      expect(changed.mock.calls.every(([reason]) => reason === 'list')).toBe(true)
       return changed.mock.calls.length
     }
     const names = async () => (await groups.call('groups.list', {})).groups.map((group) => group.name)
@@ -1796,6 +1800,17 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await told()).toBe(1)
       expect(await names()).toEqual([])
       expect(await told()).toBe(0)
+      // Several windows that ask one after another share one answer. After an account switch it is asked anew.
+      asked = 0
+      await managed.syncShared()
+      await managed.syncShared()
+      expect(asked).toBe(0)
+      gen++
+      enrollment = 1
+      changed.mockClear()
+      await managed.onLinkChanged(gen, true, 'another account')
+      expect(asked).toBe(1)
+      expect(changed).toHaveBeenCalledWith('list')
     } finally {
       managed.dispose()
       await groups.close()
