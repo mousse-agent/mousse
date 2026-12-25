@@ -23,6 +23,7 @@ import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
 import type { GitSetup } from '../shared/gitSetup'
 import { WarmChat } from './components/WarmChat'
+import { CONNECTING_TEXT } from './lib/serviceConnection'
 import { useOnboarding } from './components/onboarding/Onboarding'
 import { ChatWallpaper } from './components/ChatWallpaper'
 import { showSavedView } from './lib/warmHandover'
@@ -99,6 +100,9 @@ export function conversationRow(sidebar: HTMLElement | null) {
 // The thread list arrives as `threads.updated` pushes (and again after a reconnect or an event gap). It is read
 // again when the window comes back and, for a push lost anyway, once a minute while the window shows.
 const THREAD_LIST_FALLBACK_MS = 60_000
+
+/** How long the window says only Connecting… while it opens: after that it says it could not connect, with Retry. */
+const OPENING_LIMIT_MS = 30_000
 
 
 
@@ -225,6 +229,20 @@ export default function App() {
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
   const [gitSetup, setGitSetup] = useState<GitSetup>(null)
   const retryBootstrap = useCallback(() => setBootstrapAttempt((attempt) => attempt + 1), [])
+  // The window is taking longer than `OPENING_LIMIT_MS` to open. What it asked main is still under way: the answer, when
+  // it comes, opens it.
+  const [overdue, setOverdue] = useState(false)
+  const openingError = bootstrapError ?? (overdue && !workspaceReady ? CONNECTING_TEXT : null)
+  useEffect(() => {
+    if (workspaceReady) return
+    const timer = setTimeout(() => setOverdue(true), OPENING_LIMIT_MS)
+    return () => { clearTimeout(timer); setOverdue(false) }
+  }, [workspaceReady, bootstrapAttempt])
+  // Main gave up and connected after all (another window asked, the service was restarted): this window asks again.
+  useEffect(() => {
+    if (!bootstrapError) return
+    return window.mousse.app.onServiceConnectionChanged((state) => { if (state === 'ready') retryBootstrap() })
+  }, [bootstrapError, retryBootstrap])
   const installGit = useCallback(() => {
     void window.mousse.app.installGit().then((finished) => {
       if (finished) retryBootstrap()
@@ -721,7 +739,7 @@ export default function App() {
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
         {!workspaceShown && <WorkspaceLoading
-          error={bootstrapError}
+          error={openingError}
           onRetry={retryBootstrap}
           gitSetup={gitSetup}
           onInstallGit={installGit}
@@ -784,8 +802,8 @@ export default function App() {
           <KeepMounted active={!usageOpen} className="keep-mounted-pane">
           {workspaceReady ? <OrchestratorChat key={profileId} />
             : gitSetup ? <WorkspaceLoading conversationOnly gitSetup={gitSetup} onInstallGit={installGit} onRetry={retryBootstrap} />
-              : warmShown ? <WarmChat error={bootstrapError} onRetry={retryBootstrap} />
-              : <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
+              : warmShown ? <WarmChat error={openingError} onRetry={retryBootstrap} />
+              : <WorkspaceLoading conversationOnly error={openingError} onRetry={retryBootstrap} />}
 
           </KeepMounted>
           {/* From the warm start on: the conversation column keeps the card's room from the first frame. */}
@@ -796,11 +814,11 @@ export default function App() {
 
 
         {/* The conversation pane is hidden here, so a failed workspace load shows in this pane's place. */}
-        {layoutMode === 'chats' && !profileReady && <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
+        {layoutMode === 'chats' && !profileReady && <WorkspaceLoading conversationOnly error={openingError} onRetry={retryBootstrap} />}
         {/* A bot's panel full screen takes the chat's place: the chat stays mounted behind it. */}
         {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread && !botFullScreen} className="keep-mounted-pane">
-          {bootstrapError
-            ? <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />
+          {openingError
+            ? <WorkspaceLoading conversationOnly error={openingError} onRetry={retryBootstrap} />
             : <Suspense fallback={null}><ChatWorkspace key={profileId} /></Suspense>}
         </KeepMounted>}
 

@@ -773,7 +773,7 @@ export class GuiMmsController extends EventEmitter {
   /**
    * What a window asks for while it opens (its profile, its first lists): asked again when the service left it without
    * an answer, since a service that is still starting answers late. It fails when the service refuses it, or once this
-   * app gave up on the service; until then the window goes on saying Connecting….
+   * app gave up on the service. How long the window waits quietly is its own limit (App's `OPENING_LIMIT_MS`).
    */
   async untilAnswered<T>(ask: () => Promise<T>): Promise<T> {
     const sender = this.senderAls.getStore()
@@ -943,6 +943,10 @@ export class GuiMmsController extends EventEmitter {
         void opening.finally(() => {
           if (this.windowSessionOpenings.get(sender.id) === opening) this.windowSessionOpenings.delete(sender.id)
         }).catch(() => {})
+      } else if (this.reconnectTimer && this.takePersonRequest()) {
+        // Retry, clicked while the opening waits between two tries: the next one starts now.
+        this.clearReconnectTimer()
+        void this.reconnect('retry')
       }
       session = await opening
     }

@@ -275,6 +275,22 @@ describe('a service that stops answering', () => {
       await expect(a.gui.prepareWindow(sender)).resolves.toMatchObject({ profileId: expect.any(String) })
     })
 
+    it('tries at once when the person clicks Retry between two tries', async () => {
+      const home = newHome()
+      const service = await startService(home)
+      service.front.mode = 'stuck'
+      const a = app(home, { ...slow, reconnectBaseMs: 60_000 })
+      const sender = windowSender()
+      const opening = a.gui.prepareWindow(sender)
+      await vi.waitFor(() => expect(a.log.map((line) => line.event)).toContain('service.reconnect-scheduled'), { timeout: 5_000 })
+      service.front.mode = 'pass'
+      const since = Date.now()
+      a.gui.notePersonInput(sender.id)
+      await a.gui.prepareWindow(sender)
+      await expect(opening).resolves.toMatchObject({ profileId: expect.any(String) })
+      expect(Date.now() - since).toBeLessThan(5_000)
+    })
+
     it('holds up no quit', async () => {
       const home = newHome()
       const service = await startService(home)
