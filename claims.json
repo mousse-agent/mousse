@@ -235,6 +235,20 @@
       "expiresAt": "2026-12-25T01:19:53.941Z"
     },
     {
+      "task": "voice-desktop-speech",
+      "session": "pc-edd4ed-9e46d3",
+      "machine": "pc-edd4ed",
+      "branch": "mousse/voice-desktop-speech-prewarm-fix",
+      "paths": [
+        "src/renderer/dictation/localEngine.ts",
+        "src/renderer/readAloud/localEngine.ts",
+        "src/mms/bridge/remote/speech.ts",
+        "src/mms/netEngine/session/host.ts"
+      ],
+      "claimedAt": "2026-12-25T19:08:10.988Z",
+      "expiresAt": "2026-12-25T21:08:10.988Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
