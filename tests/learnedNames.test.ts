@@ -68,6 +68,13 @@ describe('learned names', () => {
   })
 })
 
+it('the pill, a window of its own, hears of every change too', async () => {
+  const { forwardPillEvent } = await import('../src/main/pill/pillEvents')
+  const send = vi.fn()
+  forwardPillEvent({ type: 'voiceLearning.changed', data: {} } as never, { getActiveThreadId: () => null } as never, send)
+  expect(send.mock.calls.map(([channel]) => channel)).toEqual(['speech:learningChanged'])
+})
+
 it("are written in a phone's voice chat, here and on another computer, and never in its dictation", async () => {
   const { writeVoiceNames: text, writeVoiceWords: words } = await load()
   const { runPhoneSpeechJob } = await import('../src/renderer/speechRelay/phoneSpeechJobs')
@@ -91,6 +98,34 @@ it("are written in a phone's voice chat, here and on another computer, and never
     await flush()
     return { result, words: sent }
   }
+  // Words that waited for the link are written as they go: what was learned is gone by then.
+  const slow: unknown[] = []
+  let taken: (value: boolean) => void = () => undefined
+  const io = {
+    signal: new AbortController().signal, audio: async () => ({ pieces: [], end: true }),
+    progress: (data: unknown) => { slow.push(data); return slow.length === 1 ? new Promise<boolean>((resolve) => { taken = resolve }) : Promise.resolve(true) }
+  }
+  const deps = {
+    profileId: () => 'a', voiceNames: { text, words }, localModels: async () => [],
+    dictationSelection: () => ({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }),
+    preferences: () => ({ serveRemoteSpeech: true, dictationNode: null, gone: {}, remoteModels: {} }),
+    onlineModels: async () => [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper' }],
+    listen: async (_selection: unknown, _type: string, onWords: (words: object) => void) => {
+      onWords({ settled: '', open: 'moose' })
+      onWords({ settled: '', open: 'moose two' })
+      return { add: () => undefined, finish: async () => '', cancel: () => undefined }
+    }
+  }
+  await runPhoneSpeechJob({ id: 'sj_test_job_2', op: 'listen', kind: 'dictation', params: { mimeType: 'audio/webm', voice: true } } as SpeechJobInput, deps as never, io as never)
+  answer = async () => ({ active: [] })
+  changed()
+  taken(true)
+  await flush()
+  expect(slow).toEqual([{ type: 'words', settled: '', open: 'Mousse' }, { type: 'words', settled: '', open: 'moose two' }])
+  answer = async () => ({ active: MOUSSE })
+  changed()
+  await flush()
+
   for (const elsewhere of [false, true]) {
     expect(await run(elsewhere, { voice: true }), `voice ${elsewhere}`).toEqual({ result: { ok: true, text: 'Ask Mousse now' }, words: [{ type: 'words', settled: '', open: 'Ask Mousse' }] })
     expect(await run(elsewhere, {}), `dictation ${elsewhere}`).toEqual({ result: { ok: true, text: 'Ask moose now' }, words: [{ type: 'words', settled: '', open: 'Ask moose' }] })

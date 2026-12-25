@@ -138,9 +138,9 @@ const cancelled = (): PhoneSpeechRefusal => refuse('failed', 'The request was ca
 /**
  * Sends progress one message at a time without holding the job up: while a send is out, newer
  * messages replace each other and only the latest goes next. For messages that each say where
- * things stand, like the text so far or a download state.
+ * things stand, like the text so far or a download state. `as` shapes one as it goes, not while it waits.
  */
-function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
+function latestOnly(io: PhoneSpeechIo, as: (data: unknown) => unknown = (data) => data): (data: unknown) => void {
   let sending = false
   let next: { data: unknown } | null = null
   const pump = async (): Promise<void> => {
@@ -149,7 +149,7 @@ function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
       while (next) {
         const { data } = next
         next = null
-        if (io.signal.aborted || !(await io.progress(data))) return
+        if (io.signal.aborted || !(await io.progress(as(data)))) return
       }
     } finally {
       sending = false
@@ -424,8 +424,8 @@ async function listen(
   /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
   names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
-  const notify = latestOnly(io)
-  const listening = await start((words) => { if (words) notify({ type: 'words', ...(names ? names.words(words) : words) } satisfies PhoneSpeechWords) })
+  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? names.words(words as LiveWords) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
+  const listening = await start((words) => { if (words) notify(words) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
   try {
