@@ -41,7 +41,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
 import { setupFailureDetail, setupFailureFix, setupFailureReason, THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
-import type { UserAction } from '../git/gitPolicy'
+import { untilAborted, type UserAction } from '../git/gitPolicy'
 import {
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
@@ -18255,6 +18255,9 @@ export class OrchestratorService extends EventEmitter {
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
     // workspace and its snapshots are prepared below, instead of after them.
     this.warmTurnProvider(session, input, opts)
+    // The records recovery checks below, read off the event loop meanwhile: thousands of them on a long thread.
+    const journalDirectory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
+    const journalRead = journalDirectory ? new ThreadJournal(journalDirectory, { readOnly: true }).readAhead() : undefined
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {
@@ -18317,6 +18320,15 @@ export class OrchestratorService extends EventEmitter {
     const recoveryManager = recoveryDirectory ? new ThreadWorkspaceManager(recoveryDirectory) : undefined
     // A thread recording into a hidden store is looked up without blocking; only then does this wait before the lease.
     const recoveryWorkspace = recoveryManager ? recoveryManager.load() ?? await loadSnapshotWorkspaceMetadataAsync(recoveryDirectory!) : undefined
+    if (journalRead) {
+      // Before the lease, so no other writer waits for the read. A Stop ends the wait, not the read.
+      await untilAborted(journalRead, setupSignal).catch(() => undefined)
+      if (setupSignal.aborted) {
+        if (this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)) return requeueUnstarted()
+        return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
+      }
+      turnBoundaryMark(session.threadId, 'journal')
+    }
     // The thread's lease is taken before its state is changed.
     let lease: ThreadLeaseHandle | null = session.executionLease
     if (session.threadId !== '__unbound__') {
