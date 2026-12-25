@@ -1,8 +1,10 @@
+import type { Starter } from '../../shared/accessByPerson'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { WORKFLOW_RUN_CAPABILITY, WORKFLOW_RUN_METHODS, type WorkflowRunListPage, type WorkflowRunStartParams, type WorkflowRunTracePage } from '../../shared/workflowRunPlatform'
 import type { WorkflowRunSnapshot, WorkflowRuntimePort } from '../../shared/workflows'
 import type { ApprovalService } from '../execution/ApprovalService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
+import { starterOfCaller } from '../protocol/threadVisibility'
 import { decodeWorkflowRunCursor, validateWorkflowRunParams } from './runDomainValidation'
 import { boundWorkflowRunResponse, workflowRunEventView, workflowRunSummary, workflowRunView, WORKFLOW_RUN_VIEW_LIMITS } from './runView'
 import { KEYS } from '../../shared/bridge/refDeclarations'
@@ -17,6 +19,8 @@ export interface WorkflowRunDomainRuntime extends Pick<WorkflowRuntimePort, 'get
 export interface WorkflowRunAdmission {
   readonly connectionId: string
   readonly source: 'gui' | 'cli' | 'remote' | 'schedule'
+  /** Who starts it (`WorkflowRunManifest.starter`). */
+  readonly starter: Starter
   /** The permission mode the host holds the run to; the profile default when absent. */
   readonly permissionMode?: PermissionMode
 }
@@ -55,7 +59,7 @@ export function registerWorkflowRunMethods(domains: DomainHandlerRegistry, servi
       try {
         if (method === 'workflowRuns.start') {
           if (!context.connection?.id) throw new DomainRpcError('profile_binding_required', 'Workflow starts require an admitted connection')
-          const snapshot = await services.start({ ...params, profileId } as unknown as WorkflowRunStartParams, Object.freeze({ connectionId: context.connection.id, source: context.connection.clientType === 'gui' ? 'gui' : 'cli' }))
+          const snapshot = await services.start({ ...params, profileId } as unknown as WorkflowRunStartParams, Object.freeze({ connectionId: context.connection.id, source: context.connection.clientType === 'gui' ? 'gui' : 'cli', starter: starterOfCaller(context.connection) }))
           if (snapshot.manifest.definitionId !== params.definitionId) throw new DomainRpcError('run_mismatch', 'Admission returned a different workflow definition')
           return await present(snapshot)
         }

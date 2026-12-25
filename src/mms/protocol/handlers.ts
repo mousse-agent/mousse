@@ -789,7 +789,7 @@ async function prepareChatInput(ctx: HandlerContext, threadId: string, input: Or
   if (!bridge || !ctx.connection) return buildSendInput(input.content, input.mode, input.images)
   // A workflow typed on a thread runs under that thread's mode (#338).
   const prepared = await bridge.prepare(threadId, { ...input, requestId: asOptionalString(raw.requestId, 64) }, isPerson(ctx.connection) ? 'gui' : 'cli',
-    ctx.mms.orchestrator.workflowPermissionMode(threadId))
+    starterOfCaller(ctx.connection), ctx.mms.orchestrator.workflowPermissionMode(threadId))
   if (prepared.workflowInvocationId) {
     // A workflow's steps run under the workflow's own policy, not under the permission mode of a turn, so a
     // device's limit cannot bind them. Until workflows have a permission mode, a /workflow command typed on

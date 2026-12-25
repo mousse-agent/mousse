@@ -1,3 +1,4 @@
+import type { Starter } from '../accessByPerson'
 import type { PermissionMode } from '../permissionMode'
 import type {
   ArtifactReference,
@@ -112,6 +113,8 @@ export interface WorkflowRunManifest {
   cancellationId: string
   actor: ExecutionActor
   source: ExecutionSource
+  /** Who started it. Its steps and the workflows it starts are theirs too, also after a restart. */
+  starter: Starter
   trigger?: WorkflowTriggerPayload
   state: WorkflowRunState
   journalSeq: number
@@ -173,6 +176,8 @@ export interface StartWorkflowRequest {
   projectId?: string
   actor: ExecutionActor
   source: ExecutionSource
+  /** Who starts it (`WorkflowRunManifest.starter`). Not part of what makes a repeat the same request: the first one's stays. */
+  starter: Starter
   definitionId?: string
   slug?: string
   revisionId?: string

@@ -243,7 +243,7 @@ export class ScheduledJobService extends EventEmitter {
     for (const job of this.store.listJobs()) {
       if (!job.bot || job.enabled || job.pausedReason !== LASTING_BOT_SKIPS.bots_unavailable) continue
       try {
-        if (this.store.resumeJob(job.id)) resumed = true
+        if (this.store.resumeJob(job.id, job.starter)) resumed = true
       } catch (error) {
         console.warn('a bot schedule paused while bots were unavailable could not resume', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }

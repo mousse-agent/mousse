@@ -17041,8 +17041,8 @@ export class OrchestratorService extends EventEmitter {
    */
   async send(
     input: OrchestratorSendInput,
-    reuseLastUser = false,
-    opts?: OrchestratorSendOptions
+    reuseLastUser: boolean,
+    opts: OrchestratorSendOptions
   ): Promise<OrchestratorResponse> {
     const threadId = opts?.threadId ?? this.getBoundThreadId() ?? '__unbound__'
     this.sendsInFlight.set(threadId, (this.sendsInFlight.get(threadId) ?? 0) + 1)
@@ -17248,8 +17248,8 @@ export class OrchestratorService extends EventEmitter {
 
   private async sendOwned(
     input: OrchestratorSendInput,
-    reuseLastUser = false,
-    opts?: OrchestratorSendOptions
+    reuseLastUser: boolean,
+    opts: OrchestratorSendOptions
   ): Promise<OrchestratorResponse> {
     const threadId = opts?.threadId ?? this.getBoundThreadId()
     this.assertNotBotThread(threadId ?? undefined)
@@ -17311,7 +17311,7 @@ export class OrchestratorService extends EventEmitter {
     // The run is durable before any queue/run decision or provider I/O (SPEC §2.1).
     const clientRequestId = opts?.clientRequestId ?? uuidv4()
     const { content: text, mode, images, workflowInvocationId, spoken } = normalizeSendRequest(input)
-    const starter = opts?.starter ?? 'unknown'
+    const starter = readStarter(opts?.starter)
     if (opts?.steer) steerRunId ??= this.steerTarget(session)
     // An agent's message joins the reply that runs now. Whether it may is decided inside the engine's transaction.
     const joinRunId = opts?.joinRunning && opts.agent && this.threadStore && !opts.forceQueue && !opts.delegation ? this.steerTarget(session) : undefined
@@ -21056,6 +21056,7 @@ export class OrchestratorService extends EventEmitter {
         ? await this.admitBackgroundWorkflowTurn({
             content: prompt,
             source: 'schedule',
+            starter: ingress.starter,
             requestId: scheduleWorkflowInvocationId(ingress),
             threadId: workflowThreadId,
             signal: this.lifecycle.signal,
@@ -21378,6 +21379,7 @@ export class OrchestratorService extends EventEmitter {
       const workflow = await this.admitBackgroundWorkflowTurn({
         content,
         source: 'remote',
+        starter: readStarter(opts?.sentFrom?.node),
         sentFrom: opts?.sentFrom,
         threadId,
         signal,
@@ -21453,7 +21455,7 @@ export class OrchestratorService extends EventEmitter {
     let sent: OrchestratorResponse
     try {
       const prepared = input.content.startsWith('/')
-        ? await this.workflowChat?.prepare(threadId, input, 'remote', this.workflowPermissionMode(threadId))
+        ? await this.workflowChat?.prepare(threadId, input, 'remote', readStarter(opts?.sentFrom?.node), this.workflowPermissionMode(threadId))
         : undefined
       sent = await this.send(prepared?.workflowInvocationId ? prepared : input, false, {
         threadId,
@@ -21505,6 +21507,7 @@ export class OrchestratorService extends EventEmitter {
   private async admitBackgroundWorkflowTurn(input: {
     content: string
     source: 'remote' | 'schedule'
+    starter: Starter
     sentFrom?: Thread['sentFrom']
     requestId?: string
     threadId?: string
@@ -21523,7 +21526,7 @@ export class OrchestratorService extends EventEmitter {
     if (!this.workflowChat || !input.content.startsWith('/') || !input.threadId) return null
     let prepared
     try {
-      prepared = await this.workflowChat.prepare(input.threadId, { content: input.content, requestId: input.requestId }, input.source,
+      prepared = await this.workflowChat.prepare(input.threadId, { content: input.content, requestId: input.requestId }, input.source, input.starter,
         input.permissionMode ?? this.workflowPermissionMode(input.threadId))
     } catch (error) {
       if (error instanceof DomainRpcError) return { text: '', silent: false, error: error.message }

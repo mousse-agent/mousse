@@ -70,7 +70,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
       pause: vi.fn((id: string, reason?: string) => jobs.pauseJob(id, reason)),
-      resume: vi.fn((id: string) => jobs.resumeJob(id)),
+      resume: vi.fn((id: string, starter: Starter) => jobs.resumeJob(id, starter)),
       remove: vi.fn((id: string) => jobs.deleteJob(id)),
       trigger: vi.fn((id: string) => jobs.triggerJob(id)),
       wake: woke

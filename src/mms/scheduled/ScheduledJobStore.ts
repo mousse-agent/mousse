@@ -964,13 +964,13 @@ export class ScheduledJobStore {
     })
   }
 
-  /** `starter`: whoever resumes it, whose job it is then; absent when it resumes by itself. */
-  resumeJob(id: string, starter?: Starter): ScheduledJob | null {
+  /** `starter`: whoever resumes it, whose job it is then; the job's own when it resumes by itself. */
+  resumeJob(id: string, starter: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (job.draft) throw new Error(DRAFT_REFUSAL)
-      return this.updateJob(id, { ...resumeFields(job), ...(starter ? { starter } : {}) })
+      return this.updateJob(id, { ...resumeFields(job), starter })
     })
   }
 

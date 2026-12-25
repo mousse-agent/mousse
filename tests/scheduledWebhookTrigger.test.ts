@@ -562,7 +562,7 @@ describe('scheduled job webhook trigger', () => {
       b.store.markJobRun(job.id, true, 'ok', undefined, false, b.store.getJob(job.id)!.runClaim!.token)
       b.service.pauseJob(job.id)
       expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId)).toThrow(/paused/)
-      b.service.resumeJob(job.id)
+      b.service.resumeJob(job.id, 'local')
       expect(() => b.service.resendWebhook(job.id, 'not-stored')).toThrow(/no longer stored/)
       expect(b.service.hasWebhookPayload(job.id, accepted.occurrenceId)).toBe(true)
       b.service.disableWebhook(job.id)

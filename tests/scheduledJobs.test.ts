@@ -828,7 +828,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     service.start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.state).toBe('running'))
     store.pauseJob(job.id)
-    store.resumeJob(job.id)
+    store.resumeJob(job.id, 'local')
     expect(store.getJob(job.id)).toMatchObject({ state: 'running', enabled: true })
     release.resolve()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
