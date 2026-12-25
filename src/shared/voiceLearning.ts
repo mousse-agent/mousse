@@ -1,8 +1,8 @@
 import type { DictationVocabularyTerm } from './dictationVocabulary'
 
 /**
- * Voice Learning (Settings, Labs): once a day the text of voice chats goes to the model the person chose, which finds
- * words the recognizer got wrong. What it learns is written in place of the misheard words in voice chat only; dictation
+ * Voice Learning (Settings, Labs): once a day what the person said in voice chat goes, as text, to the model they chose,
+ * which finds words the recognizer got wrong. Typed and dictated messages and agents' replies are never sent. What it learns is written in place of the misheard words in voice chat only; dictation
  * and the person's own vocabulary never see it. No audio is read, kept or sent.
  */
 export interface VoiceLearningModel {

@@ -35,7 +35,9 @@ function world() {
     transcripts.set(id, [
       { id: `${id}-1`, role: 'user', content: `Open moose ${id}`, timestamp: SAID, ...(spoken ? { spoken: true } : {}) },
       { id: `${id}-2`, role: 'user', content: 'Hidden notice', timestamp: SAID, hidden: true },
-      { id: `${id}-3`, role: 'user', content: 'I said Mousse', timestamp: SAID }
+      { id: `${id}-3`, role: 'assistant', content: `Reply ${id}`, timestamp: SAID },
+      { id: `${id}-4`, role: 'user', content: `Typed ${id}`, timestamp: SAID },
+      { id: `${id}-5`, role: 'user', content: `Close it ${id}`, timestamp: SAID, ...(spoken ? { spoken: true } : {}) }
     ])
   }
   const oneShot = vi.fn(async (_request: { selection: unknown; prompt: string }) => ({ text: '{"corrections":[]}' }))
@@ -53,7 +55,9 @@ function world() {
     },
     personalBots: { chats: () => [{ id: 'bot', messages: [
       { at: SAID, author: 'owner', kind: 'text', text: 'Ask clawed in-bot-chat', spoken: true },
-      { at: SAID, author: 'owner', kind: 'text', text: 'I meant Claude' }
+      { at: SAID, author: 'bot', kind: 'text', text: 'Bot reply' },
+      { at: SAID, author: 'owner', kind: 'text', text: 'Typed to the bot' },
+      { at: SAID, author: 'owner', kind: 'text', text: 'Thanks in-bot-chat', spoken: true }
     ] }] },
     events: { emit: vi.fn() }
   }
@@ -78,7 +82,7 @@ describe('Voice Learning over a profile', () => {
     const [request] = w.oneShot.mock.calls[0]!
     expect(request.selection).toEqual({ instanceId: 'p1', model: 'small' })
     const sent = (JSON.parse(request.prompt).exchanges as Array<Array<{ text: string }>>).map((exchange) => exchange.map((message) => message.text))
-    expect(sent).toEqual([['Open moose ordinary', 'I said Mousse'], ['Ask clawed in-bot-chat', 'I meant Claude']])
+    expect(sent).toEqual([['Open moose ordinary', 'Close it ordinary'], ['Ask clawed in-bot-chat', 'Thanks in-bot-chat']])
     // The others are not even opened.
     expect(w.loaded).toEqual(['ordinary', 'typed'])
   })

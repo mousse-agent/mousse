@@ -2,7 +2,7 @@ import type { ChatMessage, Thread } from '../../shared/types'
 import type { BotMessageRow } from '../bots/store/BotStore'
 import { redactSecrets } from '../../shared/errors'
 import { redactSensitiveText } from '../integrations/secrets'
-import type { LearningExchange } from './learn'
+import { correctionOf, type Correction, type LearningExchange } from './learn'
 
 /** One message of a conversation, whichever store it is kept in. */
 export interface ConversationMessage {
@@ -25,8 +25,8 @@ export interface Conversation {
 /** The most of one message, and of one day, that is sent. */
 const MESSAGE_CHARS = 1_500
 const DAY_CHARS = 60_000
-/** Messages after a spoken one that may correct it. */
-const AFTER = 3
+/** How far apart, in messages, two things said may be to belong together, and a correction to follow what it corrects. */
+const NEAR = 4
 
 const clip = (text: string): string => redactSensitiveText(redactSecrets(text)).slice(0, MESSAGE_CHARS)
 
@@ -51,67 +51,70 @@ export function botConversation(rows: readonly BotMessageRow[]): ConversationMes
     row.kind === 'text' && row.text.trim() ? [{ at: row.at, from: row.author === 'owner' ? 'person' : 'agent', text: row.text, spoken: row.author === 'owner' && row.spoken === true }] : [])
 }
 
-interface Stretch {
-  /** `text` as it is sent. `id` is only this request's: the model is never told a thread's or bot's. */
-  messages: Array<ConversationMessage & { id: string }>
+/** Whether a message was written while Voice Learning was on, is new, and is settled. */
+const isNew = (message: ConversationMessage, after: string, since: string, through: string): boolean =>
+  message.at > after && message.at <= through && wasOn(message, since)
+const wasOn = (message: ConversationMessage, since: string): boolean => message.at > since && (message.saidAt ?? message.at) > since
+
+interface Said {
+  at: string
+  text: string
+  /** Its place in its conversation, and which one that is in this request. */
+  index: number
+  conversation: number
 }
+
+/** What was said in voice chat and is new, as it is sent: nothing typed, dictated or written by an agent. */
+const newlySaid = (conversations: readonly Conversation[], since: string, through: string): Said[] =>
+  conversations.flatMap(({ after, messages }, conversation) => messages.flatMap((message, index) =>
+    message.spoken && message.from === 'person' && isNew(message, after, since, through) ? [{ at: message.at, text: clip(message.text), index, conversation }] : []))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
 
 /**
- * The stretches of a conversation around what was said, each message in at most one. Every message in them, not only
- * the spoken ones, was written after `since` (Voice Learning was on), was not read before, and is settled (`through`).
+ * The corrections the person made in what is new, typed or said, each to something said shortly before. Read on this
+ * computer only, so it looks back past what was read before: what it finds there is not sent.
  */
-function stretches({ after, messages }: Conversation, name: string, since: string, through: string): Stretch[] {
-  const open = messages
-    .map((message, index) => ({ ...message, id: `${name}.${index}` }))
-    .filter((message) => message.at > after && message.at <= through && message.at > since && (message.saidAt ?? message.at) > since)
-  const near = new Set(open.flatMap((message, index) => (message.spoken ? Array.from({ length: AFTER + 2 }, (_, step) => index - 1 + step) : [])))
-  const found: Stretch[] = []
-  for (const [index, full] of open.entries()) {
-    if (!near.has(index)) continue
-    const message = { ...full, text: clip(full.text) }
-    if (near.has(index - 1) && index > 0) found.at(-1)!.messages.push(message)
-    else found.push({ messages: [message] })
-  }
-  return found
+function corrections({ after, messages }: Conversation, since: string, through: string): Correction[] {
+  return messages.flatMap((message, index) => {
+    if (message.from !== 'person' || !isNew(message, after, since, through)) return []
+    const said = messages.slice(Math.max(0, index - NEAR), index).filter((each) => each.spoken && wasOn(each, since)).at(-1)
+    const correction = said && correctionOf(message.text, said.text)
+    return correction ? [correction] : []
+  })
 }
 
-/**
- * Where a day that is full ends: the index of its last message in `inOrder`, at most `fits`. It cuts no stretch when it
- * can. When it must, it cuts at the longest pause before something said, since a correction follows at once.
- */
-function lastOfDay(inOrder: readonly ConversationMessage[], found: readonly Stretch[], fits: number): number {
-  let best = { index: -1, pause: -1 }
-  for (let index = Math.floor(fits / 2); index <= fits; index += 1) {
-    const at = inOrder[index]!.at
-    // Messages of the same instant go together: the time reached must not pass over one left behind.
-    if (inOrder[index + 1]!.at === at) continue
-    const pause = Math.min(...found.map(({ messages }) => {
-      const next = messages.findIndex((message) => message.at > at)
-      if (next <= 0) return Number.POSITIVE_INFINITY
-      return messages[next]!.spoken ? Date.parse(messages[next]!.at) - Date.parse(messages[next - 1]!.at) : -1
-    }))
-    if (pause >= best.pause) best = { index, pause }
-  }
-  return best.index < 0 ? fits : best.index
+export interface LearningDay {
+  /** What the model is sent. */
+  exchanges: LearningExchange[]
+  corrections: Correction[]
+  /** What agents got up to here is done with; the rest waits a day. */
+  through: string
 }
 
-/** One day's request: the oldest of what is new, as much as fits, and the time it reaches. The rest waits a day. */
-export function oneDay(conversations: readonly Conversation[], since: string, through: string): { exchanges: LearningExchange[]; through: string } {
-  const all = (until: string): Stretch[] => conversations.flatMap((conversation, index) => stretches(conversation, `c${index}`, since, until))
-  const found = all(through)
-  const inOrder = found.flatMap((stretch) => stretch.messages).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+/** One day: the oldest of what is new, as much as one request holds. */
+export function oneDay(conversations: readonly Conversation[], since: string, through: string): LearningDay {
+  const all = newlySaid(conversations, since, through)
   let chars = 0
-  const over = inOrder.findIndex((message) => (chars += message.text.length) > DAY_CHARS)
-  const reached = over < 0 ? through : inOrder[lastOfDay(inOrder, found, over - 1)]!.at
-  // Only more than a day's worth at one instant can still be too long; it is cut, since it cannot be split.
+  const over = all.findIndex((said) => (chars += said.text.length) > DAY_CHARS)
+  // Said at the same instant goes together: the time reached must not pass over one left behind.
+  const last = over < 0 ? undefined : (all.slice(0, over).findLast((said) => said.at < all[over]!.at) ?? all[over]!)
+  const reached = last?.at ?? through
+  const exchanges: LearningExchange[] = []
+  const latest = new Map<number, { index: number; exchange: LearningExchange }>()
   let left = DAY_CHARS
-  const fit = (text: string): string => {
-    const part = text.slice(0, left)
-    left -= part.length
-    return part
+  for (const { at, text, index, conversation } of all) {
+    if (at > reached) break
+    // Only more than a day's worth at one instant can still be too long. It cannot be split, so it is cut.
+    const message = { id: `c${conversation}.${index}`, text: text.slice(0, left) }
+    left -= message.text.length
+    const near = latest.get(conversation)
+    const exchange = near && index - near.index <= NEAR ? near.exchange : { messages: [] }
+    if (exchange !== near?.exchange) exchanges.push(exchange)
+    exchange.messages.push(message)
+    latest.set(conversation, { index, exchange })
   }
-  const exchanges = (over < 0 ? found : all(reached)).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: fit(text), spoken })) }))
-  return { exchanges, through: reached }
+  // A message with none said near it shows nothing the model could point out, so it is not sent.
+  return { exchanges: exchanges.filter((exchange) => exchange.messages.length > 1), corrections: conversations.flatMap((conversation) => corrections(conversation, since, reached)), through: reached }
 }
 
 export interface ConversationSources {

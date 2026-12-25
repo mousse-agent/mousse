@@ -73,8 +73,8 @@ function savedOf(value: unknown): Saved {
 
 /**
  * Voice Learning of one profile (`src/shared/voiceLearning.ts`): its switch, its model and what it learned, in one file
- * of its own. Once a day it reads what was said in voice chat since the last time and asks the chosen model, and only
- * that one. Off, or with no model, nothing is read or sent; what is said meanwhile is never read later.
+ * of its own. Once a day it sends what was said in voice chat since the last time to the chosen model, and only to that
+ * one. Nothing typed or dictated and no agent's reply is sent; the person's own corrections are read here. Off, or with no model, nothing is read or sent; what is said meanwhile is never read later.
  */
 export class VoiceLearningService {
   private readonly file: string
@@ -183,15 +183,14 @@ export class VoiceLearningService {
       const read = await this.deps.collect(after, behind, run.signal)
       const day = oneDay(read.conversations, since, settled > after ? settled : after)
       if (run.signal.aborted) return
-      let profile: LearnedProfile = this.saved
+      let answer = '{"corrections":[]}'
       if (day.exchanges.length) {
-        const text = await this.deps.ask(model, LEARNING_SYSTEM, learningPrompt(day.exchanges), run.signal)
+        answer = await this.deps.ask(model, LEARNING_SYSTEM, learningPrompt(day.exchanges), run.signal)
         answered = true
         // Turned off, moved to another model or reset meanwhile: this answer is not used.
         if (run.signal.aborted) return
-        profile = learn(this.saved, readAnswer(text), day.exchanges)
       }
-      const { terms, candidates, removed } = profile
+      const { terms, candidates, removed } = learn(this.saved, day.corrections, readAnswer(answer), day.exchanges)
       // A full day can end before the place the others reached, in what a thread that was behind still held.
       const through = day.through > after ? day.through : after
       const left = Object.fromEntries(read.conversations.filter((each) => each.after < after && day.through < after).map((each) => [each.id, day.through > each.after ? day.through : each.after]))
