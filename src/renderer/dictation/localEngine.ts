@@ -177,23 +177,24 @@ export function createLocalEngine() {
 
   // Cohere always transcribes verbatim, so it never drops or rephrases words on its own; fillers are
   // removed afterwards by `postProcessTranscript` when the user asks for it.
-  function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<Answer> {
+  function transcribeSegment(model: LocalSttModel, samples: Float32Array, names = true): Promise<Answer> {
     // Framing always returns a fresh buffer: segments are views of one large buffer, and
     // transferring a view would detach all of it.
     const copy = frameAudioForModel(model, samples)
-    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary, language, cohereStyle: 'verbatim' }), [copy.buffer])
+    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary: names ? vocabulary : [], language, cohereStyle: 'verbatim' }), [copy.buffer])
   }
 
   /**
    * Transcribes one piece of 16 kHz audio (at most the model's longest segment) with a local model.
-   * Live dictation sends each piece as the user pauses (`liveTranscription.ts`).
+   * Live dictation sends each piece as the user pauses (`liveTranscription.ts`). `names` false: somebody else's words,
+   * which the model hears without this person's vocabulary.
    */
-  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array): Promise<string> {
+  async function transcribeLocalSamples(modelId: LocalSttModelId, samples: Float32Array, names = true): Promise<string> {
     const model = findLocalSttModel(modelId)
     if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
     const release = hold()
     try {
-      const { text } = await transcribeSegment(model, samples)
+      const { text } = await transcribeSegment(model, samples, names)
       if (worker?.modelId === model.id) worker.ready = true
       return text
     } finally {

@@ -23,10 +23,10 @@ it('takes only a phone of mine for a phone, never my other computer, so a reques
     await answer
     return job.from
   }
-  expect(await asker()).toEqual({ node: callerOnOwner, computer: true })
+  expect(await asker()).toEqual({ node: callerOnOwner, computer: true, owner: true })
 
   peersOf(studio).update(callerOnOwner, { deviceKind: 'phone' })
-  expect(await asker()).toEqual({ node: callerOnOwner, computer: false })
+  expect(await asker()).toEqual({ node: callerOnOwner, computer: false, owner: true })
 
   // Somebody else's work never leaves, their phone's either.
   await studio.dispatch('people.place', { device: callerOnOwner, whose: { name: 'Sam', level: 'full' } }, true)

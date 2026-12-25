@@ -200,4 +200,17 @@ describe('short recordings on Parakeet', () => {
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatch(/parakeet-unified-en-0\.6b: no text from 1\.2 s of audio, peak RMS 0\.\d{4}, speech gate none/)
   })
+
+  it("tells the model the person's names, and none for somebody else's words", async () => {
+    engine.setLocalDictationVocabulary([{ term: 'Xorblatt', soundsLike: ['zorblat'] }])
+    const worker = () => FakeWorker.all.at(-1)!
+    // One worker serves both in turn.
+    for (const [index, names] of [true, false, true].entries()) {
+      const heard = engine.transcribeLocalSamples('moonshine-base', new Float32Array(SAMPLE_RATE), names)
+      await vi.waitFor(() => expect(worker().transcribes).toHaveLength(index + 1))
+      worker().answer(index, 'text')
+      await heard
+    }
+    expect(worker().transcribes.map(({ vocabulary }) => vocabulary)).toEqual([[{ term: 'Xorblatt', soundsLike: ['zorblat'] }], [], [{ term: 'Xorblatt', soundsLike: ['zorblat'] }]])
+  })
 })

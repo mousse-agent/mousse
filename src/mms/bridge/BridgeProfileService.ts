@@ -169,7 +169,7 @@ export class BridgeProfileService {
       })
     // The speech of a phone of mine follows this computer's "Run on" choice: its owner's work, which may leave. Another
     // computer's, my own too, or a device's this computer cannot place, is served here, so a request is sent on at most once.
-    for (const method of phoneSpeechMethods(services.speechRelay, (node) => !(botReach.enrolledPhone?.(node) && this.exit.speechLeaves(node as NodeId))))
+    for (const method of phoneSpeechMethods(services.speechRelay, (node) => !(botReach.enrolledPhone?.(node) && this.exit.speechLeaves(node as NodeId)), (node) => rt.people.personOf(node as NodeId).id === ME))
       rt.rpc.register({
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))

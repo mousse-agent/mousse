@@ -34,14 +34,14 @@ beforeEach(() => {
 
 describe('a recording from another device, heard while it comes', () => {
   it('reads the plain sound of another computer as it comes', async () => {
-    const listening = await listenDictation(MODEL, 'audio/pcm;rate=16000', () => undefined)
+    const listening = await listenDictation(MODEL, 'audio/pcm;rate=16000', () => undefined, true)
     listening.add(pcmOfSamples(Float32Array.from([0.5, -1])))
     expect(mocks.heard).toEqual([expect.closeTo(0.5, 3), -1])
     expect(await listening.finish()).toBe('2 samples')
   })
 
   it('decodes a kind it cannot read as it comes once all of it is there', async () => {
-    const listening = await listenDictation(MODEL, 'audio/mp4', () => undefined)
+    const listening = await listenDictation(MODEL, 'audio/mp4', () => undefined, true)
     listening.add(new Uint8Array([9]))
     expect(mocks.heard).toEqual([])
     expect(await listening.finish()).toBe('5 samples')
@@ -49,7 +49,7 @@ describe('a recording from another device, heard while it comes', () => {
   })
 
   it.each(['push', 'flush'] as const)('goes on after the sound it has when the recording cannot be read further (%s)', async (step) => {
-    const listening = await listenDictation(MODEL, 'audio/webm;codecs=opus', () => undefined)
+    const listening = await listenDictation(MODEL, 'audio/webm;codecs=opus', () => undefined, true)
     mocks.decoder.push.mockImplementationOnce(() => mocks.decoder.onSamples(Float32Array.from([0, 1])))
     listening.add(new Uint8Array([1]))
     expect(mocks.heard).toEqual([0, 1])
