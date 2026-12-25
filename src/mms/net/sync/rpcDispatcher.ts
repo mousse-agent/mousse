@@ -65,6 +65,11 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       clock: Clock
       /** How long settled requests are kept (default 7 days). */
       ledgerRetentionMs?: number
+      /**
+       * The gate, by the method's name: asked first for every call, saved result and cancel, whatever becomes of it, and
+       * it logs what it refuses. What `authorizeMethod` and `authorizeEngine` ask again while a call runs, they don't.
+       */
+      gate?(name: string, caller: RpcCaller): void
       /** Parameter-independent current policy, including retained aliases and artifact bindings. */
       authorizeMethod?(
         method: RpcMethod,
@@ -72,10 +77,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         capability: NodeCapability
       ): void
       /**
-       * The whole policy for an engine caller (a pairing over the engine session): its grant, the engine
-       * allowlist and the per-node policy. Without it engine callers are refused.
+       * The whole policy for an engine caller (a pairing over the engine session): its grant and the gate. Without it
+       * engine callers are refused.
        */
-      authorizeEngine?(method: RpcMethod, caller: EngineCaller, capability: NodeCapability): void
+      authorizeEngine?(name: string, caller: EngineCaller): void
     }
   ) {
     options.db.database.exec(
@@ -134,17 +139,11 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   }
   register(method: RpcMethod): void {
     if (this.registry.has(method.method)) throw new NetError('conflict')
-    if (method.ephemeral && (method.mutating || method.uploadEnabled))
-      throw new NetError('bad_request', 'Only read-only methods can run outside the ledger.')
-    // The other way out of the ledger: a numbered change. It has to say so, change something, and stay small.
-    if (
-      method.sequenced &&
-      (!method.mutating || method.ephemeral || method.uploadEnabled || method.family !== 'routed')
-    )
-      throw new NetError(
-        'bad_request',
-        'Only a routed change without uploads can be sequenced instead of recorded in the ledger.'
-      )
+    if (method.uploadEnabled && !method.mutating)
+      throw new NetError('bad_request', 'A read takes no uploads.')
+    // A numbered change stays out of the ledger as a read does. It has to change something, and stay small.
+    if (method.sequenced && (!method.mutating || method.uploadEnabled))
+      throw new NetError('bad_request', 'Only a change without uploads can be sequenced instead of recorded in the ledger.')
     this.registry.set(method.method, method)
   }
   methods(): string[] {
@@ -194,6 +193,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     idem: string | undefined,
     context: RpcContext
   ): Promise<unknown> {
+    this.options.gate?.(name, context.caller)
     const method = this.registry.get(name)
     if (!method) throw new NetError('forbidden')
     params = method.validate ? method.validate(params) : params
@@ -206,7 +206,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (method.sequenced && idem !== undefined)
       throw new NetError('bad_request', 'A sequenced call takes no idempotency key.')
     if (context.signal.aborted) throw new NetError('cancelled')
-    if (method.ephemeral || method.sequenced) {
+    if (!method.mutating || method.sequenced) {
       const returned = await method.handle(params, context)
       this.authorize(name, context.caller, capability)
       const result = returned === undefined ? null : returned
@@ -331,14 +331,6 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           error: { code: error.code, message: error.message, reason: error.reason }
         })
         throw error
-      } else if (record.state === 'running' && !method.mutating) {
-        // A read changed nothing, so its failure is certain: the caller gets the real reason.
-        const failure =
-          error instanceof NetError ? error : new NetError('internal', undefined, { cause: error })
-        this.options.executions.transition(id, 'failed', this.options.clock.now(), {
-          error: { code: failure.code, message: failure.message }
-        })
-        throw failure
       } else if (record.state === 'running') {
         // A thrown handler can have made an external effect; never claim rollback.
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
@@ -367,6 +359,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   ): Promise<unknown> {
     const alias = this.alias(id, peer)
     if (!alias) throw new NetError('outcome_uncertain')
+    this.options.gate?.(alias.method, peer)
     this.authorize(alias.method, peer, alias.capability)
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
     const execution = alias.execution as ExecutionRecord['id']
@@ -391,6 +384,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const alias = this.alias(id, peer)
     // A cancelled unsent request may never have been admitted. Cancel is idempotent.
     if (!alias) return
+    this.options.gate?.(alias.method, peer)
     this.authorize(alias.method, peer, alias.capability)
     this.running.get(alias.execution)?.controller.abort()
     // Missing live handler is not evidence that a persisted effect was rolled back.
@@ -426,7 +420,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (isEngineCaller(peer)) {
       const method = this.registry.get(name)
       if (!method || !this.options.authorizeEngine) throw new NetError('forbidden')
-      this.options.authorizeEngine(method, peer, capability ?? method.capability)
+      this.options.authorizeEngine(name, peer)
       return method
     }
     const method = this.registry.get(name),

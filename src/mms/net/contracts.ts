@@ -783,11 +783,6 @@ export interface RpcContext {
 
 export interface RpcMethod {
   method: string
-  /**
-   * Method family for access policy. `routed` is the thread API for the user's other computers.
-   * Both `routed` and `bridge` calls are refused to devices the owner blocked.
-   */
-  family?: 'bridge' | 'routed' | 'spaces'
   capability: NodeCapability
   /** A scoped gateway can require the registered method's capability instead. */
   capabilityFor?(params: unknown): NodeCapability
@@ -796,20 +791,16 @@ export interface RpcMethod {
    * requires `settings` ("Works on threads"), so a phone and an older device never reach it.
    */
   requires?: readonly NodeCapability[]
-  /** The owner's per-device terminal switch (`net_node_policy.terminal`) must be on for the caller. */
-  needsTerminal?: boolean
-  mutating: boolean
   /**
-   * Runs outside the durable ledger: no request alias, no execution record and no stored
-   * result, so a retry runs the handler again. Only for non-mutating methods whose result must
-   * never be written to disk.
+   * It changes something, so it runs once under the caller's key and its result is kept for a retry. A read runs
+   * outside the durable ledger: no request alias, no execution record and no stored result, so a retry reads anew.
    */
-  ephemeral?: boolean
+  mutating: boolean
   /**
    * A numbered change that runs outside the ledger (terminal input). It is `mutating` but keeps no request,
    * alias or result on disk and needs no idempotency key: the call carries a number, and the handler applies
    * each number once, so a caller that never saw the reply simply sends the same number again. For
-   * high-rate calls whose retry the caller owns; it never takes uploads, and only a `routed` method may be one.
+   * high-rate calls whose retry the caller owns; it never takes uploads.
    */
   sequenced?: boolean
   /**
