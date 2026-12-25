@@ -57,6 +57,7 @@ function pieceModel(selection: DictationSelection): PieceModel {
 
 /** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
 function onlyQuietAfter(piece: Float32Array, from: number, sampleRate: number): boolean {
+  if (from === piece.length) return true
   // The pass may end within a window the chunker had not measured yet, where the next word may start.
   const measured = Math.max(0, from - Math.round(FRAME_SECONDS * sampleRate))
   const pause = piece.subarray(Math.max(0, from - Math.round(PAUSE_SECONDS * sampleRate)), measured)
