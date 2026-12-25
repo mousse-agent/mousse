@@ -2259,10 +2259,13 @@ export class EnginePairing {
     this.alive()
     if (this.port.helper() !== helper) return
     if (this.heldGrants() !== held) return this.projectGrants(helper, accountsOnly, signedOut, retrying)
-    const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
+    const named = Array.isArray(directory?.members) ? directory.members : undefined
+    const members = named?.filter((member) => member && member.blocked !== true)
     // account.devices returns only { members } without state: require the same active snapshot before and after.
     const consistentActive = sameActiveStatus(accountStatus, statusAfter)
-    const present = consistentActive && members ? new Set(members.map((member) => member.identity)) : undefined
+    // One entry that can't be read could be any computer, so such a list says of none that it is gone.
+    const present = consistentActive && members && named!.every((member) => typeof member?.identity === 'string')
+      ? new Set(members.map((member) => member.identity)) : undefined
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
     const labels = new Map(members?.map((member) => [member.identity, typeof member.label === 'string' ? cleanName(member.label) : '']))
     const now = Date.now() / 1000
@@ -2289,6 +2292,9 @@ export class EnginePairing {
       // by its own key, so whose it is, is kept for it.
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
       const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
+      // Signed out or removed on another computer, as a lost one is: nobody's here from now on, so what it has going ends,
+      // and back on the account it is asked again whose it is. Signing out here leaves whose it is as it was.
+      if (removedAccount && !unlinked && !present?.has(row.endpoint)) this.port.peers.forgetWhose(row.endpoint)
       if (removedAccount && row.source !== 'account') this.accountLeft(row)
       // Still signed in here, and the account lists that computer no more: it signed out there.
       else if (removedAccount && !unlinked && row.computerBinding) this.endedByOther(row.localId, 'signed_out_there')
