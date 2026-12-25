@@ -10521,6 +10521,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.publishActivity({ botId: at.botId, activationId: at.activationId, chip: this.liveChips.get(at.activationId)?.chip ?? null })
   }
 
+  /** Each bot's chat as its owner sees it: the newest `limit` messages, oldest first. No Group's messages. */
+  chats(limit: number): Array<{ id: string; messages: BotMessageRow[] }> {
+    return this.list().map(({ id }) => ({ id, messages: this.store.messages(id, { limit }) }))
+  }
+
   /**
    * The bot's working activation, its live chip and its status, chat lane first (each piece of work's come as `activity`).
    * An owner-started chat turn comes before a bot-message turn.

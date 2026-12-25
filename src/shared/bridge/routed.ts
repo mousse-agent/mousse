@@ -1635,6 +1635,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Extensions install and run code on the computer itself; only a person at a window of that computer installs, connects or configures one.'
   },
   {
+    prefixes: ['voiceLearning.'],
+    reason: 'What Voice Learning reads and learned stays on the computer that did it; a phone changes its switch and model with speech.setLearning.'
+  },
+  {
     prefixes: ['computerUse.'],
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
