@@ -1,6 +1,7 @@
 import { NetError } from '../../shared/net'
 import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import type { HandedFilePiece } from '../handedFiles/read'
+import { agentMessagesPage } from '../protocol/agentMessagesPage'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { ReadCall } from './reachable'
 import type { ReaderAttachmentSource, ReaderView } from './readerView'
@@ -36,6 +37,8 @@ export async function readerAnswer(view: ReaderView, method: ReadCall, params: R
       await view.warm(text('threadId'))
       return view.threadState(text('threadId'))
     case 'thread.messages':
+      // An agent's `thread_read` pages by place instead.
+      if (params.index !== undefined) return agentMessagesPage(await view.transcript(text('threadId')), params)
       return view.messages(text('threadId'), text('before'), limit)
     case 'thread.handedFile': {
       const threadId = text('threadId')

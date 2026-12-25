@@ -248,6 +248,15 @@ export class ReaderView {
     return this.page(threadId, page)
   }
 
+  /** All that is said in the thread, oldest first. A message's place counts only what a reader gets, so none tells of another. */
+  async transcript(threadId: string): Promise<readonly ReaderMessage[]> {
+    this.check(threadId)
+    const { orchestrator, threads } = this.services
+    if (!orchestrator.hasSession(threadId)) await threads.warmThread(threadId)
+    this.check(threadId)
+    return this.page(threadId, { messages: orchestrator.visibleMessagesWithoutLoading(threadId) }).messages
+  }
+
   /** Where one attachment of a message is read. Only what the message was shown with. */
   async attachment(threadId: string, messageId: string, attachmentId: string): Promise<ReaderAttachmentSource> {
     this.check(threadId)
