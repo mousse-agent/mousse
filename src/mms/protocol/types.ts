@@ -716,6 +716,7 @@ export type ProtocolEventType =
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
   | 'meetings.activeChanged'
+  | 'voiceLearning.changed'
   | 'voice.ask'
   | 'settings.changed'
   | 'providers.install-event'
