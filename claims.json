@@ -14,6 +14,18 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "bots-start-quick",
+      "session": "pc-0db3bc-4624d8",
+      "machine": "pc-0db3bc",
+      "branch": "bots-start-quick",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "tests/bots/botLanes.test.ts"
+      ],
+      "claimedAt": "2026-12-25T08:15:12.497Z",
+      "expiresAt": "2026-12-25T10:15:12.497Z"
+    },
+    {
       "task": "faster-bot-start",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
