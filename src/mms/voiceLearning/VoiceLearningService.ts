@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { MAX_VOCABULARY_TERMS, normalizeVocabulary } from '../../shared/dictationVocabulary'
+import { normalizeVocabulary } from '../../shared/dictationVocabulary'
 import type { LearnedTerm, VoiceLearningChange, VoiceLearningModel, VoiceLearningModelOption, VoiceLearningState } from '../../shared/voiceLearning'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { logWarn } from '../log/diag'
-import { oneDay, type CollectedExchange } from './conversations'
+import { oneDay, type Collected } from './conversations'
 import { correctionKey, learn, LEARNING_SYSTEM, learningPrompt, readAnswer, type LearnedProfile, type LearningCandidate } from './learn'
 
 const DAY_MS = 86_400_000
@@ -19,13 +19,17 @@ interface Saved extends LearnedProfile {
   enabled: boolean
   model: VoiceLearningModel | null
   revision: number
-  /** What was said up to here is learned from, or was said while Voice Learning was off. */
+  /** When it was last turned on with a model chosen. What was said before is never read. */
+  since: string | null
+  /** What agents got up to here was read. */
   through: string | null
+  /** Threads that could not be read then, and how far each was. */
+  behind: Record<string, string>
   /** When the next look at the conversations is due. */
   due: string | null
 }
 
-const FRESH: Saved = { version: 1, enabled: false, model: null, revision: 0, through: null, due: null, terms: [], candidates: [], removed: [] }
+const FRESH: Saved = { version: 1, enabled: false, model: null, revision: 0, since: null, through: null, behind: {}, due: null, terms: [], candidates: [], removed: [] }
 
 export class VoiceLearningRefusal extends Error {
   constructor(readonly code: 'conflict' | 'invalid', message: string, readonly state?: VoiceLearningState) {
@@ -39,8 +43,8 @@ export interface VoiceLearningDeps {
   now(): number
   /** The models Labs offers now. */
   models(): VoiceLearningModelOption[]
-  /** The spoken exchanges said after `after`, up to `through`. */
-  collect(after: string, through: string, signal: AbortSignal): Promise<CollectedExchange[]>
+  /** The conversations that may be read, from where each was read to (`collectConversations`). */
+  collect(after: string, behind: Readonly<Record<string, string>>, signal: AbortSignal): Promise<Collected>
   /** One request with no tools to exactly this model. */
   ask(model: VoiceLearningModel, system: string, prompt: string, signal: AbortSignal): Promise<string>
 }
@@ -57,7 +61,9 @@ function savedOf(value: unknown): Saved {
     enabled: raw.enabled === true,
     model: model && isText(model.providerId) && isText(model.modelId) ? { providerId: model.providerId, modelId: model.modelId, label: isText(model.label) ? model.label : model.modelId } : null,
     revision: Number.isSafeInteger(raw.revision) && raw.revision! >= 0 ? raw.revision! : 0,
+    since: isTime(raw.since) ? raw.since : null,
     through: isTime(raw.through) ? raw.through : null,
+    behind: Object.fromEntries(Object.entries(raw.behind ?? {}).filter(([, at]) => isTime(at))),
     due: isTime(raw.due) ? raw.due : null,
     terms: normalizeVocabulary(raw.terms).filter((term) => term.soundsLike.length > 0),
     candidates: (Array.isArray(raw.candidates) ? raw.candidates : []).filter((item): item is LearningCandidate => isText(item?.heard) && isText(item.meant) && Number.isSafeInteger(item.seen) && item.seen > 0),
@@ -123,8 +129,8 @@ export class VoiceLearningService {
       ...this.saved,
       enabled,
       model,
-      ...(is && !was ? { through: new Date(now).toISOString(), due: new Date(now + DAY_MS).toISOString() } : {}),
-      ...(is ? {} : { through: null, due: null })
+      ...(is && !was ? { since: new Date(now).toISOString(), through: new Date(now).toISOString(), behind: {}, due: new Date(now + DAY_MS).toISOString() } : {}),
+      ...(is ? {} : { since: null, through: null, behind: {}, due: null })
     })
     return this.state()
   }
@@ -135,13 +141,13 @@ export class VoiceLearningService {
     const terms = this.saved.terms
       .map((entry) => ({ ...entry, soundsLike: entry.soundsLike.filter((spelling) => correctionKey(spelling, entry.term) !== key) }))
       .filter((entry) => entry.soundsLike.length > 0)
-    this.save({ ...this.saved, terms, removed: this.saved.removed.includes(key) ? this.saved.removed : [...this.saved.removed, key].slice(-MAX_VOCABULARY_TERMS) })
+    this.save({ ...this.saved, terms, removed: this.saved.removed.includes(key) ? this.saved.removed : [...this.saved.removed, key] })
   }
 
-  /** Forgets everything learned, and what was removed. The switch and the model stay. */
+  /** Forgets everything learned. The switch, the model and which corrections were removed one by one stay. */
   reset(): void {
     this.running?.abort()
-    this.save({ ...this.saved, terms: [], candidates: [], removed: [] })
+    this.save({ ...this.saved, terms: [], candidates: [] })
   }
 
   onChange(listener: () => void): () => void {
@@ -162,9 +168,9 @@ export class VoiceLearningService {
 
   /** Looks at what was said since the last time, when that is due. A failure keeps its place and tries again later. */
   async runDue(): Promise<void> {
-    const { enabled, model, through: after, due } = this.saved
+    const { enabled, model, since, through: after, behind, due } = this.saved
     const now = this.deps.now()
-    if (!enabled || !model || !after || this.running || (due && Date.parse(due) > now)) return
+    if (!enabled || !model || !since || !after || this.running || (due && Date.parse(due) > now)) return
     // Never another model in its place: one that is signed out or gone waits.
     if (!this.deps.models().some((each) => each.providerId === model.providerId && each.modelId === model.modelId)) {
       this.postpone(now + RETRY_MS)
@@ -174,7 +180,8 @@ export class VoiceLearningService {
     let answered = false
     try {
       const settled = new Date(now - SETTLE_MS).toISOString()
-      const day = settled > after ? oneDay(await this.deps.collect(after, settled, run.signal), settled) : { exchanges: [], through: after }
+      const read = await this.deps.collect(after, behind, run.signal)
+      const day = oneDay(read.conversations, since, settled > after ? settled : after)
       if (run.signal.aborted) return
       let profile: LearnedProfile = this.saved
       if (day.exchanges.length) {
@@ -185,7 +192,10 @@ export class VoiceLearningService {
         profile = learn(this.saved, readAnswer(text), day.exchanges)
       }
       const { terms, candidates, removed } = profile
-      this.save({ ...this.saved, terms, candidates, removed, through: day.through, due: new Date(now + DAY_MS).toISOString() }, JSON.stringify(terms) !== JSON.stringify(this.saved.terms))
+      // A full day can end before the place the others reached, in what a thread that was behind still held.
+      const through = day.through > after ? day.through : after
+      const left = Object.fromEntries(read.conversations.filter((each) => each.after < after && day.through < after).map((each) => [each.id, day.through]))
+      this.save({ ...this.saved, terms, candidates, removed, through, behind: { ...left, ...read.behind }, due: new Date(now + DAY_MS).toISOString() }, JSON.stringify(terms) !== JSON.stringify(this.saved.terms))
     } catch (error) {
       if (run.signal.aborted) return
       logWarn('VoiceLearning', `Could not learn: ${error instanceof Error ? error.name : 'error'}`)
@@ -221,7 +231,8 @@ export class VoiceLearningService {
       } catch {
         // It stays where it is until the next change is saved.
       }
-      return FRESH
+      // Newer than any revision a phone saw, so a change it still has to send cannot turn this on again.
+      return { ...FRESH, revision: this.deps.now() }
     }
   }
 

@@ -21,7 +21,7 @@ describe('what Voice Learning keeps', () => {
   it.each([
     ['moose', 'Mousse', 'Open moose on my phone', 'No, I said Mousse'],
     ['clawed', 'Claude', 'Ask clawed about it', 'I meant Claude'],
-    ['most site', 'mousse-site', 'Check the most site repo', 'The mousse-site repo']
+    ['most site', 'mousse-site', 'Check the most site repo', 'I meant mousse-site']
   ])('learns "%s" as "%s" at once when the person corrected it', (heard, meant, said, corrected) => {
     expect(taught(exchange(said, corrected), heard, meant).terms).toEqual([{ term: meant, soundsLike: [heard] }])
   })
@@ -43,7 +43,17 @@ describe('what Voice Learning keeps', () => {
     expect(taught(exchange('Open moose', 'I said Mousse', 'person', false), 'moose', 'Mousse')).toEqual(EMPTY)
   })
 
-  it('waits for three exchanges when only the conversation shows it, across runs, and one exchange counts once', () => {
+  it('does not take another message that holds a word like it for a correction', () => {
+    expect(taught(exchange('Read my mail', 'Call Mel'), 'mail', 'Mel').terms).toEqual([])
+  })
+
+  it('counts one spoken message once, however many messages around it show the word', () => {
+    const messages = ['Open moose', 'Mousse is open', 'Mousse is ready', 'Mousse is done'].map((text, index) => ({ id: `o${index}`, from: index ? 'agent' as const : 'person' as const, text, spoken: index === 0 }))
+    const claims = ['o1', 'o2', 'o3'].map((evidence) => ({ heard: 'moose', meant: 'Mousse', message: 'o0', evidence }))
+    expect(learn(EMPTY, claims, [{ messages }])).toMatchObject({ terms: [], candidates: [{ seen: 1 }] })
+  })
+
+  it('waits for three spoken messages when only the conversation shows it, across runs', () => {
     const first = exchange('Open moose', 'Mousse is open', 'agent')
     const twice = learn(EMPTY, [claim(first, 'moose', 'Mousse'), claim(first, 'moose', 'Mousse')], [first])
     expect(twice).toMatchObject({ terms: [], candidates: [{ seen: 1 }] })

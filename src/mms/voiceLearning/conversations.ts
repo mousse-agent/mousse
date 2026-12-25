@@ -6,15 +6,20 @@ import type { LearningExchange } from './learn'
 
 /** One message of a conversation, whichever store it is kept in. */
 export interface ConversationMessage {
+  /** When the agent got it: how far the reading is goes by this. */
   at: string
+  /** When a spoken message that waited was said: what was said before Voice Learning was on is never read. */
+  saidAt?: string
   from: 'person' | 'agent'
   text: string
   spoken: boolean
 }
 
-export interface CollectedExchange extends LearningExchange {
-  /** When its spoken message was said. */
-  at: string
+/** One thread or bot chat, and how far it was read. */
+export interface Conversation {
+  id: string
+  after: string
+  messages: ConversationMessage[]
 }
 
 /** The most of one message, and of one day, that is sent. */
@@ -30,7 +35,13 @@ export function threadConversation(messages: readonly ChatMessage[]): Conversati
   return messages.flatMap((message): ConversationMessage[] => {
     if (message.role === 'system' || message.hidden || message.notSent || !message.content.trim()) return []
     if (message.role === 'user' && (message.origin || message.scheduled || message.subagentNotice || message.backgroundNotice || message.settleNotice)) return []
-    return [{ at: message.timestamp, from: message.role === 'user' ? 'person' : 'agent', text: message.content, spoken: message.role === 'user' && message.spoken === true }]
+    return [{
+      at: message.timestamp,
+      ...(message.saidAt ? { saidAt: message.saidAt } : {}),
+      from: message.role === 'user' ? 'person' : 'agent',
+      text: message.content,
+      spoken: message.role === 'user' && message.spoken === true
+    }]
   })
 }
 
@@ -40,26 +51,44 @@ export function botConversation(rows: readonly BotMessageRow[]): ConversationMes
     row.kind === 'text' && row.text.trim() ? [{ at: row.at, from: row.author === 'owner' ? 'person' : 'agent', text: row.text, spoken: row.author === 'owner' && row.spoken === true }] : [])
 }
 
-/** The spoken messages said after `after` up to `through`, each with the message before it and the few after it. */
-export function spokenExchanges(messages: readonly ConversationMessage[], after: string, through: string, name: string): CollectedExchange[] {
-  return messages.flatMap((message, index): CollectedExchange[] => {
-    if (!message.spoken || message.at <= after || message.at > through) return []
-    const from = Math.max(0, index - 1)
-    const around = messages.slice(from, index + 1 + AFTER)
-    return [{ at: message.at, messages: around.map((each, offset) => ({ id: `${name}.${from + offset}`, from: each.from, text: clip(each.text), spoken: each.spoken })) }]
-  })
+interface Stretch {
+  messages: Array<ConversationMessage & { id: string }>
 }
 
-/** The oldest exchanges that fit one day's request, and the time they reach: the rest wait for the next day. */
-export function oneDay(exchanges: readonly CollectedExchange[], through: string): { exchanges: CollectedExchange[]; through: string } {
-  const sorted = [...exchanges].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
-  let chars = 0
-  for (const [index, exchange] of sorted.entries()) {
-    chars += exchange.messages.reduce((sum, message) => sum + message.text.length, 0)
-    // Two said at the same instant go together: the time reached must not pass over one left behind.
-    if (chars > DAY_CHARS && index > 0 && sorted[index - 1]!.at !== exchange.at) return { exchanges: sorted.slice(0, index), through: sorted[index - 1]!.at }
+/**
+ * The stretches of a conversation around what was said, each message in at most one. Every message in them, not only
+ * the spoken ones, was written after `since` (Voice Learning was on), was not read before, and is settled (`through`).
+ */
+function stretches({ id, after, messages }: Conversation, since: string, through: string): Stretch[] {
+  const open = messages
+    .map((message, index) => ({ ...message, id: `${id}.${index}` }))
+    .filter((message) => message.at > after && message.at <= through && message.at > since && (message.saidAt ?? message.at) > since)
+  const near = new Set(open.flatMap((message, index) => (message.spoken ? Array.from({ length: AFTER + 2 }, (_, step) => index - 1 + step) : [])))
+  const found: Stretch[] = []
+  for (const [index, message] of open.entries()) {
+    if (!near.has(index)) continue
+    if (near.has(index - 1) && index > 0) found.at(-1)!.messages.push(message)
+    else found.push({ messages: [message] })
   }
-  return { exchanges: sorted, through }
+  return found
+}
+
+/** One day's request: the oldest of what is new, as much as fits, and the time it reaches. The rest waits a day. */
+export function oneDay(conversations: readonly Conversation[], since: string, through: string): { exchanges: LearningExchange[]; through: string } {
+  const all = (until: string): Stretch[] => conversations.flatMap((conversation) => stretches(conversation, since, until))
+  const inOrder = all(through).flatMap((stretch) => stretch.messages).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+  let chars = 0
+  let reached = through
+  for (const [index, message] of inOrder.entries()) {
+    chars += Math.min(message.text.length, MESSAGE_CHARS)
+    // Messages of the same instant go together: the time reached must not pass over one left behind.
+    if (chars > DAY_CHARS && index > 0 && inOrder[index - 1]!.at !== message.at) {
+      reached = inOrder[index - 1]!.at
+      break
+    }
+  }
+  const exchanges = all(reached).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: clip(text), spoken })) }))
+  return { exchanges, through: reached }
 }
 
 export interface ConversationSources {
@@ -69,19 +98,30 @@ export interface ConversationSources {
   bots(): Array<{ id: string; messages: BotMessageRow[] }>
 }
 
-/** Every spoken exchange after `after` this computer may read. Threads not touched since are never opened. */
-export async function collectExchanges(sources: ConversationSources, after: string, through: string, signal: AbortSignal): Promise<CollectedExchange[]> {
-  const found: CollectedExchange[] = []
-  for (const [index, thread] of sources.threads.listAllThreads().entries()) {
-    if (signal.aborted) return []
-    if (thread.updatedAt <= after || !sources.readable(thread)) continue
+export interface Collected {
+  conversations: Conversation[]
+  /** Threads that could not be read this time, and how far each was read: they keep their place. */
+  behind: Record<string, string>
+}
+
+/**
+ * The conversations that may hold something said after `after`. `behind` names the threads that were read less far. A
+ * thread not touched since is never opened.
+ */
+export async function collectConversations(sources: ConversationSources, after: string, behind: Readonly<Record<string, string>>, signal: AbortSignal): Promise<Collected> {
+  const conversations: Conversation[] = []
+  const unread: Record<string, string> = {}
+  for (const thread of sources.threads.listAllThreads()) {
+    if (signal.aborted) break
+    const from = behind[thread.id] ?? after
+    if (thread.updatedAt <= from || !sources.readable(thread)) continue
     try {
       const { messages } = await sources.threads.loadThreadDataAsync(thread.id)
-      found.push(...spokenExchanges(threadConversation(messages), after, through, `t${index}`))
+      conversations.push({ id: thread.id, after: from, messages: threadConversation(messages) })
     } catch {
-      // A thread that was deleted or cannot be read teaches nothing; the others still do.
+      unread[thread.id] = from
     }
   }
-  for (const [index, bot] of sources.bots().entries()) found.push(...spokenExchanges(botConversation(bot.messages), after, through, `b${index}`))
-  return found
+  for (const bot of sources.bots()) conversations.push({ id: bot.id, after, messages: botConversation(bot.messages) })
+  return { conversations, behind: unread }
 }

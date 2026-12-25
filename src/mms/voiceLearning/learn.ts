@@ -15,12 +15,12 @@ export interface LearningMessage {
   spoken: boolean
 }
 
-/** A spoken message with what was said right before and after it. */
+/** A stretch of one conversation around what was said. No message is in two of them. */
 export interface LearningExchange {
   messages: LearningMessage[]
 }
 
-/** A correction seen in the conversation around it but not made by the person: learned once enough exchanges show it. */
+/** A correction seen in the conversation around it but not made by the person: learned once enough spoken messages show it. */
 export interface LearningCandidate {
   heard: string
   meant: string
@@ -34,8 +34,8 @@ export interface LearnedProfile {
   removed: string[]
 }
 
-/** Exchanges that must show a correction the person did not make themselves. */
-export const CONTEXT_EXCHANGES = 3
+/** Spoken messages that must show a correction the person did not make in so many words. */
+export const CONTEXT_MESSAGES = 3
 export const MAX_LEARNED_TERMS = 200
 const MAX_CANDIDATES = 200
 const MAX_PHRASE_WORDS = 4
@@ -110,8 +110,17 @@ export function readAnswer(text: string): Claim[] {
   })
 }
 
-/** Whether a claim is borne out by the exchange it names, and by whom. */
-function proven(claim: Claim, exchanges: readonly LearningExchange[]): { exchange: LearningExchange; byPerson: boolean } | undefined {
+/**
+ * Whether the person says outright that `meant` is the word: "I said Mousse", "Mousse, not moose". Another message that
+ * merely holds a word like it ("Call Mel" after "Read my mail") does not.
+ */
+function corrects(text: string, heard: string, meant: string): boolean {
+  const said = ` ${phrase(text)} `
+  return [`said ${meant}`, `say ${meant}`, `meant ${meant}`, `mean ${meant}`, `should be ${meant}`, `spelled ${meant}`, `called ${meant}`, `not ${heard}`].some((part) => said.includes(` ${part} `))
+}
+
+/** Whether a claim is borne out by the exchange it names, and whether the person said so. */
+function proven(claim: Claim, exchanges: readonly LearningExchange[]): { byPerson: boolean } | undefined {
   const heard = phrase(claim.heard)
   const meant = phrase(claim.meant)
   if (!heard || !meant || heard === meant) return undefined
@@ -127,27 +136,27 @@ function proven(claim: Claim, exchanges: readonly LearningExchange[]): { exchang
     const said = exchange.messages[at]!
     const evidence = exchange.messages[by]!
     if (!said.spoken || said.from !== 'person' || !holds(said.text, heard) || !holds(evidence.text, meant)) return undefined
-    return { exchange, byPerson: evidence.from === 'person' && by > at }
+    return { byPerson: evidence.from === 'person' && by > at && corrects(evidence.text, heard, meant) }
   }
   return undefined
 }
 
 /**
  * The profile after a model's answer. A correction the person made counts at once; one only the conversation shows
- * counts once per exchange, until `CONTEXT_EXCHANGES` show it. A misspelling claimed for two different words teaches neither.
+ * counts once per spoken message, until `CONTEXT_MESSAGES` show it. A misspelling claimed for two different words teaches neither.
  */
 export function learn(profile: LearnedProfile, claims: readonly Claim[], exchanges: readonly LearningExchange[]): LearnedProfile {
   const terms = profile.terms.map((term) => ({ term: term.term, soundsLike: [...term.soundsLike] }))
   const candidates = new Map(profile.candidates.map((item) => [correctionKey(item.heard, item.meant), { ...item }]))
   const removed = new Set(profile.removed)
-  const found = new Map<string, { heard: string; meant: string; byPerson: boolean; exchanges: Set<LearningExchange> }>()
+  const found = new Map<string, { heard: string; meant: string; byPerson: boolean; messages: Set<string> }>()
   for (const claim of claims) {
     const proof = proven(claim, exchanges)
     const key = correctionKey(claim.heard, claim.meant)
     if (!proof || removed.has(key)) continue
-    const entry = found.get(key) ?? { heard: phrase(claim.heard), meant: cleanVocabularyText(claim.meant), byPerson: false, exchanges: new Set() }
+    const entry = found.get(key) ?? { heard: phrase(claim.heard), meant: cleanVocabularyText(claim.meant), byPerson: false, messages: new Set() }
     entry.byPerson ||= proof.byPerson
-    entry.exchanges.add(proof.exchange)
+    entry.messages.add(claim.message)
     found.set(key, entry)
   }
   const written = new Map(terms.flatMap((term) => term.soundsLike.map((heard) => [phrase(heard), phrase(term.term)] as const)))
@@ -156,11 +165,11 @@ export function learn(profile: LearnedProfile, claims: readonly Claim[], exchang
     const key = phrase(heard)
     targets.set(key, (targets.get(key) ?? new Set()).add(phrase(meant)))
   }
-  for (const [key, { heard, meant, byPerson, exchanges: shown }] of found) {
+  for (const [key, { heard, meant, byPerson, messages: shown }] of found) {
     const other = written.get(heard)
     if (other !== undefined || (targets.get(heard)?.size ?? 0) > 1 || terms.some((term) => phrase(term.term) === heard)) continue
     const seen = (candidates.get(key)?.seen ?? 0) + shown.size
-    if (!byPerson && seen < CONTEXT_EXCHANGES) {
+    if (!byPerson && seen < CONTEXT_MESSAGES) {
       candidates.set(key, { heard, meant, seen })
       continue
     }

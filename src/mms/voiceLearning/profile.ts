@@ -1,7 +1,7 @@
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { threadSharing } from '../data/localOnlyThreads'
 import type { VoiceLearningModelOption } from '../../shared/voiceLearning'
-import { collectExchanges } from './conversations'
+import { collectConversations } from './conversations'
 import { VoiceLearningService } from './VoiceLearningService'
 
 const ANSWER_CHARS = 20_000
@@ -20,14 +20,14 @@ export function profileVoiceLearning(services: MmsProfileServices, homeDir: stri
     homeDir,
     now: () => Date.now(),
     models,
-    collect: (after, through, signal) => {
+    collect: (after, behind, signal) => {
       const sharing = threadSharing(services.threads)
-      return collectExchanges({
+      return collectConversations({
         threads: services.threads,
         // Private threads, those below one, and bots' own threads (a bot's chat is read below) are left out.
         readable: (thread) => !thread.incognito && sharing(thread.id, thread) === 'shared',
         bots: () => services.personalBots?.chats(BOT_MESSAGES) ?? []
-      }, after, through, signal)
+      }, after, behind, signal)
     },
     ask: async (model, system, prompt, signal) =>
       (await services.harness!.oneShot({
