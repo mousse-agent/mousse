@@ -974,6 +974,21 @@ describe('TranscriptAssembler text coalescing', () => {
  * drops only a separator the runtime itself put in (`markSyntheticSeparator`), and never opens on whitespace alone.
  */
 describe('CumulativeStream', () => {
+  it('a reply taken back leaves no row, whether text or a tool comes next, and what comes next is whole', () => {
+    for (const tool of [false, true]) {
+      const { messages, assembler } = harness()
+      const stream = new CumulativeStream((phase, content) => assembler.text({ phase, content, contentIndex: 0 }))
+      stream.update('A note.')
+      stream.break()
+      stream.update('A note.\n\nThe wh')
+      stream.rewind('A note.')
+      if (tool) stream.break()
+      stream.update('A note.\n\nThe whole answer.')
+      stream.complete()
+      expect(messages.map((message) => message.content.trim()), String(tool)).toEqual(['A note.', 'The whole answer.'])
+    }
+  })
+
   function relay() {
     const events: Array<[string, string]> = []
     const stream = new CumulativeStream((phase, content) => events.push([phase, content]))

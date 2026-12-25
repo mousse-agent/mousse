@@ -2581,7 +2581,10 @@ export class PiRpcEngine implements ProviderAdapter {
       case 'compaction_end': {
         turn.compacting = false
         // Pi drops the reply that ran out of room and answers again: what it said is no part of the reply.
-        if (event.willRetry === true && turn.outOfRoom !== undefined) turn.texts.length = turn.outOfRoom
+        if (event.willRetry === true && turn.outOfRoom !== undefined) {
+          turn.texts.length = turn.outOfRoom
+          turn.reply.rewind(turn.replyText())
+        }
         // A summary request Mousse refused (or could not be asked about) fails the compaction only.
         const failure = typeof event.errorMessage === 'string' ? event.errorMessage : ''
         const refusal = [BUDGET_EXHAUSTED, REQUEST_REFUSED, GATE_UNAVAILABLE, SPEND_CAP_MISMATCH].find((text) => failure.includes(text))

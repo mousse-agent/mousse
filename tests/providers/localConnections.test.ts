@@ -508,9 +508,9 @@ describe('local model servers', () => {
     const on = { chat_template_kwargs: { enable_thinking: true } }
     const off = { chat_template_kwargs: { enable_thinking: false }, thinking_budget_tokens: 0 }
 
-    const connect = async (fake: Fake) => {
+    const connect = async (fake: Fake, hosted = false) => {
       const { service } = await auth()
-      const connected = await service.local.connect({ address: fake.root })
+      const connected = await service.local.connect({ address: hosted ? `${fake.root}/v1` : fake.root, hosted })
       if (!connected.ok) throw new Error(connected.message)
       const id = connected.providerId
       const listed = () => service.getConfiguredLlmProviders().find((provider) => provider.id === id)!.models[0]!
@@ -555,6 +555,8 @@ describe('local model servers', () => {
         { high: { enable_thinking: true, reasoning_effort: 'high' }, off: { enable_thinking: false } }],
       ['Unsloth Studio with levels and no off', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['low', 'medium', 'high'] }), [['low', 'medium', 'high'], 'medium', false],
         { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'low' } }],
+      ['Unsloth Studio with levels and none', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['none', 'low', 'high'], reasoning_effort_default: 'high' }), [['low', 'high'], 'high', true],
+        { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'none' } }],
       ['Unsloth Studio with thinking always on', unsloth({ reasoning: true, reasoning_style: 'enable_thinking', reasoning_always_on: true }), [undefined, undefined, true], { high: {} }]
     ])('%s', async (_name, routes, shown, requests) => {
       const { id, listed, picker, sent } = await connect(await server(routes))
@@ -593,6 +595,26 @@ describe('local model servers', () => {
       expect(await service.local.refresh(id)).toBe(true)
       expect(listed().efforts).toBeUndefined()
       expect((await turn('high')).cap).toBe(32768)
+    })
+
+    // A chat with no tools may run on a model whose window nobody knows. An unnamed server on this network may be one that
+    // cuts the chat to fit the reply; a hosted API refuses instead, and is asked for less.
+    it.each([['an unnamed server', false, 8192], ['a hosted API', true, 32768]])('a window that %s does not state', async (_name, hosted, cap) => {
+      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }), '/v1/chat/completions': chat })
+      const { turn } = await connect(api, hosted)
+      expect((await turn('high')).cap).toBe(cap)
+    })
+
+    it('a hosted API that says a model thinks after all gives it room to, whatever it said before or lists beside that', async () => {
+      const list = (fields: Record<string, unknown>): Route => (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', context_length: 131072, ...fields }] })
+      const api = await server({ '/v1/models': list({ capabilities: { reasoning: false } }), '/v1/chat/completions': chat })
+      const { service, id, turn } = await connect(api, true)
+      expect((await turn('high')).cap).toBe(8192)
+      for (const fields of [{ capabilities: { reasoning: true } }, { supports_reasoning: true, supported_parameters: ['max_tokens'] }, { supported_parameters: ['max_tokens', 'reasoning_effort'] }]) {
+        api.route('/v1/models', list(fields))
+        expect(await service.local.refresh(id)).toBe(true)
+        expect((await turn('high')).cap, JSON.stringify(fields)).toBe(32768)
+      }
     })
 
     it('keeps the levels when a later read or a connect to the same address cannot see /props', async () => {

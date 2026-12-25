@@ -1,4 +1,4 @@
-import type { ProviderStreams } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, type AssistantMessageEventStream, type Context, type ProviderStreams } from '@earendil-works/pi-ai'
 
 /**
  * Requests to a local model server. Every request goes only to the connection's saved origin and never follows a
@@ -22,6 +22,8 @@ export interface LocalPin {
    * thinking on gets three quarters of its `max_tokens` to think in, so the answer always has the rest.
    */
   answerRoom?: boolean
+  /** The server may drop the start of a chat, saying nothing, so that `max_tokens` fits its window. */
+  cutsPrompt?: boolean
 }
 
 export class LocalRequestRefused extends Error {
@@ -37,52 +39,35 @@ function urlOf(input: string | URL | Request): URL {
   return new URL(input.url)
 }
 
-type ChatBody = { max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } }
-
-function chatBody(url: URL, body: unknown): ChatBody | undefined {
-  if (typeof body !== 'string' || !/\/chat\/completions$/.test(url.pathname)) return undefined
-  try {
-    const parsed = JSON.parse(body) as ChatBody | null
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
-  } catch {
-    // Not JSON: sent as it is.
-    return undefined
-  }
-}
-
-/** Whether `response` refuses a request for the `max_tokens` it asked: over the window, the model's own limit or a quota. */
-async function refusesCap(response: Response): Promise<boolean> {
-  if (![400, 402, 413, 422, 429].includes(response.status)) return false
-  return /max_(?:\w+_)?tokens|context.(?:length|window)/i.test(await response.clone().text().catch(() => ''))
-}
-
 /**
  * A `fetch` held to `pin`: another origin is refused before anything is sent, a redirect is an error (never
- * followed), a keyless connection's `Authorization` is removed, and `extraBody` and `answerRoom` are applied to JSON
- * chat bodies. A chat request refused for its `max_tokens` is sent once more with `smallerCap`, when that is less.
+ * followed), a keyless connection's `Authorization` is removed, and `extraBody` and `answerRoom` are applied to JSON chat bodies.
  */
-export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => globalThis.fetch(input, init), smallerCap?: number): LocalFetch {
+export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => globalThis.fetch(input, init)): LocalFetch {
   const origin = new URL(pin.origin).origin
   return async (input, init) => {
     const url = urlOf(input)
     if (url.origin !== origin) throw new LocalRequestRefused(`Mousse sends this model's requests only to ${origin}.`)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (pin.keyless) headers.delete('authorization')
-    const chat = chatBody(url, init?.body)
-    const send = async (cap = chat?.max_tokens): Promise<Response> => {
-      const thinks = pin.answerRoom && cap && chat?.chat_template_kwargs?.enable_thinking
-      const body = chat ? JSON.stringify({ ...chat, ...(cap ? { max_tokens: cap } : {}), ...(thinks ? { thinking_budget_tokens: Math.floor(cap * 0.75) } : {}), ...pin.extraBody }) : init?.body
-      const response = await base(url.href, { ...init, ...(body !== undefined && body !== null ? { body } : {}), headers, redirect: 'manual' })
-      if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-        await response.body?.cancel().catch(() => undefined)
-        throw new LocalRequestRefused(`${origin} answered with a redirect; Mousse does not follow it.`)
+    let body = init?.body ?? undefined
+    if ((pin.extraBody || pin.answerRoom) && typeof body === 'string' && /\/chat\/completions$/.test(url.pathname)) {
+      try {
+        const parsed = JSON.parse(body) as { max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } } | null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const thinks = pin.answerRoom && parsed.max_tokens && parsed.chat_template_kwargs?.enable_thinking
+          body = JSON.stringify({ ...parsed, ...(thinks ? { thinking_budget_tokens: Math.floor(parsed.max_tokens! * 0.75) } : {}), ...pin.extraBody })
+        }
+      } catch {
+        // Not JSON: sent as it is.
       }
-      return response
     }
-    const response = await send()
-    if (!smallerCap || !chat?.max_tokens || chat.max_tokens <= smallerCap || !(await refusesCap(response))) return response
-    await response.body?.cancel().catch(() => undefined)
-    return send(smallerCap)
+    const response = await base(url.href, { ...init, ...(body !== undefined ? { body } : {}), headers, redirect: 'manual' })
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new LocalRequestRefused(`${origin} answered with a redirect; Mousse does not follow it.`)
+    }
+    return response
   }
 }
 
@@ -91,23 +76,66 @@ export function plainReplyCap(window: number): number {
   return window > 0 ? Math.max(256, Math.min(Math.floor(window / 4), 8192)) : 8192
 }
 
-/** What pi-ai keeps free of a window: a window no larger would leave a reply one token, so pi-ai is not told of it. */
+/** The tokens pi-ai keeps free of a window. One under twice that keeps a quarter free, or a reply would get one token. */
 const PI_WINDOW_MARGIN = 4096
+
+/** The most tokens `context` can be: its last reply's count, then a token a byte (letters and spaces, two a token). */
+function mostTokens({ messages }: Pick<Context, 'messages'>): number {
+  let counted = 0
+  let from = 0
+  for (const [index, message] of messages.entries())
+    if (message.role === 'assistant' && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.usage.totalTokens > 0) [counted, from] = [message.usage.totalTokens, index + 1]
+  const rest = JSON.stringify(messages.slice(from))
+  return counted + new TextEncoder().encode(rest).length - Math.floor((rest.match(/[a-z ]/gi)?.length ?? 0) / 2)
+}
 
 /**
  * pi-ai's streams for a local server, held to its pin: Mousse's own single requests and the Pi child's turns. A single
- * request (a title) gets {@link plainReplyCap}. A turn gets the model's `maxTokens`, or its spending grant, and what a
- * single request gets when the server refuses that.
+ * request (a title) gets {@link plainReplyCap}. A turn gets the model's `maxTokens`, or its spending grant; more than a
+ * plain reply's only where the chat surely fits beside it, on a server that would cut the chat to make room.
  */
 export function pinnedStreams(stock: ProviderStreams, pin: () => LocalPin, options: { fetch?: LocalFetch; single?: boolean } = {}): ProviderStreams {
   return {
     stream: ((model, context, request) => stock.stream(model, context, { ...(request ?? {}), fetch: pinnedFetch(pin(), options.fetch) } as never)) as ProviderStreams['stream'],
     streamSimple: ((model, context, request) => {
-      const plain = plainReplyCap(model.contextWindow)
-      const maxTokens = request?.maxTokens ?? (options.single ? Math.min(plain, model.maxTokens) : model.maxTokens)
-      const fitted = model.contextWindow > PI_WINDOW_MARGIN ? model : { ...model, contextWindow: 0 }
-      return stock.streamSimple(fitted, context, { ...(request ?? {}), maxTokens, fetch: pinnedFetch(pin(), options.fetch, plain) } as never)
+      const { contextWindow } = model
+      const plain = plainReplyCap(contextWindow)
+      let maxTokens = Math.min(request?.maxTokens ?? (options.single ? plain : Infinity), model.maxTokens)
+      if (maxTokens > plain && pin().cutsPrompt) maxTokens = Math.max(plain, Math.min(maxTokens, contextWindow - mostTokens(context)))
+      const spared = contextWindow > 0 && contextWindow < 2 * PI_WINDOW_MARGIN ? PI_WINDOW_MARGIN - Math.floor(contextWindow / 4) : 0
+      return stock.streamSimple({ ...model, contextWindow: contextWindow + spared }, context, { ...(request ?? {}), maxTokens, fetch: pinnedFetch(pin(), options.fetch) } as never)
     }) as ProviderStreams['streamSimple']
+  }
+}
+
+/** A server's refusal of a request for its `max_tokens`: over the window, the model's own limit or a quota. */
+const REFUSES_ROOM = /\bmax_(?:\w+_)?tokens\b|context.(?:length|window)|\brequested:? \d/i
+
+/**
+ * `stream`, asking once more for a plain reply's room when the server refuses what a turn asked. It goes over the
+ * request gate, so the second request is charged and reserved like any other.
+ */
+export function askingSmaller(stream: ProviderStreams['streamSimple']): ProviderStreams['streamSimple'] {
+  return (model, context, request) => {
+    const plain = plainReplyCap(model.contextWindow)
+    const out = createAssistantMessageEventStream()
+    let asked = 0
+    const pass = async (from: AssistantMessageEventStream, again?: () => Promise<void>): Promise<void> => {
+      let first = true
+      for await (const event of from) {
+        if (first && again && event.type === 'error' && asked > plain && REFUSES_ROOM.test(event.error.errorMessage ?? '')) return again()
+        first = false
+        out.push(event)
+      }
+      out.end(await from.result())
+    }
+    const onPayload: NonNullable<typeof request>['onPayload'] = async (params, payloadModel) => {
+      const sent = (await request?.onPayload?.(params, payloadModel)) ?? params
+      asked = (sent as { max_tokens?: number }).max_tokens ?? 0
+      return sent
+    }
+    void pass(stream(model, context, { ...request, onPayload }), () => pass(stream(model, context, { ...request, maxTokens: plain })))
+    return out
   }
 }
 

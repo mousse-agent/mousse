@@ -143,7 +143,7 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
         images: false,
         ...(positive(row.context_length) ? { loadedWindow: positive(row.context_length)! } : {}),
         ...(typeof row.loaded === 'boolean' ? { loaded: row.loaded } : {}),
-        ...unslothReasoning(record(row.capabilities))
+        reasoning: unslothReasoning(record(row.capabilities))
       }), (row) => text(row.display_name))
     case 'vllm':
       // One model per process, served at `max_model_len`, always in memory.
@@ -164,7 +164,7 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
             images: false,
             ...(window ? { loadedWindow: window } : {}),
             ...(replyLimit ? { replyLimit } : {}),
-            ...(listedUnthinking(row) ? { reasoning: false as const } : {})
+            reasoning: listedUnthinking(row) ? false : undefined
           }
         },
         (row) => text(row.name)
@@ -181,9 +181,11 @@ function listedWindow(row: Record<string, unknown>): number | undefined {
   return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
 }
 
-/** Whether an OpenAI-style list says a model does not think: Mistral's and Moonshot's flags, OpenRouter's list of parameters. */
+/** Whether an OpenAI-style list says a model does not think: by Mistral's or Moonshot's flag, else OpenRouter's list of parameters. */
 function listedUnthinking(row: Record<string, unknown>): boolean {
-  return record(row.capabilities)?.reasoning === false || row.supports_reasoning === false || (Array.isArray(row.supported_parameters) && !row.supported_parameters.includes('reasoning'))
+  const flag = record(row.capabilities)?.reasoning ?? row.supports_reasoning
+  if (typeof flag === 'boolean') return !flag
+  return Array.isArray(row.supported_parameters) && !row.supported_parameters.some((name) => /reasoning|thinking/.test(String(name)))
 }
 
 function voiceOfRow(row: Record<string, unknown>): Pick<LocalModelRead, 'voice'> {
@@ -239,17 +241,15 @@ function effortRequest(level: string, byDefault: string): Record<string, unknown
  * Unsloth Studio: a model's `capabilities` say whether it thinks and by what a request changes it: `enable_thinking`,
  * `reasoning_effort` at the levels named, or both. One that always thinks has nothing to change, so no levels.
  */
-function unslothReasoning(said: Record<string, unknown> | undefined): Pick<LocalModelFacts, 'reasoning'> {
-  if (said?.reasoning === false) return { reasoning: false }
-  if (said?.reasoning !== true) return {}
-  if (said.reasoning_always_on === true) return { reasoning: undefined }
+function unslothReasoning(said: Record<string, unknown> | undefined): LocalModelFacts['reasoning'] {
+  if (said?.reasoning === false) return false
+  if (said?.reasoning !== true || said.reasoning_always_on === true) return undefined
   const switched = said.reasoning_style !== 'reasoning_effort'
   const named = said.reasoning_style === 'enable_thinking' ? [] : list(said.reasoning_effort_levels)
-  const reasoning = saidReasoning([...(switched ? ['off'] : []), ...(named.length ? named : switched ? ['on'] : [])], said.reasoning_effort_default, (level) => ({
-    ...(switched ? { enable_thinking: level !== 'off' } : {}),
-    ...(level !== 'off' && level !== 'on' ? { reasoning_effort: level } : {})
-  }))
-  return reasoning ? { reasoning } : {}
+  return saidReasoning([...(switched ? ['off'] : []), ...(named.length ? named : switched ? ['on'] : [])], said.reasoning_effort_default, (level) => {
+    if (!switched) return { reasoning_effort: level === 'off' ? 'none' : level }
+    return { enable_thinking: level !== 'off', ...(level !== 'off' && level !== 'on' ? { reasoning_effort: level } : {}) }
+  }) || undefined
 }
 
 /**

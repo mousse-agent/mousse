@@ -51,6 +51,13 @@ export class CumulativeStream {
     this.emit('delta', segment)
   }
 
+  /** The source took back the end of its text: `content` is what is left, and what streams next follows it. */
+  rewind(content: string): void {
+    this.offset = Math.min(this.offset, content.length)
+    this.update(content)
+    this.seen = content.length
+  }
+
   /**
    * The source put `sep` into its cumulative text at `atOffset` (a blank line between two replies, or
    * two summaries): a segment that opens there drops it. Recorded whether a segment is open or not.

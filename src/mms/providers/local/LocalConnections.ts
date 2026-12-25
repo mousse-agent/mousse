@@ -122,13 +122,17 @@ const UNSAID_ROOM = 32_768
 /**
  * The room of a turn's reply, which thinking and answer share (`window` 0: unknown). A model its server says thinks gets
  * all the chat leaves (pi-ai fits each request to it), one it says does not gets a plain reply's, and one it says
- * nothing of may think, so it gets half the window. Never more than the server's own limit.
+ * nothing of may think, so it gets half the window: a plain reply's when the window is unknown and the server `cuts`
+ * prompts to fit. Never more than the server's own limit.
  */
-function replyRoom({ reasoning, replyLimit = Infinity }: LocalModelFacts, window: number): number {
+function replyRoom({ reasoning, replyLimit = Infinity }: LocalModelFacts, window: number, cuts: boolean): number {
   const plain = plainReplyCap(window)
-  const unsaid = window ? Math.max(plain, Math.min(Math.floor(window / 2), UNSAID_ROOM)) : UNSAID_ROOM
+  const unsaid = window ? Math.max(plain, Math.min(Math.floor(window / 2), UNSAID_ROOM)) : cuts ? plain : UNSAID_ROOM
   return Math.min(reasoning === false ? plain : (reasoning && window) || unsaid, replyLimit)
 }
+
+/** KoboldCpp drops the start of a chat to fit `max_tokens`, and so does text-generation-webui, which is read as a plain OpenAI server. */
+const cutsPrompt = (record: LocalConnectionRecord): boolean => record.kind === 'koboldcpp' || (record.kind === 'openai' && !record.hosted)
 
 /** A server's levels as Pi carries them: those it offers (On is Pi's `medium`, see `piThinkingLevel`), and each one's request fields. */
 function thinkingFields({ levels }: LocalReasoning): Pick<Model<'openai-completions'>, 'thinkingLevelMap' | 'samplingParamsByThinkingLevel'> {
@@ -227,7 +231,8 @@ export class LocalConnections {
       keyless: this.savedKey(record.id) === undefined,
       // Unsloth Studio runs its own Python, terminal and web tools unless a request turns them off.
       ...(record.kind === 'unsloth' ? { extraBody: { enable_tools: false } } : {}),
-      ...(record.kind === 'llamacpp' ? { answerRoom: true } : {})
+      ...(record.kind === 'llamacpp' ? { answerRoom: true } : {}),
+      ...(cutsPrompt(record) ? { cutsPrompt: true } : {})
     }
   }
 
@@ -496,7 +501,7 @@ export class LocalConnections {
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,
-      maxTokens: replyRoom(facts, window),
+      maxTokens: replyRoom(facts, window, cutsPrompt(record)),
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,

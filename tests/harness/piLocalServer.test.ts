@@ -3,6 +3,8 @@ import type { ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { LocalModelFacts } from '../../src/shared/localServers'
+import type { AdapterHost } from '../../src/mms/harness/adapter'
+import { RunCounters, TurnBudget } from '../../src/mms/harness/budget'
 import { LOCAL_PLACEHOLDER_KEY, LocalConnections } from '../../src/mms/providers/local/LocalConnections'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import { harness, script, setup as setupEngine, type SetupOptions } from './piRpcEngineFixture'
@@ -174,11 +176,15 @@ describe('a local model server in the real Pi child', () => {
       const result = await service.local.connect({ address: hosted ? `${recorder.url}/v1` : recorder.url, hosted })
       if (!result.ok) throw new Error(result.message)
       id = result.providerId
-      const run = (prompt = 'Say hello') => {
-        const turn = harness(project, { model: 'm', prompt })
-        return engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+      /** The reply rows a turn closed, as a person sees them. */
+      const rows: unknown[] = []
+      const run = async (prompt = 'Say hello', host: Partial<AdapterHost> = {}) => {
+        const turn = harness(project, { model: 'm', prompt }, host)
+        const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+        rows.push(...turn.events.filter((event) => event.kind === 'text' && event.phase === 'complete' && event.content).map((event) => event.content))
+        return result
       }
-      return { run, project, caps: () => chats(recorder.requests).map((request) => (JSON.parse(request.body) as { max_tokens?: number }).max_tokens) }
+      return { run, project, rows, caps: () => chats(recorder.requests).map((request) => (JSON.parse(request.body) as { max_tokens?: number }).max_tokens) }
     }
 
     // What reaches each server for a reply's thinking and answer together: half the window, at most 32,768, unless the
@@ -196,22 +202,49 @@ describe('a local model server in the real Pi child', () => {
       expect(caps()).toEqual([room])
     }, 90_000)
 
-    it('a server that refuses a reply past its window (vLLM up to 0.31) still answers: the request goes again as before', async () => {
-      // Chinese text counts about a token a character, over three times pi-ai's estimate, as this server counts it.
-      const refuses: Chat = (body, request, res) => {
-        const prompt = (JSON.stringify(body.messages).match(/[\u4e00-\u9fff]/g) ?? []).length
-        if (prompt + body.max_tokens <= 65536) return script([{ text: 'hello' }])(request, res)
-        answer(res, 400, { object: 'error', message: `This model's maximum context length is 65536 tokens. However, you requested ${prompt + body.max_tokens} tokens. Please reduce the length of the messages or completion.`, code: 400 })
-      }
-      const { run, caps } = await connected(row({ owned_by: 'vllm', max_model_len: 65536 }), refuses)
-      expect(await run('\u4e2d'.repeat(40_000))).toMatchObject({ text: 'hello' })
-      expect(caps()).toEqual([32768, 8192])
+    // Chinese text counts about a token a character, over three times pi-ai's estimate, as these servers count it.
+    const chinese = '\u4e2d'.repeat(40_000)
+    const counted = (body: Record<string, any>) => (JSON.stringify(body.messages).match(/[\u4e00-\u9fff]/g) ?? []).length
+
+    describe('a server that refuses a reply past its window (vLLM up to 0.31)', () => {
+      const vllm = () => connected(row({ owned_by: 'vllm', max_model_len: 65536 }), (body, request, res) => {
+        if (counted(body) + body.max_tokens <= 65536) return script([{ text: 'hello' }])(request, res)
+        answer(res, 400, { object: 'error', message: `This model's maximum context length is 65536 tokens. However, you requested ${counted(body) + body.max_tokens} tokens. Please reduce the length of the messages or completion.`, code: 400 })
+      })
+
+      it('still answers: the request goes again with the room it had before, and both count toward the run', async () => {
+        const { run, caps } = await vllm()
+        const counters = new RunCounters()
+        expect(await run(chinese, { budget: new TurnBudget({ maxTurns: 2 }, counters) })).toMatchObject({ text: 'hello' })
+        expect(caps()).toEqual([32768, 8192])
+        expect(counters.requests).toBe(2)
+      }, 90_000)
+
+      it('gets no second request from a run that may make one', async () => {
+        const { run, caps } = await vllm()
+        await expect(run(chinese, { budget: new TurnBudget({ maxTurns: 1 }, new RunCounters()) })).rejects.toMatchObject({ code: 'budget_exhausted' })
+        expect(caps()).toEqual([32768])
+      }, 90_000)
+    })
+
+    it('a server that would drop the start of a chat to fit the reply (KoboldCpp) gets the whole of a dense one', async () => {
+      const { run, caps } = await connected({ ...row({}), '/api/extra/version': { result: 'KoboldCpp' }, '/api/extra/true_max_context_length': { value: 65536 } }, (body, request, res) =>
+        script([{ text: counted(body) + body.max_tokens > 65536 ? 'forgotten' : 'hello', promptTokens: 45_000 }])(request, res))
+      expect(await run(chinese)).toMatchObject({ text: 'hello' })
+      expect(caps()).toEqual([8192])
     }, 90_000)
 
-    it('a refusal that is not about the room is not asked again', async () => {
-      const { run, caps } = await connected(row({ owned_by: 'vllm', max_model_len: 131072 }), (_body, _request, res) => answer(res, 400, { error: { message: 'The model does not exist.' } }))
+    it.each([['a missing model', 400, 'The model does not exist.'], ['a rate limit', 400, 'Maximum max_tokens_per_minute reached.']])('a refusal over %s is not asked again', async (_name, status, message) => {
+      const { run, caps } = await connected(row({ owned_by: 'vllm', max_model_len: 131072 }), (_body, _request, res) => answer(res, status, { error: { message } }))
       await expect(run()).rejects.toThrow()
       expect(caps()).toEqual([32768])
+    }, 90_000)
+
+    it.each([4096, 4097, 6000])('a chat with no tools in a %i window has room for a reply', async (window) => {
+      const { run, caps } = await connected({ '/api/v1/models': { models: [{ key: 'm', type: 'llm', loaded_instances: [{ config: { context_length: window } }], capabilities: { trained_for_tool_use: false } }] } }, says('hello'))
+      await run()
+      expect(caps()[0]).toBeGreaterThan(window / 4)
+      expect(caps()[0]).toBeLessThanOrEqual(window / 2)
     }, 90_000)
 
     // The model thinks until its room is gone. Without this the chat shows "Done." for an empty reply.
@@ -224,19 +257,20 @@ describe('a local model server in the real Pi child', () => {
       await expect(run()).rejects.toMatchObject({ code: 'context_overflow', message: expect.stringMatching(/ran out of room/) })
     }, 90_000)
 
-    it('a reply cut in a nearly full chat, which Pi compacts and answers again, is not kept beside the whole one', async () => {
+    it.each([['at once', 4], ['after another tool', 5]])('a reply cut in a nearly full chat, which Pi compacts and answers again %s, is not kept beside the whole one', async (_name, last) => {
       let step = 0
-      const { run, project } = await connected(row({ owned_by: 'vllm', max_model_len: 65536 }), (_body, request, res) => {
+      const { run, project, rows } = await connected(row({ owned_by: 'vllm', max_model_len: 65536 }), (_body, request, res) => {
         if (request.body.includes('context summarization assistant')) return script([{ text: 'a summary' }])(request, res)
         step += 1
-        if (step <= 2) return script([{ tool: { name: 'read', args: { path: 'a.txt' } }, promptTokens: 14_000 * step }])(request, res)
-        if (step === 4) return script([{ text: 'The whole answer.' }])(request, res)
+        if (step <= 2 || (step === 4 && last === 5)) return script([{ tool: { name: 'read', args: { path: 'a.txt' } }, promptTokens: step < 3 ? 14_000 * step : 5_000 }])(request, res)
+        if (step === last) return script([{ text: 'The whole answer.' }])(request, res)
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'The wh' }, finish_reason: 'length' }], usage: { prompt_tokens: 42_000, completion_tokens: 15_000, total_tokens: 57_000 } })}\n\ndata: [DONE]\n\n`)
       })
       writeFileSync(join(project, 'a.txt'), 'some words on a line of the file\n'.repeat(1400))
       expect(await run(`Remember this. ${'word '.repeat(6_000)}`)).toMatchObject({ text: 'The whole answer.' })
-      expect(step).toBe(4)
+      expect(step).toBe(last)
+      expect(rows).toEqual(['The whole answer.'])
     }, 90_000)
   })
 })
