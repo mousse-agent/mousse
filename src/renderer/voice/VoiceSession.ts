@@ -51,6 +51,7 @@ const NOTE_HEARD_WAIT_MS = 1_500
 /**
  * A line that ends a sentence and that nobody has added to for this long is whole, and its last sentence is said. Nothing
  * else tells: a tool, the next line or the turn's end can come minutes later, while the agent thinks or waits for a command.
+ * A message written to its end needs no wait (`finishRow`).
  */
 const LINE_WHOLE_MS = 1_000
 
@@ -75,6 +76,8 @@ interface Reply {
   lastProse: string
   /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
   activeRowId?: string
+  /** What the voice was given of that row: not the row's text once that was rewritten. */
+  activeRowGiven?: string
   activeHighlightKey?: string
 }
 
@@ -298,6 +301,8 @@ export class VoiceSession {
       this.syncInput()
       this.unsubscribers.push(this.target.onStatus(() => this.followStatus()))
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
+      const offFinal = this.target.onRowFinal?.((rowId) => this.finishRow(rowId))
+      if (offFinal) this.unsubscribers.push(offFinal)
       this.unsubscribers.push(this.target.onTurnEnd((turnId, error, attachments) => this.finishReply(turnId, error, attachments)))
       const unsubscribeAsk = window.mousse?.speech?.onVoiceAsk?.((value) => {
         const ask = voiceAskOf(value)
@@ -896,11 +901,23 @@ export class VoiceSession {
       reply.speaker.append('', 'tool')
       reply.speaker.setHighlightKey?.(highlightKey)
     }
+    reply.activeRowGiven = (reply.activeRowId === update.rowId ? reply.activeRowGiven ?? '' : '') + delta
     reply.activeRowId = update.rowId
     reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
     clearTimeout(this.lineTimer)
     this.lineTimer = setTimeout(() => { if (this.reply?.speaker?.whole()) this.finishStretch() }, LINE_WHOLE_MS)
+  }
+
+  /**
+   * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
+   * sentence may go on in the next message, so it still waits for that; so does one rewritten after its first words went
+   * to the voice, which are not what it says now.
+   */
+  private finishRow(rowId: string): void {
+    const { reply } = this
+    if (this.closed || !reply || reply.activeRowId !== rowId) return
+    if (reply.activeRowGiven === withoutChatOnly(reply.rows.get(rowId) ?? '') && reply.speaker?.whole()) this.finishStretch()
   }
 
   /** The first sound of `speaker`. */
