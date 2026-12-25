@@ -787,6 +787,8 @@ export class BridgeProfileService {
   }
   /** What `node` has open or held here that its access no longer covers ends. */
   private closeOpen(node: NodeId): void {
+    // Its calls under way: a Git fetch, a save, a read that needs Full. What it may still ask for goes on.
+    this.options.runtime.rpc.abortRefused(node)
     if (this.options.runtime.people.personOf(node).level !== 'full') {
       // A shell that was already open must not outlive the Full that opened it.
       this.routes.terminals.end('blocked', node)

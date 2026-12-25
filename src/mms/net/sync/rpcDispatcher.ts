@@ -51,6 +51,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     string,
     { controller: AbortController; caller: NodeId; done: Promise<void> }
   >()
+  /** Every call being answered, reads too. */
+  private readonly underWay = new Set<{ name: string; caller: RpcCaller; capability: NodeCapability; stop: AbortController }>()
   private lastPruneAt = Number.NEGATIVE_INFINITY
   private resultPublisher?: (
     result: unknown,
@@ -206,6 +208,29 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (method.sequenced && idem !== undefined)
       throw new NetError('bad_request', 'A sequenced call takes no idempotency key.')
     if (context.signal.aborted) throw new NetError('cancelled')
+    const stop = new AbortController()
+    const call = { name, caller: context.caller, capability, stop }
+    this.underWay.add(call)
+    try {
+      return await this.answer(method, params, idem, capability, {
+        ...context,
+        signal: AbortSignal.any([context.signal, stop.signal]),
+        // A handler that notices the stop late says nothing more until it does.
+        progress: (data) => (stop.signal.aborted ? undefined : context.progress(data))
+      })
+    } finally {
+      this.underWay.delete(call)
+    }
+  }
+  /** Runs one call that was let in, or answers it from what the ledger has of it. */
+  private async answer(
+    method: RpcMethod,
+    params: unknown,
+    idem: string | undefined,
+    capability: NodeCapability,
+    context: RpcContext
+  ): Promise<unknown> {
+    const name = method.method
     if (!method.mutating || method.sequenced) {
       const returned = await method.handle(params, context)
       this.authorize(name, context.caller, capability)
@@ -402,6 +427,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         aborted++
       }
     return aborted
+  }
+  /** Stops each call under way for `node` that it may not make any more, as `abortCaller` stops all of them. */
+  abortRefused(node: NodeId): void {
+    for (const { name, caller, capability, stop } of this.underWay) {
+      if (caller.node !== node) continue
+      try {
+        this.authorize(name, caller, capability)
+      } catch {
+        stop.abort()
+      }
+    }
   }
   private alias(
     id: RpcId,
