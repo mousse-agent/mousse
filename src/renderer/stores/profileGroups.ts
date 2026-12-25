@@ -53,6 +53,15 @@ const channelKey = (group: GroupSummary, channelId: string) =>
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
+/** Whether this profile had Groups when they were last listed, so its window connects to them before Chats is opened. */
+const hadGroupsKey = (profile: string) => `mousse.groups.had.${profile}`
+function hadGroups(profile: string): boolean {
+  try {
+    return localStorage.getItem(hadGroupsKey(profile)) === '1'
+  } catch {
+    return false
+  }
+}
 export const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
 function conversation(
@@ -894,6 +903,20 @@ export function profileGroups(profile: string) {
       others.wake()
     }
   }
+  let remembered = hadGroups(profile)
+  function rememberGroups(now: GroupsState) {
+    // Only a list that was read says that there are none.
+    if (now.chat !== chat || !now.connected || now.refreshing || now.listError) return
+    const has = now.groups.some((g) => !g.discovered)
+    if (has === remembered) return
+    remembered = has
+    try {
+      if (has) localStorage.setItem(hadGroupsKey(profile), '1')
+      else localStorage.removeItem(hadGroupsKey(profile))
+    } catch {
+      /* Without storage the window connects when Chats is opened. */
+    }
+  }
   /** What kept an owed list from being read is over: another read ended, or the Groups are connected or online again. */
   function owedCanRun(now: GroupsState, before: GroupsState) {
     if (!owed || state().chat !== chat) return
@@ -1256,6 +1279,7 @@ export function profileGroups(profile: string) {
       owed = 0
     },
     useGroupsStore.subscribe(owedCanRun),
+    useGroupsStore.subscribe(rememberGroups),
     () => {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', sayVisible, true)
@@ -1335,6 +1359,16 @@ export function useProfileGroups(profile: string | null, visible: boolean) {
     }
   }, [profile])
   useEffect(() => {
-    if (visible) void link.current?.discover()
+    // A message in a Group is alerted whatever the window shows, so one that has Groups does not wait for Chats.
+    if (visible || (profile && hadGroups(profile))) void link.current?.discover()
   }, [profile, visible])
+}
+
+/** Tells the main process which channel is on screen (`onScreen`: the Group's page is), so it does not alert its messages. */
+export function useViewedGroup(onScreen: boolean) {
+  const groupId = useGroupsStore((s) => (onScreen && s.connected ? s.target?.groupId : undefined))
+  const channelId = useGroupsStore((s) => (onScreen && s.connected ? s.target?.channelId : undefined))
+  useEffect(() => {
+    void window.mousse.app.setViewedGroup?.(groupId && channelId ? { groupId, channelId } : null)?.catch(() => undefined)
+  }, [groupId, channelId])
 }

@@ -52,7 +52,7 @@ const type = async (name: string, value: string) => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+const { useProfileGroups, useViewedGroup } = await import('../../src/renderer/stores/profileGroups')
 function ProfileLink({ id }: { id: string }) {
   useProfileGroups(id, true)
   return null
@@ -6715,4 +6715,46 @@ it('finishes revoking a pending link while the Group changes', async () => {
   expect(document.body.textContent).not.toContain('Pending invites')
   expect(inviteLink()).toBeTruthy()
   untouched()
+})
+
+it('hears of messages before Chats is opened once this profile had Groups, and a clicked alert opens its channel', async () => {
+  const { request } = profileClient(undefined, [], { watch: true })
+  let clicked: ((at: { groupId: string; channelId: string }) => void) | undefined
+  const viewed = vi.fn(async (_at: unknown) => undefined)
+  Object.assign(window.mousse.app, {
+    onOpenGroup: (cb: typeof clicked) => {
+      clicked = cb
+      return () => undefined
+    },
+    setViewedGroup: viewed
+  })
+  const id = 'profile-' + ++profile
+  function App({ chats }: { chats: boolean }) {
+    useProfileGroups(id, chats)
+    useViewedGroup(chats)
+    return null
+  }
+  const show = async (chats: boolean) => {
+    await act(async () => root.render(createElement(App, { chats, key: String(chats) })))
+    await settle()
+  }
+  await act(async () => {
+    useAppStore.setState({ profileId: id, profileReady: true })
+    useChatsStore.getState().activate(id)
+  })
+  await show(false)
+  expect(request.mock.calls.filter(([method]) => method === 'groups.list')).toEqual([])
+  await show(true)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  request.mockClear()
+  // The next start, on a thread.
+  await show(false)
+  expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
+  expect(viewed).toHaveBeenLastCalledWith(null)
+  await act(async () => clicked!({ groupId: 'atlas', channelId: 'design' }))
+  await settle()
+  expect(useAppStore.getState().sidebarMode).toBe('chats')
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  // Selected behind another page is not on screen.
+  expect(viewed).toHaveBeenLastCalledWith(null)
 })
