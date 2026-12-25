@@ -306,6 +306,7 @@ export class ManagedHosted {
   /** The Spaces tried in this pass. Once a server did not answer (`stalled`), the others wait for the next one. */
   private readonly tried = new Set<string>()
   private stalled = false
+  /** When the last pass that tried a Group began or ended. */
   private passAt = 0
   /** Plus said something since the last pass. */
   private passDue = false
@@ -334,6 +335,7 @@ export class ManagedHosted {
     const gen = this.currentGen()
     const current = () => !this.disposed && this.currentGen() === gen && this.transport.linked()
     let joined = false
+    let asked = false
     try {
       while (current() && !this.stalled) {
         const keyed = this.keyed()
@@ -344,6 +346,7 @@ export class ManagedHosted {
         const [space, groupId] = next
         const words = this.joinWords
         this.tried.add(space)
+        asked = true
         try {
           await this.child.call('groups.info', { groupId })
           this.unjoined.delete(space)
@@ -359,6 +362,7 @@ export class ManagedHosted {
       }
     } finally {
       this.joins = false
+      if (asked && this.currentGen() === gen) this.passAt = Date.now()
     }
     if (this.disposed) return
     // Another account signed in meanwhile: what was listed for it waited for this.
@@ -371,7 +375,7 @@ export class ManagedHosted {
    * list of a window has one, and a failed join has the windows list again.
    */
   private joinAgain() {
-    if (this.passDue || Date.now() - this.passAt >= JOIN_AGAIN_MS) {
+    if (this.passDue || (!this.joins && Date.now() - this.passAt >= JOIN_AGAIN_MS)) {
       this.joinWords++
       this.stalled = this.passDue = false
       this.passAt = Date.now()

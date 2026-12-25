@@ -255,6 +255,28 @@ it('tries a Group that refused this device again when a window comes back, and t
   expect([...w.shown]).toEqual(['Design'])
 })
 
+it('waits a minute after a slow pass too, and never starts it over while it runs', async () => {
+  const w = world([A])
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  w.server.set(A, 'refuses')
+  let release!: () => void
+  w.hold = new Promise((resolve) => (release = resolve))
+  w.managed.heardFromPlus({ live: true, seq: ++w.seq })
+  await vi.waitFor(() => expect(w.joins()).toEqual([A]))
+  now += 61_000
+  await w.managed.syncShared()
+  release()
+  await w.quiet()
+  await w.managed.syncShared()
+  await w.quiet()
+  expect(w.joins()).toEqual([A])
+  now += 61_000
+  await w.managed.syncShared()
+  await w.quiet()
+  expect(w.joins()).toEqual([A, A])
+})
+
 it('does not ask over and over while a server is down and Plus can tell nothing', async () => {
   const w = world()
   w.asks = true
