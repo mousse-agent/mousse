@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
-  transcribeRecording: vi.fn(),
+  transcribeWithProvider: vi.fn(),
   transcribeOnRemoteComputer: vi.fn(),
   preferences: {} as Record<string, unknown>,
   startStreamingSpeaker: vi.fn(),
@@ -38,7 +38,8 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
-vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/dictation/providerEngine', () => ({ transcribeWithProvider: mocks.transcribeWithProvider }))
+vi.mock('../src/renderer/dictation/opusRecording', () => ({ encodeOpus: async (samples: Float32Array) => samples }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
@@ -199,7 +200,7 @@ beforeEach(() => {
     }
   })
   mocks.transcribeLocalSamples.mockResolvedValue('  Hello there. ')
-  mocks.transcribeRecording.mockResolvedValue('Provider words')
+  mocks.transcribeWithProvider.mockReset().mockResolvedValue('Provider words')
   heardAudio = []
   cueLines = []
   mocks.playCue.mockImplementation((_route: unknown, line: string, options: StreamingReadOptions) => {
@@ -255,11 +256,11 @@ it('waits on Send now for the microphone to let out the end of the turn, which t
   // What arrives while the microphone drains is the end of this turn, not the start of the next.
   frames(2, 0.9)
   frames(25, 0)
-  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  expect(mocks.transcribeWithProvider).not.toHaveBeenCalled()
   drained.resolve()
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true, requestId: expect.any(String) }))
-  const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
-  expect(recording.size).toBeGreaterThan(44 + 5 * VAD_FRAME_SAMPLES * 2)
+  expect(mocks.transcribeWithProvider).toHaveBeenCalledWith('openai', 'whisper-1', expect.anything())
+  expect(mocks.transcribeWithProvider.mock.calls[0][2].length).toBeGreaterThan(5 * VAD_FRAME_SAMPLES)
 })
 
 /** Lets the capture buffer flush that playback starts, as it does a few milliseconds in. */

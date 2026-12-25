@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 
 const transcribeLocalSamples = vi.hoisted(() => vi.fn())
 const transcribeWithProvider = vi.hoisted(() => vi.fn())
 vi.mock('../src/renderer/dictation/providerEngine', () => ({ transcribeWithProvider }))
+/** The recording a piece is sent as is covered in `opusRecording.test.ts`; here it is the samples. */
+vi.mock('../src/renderer/dictation/opusRecording', () => ({ encodeOpus: async (samples: Float32Array) => samples }))
 /** Loading until a test says the model is ready: passes over the open piece wait for it, final passes do not. */
 const engine = vi.hoisted(() => ({ state: 'loading' }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples, localEngineState: () => engine.state }))
@@ -229,22 +231,6 @@ describe('words while the user speaks', () => {
     expect(passes).toHaveLength(0)
   })
 
-  it('an online model hears each piece once, as a WAV, and shows its words at each pause', async () => {
-    transcribeWithProvider.mockResolvedValueOnce('The first piece.').mockResolvedValueOnce('The rest.')
-    const { capture, state } = fakeCapture()
-    const shown: string[] = []
-    const whisper: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
-    engine.state = 'ready'
-    const live = await startLiveTranscription(whisper, stream, { capture, onWords: (words) => shown.push(words!.settled + words!.open) })
-    for (const sound of [speech(10.5), silence(0.5), speech(2)]) {
-      for (let at = 0; at < sound.length; at += 1024) state.send(sound.subarray(at, at + 1024))
-      await new Promise((resolve) => setTimeout(resolve))
-    }
-    expect(shown).toEqual(['The first piece.'])
-    expect(await live.finish().text).toBe('The first piece. The rest.')
-    expect(transcribeWithProvider.mock.calls.map(([provider, model, wav]) => [provider, model, (wav as Blob).type])).toEqual(Array(2).fill(['openai', 'whisper-1', 'audio/wav']))
-  })
-
   it('a pass that fails loses nothing: the finished text stays and the recording goes on', async () => {
     const { live, passes, shown, hear } = await dictate()
     engine.state = 'loading'
@@ -280,5 +266,95 @@ describe('words while the user speaks', () => {
     await passes[2]!.answer('and the second.')
     await failed
     expect(shown.at(-1)).toEqual(['The first and the second.', ''])
+  })
+})
+
+describe('an online model, paid for each request', () => {
+  const WHISPER: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
+  /** Loud enough to be more than silence, and no speech. */
+  const noise = (seconds: number): Float32Array => speech(seconds).map((sample) => sample / 3)
+  /** Stands in for the voice-activity model: loud sound is speech. `broken` is a model that cannot run. */
+  class Detector extends EventTarget {
+    static broken = false
+    private rest: number[] = []
+    constructor() {
+      super()
+      queueMicrotask(() => this.say(Detector.broken ? { type: 'error', message: 'No model' } : { type: 'ready' }))
+    }
+    postMessage(samples: Float32Array): void {
+      this.rest.push(...samples)
+      const values: number[] = []
+      while (this.rest.length >= 512) values.push(this.rest.splice(0, 512).some((sample) => sample > 0.2) ? 0.9 : 0)
+      this.say({ type: 'probabilities', values: Float32Array.from(values) })
+    }
+    terminate(): void {}
+    private say(data: object): void { this.dispatchEvent(new MessageEvent('message', { data })) }
+  }
+  type Request = { seconds: number; answer: (text: string) => void; fail: () => void }
+
+  async function dictate(broken = false) {
+    Detector.broken = broken
+    vi.stubGlobal('Worker', Detector)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    engine.state = 'ready'
+    const requests: Request[] = []
+    transcribeWithProvider.mockReset().mockImplementation((_provider: string, _model: string, sound: Float32Array) => new Promise((resolve, reject) => {
+      requests.push({ seconds: Math.round(sound.length / RATE), answer: resolve, fail: () => reject(new Error('Service unavailable')) })
+    }))
+    const { capture, state } = fakeCapture()
+    const shown: string[] = []
+    const live = await startLiveTranscription(WHISPER, stream, { capture, onWords: (words) => shown.push(words!.settled + words!.open) })
+    const hear = async (...sounds: Float32Array[]): Promise<void> => {
+      for (const sound of sounds) for (let at = 0; at < sound.length; at += 1024) state.send(sound.subarray(at, at + 1024))
+      await new Promise((resolve) => setTimeout(resolve))
+    }
+    return { live, requests, shown, hear }
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('hears each piece once, at its pause and without waiting for the one before, and the text keeps its order', async () => {
+    const { live, requests, shown, hear } = await dictate()
+    await hear(speech(9))
+    expect(requests).toHaveLength(0)
+    await hear(speech(3), silence(0.5), speech(11), silence(0.5), speech(2))
+    expect(requests.map(({ seconds }) => seconds)).toEqual([12, 12])
+    requests[1]!.answer('The second.')
+    await hear()
+    expect(shown).toEqual([])
+    requests[0]!.answer('The first.')
+    await vi.waitFor(() => expect(shown).toEqual(['The first.', 'The first. The second.']))
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    requests[2]!.answer('The rest.')
+    expect(await text).toBe('The first. The second. The rest.')
+  })
+
+  it('sends nothing for a stretch without speech, also when the sound is loud', async () => {
+    const { live, requests, hear } = await dictate()
+    await hear(noise(30), silence(20))
+    expect(await live.finish().text).toBe('')
+    expect(requests).toHaveLength(0)
+  })
+
+  it('sends every piece when nothing can check for speech', async () => {
+    const { live, requests, hear } = await dictate(true)
+    await hear(noise(3))
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    requests[0]!.answer('Hello.')
+    expect(await text).toBe('Hello.')
+  })
+
+  it('does not send a piece again after a failure, and keeps the words of the others', async () => {
+    const { live, requests, shown, hear } = await dictate()
+    await hear(speech(11), silence(0.5), speech(11), silence(0.5), speech(2))
+    requests[0]!.fail()
+    requests[1]!.answer('The second.')
+    const failed = expect(live.finish().text).rejects.toThrow('Service unavailable')
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    requests[2]!.answer('The rest.')
+    await failed
+    expect(requests).toHaveLength(3)
+    expect(shown.at(-1)).toBe('The second. The rest.')
   })
 })

@@ -102,7 +102,6 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     }
   })
 
-
   function handleFrame(probability: number, transition: TurnDetectorEvent | undefined): void {
     const frame = pending.shift()
     if (!frame || signal.aborted || !enabled) return

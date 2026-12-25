@@ -30,8 +30,11 @@ const DRAIN_TIMEOUT_MS = 500
  */
 export const RNNOISE_DRAIN_MS = 40
 
-/** Audio kept after the user stops, because a stop often lands while the last word is still sounding. */
-export const RECORDING_TAIL_MS = 200
+/**
+ * How long the recording goes on after the user stops, because a stop often lands while the last word is still
+ * sounding. The capture's own flush then keeps `STREAM_HOP_SECONDS` more, so 200 ms in all.
+ */
+export const RECORDING_TAIL_MS = 136
 /** The longest the tail grows while speech carries on past `RECORDING_TAIL_MS`. */
 export const MAX_RECORDING_TAIL_MS = 600
 /** The tail grows in steps this long, each while the microphone still hears speech. */

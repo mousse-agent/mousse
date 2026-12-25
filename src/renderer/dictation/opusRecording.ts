@@ -1,4 +1,4 @@
-/** A little under what the browser's own recorder uses for speech; a WAV takes five times as much. */
+/** Plenty for speech, and a fifth of what a WAV takes. */
 const BITS_PER_SECOND = 48_000
 
 type Part = Uint8Array | string | number[]
@@ -22,8 +22,8 @@ function element(id: number[], ...parts: Part[]): Uint8Array {
 }
 
 /**
- * `samples` (mono, at most 32 s) as the WebM/Opus file a browser's recorder makes, which every online model takes: a
- * piece of a recording goes out in a fraction of the time a WAV takes.
+ * `samples` (mono, at most 32 s) as the kind of file a browser records, WebM/Opus, which every online model takes. The
+ * stop waits for this and for the upload: the encoder is set to do 10 s in about 15 ms.
  */
 export async function encodeOpus(samples: Float32Array, sampleRate: number): Promise<Blob> {
   const frames: Uint8Array[] = []
@@ -40,7 +40,7 @@ export async function encodeOpus(samples: Float32Array, sampleRate: number): Pro
     },
     error: (error) => { failure = error }
   })
-  encoder.configure({ codec: 'opus', sampleRate, numberOfChannels: 1, bitrate: BITS_PER_SECOND })
+  encoder.configure({ codec: 'opus', sampleRate, numberOfChannels: 1, bitrate: BITS_PER_SECOND, opus: { complexity: 5 } })
   const audio = new AudioData({ format: 'f32', sampleRate, numberOfFrames: samples.length, numberOfChannels: 1, timestamp: 0, data: samples as Float32Array<ArrayBuffer> })
   encoder.encode(audio)
   audio.close()

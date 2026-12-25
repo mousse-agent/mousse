@@ -28,7 +28,10 @@ interface PieceModel {
   label: string
   sampleRate: number
   maxSegmentSeconds: number
-  transcribe(samples: Float32Array): Promise<string>
+  /** Text of a piece that starts at sample `from` of the recording. */
+  transcribe(samples: Float32Array, from: number): Promise<string>
+  /** Gets the sound as it is recorded. */
+  push?(samples: Float32Array): void
   ready(): boolean
   atOnce?: boolean
   close?(): void
@@ -41,8 +44,9 @@ function pieceModel(selection: DictationSelection, knownSpeech: boolean): PieceM
     return {
       ...ONLINE,
       label,
-      transcribe: async (samples) =>
-        check && !(await check.hasSpeech(samples)) ? '' : transcribeWithProvider(providerId, modelId, await encodeOpus(samples, ONLINE.sampleRate)),
+      push: (samples) => check?.push(samples),
+      transcribe: async (samples, from) =>
+        check && !(await check.hasSpeech(from, from + samples.length)) ? '' : transcribeWithProvider(providerId, modelId, await encodeOpus(samples, ONLINE.sampleRate)),
       ready: () => false,
       atOnce: true,
       close: () => check?.close()
@@ -112,6 +116,8 @@ export async function startLiveTranscription(
   let listening = true
   let cancelled = false
   let recordedSamples = 0
+  /** Where the open piece starts. */
+  let openSample = 0
   let pieces = 0
   /** Finished pieces whose final pass is still to come or running. */
   let waiting = 0
@@ -131,11 +137,13 @@ export async function startLiveTranscription(
   /** Queues a finished piece for its final pass. Its text goes after the pieces before it, whichever is heard first. */
   const send = (piece: Float32Array): void => {
     passedSamples = 0
+    const from = openSample
+    openSample += piece.length
     if (piece.length < minSamples || isSilent(piece)) return
     const turn = current
     pieces++
     waiting++
-    const hear = (): Promise<string> => model.transcribe(piece).catch((error: unknown) => {
+    const hear = (): Promise<string> => model.transcribe(piece, from).catch((error: unknown) => {
       turn.failure ??= error instanceof Error ? error : new Error(errorText(error))
       return turn.heard
     })
@@ -166,7 +174,7 @@ export async function startLiveTranscription(
     passing = true
     passedSamples = pendingSamples
     try {
-      const text = await model.transcribe(chunker.peek())
+      const text = await model.transcribe(chunker.peek(), openSample)
       if (cancelled || turn.discarded) return
       turn.agreed = agreedLength(turn.heard, text)
       turn.heard = text
@@ -184,6 +192,7 @@ export async function startLiveTranscription(
   const pcm: PcmCapture = await capture(stream, model.sampleRate, (samples) => {
     if (!listening) return
     recordedSamples += samples.length
+    model.push?.(samples)
     for (const piece of chunker.push(samples)) send(piece)
     void passAgain()
     onSamples?.(samples)
@@ -211,7 +220,7 @@ export async function startLiveTranscription(
       current.discarded = true
       current = freshTurn()
       passedSamples = 0
-      chunker.finish()
+      openSample += chunker.finish().length
     },
     finish: () => {
       passes = false
