@@ -1,6 +1,8 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { ROUTED_AGENT_KEY } from '../../shared/bridge/routed'
+import type { WorkExit } from '../access/workExit'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type ComputerNames } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords } from '../run/delegation/remoteLaunches'
 import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
@@ -21,8 +23,12 @@ import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } 
 
 export interface RemoteThreadLaunchesDeps {
   records: RemoteLaunchRecords
-  /** The Bridge side; undefined while Bridge is off. */
-  port: () => RemoteComputersPort | undefined
+  /** What this computer calls the other ones; undefined while Bridge is off. */
+  names: () => ComputerNames | undefined
+  /** The way to them, by who started the work; likewise. */
+  exit: () => WorkExit | undefined
+  /** Whoever started run `runId`, the launcher's. */
+  starterOf: (runId: string) => Starter
 
   /** The launch reached the other computer for the first time: the launcher's thread notes it. */
   launched: (record: RemoteLaunchRecord) => void
@@ -57,6 +63,11 @@ export class RemoteThreadLaunches {
   private readonly inFlight = new Map<string, Promise<RemoteLaunchOutcome>>()
 
   constructor(private readonly deps: RemoteThreadLaunchesDeps) {}
+
+  /** The launcher's way out: every call through it asks again whether that work may leave. */
+  private port(record: RemoteLaunchRecord) {
+    return this.deps.exit()?.forStarter(this.deps.starterOf(record.launcherRunId)).computers
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -160,7 +171,7 @@ export class RemoteThreadLaunches {
       return this.abandon(record, remoteThreadId, `${name} did not confirm the launch within a day, so it was given up.`, 'launch_expired')
 
     try {
-      const port = this.deps.port()
+      const port = this.port(record)
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
       const started = await runRemoteThreadStart({
@@ -181,7 +192,7 @@ export class RemoteThreadLaunches {
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
         computerName: name,
-        context: outgoingTo(port, record.node),
+        context: outgoingTo(this.deps.names(), record.node),
         call: (method, params, idem) => {
           if (this.deps.mayAdvance?.(record) === false)
             throw new DomainRpcError('owner_work_paused', 'The owner’s current access does not allow this launch.')
@@ -233,8 +244,11 @@ export class RemoteThreadLaunches {
   private async abandon(record: RemoteLaunchRecord, remoteThreadId: string | null, message: string, code: string): Promise<RemoteLaunchOutcome> {
     const updated = this.deps.records.update(record.creationKey, { state: 'abandoned', lastError: message })!
     if (remoteThreadId) {
-      const port = this.deps.port()
-      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true, force: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
+      try {
+        await this.port(record)?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true, force: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
+      } catch {
+        // Not archived: it stays there as it is.
+      }
     }
     return { ok: false, code, message, record: updated }
   }

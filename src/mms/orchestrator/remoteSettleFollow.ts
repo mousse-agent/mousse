@@ -1,10 +1,12 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
+import type { Starter } from '../../shared/accessByPerson'
 import type { QueuedMessage } from '../../shared/types'
+import { STAYS_HERE } from '../access/workExit'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { followMessage, queueRunPrefix, type Followed, type WatchTarget } from '../run/settle/follow'
 import type { ThreadWatchRecord, ThreadWatches } from '../run/settle/ThreadWatches'
 import { TERMINAL_RUN_STATUSES, type RunRecord } from '../run/types'
-import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
+import type { RemoteThreadAt, RemoteWaitResult } from './RemoteLaunchedThreads'
 
 /**
  * The settle notice for a thread this computer's agent launched on another computer (issue #1160, docs/plans/
@@ -29,8 +31,8 @@ import type { RemoteTarget, RemoteWaitResult } from './RemoteLaunchedThreads'
 
 /** What a follow needs of the routed reads (`RemoteLaunchedThreads`). */
 export interface RemoteWatchReads {
-  follow(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
-  readThread(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<unknown>
+  follow(target: RemoteThreadAt, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
+  readThread(target: RemoteThreadAt, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<unknown>
 }
 
 export interface RemoteSettleHost {
@@ -41,7 +43,8 @@ export interface RemoteSettleHost {
    * launch recorded; for any other thread there, the computer's name from the device list and no title.
    */
   launched(node: string, remoteThreadId: string): { computer: string; title?: string } | undefined
-
+  /** Who started the run that watches: the reads there are theirs. */
+  starterOf(watcherRunId: string): Starter
   /**
    * The count of agent messages in a row the watched send carried there: the least the run there counts (it takes the
    * larger of that and its own count), and what a notice carries when that run's count cannot be read.
@@ -71,7 +74,7 @@ export interface RemoteSettleDecisions {
 }
 
 /** Refusals that end a watch: that computer will not answer this device's reads, or agents here may not work there now. */
-const ENDS_WATCH: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed'])
+const ENDS_WATCH: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed', STAYS_HERE])
 /** Runs one read of that computer's runs takes: the message is followed among these. */
 export const RUNS_READ = 30
 /** One follow of the run lasts at most this long before the watch is read again (its expiry, a cancel). */
@@ -176,7 +179,7 @@ export class RemoteSettleFollower {
       if (gap < MIN_ROUND_MS) await this.pause(MIN_ROUND_MS - gap, signal)
       if (signal.aborted) return
       lastRound = this.now()
-      const target = { node: watch.targetNode, remoteThreadId: watch.targetThreadId, computer: this.host.launched(watch.targetNode, watch.targetThreadId)?.computer ?? 'that computer' }
+      const target = { node: watch.targetNode, remoteThreadId: watch.targetThreadId, computer: this.host.launched(watch.targetNode, watch.targetThreadId)?.computer ?? 'that computer', starter: this.host.starterOf(watch.watcherRunId) }
       try {
 
         const reads = this.host.reads()
@@ -251,7 +254,7 @@ export class RemoteSettleFollower {
   }
 
   /** Reads that computer's runs and queue and resolves where the message is, as `followMessage` does on one computer. */
-  private async locate(reads: RemoteWatchReads, target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, watch: ThreadWatchRecord, signal: AbortSignal): Promise<Located> {
+  private async locate(reads: RemoteWatchReads, target: RemoteThreadAt, watch: ThreadWatchRecord, signal: AbortSignal): Promise<Located> {
     const read = (method: string, params: Record<string, unknown>): Promise<unknown> => reads.readThread(target, method, params, 'following the thread for a settle notice', signal)
     const listed = await read('runs.list', { limit: RUNS_READ })
     const runs = (isRecord(listed) && Array.isArray(listed.runs) ? listed.runs : []).filter(isRecord) as unknown as RunRecord[]
@@ -286,7 +289,7 @@ export class RemoteSettleFollower {
   }
 
   /** The message's work ended there: its reply, error and count are read, then the watch ends. */
-  private async end(reads: RemoteWatchReads, target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, watch: ThreadWatchRecord, found: Located, lastReply: RemoteWaitResult | undefined, signal: AbortSignal): Promise<void> {
+  private async end(reads: RemoteWatchReads, target: RemoteThreadAt, watch: ThreadWatchRecord, found: Located, lastReply: RemoteWaitResult | undefined, signal: AbortSignal): Promise<void> {
     const followed = found.followed as Extract<Followed, { kind: 'ended' }>
     const run = followed.runId ? found.runs.find((entry) => entry.runId === followed.runId) : undefined
     let details: RemoteNoticeDetails | undefined
@@ -308,7 +311,7 @@ export class RemoteSettleFollower {
   }
 
   /** The count of agent messages in a row of the run there, never below what the send carried. */
-  private async hopsOf(reads: RemoteWatchReads, target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, watch: ThreadWatchRecord, runId: string, signal: AbortSignal): Promise<number> {
+  private async hopsOf(reads: RemoteWatchReads, target: RemoteThreadAt, watch: ThreadWatchRecord, runId: string, signal: AbortSignal): Promise<number> {
     const floor = this.host.sentHops(watch.watcherRunId)
     try {
       const got = await reads.readThread(target, 'runs.get', { runId }, 'following the thread for a settle notice', signal)

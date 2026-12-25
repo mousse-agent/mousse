@@ -495,7 +495,7 @@ describe('remote composer methods on a real profile', () => {
 
   it('a remote Stop with no run of its own ends a turn someone else is running, as the window\'s Stop does', async () => {
     const stopped: Array<[string, unknown]> = []
-    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, options) => { stopped.push([threadId, options]); return { ok: true } } }
+    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, _starter, options) => { stopped.push([threadId, options]); return { ok: true } } }
     const api = new RemoteApi(backend, clock)
     resources.push(() => api.close())
     // The desktop user's (or a CLI's, channel's, schedule's) turn is live: the device's Stop stops the thread all the same.
@@ -520,10 +520,10 @@ describe('remote composer methods on a real profile', () => {
     expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBe(sent.runId)
     // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing, not even its goal.
     const goal = vi.spyOn(mms.orchestrator.goals, 'stopped')
-    await expect(backend.stop(thread.id, { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
+    await expect(backend.stop(thread.id, 'local', { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBeFalsy()
     expect(goal).not.toHaveBeenCalled()
-    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
+    await expect(backend.stop(thread.id, 'local', { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
     expect(goal).toHaveBeenCalledWith(thread.id)
   })

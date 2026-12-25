@@ -83,13 +83,13 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
-import { PersonAccess } from '../access/PersonAccess'
+import { ONLY_ME, PersonAccess, type StarterAccess } from '../access/PersonAccess'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { SqliteNodePolicy } from './store/nodePolicy'
+import { levelNow, SqliteNodePolicy } from './store/nodePolicy'
 import {
   SqliteConnections,
   type ConnectionEvent,
@@ -340,11 +340,12 @@ export interface NetDomainComposition {
   store?: StreamStore
   authority?: StreamAuthority
   /**
-   * Lets go of everything held for computers that may no longer work on threads here: the results waiting to be
-   * fetched in pages, the values they staged and the terminals they opened. `granted` says which computers may; with
-   * none, every computer is let go of (the owner switch is off).
+   * Lets go of everything held for computers that lost "Works on threads" on this computer's own list: the results
+   * waiting to be fetched in pages, the values they staged and the terminals they opened. `granted` says which still may.
    */
-  releaseHeld?(granted?: (node: NodeId) => boolean): void
+  releaseHeld?(granted: (node: NodeId) => boolean): void
+  /** The other devices known here, whose access the one switch for all of them changes. */
+  devices?(): readonly NodeId[]
   session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
   /** Starts bounded domain recovery after routes and unlocked identity are ready. */
   onActivated?(): void
@@ -480,6 +481,11 @@ export class NetService {
   /** Networking's storage if it is open now, without opening it (`runtime` makes it). */
   openedRuntime(): NetRuntime | undefined {
     return this.stopped ? undefined : this.state
+  }
+
+  /** What a piece of work may do by who started it (`PersonAccess`). */
+  get access(): StarterAccess {
+    return this.state?.access ?? ONLY_ME
   }
 
   runtime(): NetRuntime {
@@ -868,6 +874,7 @@ export class NetService {
           this.saveConfig()
         }
         if (event.after.blocked && !event.before.blocked) this.endBlockedNode(event.node)
+        void access.revokePerson({ before: access.personOf(event.node, levelNow(event.before)), after: access.personOf(event.node), nodes: [event.node] }).catch(() => undefined)
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
       this.connectionsListener = connections.onChange((events) => this.connectionsChanged(events))
@@ -1500,17 +1507,20 @@ export class NetService {
     return !this.stopped && !this.disabled && this.config.enabled
   }
   /**
-   * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: what is held for other computers (`releaseHeld`),
-   * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
+   * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off takes every device's level away (`PersonAccess.revokePerson`),
+   * and ends v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
    */
   setWorkOnThreads(enabled: boolean): void {
     const was = this.config.workOnThreads !== false
+    const access = this.state?.access
+    const persons = access ? (this.domain?.devices?.() ?? []).map((node) => ({ node, before: access.personOf(node) })) : []
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
-    if (was && !enabled) {
-      this.domain?.releaseHeld?.()
-      // ...and the editor tunnels, which are shell access on this computer.
+    if (was !== enabled) {
+      // The editor tunnels first, which are shell access on this computer.
       this.tunnels?.reconcile()
+      for (const { node, before } of persons)
+        void access!.revokePerson({ before, after: access!.personOf(node), nodes: [node] }).catch(() => undefined)
     }
     if (was !== enabled)
       for (const listener of this.workListeners) {

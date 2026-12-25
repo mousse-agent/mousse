@@ -313,7 +313,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Your schedules are the jobs you made on this computer: schedule work on another computer by starting a thread there with thread_create.')
     const remote = host.remoteThreads
     if (!remote?.schedules) return remoteRefusal('remote_unavailable', 'Jobs on other computers need Mousse to be connected to your other computers (Settings → Devices).')
-    const found = remote.computerFor(ctx.caller.threadId, ref)
+    const found = remote.computerFor(ctx.caller, ref)
     if (!found.ok) return remoteRefusal(found.code, found.message, { ...(found.computer ? { computer: found.computer } : {}), ...(found.computers ? { computers: found.computers } : {}) })
     const actor: AgentActor = { kind: 'agent', threadId: ctx.caller.threadId, runId: ctx.caller.runId, toolCallId: ctx.toolCallId }
     let plain: Record<string, unknown>
@@ -323,7 +323,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       return { text: error instanceof Error ? error.message : String(error), isError: true }
     }
     try {
-      const result = await remote.schedules({ node: found.node, computer: found.computer }, method, plain, { actor, ...(idem ? { idem } : {}) })
+      const result = await remote.schedules(found, method, plain, { actor, ...(idem ? { idem } : {}) })
       if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message })
       return json({ ...result.value, computer: found.computer })
     } catch (error) {

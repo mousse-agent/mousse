@@ -29,14 +29,12 @@ describe('the turns a device causes', () => {
       )
       .run(t.callerNode, 'accept_edits', Date.now())
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
-    t.insideOwner.routes.cleanUpBlockedDevices()
-    await t.insideOwner.routes.cleanedUp()
+    await t.owner.bridge.endBlocked()
     // A thread the device left nothing in is not opened to find that out.
     expect(t.owner.orchestrator.hasSession(other.id)).toBe(false)
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(0)
     // Again: nothing is left to do and nothing fails.
-    t.insideOwner.routes.cleanUpBlockedDevices()
-    await expect(t.insideOwner.routes.cleanedUp()).resolves.toBeUndefined()
+    await expect(t.owner.bridge.endBlocked()).resolves.toBeUndefined()
     vi.restoreAllMocks()
   }, 120_000)
 })

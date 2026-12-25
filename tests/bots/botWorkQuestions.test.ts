@@ -221,6 +221,8 @@ describe('work that asks', () => {
         expect(whose(asked.workId)).toBe('local')
         if (!early) await endTurn(asked.work)
         await answer(asked, early ? PHONE : LAPTOP)
+        // The turn that still ends stays whose it was.
+        if (early) expect(f.store.activation(asked.workId)!.trigger.starter).toBe('local')
         await restart()
         if (early) await endTurn(asked.work)
         await flush()

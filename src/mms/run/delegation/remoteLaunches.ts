@@ -1,3 +1,4 @@
+import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import type { RoutedAgentBot, RoutedAgentMark } from '../../../shared/bridge/routed'
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { int, str, type Row } from '../db/rows'
@@ -74,6 +75,8 @@ export interface RemoteLaunchStop {
   /** The idempotency key of every attempt, so the Stop acts once there. */
   key: string
   reason: 'stopped' | 'deleted' | 'expired'
+  /** Whoever asked for it. */
+  starter: Starter
   /** Given up after this, if not delivered by then. */
   deadline: string
   /** What that computer said: what it stopped, or why it left the run. */
@@ -124,6 +127,7 @@ function stopOf(row: Row): RemoteLaunchStop | null {
     state: state === 'sent' || state === 'expired' ? state : 'pending',
     key,
     reason: reason === 'deleted' || reason === 'expired' ? reason : 'stopped',
+    starter: readStarter(row.stop_starter),
     deadline: str(row.stop_deadline) ?? new Date(0).toISOString(),
     result: str(row.stop_result)
   }
@@ -273,13 +277,13 @@ export class RemoteLaunchRecords {
    * Keeps a Stop for the launch: a new one with `stop.key`, or the one already pending (its key is kept, so it still acts
    * once there). Returns the row as it is now.
    */
-  requestStop(creationKey: string, stop: { key: string; reason: RemoteLaunchStop['reason']; deadline: string }): RemoteLaunchRecord | null {
+  requestStop(creationKey: string, stop: Pick<RemoteLaunchStop, 'key' | 'reason' | 'starter' | 'deadline'>): RemoteLaunchRecord | null {
     this.store.db
       .statement(
-        `UPDATE remote_launches SET stop_state = 'pending', stop_key = ?, stop_reason = ?, stop_deadline = ?, stop_result = NULL, updated_at = ?
+        `UPDATE remote_launches SET stop_state = 'pending', stop_key = ?, stop_reason = ?, stop_starter = ?, stop_deadline = ?, stop_result = NULL, updated_at = ?
          WHERE creation_key = ? AND (stop_state IS NULL OR stop_state != 'pending')`
       )
-      .run(stop.key, stop.reason, stop.deadline, this.now(), creationKey)
+      .run(stop.key, stop.reason, stop.starter, stop.deadline, this.now(), creationKey)
     return this.get(creationKey)
   }
 

@@ -105,6 +105,11 @@ export function runLineage(facts: RunTreeFacts, runId: string): Array<{ threadId
   return [...lineage.values()]
 }
 
+/** Whether `runId` is a bot's turn or comes from one. */
+export function comesFromBot(engine: RunEngine, runId: string): boolean {
+  return runLineage(runEngineTreeFacts(engine), runId).some((run) => engine.getRun(run.runId)?.source === 'bot')
+}
+
 function safe<T>(read: () => T): T | undefined {
   try {
     return read()

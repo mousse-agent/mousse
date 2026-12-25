@@ -43,6 +43,8 @@ export interface ThreadGoalHost {
   goalTurnQueued(threadId: string): boolean
   /** Anything waits in the thread's queue, or a turn is running or being started. */
   busy(threadId: string): boolean
+  /** Whether two starters are one person. */
+  sameStarter(a: Starter, b: Starter): boolean
   /** An approval or a question waits for the person. */
   waitingForPerson(threadId: string): boolean
   now(): string
@@ -75,10 +77,10 @@ export class ThreadGoals {
     return this.get(threadId)?.state === 'working'
   }
 
-  /** The working goal a turn starting now runs under (its `epoch`); undefined without one. */
-  epochFor(threadId: string): string | undefined {
+  /** The working goal a turn of `starter` starting now runs under (its `epoch`); undefined without one of theirs. */
+  epochFor(threadId: string, starter: Starter): string | undefined {
     const goal = this.get(threadId)
-    return goal?.state === 'working' ? goal.epoch : undefined
+    return goal?.state === 'working' && this.host.sameStarter(readStarter(goal.starter), starter) ? goal.epoch : undefined
   }
 
   /** The limit every goal turn of the thread runs within now (`ThreadGoal.permissionLimit`); undefined without one. */
@@ -174,12 +176,17 @@ export class ThreadGoals {
 
   /**
    * A turn of the thread ended. Only a working goal is touched: it stops on a pause, a failure, an interruption or a
-   * waiting question; otherwise its next turn is queued unless something else runs first or a limit is reached.
+   * waiting question; otherwise its next turn is queued unless something else runs first or a limit is reached. A turn
+   * somebody else started (`starter`) only went first: the goal goes on after it as it was.
    */
-  afterTurn(threadId: string, outcome: GoalTurnOutcome, source: string | undefined, turnEpoch: string | undefined): void {
+  afterTurn(threadId: string, outcome: GoalTurnOutcome, source: string | undefined, turnEpoch: string | undefined, starter: Starter | undefined): void {
     const reported = this.reported.delete(threadId)
     const goal = this.get(threadId)
     if (goal?.state !== 'working') return
+    if (starter !== undefined && !this.host.sameStarter(readStarter(goal.starter), starter)) {
+      if (outcome !== 'paused' && !this.host.busy(threadId) && !this.host.waitingForPerson(threadId)) this.host.queueGoalTurn(threadId, { visible: false, ...turnOf(goal) })
+      return
+    }
     // A turn that did not run under this goal (it started before the goal was set or continued) decides nothing: the
     // goal's own first turn is queued already, or follows the send that is starting it.
     if (!turnEpoch || turnEpoch !== goal.epoch) return

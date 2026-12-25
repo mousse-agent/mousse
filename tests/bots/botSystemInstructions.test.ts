@@ -99,9 +99,9 @@ describe('who may read or edit it', () => {
   })
 
   it('refuses a save while the bot is moving, and takes it after', async () => {
-    await f.bots.service.transferPrepare(botId, 'trf_sysinstr01')
+    await f.bots.service.transferPrepare(botId, 'trf_sysinstr01', 'local')
     await expect(set('Rewritten.')).rejects.toMatchObject({ code: 'transfer_in_progress' })
-    await f.bots.service.transferFinalize(botId, 'trf_sysinstr01', 'abort')
+    await f.bots.service.transferFinalize(botId, 'trf_sysinstr01', 'abort', 'local')
     expect((await get()).edited).toBe(false)
     expect(await set('Rewritten.')).toMatchObject({ edited: true })
   })

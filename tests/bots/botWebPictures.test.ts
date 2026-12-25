@@ -85,7 +85,7 @@ describe("a bot's pictures from the web", () => {
     await pictures.get(scope, MAP)
     await pictures.get(scope, MAP)
     expect(asked).toEqual([MAP])
-    await f.bots.service.chatClear(botId)
+    await f.bots.service.chatClear(botId, 'local')
     await pictures.get(scope, MAP)
     expect(asked).toEqual([MAP, MAP])
   })

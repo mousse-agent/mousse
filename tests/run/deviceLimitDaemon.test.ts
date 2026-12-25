@@ -3,6 +3,7 @@
  * that device (`net_node_policy.max_permission_mode`), however the thread is set: when the turn runs
  * at once, when it waits in the queue, and when its text has to wait behind a running turn.
  */
+import type { NodeId } from '../../src/shared/net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +26,8 @@ afterEach(async () => {
   if (home) rmSync(home, { recursive: true, force: true })
 })
 
+const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+
 function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>((done) => (resolve = done))
@@ -41,18 +44,17 @@ describe('turns from another computer', () => {
     const modeOf = (runId: string) => daemon!.engine.bindingForRun(runId)?.policy.permissionMode
 
     // The owner's own message holds the thread while it runs, at the thread's mode.
-    const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack' })
+    const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', starter: 'local', awaitMode: 'ack' })
     await waitFor(() => modeOf(first.runId!) !== undefined, 'the first turn to bind')
     expect(modeOf(first.runId!)).toBe('full')
 
     // A message from a device limited to Auto-accept edits queues, carrying the limit with it.
-    const queued = await daemon.orch.send('second', false, { threadId: thread.id, source: 'gui', permissionMode: 'accept_edits', sentFrom: { node: 'nod_laptop' } })
+    const queued = await daemon.orch.send('second', false, { threadId: thread.id, source: 'gui', permissionMode: 'accept_edits', starter: LAPTOP, sentFrom: { node: LAPTOP } })
     expect(queued.queued).toBe(true)
     expect(daemon.orch.listQueue(thread.id).find((item) => item.id === queued.queueItem!.id)).toMatchObject({ permissionMode: 'accept_edits' })
     // Recorded for the owner: the thread and the run say which computer sent it.
-    expect(daemon.store.getThread(thread.id)!.sentFrom).toEqual({ node: 'nod_laptop' })
-    const events = daemon.engine.store.db.statement("SELECT run_id, payload FROM thread_events WHERE type = 'run.sent_from'").all() as Array<{ run_id: string; payload: string }>
-    expect(events.map((event) => [event.run_id, JSON.parse(event.payload)])).toEqual([[queued.runId, { node: 'nod_laptop' }]])
+    expect(daemon.store.getThread(thread.id)!.sentFrom).toEqual({ node: LAPTOP })
+    expect(daemon.engine.getRun(queued.runId!)?.starter).toBe(LAPTOP)
 
     gate.resolve()
     await waitFor(() => daemon!.engine.listRuns(thread.id).length === 2 && daemon!.engine.listRuns(thread.id).every((run) => run.status === 'completed'), 'both turns to finish')
@@ -69,7 +71,7 @@ describe('turns from another computer', () => {
     daemon.orch.setThreadModelOverride(thread.id, PI)
     daemon.orch.setThreadPermissionMode(thread.id, 'full')
     const modeOf = (runId: string) => daemon!.engine.bindingForRun(runId)?.policy.permissionMode
-    const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack' })
+    const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', starter: 'local', awaitMode: 'ack' })
     await waitFor(() => modeOf(first.runId!) !== undefined, 'the first turn to bind')
     const followUps = () => daemon!.engine.listRuns(thread.id).filter((run) => run.runId !== first.runId)
     return { gate, thread, first, modeOf, followUps }

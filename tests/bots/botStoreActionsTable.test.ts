@@ -97,7 +97,7 @@ describe('bots.db from its starting schema', () => {
     const f = botFixture()
     try {
       const { botId } = await createBot(f)
-      await f.bots.service.delete(botId)
+      await f.bots.service.delete(botId, 'local')
       action(f.store, botId); action(f.store, 'other')
       await f.bots.sweepDeleted(f.clock.now + 31 * 24 * 60 * 60_000)
       expect(f.store.all('SELECT bot_id FROM bot_actions')).toEqual([{ bot_id: 'other' }])

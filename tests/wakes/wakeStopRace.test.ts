@@ -117,7 +117,7 @@ describe('a Stop that lands while a wake reads its pull request wins', () => {
     const pass = f.bots.maintain(new Date(f.clock.now))
     await settle()
     expect(reads).toBe(1)
-    expect(await f.bots.stopWork(botId, workId)).toBe('stopped')
+    expect(await f.bots.stopWork(botId, workId, 'local')).toBe('stopped')
     read.resolve({ state: 'merged', title: 'Ship it' })
     await pass
     await f.bots.maintain(new Date(f.clock.now + 60_000))

@@ -209,18 +209,18 @@ describe('every change of ownership names the dispatch token', () => {
     expect(rowOf(f, first.item.id)).toEqual({ state: 'dispatched', dispatch_token: second.token })
   })
 
-  it('what a device sent is found in every thread, while no turn has it', () => {
+  it('what a device left is found in every thread, while no turn has it', () => {
     const f = fixture()
     const second = f.store.createThread('Second')
-    const sentFrom = { node: 'device-a' }
-    enqueue(f, 'waits', { sentFrom })
-    enqueue(f, 'from another device', { sentFrom: { node: 'device-b' } })
+    const sentFrom = { starter: `nod_${'7'.repeat(26)}` as never }
+    enqueue(f, 'waits', sentFrom)
+    enqueue(f, 'from another device', { starter: `nod_${'8'.repeat(26)}` as never })
     enqueue(f, 'the person here')
-    const held = enqueue(f, 'held by a Stop', { sentFrom })
+    const held = enqueue(f, 'held by a Stop', sentFrom)
     f.queue.hold(held.id, f.queue.dispatch(held.id)!)
-    f.queue.dispatch(enqueue(f, 'a turn has it', { sentFrom }).id)
-    f.queue.mutate(second.id, (items) => enqueueMessage(items, { threadId: second.id, content: 'in the second', sentFrom }).items)
-    expect(f.queue.waitingFrom('device-a').map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
+    f.queue.dispatch(enqueue(f, 'a turn has it', sentFrom).id)
+    f.queue.mutate(second.id, (items) => enqueueMessage(items, { threadId: second.id, content: 'in the second', ...sentFrom }).items)
+    expect(f.queue.waitingFrom([`nod_${'7'.repeat(26)}` as never]).map((item) => [item.threadId === second.id, item.content]).sort()).toEqual([
       [false, 'held by a Stop'],
       [false, 'waits'],
       [true, 'in the second']

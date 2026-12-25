@@ -74,7 +74,6 @@ import { mmsJson } from '../remote/jsonOutput'
 import { newestMessages } from '../../protocol/transcriptPaging'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { ReplyPages } from './pages'
-import { cleanUpDevice } from './deviceCleanup'
 import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
@@ -407,27 +406,8 @@ export class OwnerRoutes {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       this.options.rpc.register(this.methodFor(method, row))
     this.registerTransport()
-    const stops = [
-      this.options.policy.onChange((event) => {
-        // The device's terminals end the moment its terminal switch goes off, or it is blocked: a shell
-        // that was already open must not outlive the permission that opened it.
-        if (event.before.terminal && !event.after.terminal)
-          this.terminals.end('terminal_off', event.node)
-        // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
-        this.pages.dropCaller(event.node)
-        // One that only views threads from here on starts nothing it left waiting.
-        if (event.before.work && !event.after.work && !event.after.blocked) this.cleanUp(event.node, false)
-        if (!event.after.blocked || event.before.blocked) return
-        this.terminals.end('blocked', event.node)
-        // A device that is blocked has nothing held for it: the values it staged go with it.
-        this.options.staging?.dropCaller(event.node)
-        // What the device queued, made a rule of and started is taken away too.
-        this.cleanUp(event.node, true)
-      })
-    ]
     // Values staged before a restart that nobody came back for are looked for now, and then every minute.
-    if (this.options.staging) stops.push(this.options.staging.start())
-    this.stops = stops
+    this.stops = this.options.staging ? [this.options.staging.start()] : []
   }
 
   /**
@@ -931,33 +911,6 @@ export class OwnerRoutes {
   private readonly largeSaves = new Set<NodeId>()
   /** The sends being taken in now, by device and request id: one may wait long for a folder, and still run after it. */
   private readonly sending = new Map<string, number>()
-  /** The clean-ups after devices under way (`cleanUpDevice`). */
-  private readonly cleanups = new Set<Promise<void>>()
-  private cleanUp(node: NodeId, runs: boolean): void {
-    const cleanup: Promise<void> = this.options
-      .track(cleanUpDevice(this.options.services, node, { runs }))
-      .then(
-        () => undefined,
-        () => undefined
-      )
-      .finally(() => this.cleanups.delete(cleanup))
-    this.cleanups.add(cleanup)
-  }
-
-  /**
-   * Cleans up after every device that is blocked now. A block made while Bridge was off, or one whose
-   * clean-up a restart cut short, is finished here when Bridge starts. Running it twice does no harm:
-   * what it removes is gone the second time.
-   */
-  cleanUpBlockedDevices(): void {
-    for (const row of this.options.policy.list()) if (row.blocked) this.cleanUp(row.node, true)
-  }
-
-  /** Resolves when the clean-up of every device blocked so far is done. */
-  async cleanedUp(): Promise<void> {
-    while (this.cleanups.size) await Promise.all([...this.cleanups])
-  }
-
   private readonly largeReads = new Map<NodeId, number>()
   private enterLargeRead(node: NodeId): void {
     const running = this.largeReads.get(node) ?? 0

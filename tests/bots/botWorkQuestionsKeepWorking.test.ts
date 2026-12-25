@@ -13,6 +13,7 @@
  * - passed on from the chat in the owner's words (`question_answer`) while the work runs
  * - a restart while the work runs: it restarts as cut-off work does, and the question stays answerable
  * - a chat turn's `wait: false` changes nothing (a chat question never waits)
+ * - somebody else than who started the work answers, in time or late, or adds a note: nothing of theirs goes into the turn
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
@@ -24,7 +25,8 @@ import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { questionWorkKeepsWorkingText } from '../../src/shared/bots/personal/questions'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import type { NodeId } from '../../src/shared/net'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
 
@@ -115,5 +117,47 @@ describe('work that asks without waiting', () => {
     expect(f.store.activation(workId)!.status).toBe('done')
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B.', replyTo: { id: asked.id } })
     expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.question).toMatchObject({ status: 'answered', answer: 'Flat B' })
+  })
+})
+
+describe('somebody else and work that runs', () => {
+  const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+  const from = { limit: 'full' as const, node: LAPTOP }
+  const whose = (workId: string) => mainDispatches(workId).map((dispatch) => f.runs.getRun(dispatch.runId!)!.starter)
+
+  it.each(['in time', 'late'])('an answer from another computer, %s, waits for the next turn, which is theirs', async (when) => {
+    if (when === 'late') Object.assign(FLATS, { ifNoAnswer: 'default', default: 'Flat A', after: 30 })
+    const { workId, work, bubble, questionId } = await workThatAsks(true).finally(() => { for (const key of ['ifNoAnswer', 'default', 'after']) delete (FLATS as Record<string, unknown>)[key] })
+    const steer = work.prepared.steer!
+    if (when === 'late') {
+      f.clock.now += 31 * 60_000
+      await f.bots.deliverDueReminders()
+      steer.accepted(steer.take()!.token)
+      await f.bots.service.chatSend({ botId, text: 'Flat B after all', clientRequestId: 'late', replyTo: bubble.id, from })
+    } else await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: 'tap', from })
+    expect(steer.peek()).toBeUndefined()
+    expect(f.store.activation(workId)!.trigger.starter).toBe('local')
+
+    await finish(f, work.payload, 'completed', { text: 'I looked at both.' })
+    await flush()
+    expect(whose(workId)).toEqual(['local', LAPTOP])
+    expect(mainDispatches(workId)[1]!.prompt.text).toContain('Flat B')
+  })
+
+  it('a note of theirs is refused, and one of its starter goes in', async () => {
+    const { workId, work } = await workThatAsks(true)
+    const turnOf = async (id: string, sender?: typeof from) => {
+      const { message } = await f.bots.service.chatSend({ botId, text: 'Cheaper ones too', clientRequestId: id, ...(sender ? { from: sender } : {}) })
+      const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+      expect(f.bots.tools.work.fromOwner!(botId, turn.id), message.id).toBe(true)
+      const { payload } = await start(f, turn.id)
+      return { id: turn.id, end: () => finish(f, payload, 'completed', { text: 'Ok.' }) }
+    }
+    const theirs = await turnOf('theirs', from)
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', theirs.id)).toBe('other_starter')
+    expect(work.prepared.steer!.peek()).toBeUndefined()
+    await theirs.end()
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', (await turnOf('mine')).id)).toBe('noted')
+    expect(work.prepared.steer!.peek()).toContain('Cheaper ones too')
   })
 })

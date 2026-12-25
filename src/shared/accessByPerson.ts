@@ -14,3 +14,17 @@ export function commonStarter(starters: readonly Starter[]): Starter {
   const [first, ...rest] = starters
   return first !== undefined && rest.every((starter) => starter === first) ? first : 'unknown'
 }
+
+// ── People ──────────────────────────────────────────────────────────────────────────────────────
+
+/** The person this computer belongs to: this computer itself and their own devices. */
+export const ME = 'me'
+export type PersonId = string
+/** The projects somebody may see, `null` in the list for threads without one; `null` for all. */
+export type ProjectScope = readonly (string | null)[] | null
+export interface Person {
+  readonly id: PersonId
+  readonly name: string
+  readonly level: 'off' | 'read' | 'full'
+  readonly projects: ProjectScope
+}

@@ -3,7 +3,7 @@ import { parseQualifiedId } from '../../../../shared/threadRef'
 import { parseRef, type Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import { readRefusal, refused, refusalText } from './refusal'
-import type { ToolOutcome } from './types'
+import type { McpCaller, ToolOutcome } from './types'
 
 /**
  * Where a thread a call names lives, as the registry reads it (`ToolRegistry`): a thread's link (`mousse://thread/<id>`),
@@ -20,7 +20,7 @@ export interface ThreadHomes {
   /** Whether the thread is private: its agents do not reach other computers, so no plain id is looked for there. */
   localOnly(threadId: string): boolean
   /** The threads of the user's other computers with this id there, from the lists they share with this one. */
-  elsewhere(id: string): Array<{ threadId: string; computer: string }>
+  elsewhere(caller: Pick<McpCaller, 'threadId' | 'runId'>, id: string): Array<{ threadId: string; computer: string }>
   /** Where a thread reference (`cmp_<computer>:<thread>`) opens (`openThreadRef`); absent when no reference can be read. */
   ref?(ref: Ref): ThreadRefOpening
 }
@@ -108,13 +108,13 @@ export interface LocatedThread {
  * grant), so nothing a list holds is read for a call its grant refuses. An id that named this computer (`here`) is never
  * looked for elsewhere; one listed nowhere is left as it is.
  */
-export function locatedThreadArgs(tool: string, declared: DeclaredThread, callerThreadId: string, homes: ThreadHomes | undefined): LocatedThread {
+export function locatedThreadArgs(tool: string, declared: DeclaredThread, caller: Pick<McpCaller, 'threadId' | 'runId'>, homes: ThreadHomes | undefined): LocatedThread {
   const { args, here } = declared
   const id = args.threadId
-  if (here || !homes || !READS_BY_LINK.has(tool) || typeof id !== 'string' || !id || parseQualifiedId(id) || id === callerThreadId) return { args }
+  if (here || !homes || !READS_BY_LINK.has(tool) || typeof id !== 'string' || !id || parseQualifiedId(id) || id === caller.threadId) return { args }
   let found: Array<{ threadId: string; computer: string }> = []
   try {
-    if (!homes.here(id) && !homes.localOnly(callerThreadId)) found = homes.elsewhere(id)
+    if (!homes.here(id) && !homes.localOnly(caller.threadId)) found = homes.elsewhere(caller, id)
   } catch {
     found = []
   }

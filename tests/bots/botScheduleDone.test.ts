@@ -103,7 +103,7 @@ it.each(['failed', 'stopped'] as const)('posts one completion line when the run 
   const s = await scheduled()
   await s.tool.handler({ why: 'Finished.' }, s.ctx)
   if (path === 'failed') await finish(f, s.payload, 'failed', { outcome: { error: 'Provider failure' } })
-  else await f.bots.stop(s.row.id)
+  else await f.bots.stop(s.row.id, 'local')
   await flush()
   expect(chatOf(f, botId).filter(row => row.systemLine)).toHaveLength(1)
 })
