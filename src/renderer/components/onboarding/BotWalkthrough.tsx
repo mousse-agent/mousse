@@ -1,16 +1,15 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import demo from '../../assets/onboarding/mira.webm'
-import { ArrowShrink, Mail, Maximize, MessageSquarePlus, Pause, Pencil, Play, RotateCcw, Send, Settings, ShieldCheck } from '../../lib/icons'
+import { ArrowShrink, Mail, Maximize, MessageSquarePlus, Pause, Pencil, Play, RotateCcw, Send, Settings } from '../../lib/icons'
 import { useMotionScale } from '../../lib/motion'
 
 // Highlight each step as it starts. Seeking lands on the completed example, after the typing.
 const chapters = [
-  { start: 0, still: 2.5, icon: MessageSquarePlus, title: 'Create a bot', detail: 'After setup, open Chats, choose New bot and pick a look.' },
-  { start: 4.5, still: 7, icon: Pencil, title: 'Give Mira a role', detail: 'Tell Mira to draft a follow-up email from your notes and flag open questions.' },
-  { start: 10, still: 10.5, icon: Settings, title: 'Choose an AI', detail: 'Talk is for chatting. Work is for tasks. You can use the same AI for both.' },
-  { start: 12.5, still: 13, icon: ShieldCheck, title: 'Review access', detail: 'If asked, check which files and sites Mira can use. Then choose Create bot.' },
-  { start: 15, still: 18, icon: Send, title: 'Send the notes', detail: 'Paste your notes into the chat. Mira remembers what to do with them.' },
-  { start: 21, still: 22, icon: Mail, title: 'Check the draft', detail: 'Compare the email with your notes. The 10% travel cut is still a proposal.' }
+  { start: 0, still: 5, icon: MessageSquarePlus, title: 'Create a bot', detail: 'After setup, open Chats, choose New bot and pick a look.' },
+  { start: 6.4, still: 11, icon: Pencil, title: 'Give Mira a role', detail: 'Tell Mira to draft a follow-up email from your notes and flag open questions.' },
+  { start: 11.6, still: 13.8, icon: Settings, title: 'Check the model', detail: 'Keep the one shown or pick another. Then choose Create bot.' },
+  { start: 16.6, still: 21.6, icon: Send, title: 'Send the notes', detail: 'Paste your notes into the chat. Mira remembers what to do with them.' },
+  { start: 24, still: 25, icon: Mail, title: 'Check the draft', detail: 'Compare the email with your notes. The 10% travel cut is still a proposal.' }
 ]
 
 const clock = (seconds: number) => `0:${String(Math.floor(seconds)).padStart(2, '0')}`
