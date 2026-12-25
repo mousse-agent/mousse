@@ -276,7 +276,7 @@ export class RemoteApi {
             caller: context.caller.node,
             // Only a v1 caller reaches this method, and the dispatcher admits a v1 caller only once its delegation is
             // verified as the same user in the owner's signed roster (`RpcDispatcher.authorize`). An engine pairing
-            // cannot call it (`ENGINE_OWNER_METHODS`); if one ever did, it would not count as the person.
+            // cannot call it (`REACHABLE`); if one ever did, it would not count as the person.
             verifiedOwner: !isEngineCaller(context.caller),
             onAccepted: () => {
               accepted = true

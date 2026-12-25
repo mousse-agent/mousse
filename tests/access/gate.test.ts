@@ -69,6 +69,8 @@ describe('a blocked device, over the engine', () => {
         channel.end()
       })
       channel.onEnd(() => resolve('ended'))
+      // Twice: a stream refused at its first message opens nothing at its second.
+      channel.send(header)
       channel.send(header)
     })
 
@@ -114,6 +116,8 @@ describe('a blocked device, over the engine', () => {
       'blob.put': [{ stream: input, blob: 'b', bytes: 1, sealed: false }],
       'stage.put': [{ stage: 'stage-1', offset: 0, bytes: 1 }]
     }
+    const { bridge } = t.owner
+    const served = [vi.spyOn(bridge, 'openView'), vi.spyOn(bridge, 'heldReply'), vi.spyOn(bridge, 'botFile'), vi.spyOn(bridge, 'stagedWrite'), vi.spyOn(bridge.botViews, 'attach'), vi.spyOn(bridge.threadViews, 'attach')]
     for (const label of ENGINE_LABELS) {
       if (label === 'mousse.tunnel') continue
       // Every label is in the table: one that is not opens nothing at all.
@@ -134,6 +138,10 @@ describe('a blocked device, over the engine', () => {
           else expect([said, gate.passed.has(name)], what).toEqual(['blocked', false])
         }
       expect(await open(label, { t: 'something.new' }), label).toMatch(/^(bad_request|ended)$/)
+    }
+    for (const spy of served) {
+      expect(spy, spy.getMockName()).not.toHaveBeenCalled()
+      spy.mockRestore()
     }
   }, 60_000)
 

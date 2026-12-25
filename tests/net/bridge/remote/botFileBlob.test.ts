@@ -193,6 +193,7 @@ function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void 
       onClose: () => undefined
     } as never,
     {
+      gate: () => undefined,
       caller: () => ({}) as never,
       name: () => 'Owner',
       botFile: async () => read

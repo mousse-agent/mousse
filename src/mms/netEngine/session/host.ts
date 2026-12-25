@@ -437,6 +437,8 @@ export class EngineHost {
           refuse(error, phone)
         )
       } catch (error) {
+        // A stream whose first message was refused opens nothing later either: what follows is dropped.
+        if (first) view = () => undefined
         refuse(error, phone)
       }
     }

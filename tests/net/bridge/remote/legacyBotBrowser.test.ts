@@ -699,7 +699,7 @@ describe('a hold and its input', () => {
     const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
     expect(viewOnly.browser.ask).toBeUndefined()
     expect(viewOnly.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node))).toMatchObject({ code: 'forbidden' })
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'use'))).toMatchObject({ code: 'forbidden' })
     c.access.level = 'full'
 
     // Resume without holding is refused with hold_ended.
