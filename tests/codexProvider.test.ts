@@ -941,6 +941,20 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(server.launches).toHaveLength(1)
   })
 
+  it('warm on a running app-server restarts the time it stays, and never keeps one started with older settings', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.warm()
+    await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+    const close = () => (service as unknown as { idleClose?: { at: number } }).idleClose?.at ?? 0
+    await vi.waitFor(() => expect(close()).toBeGreaterThan(0))
+    const before = close()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    service.warm()
+    expect(close()).toBeGreaterThan(before)
+    expect(server.launches).toHaveLength(1)
+  })
+
   it('a chat that starts while the CLI is being updated waits, then starts Codex once the update ends', async () => {
     const server = turnServer()
     const service = create(server)
