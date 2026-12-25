@@ -202,9 +202,8 @@ describe('a device whose threads run here', () => {
     // Also one still waiting there when its turn comes, as after a restart.
     await policy('full')
     const late = await withQueue()
-    const { orchestrator } = owner.mms
-    const now = orchestrator.remoteSenderPolicy!
-    orchestrator.remoteSenderPolicy = (sender) => ({ ...now(sender), work: false })
+    const { orchestrator, runEngine } = owner.mms
+    const mayStart = vi.spyOn(runEngine.store, 'mayStart').mockImplementation((starter) => starter === 'local')
     try {
       await ends(late.runId, 'completed')
       await vi.waitFor(() => expect(orchestrator.listQueue(late.threadId)).toEqual([]), { timeout: 15_000 })
@@ -213,7 +212,7 @@ describe('a device whose threads run here', () => {
       expect(turnsOf(late.threadId)).toEqual([late.runId, mine])
       await ends(mine, 'completed')
     } finally {
-      orchestrator.remoteSenderPolicy = now
+      mayStart.mockRestore()
     }
   }, 60_000)
 

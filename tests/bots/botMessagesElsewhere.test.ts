@@ -266,7 +266,7 @@ describe('a message that can\'t go says why, and nothing is posted', () => {
 
 describe("a thread's message to a bot its person tagged, on another computer (bots.threadMessage.send)", () => {
   const tell = (requestKey = 'thread_send:desk:k1') =>
-    laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', { message: 'From Desk: please review PR 12.', title: 'Desk', requestKey })
+    laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', 'local', { message: 'From Desk: please review PR 12.', title: 'Desk', requestKey })
   const threadTurns = () => pc.f.store.listActivations(alpha).filter((row) => row.idempotencyKey.startsWith('threadmsg:'))
 
   it('starts one turn in that bot\'s chat there, framed as from the tagged thread of this computer, held to its limit; a retry is the same message', async () => {
@@ -356,7 +356,7 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
   describe('a turn a person on a third computer wrote (from)', () => {
     const STUDIO = 'nod_00000000000000000000000002'
     const tellFrom = (requestKey: string) =>
-      laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey, from: [STUDIO] })
+      laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', 'local', { message: 'Please review PR 12.', title: 'Desk', requestKey, from: [STUDIO] })
 
     it('goes when the bot\'s computer lets that computer reach the bot too, held to the narrower limit', async () => {
       pc.third.set(STUDIO, { level: 'use', hidden: new Set(), limit: 'ask' })

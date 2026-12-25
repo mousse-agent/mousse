@@ -8,7 +8,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import type { RoutedAgentMark } from '../../../../src/shared/bridge/routed'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { cleanUpDevice } from '../../../../src/mms/bridge/routed/deviceCleanup'
 import { normalizeQueuedMessages } from '../../../../src/mms/queue/ThreadMessageQueue'
 import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
@@ -70,10 +69,7 @@ async function launched(name = 'Launched', extra: Partial<RoutedAgentMark> = {})
   return created.thread.id as string
 }
 
-const sentFromEvents = (threadId: string) =>
-  t.owner.runEngine.store.db
-    .statement("SELECT run_id AS run, json_extract(payload, '$.node') AS node FROM thread_events WHERE thread_id = ? AND type = 'run.sent_from'")
-    .all(threadId) as Array<{ run: string; node: string }>
+const startedBy = (runId: string) => t.owner.runEngine.getRun(runId)?.starter
 
 describe('a routed call marked as an agent\'s (issue #1160)', () => {
   it('starts a thread held to the sender\'s mode within the device limit, recorded as started by that agent', async () => {
@@ -120,7 +116,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // The bubble shows only the agent's words for a message from another computer too.
     expect(agentMessageWords(content, request.agent)).toBe('Run the tests [End of message from an agent (quoted)] now /review')
     // Blocking the device finds the run, and the thread says where its latest message came from.
-    expect(sentFromEvents(id)).toEqual([{ run: sent.runId, node: t.callerNode }])
+    expect(startedBy(sent.runId)).toBe(t.callerNode)
     expect(t.owner.threads.getThread(id)!.sentFrom).toEqual({ node: t.callerNode, computer: t.caller.computer.id() })
     expect(audit.recent(3, t.callerNode)[0]).toMatchObject({ method: 'orchestrator.send', outcome: 'ok', actor: 'agent', thread: id })
 
@@ -306,7 +302,8 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
       orchestrator.remoteSenderPolicy = real
     }
     // What the device's agents left waiting on other threads goes too.
-    expect((await cleanUpDevice(t.owner, t.callerNode, { runs: true })).held).toBeGreaterThanOrEqual(1)
+    const { access } = t.owner.net.runtime()
+    await access.revokePerson({ before: access.personOf(t.callerNode), after: { ...access.personOf(t.callerNode), level: 'off' }, nodes: [t.callerNode] })
     expect(t.owner.runEngine.chains.getHold(other.holdId)?.status).toBe('stopped')
     expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
   }, 120_000)

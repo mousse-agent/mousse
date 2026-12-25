@@ -132,7 +132,7 @@ async function threadAsks(requestKey = 'thread_send:plus:k1', thread = THREAD) {
   if (asked.status !== 'accepted') throw new Error(asked.status)
   pc.f.runs.markStarting(asked.runId)
   pc.f.runs.markRunning(asked.runId)
-  const sent = await pc.f.bots.tools.jobs!.messageElsewhere!(mac.node, mouskey, thread, { message: 'Send me your notes on the 7 Plus topics.', title: 'Plus architecture and scalability', requestKey })
+  const sent = await pc.f.bots.tools.jobs!.messageElsewhere!(mac.node, mouskey, thread, 'local', { message: 'Send me your notes on the 7 Plus topics.', title: 'Plus architecture and scalability', requestKey })
   expect(sent.replayed).toBe(false)
   await flush()
   const activation = mac.f.store.listActivations(mouskey).find((row) => row.idempotencyKey.startsWith(`threadmsg:${qualifyId(pc.node, thread)}:`) && row.status === 'running')!

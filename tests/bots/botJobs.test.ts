@@ -66,7 +66,7 @@ describe('the ledger in the bot engine', () => {
   // turn started itself, and the bot's other jobs go on.
   it('the owner\'s Stop of a chat turn reaches only the jobs that turn handed off', async () => {
     const stops: Array<{ threadId: string; onlyLaunched?: readonly string[]; launchedSince?: string }> = []
-    f.host.stopThread = (threadId, opts) => { stops.push({ threadId, ...opts }) }
+    f.host.stopThread = (threadId, _starter, opts) => { stops.push({ threadId, ...opts }) }
     await handOff('Fix the login page in project Web', 't-earlier', 'm1')
     await f.bots.service.chatSend({ botId, text: 'Open bot threads in a side panel', clientRequestId: 'm2' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!

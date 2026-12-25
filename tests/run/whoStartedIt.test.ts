@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { Reconciler } from '../../src/mms/run/Reconciler'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { RunRecord } from '../../src/mms/run/types'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
@@ -75,10 +76,12 @@ function daemonWorld() {
   return {
     home,
     get d() { return d },
-    restart: async () => {
+    /** `before`: what is set up before anything left waiting runs. */
+    restart: async (before?: (d: Phase6Daemon) => void) => {
       d.store.flushStandaloneIndex()
       await d.crash()
       d = boot()
+      before?.(d)
       d.orch.scheduleStartupQueueRecovery()
     },
     thread: () => {
@@ -286,6 +289,43 @@ describe('work accepted before a restart is still whoever\'s started it after', 
   })
 })
 
+/** Work that waits in a thread of its own when Mousse goes down, and would run once it is back. */
+const LEFT: Array<[work: string, leave: (w: ReturnType<typeof daemonWorld>, threadId: string, starter: Starter) => void | ((after: ReturnType<typeof daemonWorld>) => Promise<void>)]> = [
+  ['a waiting message', (w, threadId, starter) => { w.d.orch.enqueueForThread(threadId, { content: 'later' }, { starter, source: 'gui' }) }],
+  ['a goal', (w, threadId, starter) => { w.d.orch.threadGoal(threadId, 'set', starter, 'Ship it') }],
+  ['a note', (w, threadId, starter) => {
+    postNote(w.d.engine, `note-${threadId}`, note('run-1'), threadId, starter)
+    return async (after) => { new Reconciler({ store: after.d.engine.store, outbox: after.d.engine.outbox, tools: after.d.engine.tools, capabilitiesFor: (id) => after.d.orch.capabilitiesForThread(id) }).runOnce() }
+  }],
+  ['a schedule', (w, threadId, starter) => {
+    const job = scheduler(w).jobs.createJob({ name: 'Report', prompt: 'Write it', schedule: { kind: 'manual' }, threadId, starter })
+    return async (after) => {
+      const again = scheduler(after)
+      again.service.start()
+      again.jobs.triggerJob(job.id)
+      await again.tick()
+    }
+  }]
+]
+
+describe('work left before a restart does not start after it if its starter may not work here any more', () => {
+  it.each(LEFT)('%s', async (_work, leave) => {
+    const w = daemonWorld()
+    const drain = vi.spyOn(w.d.orch as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
+    const [theirs, mine] = [w.thread(), w.thread()]
+    const carryOn = [leave(w, theirs, PHONE), leave(w, mine, 'local')]
+    expect([theirs, mine].flatMap((id) => w.d.engine.listRuns(id)), 'nothing ran before the restart').toEqual([])
+    drain.mockRestore()
+    await w.restart((d) => d.engine.store.setStarterAccess({ mayStart: (starter) => starter !== PHONE, sameStarter: (a, b) => a === b, mayLeave: () => false }))
+    for (const go of carryOn) await go?.(w)
+    expect((await w.ended(mine))[0]!.starter).toBe('local')
+    await waitFor(() => w.d.engine.store.listNonTerminalRunsOf([theirs]).length === 0 && w.d.engine.queue.list(theirs).length === 0, 'what was left to be refused')
+    const runs = w.d.engine.listRuns(theirs)
+    expect(runs.filter((run) => run.status !== 'cancelled')).toEqual([])
+    expect(w.d.engine.inbox.listPending(theirs)).toEqual([])
+  })
+})
+
 describe('a waiting message somebody else edits is theirs from then on', () => {
   it.each([
     ['its words', { content: 'other words' }],
@@ -319,12 +359,16 @@ describe('work with several causes', () => {
     expect(commonStarter(starters)).toBe(expected)
   })
 
-  it('one wake for notes from two computers is nobody\'s; for two from the same one, it is theirs', () => {
-    for (const [second, expected] of [[LAPTOP, 'unknown'], [PHONE, PHONE]] as const) {
+  it('one wake takes the notes of one starter, and the others wait for a turn of theirs', () => {
+    for (const [second, waiting] of [[LAPTOP, 1], [PHONE, 0]] as const) {
       const w = engineWorld()
       postNote(w.f.engine, 'note-1', note('run-1'), 'idle', PHONE)
       postNote(w.f.engine, 'note-2', note('run-2'), 'idle', second)
-      expect(w.run(w.f.reconciler.runOnce().wakes.wakes[0]!).starter).toBe(expected)
+      const first = w.run(w.f.reconciler.runOnce().wakes.wakes[0]!)
+      expect([first.starter, w.f.engine.inbox.listPending('idle').length]).toEqual([PHONE, waiting])
+      w.f.engine.markStarting(first.runId)
+      w.f.engine.markTerminal(first.runId, 'completed')
+      expect(w.f.reconciler.runOnce().wakes.wakes.map((runId) => w.run(runId).starter)).toEqual(waiting ? [second] : [])
     }
   })
 })

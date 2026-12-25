@@ -15,7 +15,7 @@
  * - the source's lineage: a subagent of a thread held to a stricter mode.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
@@ -27,7 +27,7 @@ let t: Awaited<ReturnType<typeof linked>>
 let policy: SqliteNodePolicy
 let seq = 0
 
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort & ComputerNames }).computerNames
 const nameOf = (): string => portOf().computers()!.find((entry) => entry.node === t.node)!.name
 const ownerThreads = () => t.owner.threads.listAllThreads().length
 

@@ -87,7 +87,7 @@ it("a notice turn that starts while the owner's turn runs does not get the owner
 
 it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the owner's turn, the notices that wait, work and other bots go on", async () => {
   const stops: Array<{ threadId: string; options?: { onlyLaunched?: readonly string[]; launchedSince?: string } }> = []
-  f.host.stopThread = (threadId, options) => { stops.push({ threadId, ...(options ? { options } : {}) }) }
+  f.host.stopThread = (threadId, _starter, options) => { stops.push({ threadId, ...(options ? { options } : {}) }) }
   const other = (await createBot(f, { name: 'Kuenji', description: 'Copies files.', reply: 'Hi.' })).botId
   // The wake-up runs already when the owner writes.
   const wake = await wakeUp(1)

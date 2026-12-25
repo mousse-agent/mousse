@@ -486,7 +486,8 @@ describe('a window’s calls about a bot of another computer', () => {
     const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
     try {
       await viewer.dispatch('bots.chat.stop', { botId: q, activationId: 'act_gone' })
-      expect(stop).toHaveBeenLastCalledWith(expect.any(String), 'act_gone')
+      // With the computer it came from, whose Stop it is.
+      expect(stop).toHaveBeenLastCalledWith(expect.any(String), 'act_gone', expect.stringMatching(/^nod_/))
       const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
         const versions = await offered.apply(client, args)
         return versions && { ...versions, 'bots.chat.stop': BOT_CHAT_STOP_TURN_VERSION - 1 }

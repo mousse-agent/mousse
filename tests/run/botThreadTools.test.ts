@@ -593,7 +593,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
 
     const stopped = await call('thread_stop', { threadId: 'work', runId: workRun.runId })
     expect(stopped.isError, stopped.text).toBeFalsy()
-    expect(port.stopBotWork).toHaveBeenCalledWith('act-9')
+    expect(port.stopBotWork).toHaveBeenCalledWith('act-9', expect.anything())
     expect(fake.host.stopRun).not.toHaveBeenCalled()
     expect(engine.getRun(workRun.runId)!.status).toBe('running')
     for (const intent of [undefined, 'note']) {

@@ -958,7 +958,7 @@ describe('approval requests across a daemon restart', () => {
       expect(second.engine.approvals.get(requestIds[0]!)!.grantConsumedAt).toBeNull()
 
       asking = true
-      await second.orch.send('Run the tests now', false, { threadId, clientRequestId: 'next-message' })
+      await second.orch.send('Run the tests now', false, { starter: 'local', threadId, clientRequestId: 'next-message' })
       expect(second.orch.getMessages(threadId).filter((message) => message.role === 'assistant').at(-1)!.content).toBe('asked')
       expect(second.engine.approvals.get(requestIds[0]!)!.grantConsumedAt).toBeNull()
     })
@@ -1004,13 +1004,13 @@ describe('approval requests across a daemon restart', () => {
       second = boot(adapter)
       // The rule is still there, as it was written.
       expect(second.orch.listApprovalRules(thread.id)).toEqual([expect.objectContaining({ permissionKey: 'claude:command', grantedUnder: 'accept_edits', active: true })])
-      await second.orch.send('Run the tests', false, { threadId: thread.id, clientRequestId: 'after-restart', source: 'gui' })
+      await second.orch.send('Run the tests', false, { starter: 'local', threadId: thread.id, clientRequestId: 'after-restart', source: 'gui' })
       expect(turns).toEqual([[false, true, true, true]])
       expect(second.engine.listEvents(thread.id).filter((event) => event.type === 'approval.rule_applied')).toHaveLength(1)
 
       // Revoking is the user's: the next turn asks again.
       expect(second.orch.clearApprovalRules(thread.id)).toEqual({ removed: 1 })
-      await second.orch.send('Run the tests again', false, { threadId: thread.id, clientRequestId: 'after-revoke', source: 'gui' })
+      await second.orch.send('Run the tests again', false, { starter: 'local', threadId: thread.id, clientRequestId: 'after-revoke', source: 'gui' })
       expect(turns[1]).toEqual([true, true, true, true])
     })
 
@@ -1034,7 +1034,7 @@ describe('approval requests across a daemon restart', () => {
       expect(second.engine.approvals.listRules(threadId)[0]!.sourceRequestId).toBe(requestIds[0])
 
       // A later turn is answered by the rule, not by a grant (the grant was used up).
-      await second.orch.send('Run the tests again', false, { threadId, clientRequestId: 'later', source: 'gui' })
+      await second.orch.send('Run the tests again', false, { starter: 'local', threadId, clientRequestId: 'later', source: 'gui' })
       expect(turns[1]).toEqual([false, true, true, true])
       expect(second.engine.listEvents(threadId).filter((event) => event.type === 'approval.rule_applied')).toHaveLength(1)
     })
@@ -1043,7 +1043,7 @@ describe('approval requests across a daemon restart', () => {
       const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const second = boot(scripted(() => 'redirected'))
       expect(second.questions.listPendingForThread(threadId)[0]!.questions[0]!.options.find((option) => option.id === 'allow_always')).toEqual({ id: 'allow_always', label: 'Always for this thread', decision: 'allow', scope: 'always' })
-      await second.orch.send('Use pnpm instead', false, { threadId, clientRequestId: 'message-1' })
+      await second.orch.send('Use pnpm instead', false, { starter: 'local', threadId, clientRequestId: 'message-1' })
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'pending', decision: null })
       expect(second.orch.listApprovalRules(threadId)).toEqual([])
     })
@@ -1077,7 +1077,7 @@ describe('approval requests across a daemon restart', () => {
       const adapter = scripted(() => 'ok')
       const second = boot(adapter)
 
-      const sent = await second.orch.send(text, false, { threadId, clientRequestId: 'message-1' })
+      const sent = await second.orch.send(text, false, { starter: 'local', threadId, clientRequestId: 'message-1' })
       expect(sent.queued).toBe(true)
       await new Promise((resolve) => setTimeout(resolve, 150))
       expect(adapter.turns).toHaveLength(0)
@@ -1099,7 +1099,7 @@ describe('approval requests across a daemon restart', () => {
       const adapter = scripted(() => 'ok')
       const second = boot(adapter)
       second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
-      await second.orch.send('Skip the push', false, { threadId, clientRequestId: 'message-1' })
+      await second.orch.send('Skip the push', false, { starter: 'local', threadId, clientRequestId: 'message-1' })
       await new Promise((resolve) => setTimeout(resolve, 150))
       expect(adapter.turns).toHaveLength(0)
       expect(second.engine.approvals.get(requestIds[1]!)).toMatchObject({ status: 'pending' })
@@ -1117,7 +1117,7 @@ describe('approval requests across a daemon restart', () => {
       const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const adapter = scripted(() => 'ok')
       const second = boot(adapter)
-      await second.orch.send('Never mind, do the docs', false, { threadId, clientRequestId: 'message-1' })
+      await second.orch.send('Never mind, do the docs', false, { starter: 'local', threadId, clientRequestId: 'message-1' })
       await new Promise((resolve) => setTimeout(resolve, 150))
       expect(adapter.turns).toHaveLength(0)
 
@@ -1139,12 +1139,12 @@ describe('approval requests across a daemon restart', () => {
 
       // A failure inside the admission leaves the answer undelivered and no run.
       vi.spyOn(second.engine.approvals, 'bindDelivery').mockImplementationOnce(() => { throw new Error('crash before commit') })
-      await expect(second.orch.send('Carry on', false, { threadId, clientRequestId: 'message-1' })).rejects.toBeTruthy()
+      await expect(second.orch.send('Carry on', false, { starter: 'local', threadId, clientRequestId: 'message-1' })).rejects.toBeTruthy()
       expect(second.engine.listRuns(threadId)).toHaveLength(1)
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', decision: 'reject', deliveredAt: null })
       expect(second.engine.store.getReceipt('message-1')).toBeNull()
 
-      await second.orch.send('Carry on', false, { threadId, clientRequestId: 'message-2' })
+      await second.orch.send('Carry on', false, { starter: 'local', threadId, clientRequestId: 'message-2' })
       const runs = asc(second.engine.listRuns(threadId))
       expect(runs).toHaveLength(2)
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ continuationRunId: runs[1]!.runId, deliveredAt: expect.any(String) })
@@ -1161,7 +1161,7 @@ describe('approval requests across a daemon restart', () => {
     first = phase6Daemon(home!, [adapter], { pid: 1 })
     const thread = first.store.createThread('Shutdown')
     first.orch.setThreadModelOverride(thread.id, PI)
-    const sent = await first.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
+    const sent = await first.orch.send('go', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
     await waitFor(() => first.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
     const requestId = first.questions.listPendingForThread(thread.id)[0]!.requestId
     await first.shutdown()
@@ -1185,7 +1185,7 @@ describe('approval requests across a daemon restart', () => {
       first = phase6Daemon(home!, [adapter], { pid: 1 })
       const thread = first.store.createThread('Shutdown')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
+      const sent = await first.orch.send('go', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
       await waitFor(() => first.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
       const requestId = first.questions.listPendingForThread(thread.id)[0]!.requestId
       await first.shutdown()
@@ -1238,7 +1238,7 @@ describe('approval requests across a daemon restart', () => {
       const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const adapter = scripted(() => 'ok')
       const second = boot(adapter)
-      const queued = await second.orch.send('check the build', false, { threadId, clientRequestId: 'job-1', source: 'schedule', origin: 'schedule', preemptQuestions: false, queueOrigin: { kind: 'schedule', jobId: 'job', occurrenceKey: 'k1' } })
+      const queued = await second.orch.send('check the build', false, { starter: 'local', threadId, clientRequestId: 'job-1', source: 'schedule', origin: 'schedule', preemptQuestions: false, queueOrigin: { kind: 'schedule', jobId: 'job', occurrenceKey: 'k1' } })
       expect(queued.queued).toBe(true)
 
       second.orch.recoverAndDrainPendingQueues()
@@ -1266,7 +1266,7 @@ describe('approval requests across a daemon restart', () => {
       expect(adapter.turns).toEqual([])
       expect(second.orch.getMessages(threadId).some((message) => message.role === 'system' && message.content.includes('may already have run') && message.content.includes('Bash'))).toBe(true)
 
-      await second.orch.send('Continue where you left off.', false, { threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId, acknowledgeUncertain: true })
+      await second.orch.send('Continue where you left off.', false, { starter: 'local', threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId, acknowledgeUncertain: true })
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ continuationRunId: asc(second.engine.listRuns(threadId))[1]!.runId })
       expect(seen(adapter).some((text) => text.includes('The user approved'))).toBe(true)
     })
@@ -1300,7 +1300,7 @@ describe('approval requests across a daemon restart', () => {
       expect(third.engine.listRuns(threadId)).toHaveLength(1)
       expect(adapter.turns).toEqual([])
       // The user's Continue delivers the agent's answer.
-      await third.orch.send('Continue where you left off.', false, { threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId })
+      await third.orch.send('Continue where you left off.', false, { starter: 'local', threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId })
       expect(third.engine.approvals.get(requestIds[0]!)!.continuationRunId).toBe(asc(third.engine.listRuns(threadId))[1]!.runId)
     })
 
@@ -1309,7 +1309,7 @@ describe('approval requests across a daemon restart', () => {
       const second = boot()
       second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
       await settled(second, threadId, 2)
-      await expect(second.orch.send('Continue where you left off.', false, {
+      await expect(second.orch.send('Continue where you left off.', false, { starter: 'local', 
         threadId, clientRequestId: 'approval-run:duplicate', continuationOfRunId: runId, bindDelivery: { requestIds }, source: 'gui'
       })).rejects.toMatchObject({ code: 'approvals_already_delivered' })
       expect(second.engine.listRuns(threadId)).toHaveLength(2)
@@ -1425,7 +1425,7 @@ describe('approval requests across a daemon restart', () => {
     daemon = boot(adapter, 1)
     const thread = daemon.store.createThread('Live')
     daemon.orch.setThreadModelOverride(thread.id, PI)
-    const sent = await daemon.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
+    const sent = await daemon.orch.send('go', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
     await waitFor(() => daemon.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
     const [pending] = daemon.questions.listPendingForThread(thread.id)
     expect(pending!.approval).toMatchObject({ answerPath: 'live' })
@@ -1448,11 +1448,11 @@ describe('approval requests across a daemon restart', () => {
       daemon = boot(adapter, 1)
       const thread = daemon.store.createThread('Scheduled')
       daemon.orch.setThreadModelOverride(thread.id, PI)
-      await daemon.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
+      await daemon.orch.send('go', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
       await waitFor(() => daemon.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
       const requestId = daemon.questions.listPendingForThread(thread.id)[0]!.requestId
 
-      const queued = await daemon.orch.send('check the build', false, { threadId: thread.id, clientRequestId: 'job-1', source: 'schedule', origin: 'schedule', preemptQuestions: false })
+      const queued = await daemon.orch.send('check the build', false, { starter: 'local', threadId: thread.id, clientRequestId: 'job-1', source: 'schedule', origin: 'schedule', preemptQuestions: false })
       expect(queued.queued).toBe(true)
       expect(daemon.engine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
       expect(daemon.questions.listPendingForThread(thread.id)).toHaveLength(1)
@@ -1476,11 +1476,11 @@ describe('approval requests across a daemon restart', () => {
     daemon = boot(adapter, 1)
     const thread = daemon.store.createThread('Waits')
     daemon.orch.setThreadModelOverride(thread.id, PI)
-    const first = await daemon.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
+    const first = await daemon.orch.send('go', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
     await waitFor(() => daemon.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
     const requestId = daemon.questions.listPendingForThread(thread.id)[0]!.requestId
 
-    const sent = await daemon.orch.send('no, use pnpm', false, { threadId: thread.id, clientRequestId: 'go-2', awaitMode: 'ack', ...extra })
+    const sent = await daemon.orch.send('no, use pnpm', false, { starter: 'local', threadId: thread.id, clientRequestId: 'go-2', awaitMode: 'ack', ...extra })
     expect(sent.queued).toBe(true)
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(daemon.engine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
