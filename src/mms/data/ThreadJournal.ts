@@ -1,5 +1,6 @@
 import { captureThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ChangeReceipt } from '../../shared/threadActions'
 import { durableExclusiveWriteSync } from './AtomicFs'
@@ -82,6 +83,12 @@ let indexedChars = 0
 const INDEXES_MAX = 64
 /** Past this much record text across folders, the least recently used folders are dropped (and read again when used). */
 const INDEXED_CHARS_MAX = 64 * 1024 * 1024
+/** Records `readAhead` reads at once. */
+const READ_AHEAD_FILES = 16
+/** What `readAhead` read off the event loop, for the one `index` call it makes: the folder it read, and texts by name. */
+interface AheadTexts { folder: string; texts: Map<string, string> }
+/** Reads ahead that have not finished, by folder: a second caller waits for the first one's. */
+const readingAhead = new Map<string, Promise<void>>()
 
 function emptyIndex(folder: string): JournalIndex {
   return { folder, count: 0, last: '', all: [], latest: new Map(), firstAt: new Map(), unsettled: new Map(), views: new Map(), byOperation: new Map(), byType: new Map(), receipts: new Map(), receiptRecords: [], chars: 0 }
@@ -89,6 +96,10 @@ function emptyIndex(folder: string): JournalIndex {
 
 function inLatestOrder(index: JournalIndex, records: Map<string, ThreadJournalRecord>): readonly ThreadJournalRecord[] {
   return Object.freeze([...records.values()].sort((a, b) => index.firstAt.get(a.operationId)! - index.firstAt.get(b.operationId)!))
+}
+
+function folderKey(info: { ino: number; birthtimeMs: number }): string {
+  return `${info.ino}:${info.birthtimeMs}`
 }
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -224,15 +235,50 @@ export class ThreadJournal {
     return view.list
   }
 
-  private index(): JournalIndex {
+  /**
+   * Reads the records the index does not hold yet, several at a time and off the event loop, then folds them in, so the
+   * synchronous call that follows finds them in memory. A bot's home thread holds thousands of records, and reading
+   * them one after another held the daemon for seconds on the first turn after a restart. A head start only: it never
+   * throws, and whatever it did not read, `index` reads as before.
+   */
+  readAhead(): Promise<void> {
+    const running = readingAhead.get(this.directory)
+    if (running) return running
+    const reading = this.readMissing().catch(() => undefined).finally(() => readingAhead.delete(this.directory))
+    readingAhead.set(this.directory, reading)
+    return reading
+  }
+
+  private async readMissing(): Promise<void> {
+    const folder = folderKey(await stat(this.directory))
+    const names = (await readdir(this.directory)).filter((name) => JOURNAL_NAME.test(name)).sort()
+    const held = indexes.get(this.directory)
+    const from = held && held.folder === folder && held.count <= names.length && (held.count === 0 || names[held.count - 1] === held.last) ? held.count : 0
+    const texts = new Map<string, string>()
+    let next = from
+    let chars = from ? held!.chars : 0
+    await Promise.all(Array.from({ length: READ_AHEAD_FILES }, async () => {
+      // An index over the bound is never kept, so reading it ahead would only read it twice.
+      while (next < names.length && chars <= INDEXED_CHARS_MAX) {
+        const name = names[next++]!
+        const text = await readFile(join(this.directory, name), 'utf8')
+        chars += text.length
+        texts.set(name, text)
+      }
+    }))
+    if (texts.size && chars <= INDEXED_CHARS_MAX) this.index({ folder, texts })
+  }
+
+  private index(ahead?: AheadTexts): JournalIndex {
     let folder = 'none'
     try {
-      const info = statSync(this.directory)
-      folder = `${info.ino}:${info.birthtimeMs}`
+      folder = folderKey(statSync(this.directory))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     const names = folder === 'none' ? [] : this.names()
+    // Texts read from a folder that was replaced since are another journal's.
+    const texts = ahead?.folder === folder ? ahead.texts : undefined
     let index = indexes.get(this.directory)
     if (index) {
       indexes.delete(this.directory)
@@ -242,7 +288,7 @@ export class ThreadJournal {
     try {
       for (let at = index.count; at < names.length; at += 1) {
         // A record that cannot be read (another process is still writing it) throws before the index moves past it.
-        const text = readFileSync(join(this.directory, names[at]!), 'utf8')
+        const text = texts?.get(names[at]!) ?? readFileSync(join(this.directory, names[at]!), 'utf8')
         const record = deepFreeze(JSON.parse(text) as ThreadJournalRecord)
         index.all.push(record)
         index.allList = undefined
