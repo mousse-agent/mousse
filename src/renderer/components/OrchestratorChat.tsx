@@ -3111,8 +3111,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
   const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const closedRef = useRef(false)
+  useEffect(() => {
+    closedRef.current = false
+    return () => { closedRef.current = true }
+  }, [])
   const voiceChatSource = useMemo(() => {
     if (!voiceKey) return undefined
+    const voicePane = { getState: pane.getState, subscribe: pane.subscribe, closed: () => closedRef.current }
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once (voiceTarget.ts). Words that are not sent wait in the composer, once.
@@ -3152,7 +3158,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     })
     const threadId = voiceThreadId
     if (threadId && voiceKey === `thread:${threadId}`) {
-      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voicePane, threadId, send) }
     }
     return {
       key: voiceKey,
@@ -3165,7 +3171,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const active = pane.getState().activeThreadId
         const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
         voiceFollowRef.current = follow
-        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+        return createNewChatVoiceTarget(voicePane, () => follow.threadId, (text, options) =>
           send(text, options, (made) => { follow.threadId = made }))
       }
     }
