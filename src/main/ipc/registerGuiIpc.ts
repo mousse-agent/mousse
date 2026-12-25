@@ -39,7 +39,7 @@ import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automa
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
-import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
+import { PEOPLE_METHODS } from '../../shared/people'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
@@ -360,7 +360,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'quickActions.get',
   'quickActions.change',
   'projects.open',
-  ...REMOTE_DEVICES_METHODS,
+  ...PEOPLE_METHODS,
   ...BUG_REPORT_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
@@ -4708,7 +4708,6 @@ export function registerGuiIpc(
     const { kind } = await remoteRoute((method, params) => guiMms.request(method, params), node, { proxyReady: EDITOR_PROXY_READY })
     return { kind }
   })
-
   registerHandler('github:status', async () => {
     const response = await guiMms.request<{ availability: unknown }>('github.status')
     return response.availability

@@ -437,11 +437,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // folder, resolved here from the thread. The call carries no path, and the reply names this computer's system
   // so the caller can build a Remote-SSH address (`editorFolder.ts`).
   'editor.folder': read('thread', ['threadId'], KEYS),
-  // Asks a person on the computer (named by `node`, which only routes the call) to allow editor connections from the
-  // calling computer. It takes nothing and changes no setting there: the switch is turned on by a person on that
-  // computer, never by this call (`shared/bridge/editorAsk.ts`). It is not a ledger row; the computer keeps one pending
-  // ask per device and the audit row of each ask that reached a person.
-  'editor.ask': read('computer', [], KEYS),
   'threads.approvalRules': read('thread', ['threadId'], KEYS),
   // The thread's saved approval requests and their answers, which its transcript shows where they were asked.
   'threads.approvalRequests': read('thread', ['threadId'], KEYS),
@@ -1131,29 +1126,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.resolve': read('project', ['projectId', 'reference'], KEYS, { required: ['reference'] }),
 
   // ---------------------------------------------------------------- Settings → Devices of the owner
-  // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations, and the
-  // caller's own level there. Each change is one owner operation with the row revision it saw and, for a change that
-  // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
-  // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
-  'devices.read': read('computer', [], KEYS),
-  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'change', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'blocked', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['enabled', 'revision']
-  }),
+  // The people it knows, their devices and what each person may do there, without keys, addresses, routes, SSH records or
+  // invitations (`shared/people.ts`). Full reads it; a change is taken from the owner's own computers alone (`OWNER_ONLY`).
+  // Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'people.list': read('computer', [], KEYS),
+  'people.ends': read('computer', ['change'], KEYS, { required: ['change'] }),
+  'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
+  'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
+  'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it

@@ -76,7 +76,7 @@ const AskFor = ({ level, disabled, onAsk }: { level: AskedLevel; disabled: boole
 /** The request to that computer's owner: open, or how it ended until this owner has read it. */
 function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAsk, { state: 'none' }>; away: boolean; onEnd: () => void }): ReactNode {
   const page = usePage()
-  const level = LEVEL_WORDS[ask.level as AskedLevel]
+  const level = LEVEL_WORDS[ask.level]
   const words = {
     waiting: away ? `Asked for ${level}. ${name} isn’t connected right now.` : `Asked for ${level}. Someone has to say yes on ${name}.`,
     declined: `${name} said no to ${level}.`,

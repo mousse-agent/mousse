@@ -20,8 +20,8 @@ const mini = (kind: ComputerStatusKind, there?: AccessThere, side?: 'there' | 'h
   return { node: MINI, name: 'Mac mini', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, source: 'engine', state: deviceStateOf(computerStatus), computerStatus, ...(there ? { there } : {}) }
 }
 const none = { state: 'none' } as const
-const waiting = { state: 'waiting', level: 'full' } as never
-const level = (now: Level, more: object = {}) => ({ kind: 'level', level: now, raise: now === 'full' ? [] : ['full'], ask: none, ...more }) as unknown as AccessThere
+const waiting = { state: 'waiting', level: 'full' } as const
+const level = (now: Level, more: Pick<Partial<AccessThere>, 'ask'> = {}): AccessThere => ({ kind: 'level', level: now, isMe: false, raise: now === 'full' ? [] : ['full'], ask: none, ...more })
 const row = (device: Device, node?: NodeId) => buildRunOnOptions({ localName: 'Studio', devices: [device], node }).find((option) => option.id === MINI)
 
 describe('Run on, for a computer this one knows', () => {
@@ -38,11 +38,11 @@ describe('Run on, for a computer this one knows', () => {
     ['the pairing ended', mini('denied', { kind: 'unavailable', why: 'link', ask: none }), 'Needs pairing', true],
     ['it runs an older Mousse', mini('update', { kind: 'unavailable', why: 'link', ask: none }), 'Needs an update', true],
     ['this one runs an older Mousse', mini('update', undefined, 'here'), 'Needs an update', true],
-    ['it is off, with access', mini('offline', { kind: 'offline', last: 'full', ask: none } as never), 'Offline', false],
-    ['it is off, never let this one in', mini('not_used', { kind: 'offline', last: 'off', ask: none } as never), 'Offline', false],
-    ['it is connecting', mini('connecting', { kind: 'offline', last: 'full', ask: none } as never), 'Connecting…', false],
+    ['it is off, with access', mini('offline', { kind: 'offline', last: 'full', ask: none }), 'Offline', false],
+    ['it is off, never let this one in', mini('not_used', { kind: 'offline', last: 'off', ask: none }), 'Offline', false],
+    ['it is connecting', mini('connecting', { kind: 'offline', last: 'full', ask: none }), 'Connecting…', false],
     ['it has not said yet', mini('online', { kind: 'reading', ask: none }), undefined, false],
-    ['it has none, and is asked again', mini('online', { kind: 'reading', last: 'off', ask: none } as never), 'No access', true]
+    ['it has none, and is asked again', mini('online', { kind: 'reading', last: 'off', ask: none }), 'No access', true]
   ])('%s', (_, device, note, fix) => {
     const option = row(device)!
     expect({ note: option.note, fix: !!option.fix, disabled: option.disabled }).toEqual({ note, fix, disabled: note !== undefined })
@@ -56,7 +56,7 @@ describe('Run on, for a computer this one knows', () => {
   it('never leaves one out, and never offers one it has no access to', () => {
     const theres: Array<AccessThere | undefined> = [
       undefined,
-      ...LEVELS.flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind) => ({ kind, last: now, ask: none }) as unknown as AccessThere)]),
+      ...LEVELS.flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind) => ({ kind, last: now, ask: none }))]),
       { kind: 'offline', ask: none }, { kind: 'reading', ask: none },
       { kind: 'unavailable', why: 'link', ask: none }, { kind: 'unavailable', why: 'one_way', ask: none }
     ]

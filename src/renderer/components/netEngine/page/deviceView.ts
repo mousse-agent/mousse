@@ -1,7 +1,6 @@
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import { linkState, type DeviceLink, type LinkState } from '../../../../shared/netEngine/deviceState'
 import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../../shared/netEngine/local'
-import type { Level } from '../../../../shared/people'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { needsLook } from './diagnostics'
 import { levelThere } from '../../../lib/levelThere'
@@ -97,7 +96,7 @@ export function engineView(
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
-    inside: (device.access.here.level as Level) === 'off' ? 'never' : 'on',
+    inside: device.access.here.level === 'off' ? 'never' : 'on',
     ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
     line: fix ? { tone: 'warn', text: fix.title, detail: fix.text } : line,

@@ -6,7 +6,7 @@
  */
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
+import type { AccessAsk, AccessHere, AccessThere, DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
 import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
@@ -31,16 +31,16 @@ const asking = (request: string, name: string, id: string, extra: Partial<NetEng
   ({ request, invitation: 'inv-link', name, device: id, identity: 'ff', state: 'connected', ...extra }) as NetEngineApproval
 
 /** What this computer may do on Studio, as the daemon says it. */
-const there = (now: Record<string, unknown>, ask: Record<string, unknown> = { state: 'none' }) =>
-  ({ there: { ...now, ask }, here: { level: 'full', change: 'now' } }) as unknown as DeviceAccess
-const OFF = { kind: 'level', level: 'off', raise: ['read', 'full'] }
-const READ = { kind: 'level', level: 'read', raise: ['full'] }
-const FULL = { kind: 'level', level: 'full', raise: [] }
+type Now<T = AccessThere> = T extends unknown ? Omit<T, 'ask'> : never
+const there = (now: Now, ask: AccessAsk = { state: 'none' }): DeviceAccess => ({ there: { ...now, ask }, here: { level: 'full', change: 'now' } })
+const OFF: Now = { kind: 'level', level: 'off', isMe: false, raise: ['read', 'full'] }
+const READ: Now = { kind: 'level', level: 'read', isMe: false, raise: ['full'] }
+const FULL: Now = { kind: 'level', level: 'full', isMe: false, raise: [] }
 
 describe('access that is on and does nothing', () => {
-  const here = (more: object) => ({ here: { level: 'full', change: 'now', ...more } }) as unknown as DeviceAccess
+  const here = (more: Partial<AccessHere>): Pick<DeviceAccess, 'here'> => ({ here: { level: 'full', change: 'now', ...more } })
 
-  it.each<[string, DeviceAccess, boolean]>([
+  it.each<[string, Pick<DeviceAccess, 'here'>, boolean]>([
     ['the other one uses it', here({}), false],
     ['the other one doesn’t', here({ unused: true }), true]
   ])('is said, and only then: %s', async (_, access, said) => {
@@ -196,7 +196,7 @@ describe('a device asks to be let in', () => {
 
   it('somebody here who asks for more gets the level that is picked, and nothing with a no', async () => {
     const start = () =>
-      daemon({ devices: [device({ node: 'n1' })], accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', level: 'full' as never }] }, {}, { others: [person('p1', 'Ravi', ['n1'])] })
+      daemon({ devices: [device({ node: 'n1' })], accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', level: 'full' }] }, {}, { others: [person('p1', 'Ravi', ['n1'])] })
     const d = start()
     await page()
     expect(text(box('Studio'))).toContain('Ravi asks for Full')

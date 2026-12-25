@@ -15,7 +15,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 
 /** Both computers have Full on the other; nothing runs on a phone, so nothing is said of that way. */
 export const accessOf = (fields: Pick<Partial<NetEngineDevice>, 'deviceKind'> = {}): DeviceAccess => ({
-  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'full', lower: [], raise: [], ask: { state: 'none' } } }),
+  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'full', isMe: true, raise: [], ask: { state: 'none' } } }),
   here: { level: 'full', change: 'now' }
 })
 

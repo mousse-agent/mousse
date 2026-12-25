@@ -12,6 +12,11 @@ import { REMOTE_MESSAGE_IMAGES_MAX_DATA_CHARS } from '../../../shared/imageLimit
 import { canonicalJson } from '../../net/sync/codec'
 import { ReplyPages } from '../routed/pages'
 import type { RoutedPaged } from '../../../shared/bridge/routed'
+import type { Person } from '../../../shared/accessByPerson'
+import { REFUSAL_WORDS } from '../../../shared/people'
+import { isReadCall } from '../../access/reachable'
+import { readerAnswer } from '../../access/readerAnswers'
+import { ReaderView, type ReaderServices } from '../../access/readerView'
 
 /** A chat mode a remote node may pick: built-in, or one skill. */
 export type RemoteChatMode = string | { type: 'skill'; skillId: string }
@@ -74,6 +79,8 @@ const MESSAGES_PAGE_DEFAULT = 100
 /** A reply larger than this goes out in pages (`reply.page`): one RPC reply carries 63 KiB. */
 const REPLY_INLINE_BYTES = 60 * 1024
 
+const readOnly = (): NetError => new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
+
 /** How long a staged image waits for the send that uses it. */
 export const STAGED_UPLOAD_TTL_MS = 10 * 60 * 1000
 /**
@@ -129,7 +136,9 @@ export class RemoteApi {
   private readonly pages: ReplyPages
   constructor(
     private readonly backend: RemoteBackendPort,
-    private readonly clock: Clock
+    private readonly clock: Clock,
+    /** Whose each device is: somebody who may only read is answered from `ReaderView`. */
+    private readonly access?: { services: ReaderServices; people: { personOf(node: NodeId): Person } }
   ) {
     this.pages = new ReplyPages(clock)
   }
@@ -161,6 +170,24 @@ export class RemoteApi {
     validateRemoteParams(method, params)
     if (context.signal.aborted) throw new NetError('cancelled')
     if (context.deadlineAt <= this.clock.now()) throw new NetError('deadline_exceeded')
+    const level = () => this.access?.people.personOf(context.caller.node).level ?? 'full'
+    if (level() !== 'full' && method !== 'reply.page') return this.answerReader(method, params, context)
+    const result = await this.answer(method, params, context)
+    // A read the device was still allowed when it asked is not answered once its person has less.
+    if (level() !== 'full' && !BRIDGE_REMOTE_METHODS[method].mutating && method !== 'reply.page') throw readOnly()
+    return result
+  }
+  /** The same calls from somebody who may only read, each written out for a reader. */
+  private answerReader(method: BridgeRemoteMethod, params: Record<string, unknown>, context: RpcContext): Promise<unknown> {
+    const { services, people } = this.access!
+    if (!isReadCall(method)) throw readOnly()
+    return readerAnswer(new ReaderView(services, () => people.personOf(context.caller.node)), method, params)
+  }
+  /** What the caller may read changed: a reply held for it is asked for again. */
+  dropPages(node: NodeId): void {
+    this.pages.dropCaller(node)
+  }
+  private async answer(method: BridgeRemoteMethod, params: Record<string, unknown>, context: RpcContext): Promise<unknown> {
     if (method === 'thread.snapshot') {
       await this.backend.warm?.(params.threadId as string)
       return this.backend.snapshot(params.threadId as string, { reader: context.caller.node })

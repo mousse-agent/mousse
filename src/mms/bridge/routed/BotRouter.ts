@@ -493,7 +493,7 @@ export class BotRouter implements BotRouterPort {
         })
       } catch (error) {
         const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
-        if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
+        if (reason === 'read_only') this.options.registry.levelRefused?.(node)
         throw error
       }
     }
@@ -741,7 +741,7 @@ export class BotRouter implements BotRouterPort {
     } catch (error) {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
       // Refused there for this computer's bot level: its setup greys now, and the level is asked again.
-      if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
+      if (reason === 'read_only') this.options.registry.levelRefused?.(node)
       if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' && isBotFileAccessRefusalReason(reason))
         throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason], error.details)
       // A pick that computer refused before it made anything (`BotCreateModelRefused`): certain, as for a bot made here.

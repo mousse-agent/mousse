@@ -73,7 +73,7 @@ describe('the editor item when the thread in view changes', () => {
 
   it('does not show what an open started in the previous thread came to', async () => {
     let refuse!: () => void
-    const openRemote = vi.fn(() => new Promise<RemoteOpenResult>((resolve) => { refuse = () => resolve({ ok: false, reason: 'connection', failure: 'editor_off' }) }))
+    const openRemote = vi.fn(() => new Promise<RemoteOpenResult>((resolve) => { refuse = () => resolve({ ok: false, reason: 'connection', failure: 'capability' }) }))
     ;(window as unknown as { mousse: unknown }).mousse = { editors: { openRemote, list: async () => [code] } }
     const remote = (id: string) => ({ id, node: NODE, projectId: 'project-1' })
     useAppStore.setState({ profileId: 'p1', threads: [remote(THREAD), remote(`${NODE}:t2`)] as never, activeThreadId: THREAD })
@@ -94,7 +94,7 @@ describe('the editor item when the thread in view changes', () => {
 
   it('an editor refused for the level there asks for Full, waits, and opens once it is given', async () => {
     const request = vi.fn(async () => ({}))
-    const openRemote = vi.fn(async (): Promise<RemoteOpenResult> => ({ ok: false, reason: 'connection', failure: 'editor_off' }))
+    const openRemote = vi.fn(async (): Promise<RemoteOpenResult> => ({ ok: false, reason: 'connection', failure: 'capability' }))
     ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request }, editors: { openRemote, list: async () => [code] } }
     useAppStore.setState({ profileId: 'p1', threads: [{ id: THREAD, node: NODE, projectId: 'project-1' }] as never, activeThreadId: THREAD })
     const there = async (level: string, ask: object = { state: 'none' }) => {

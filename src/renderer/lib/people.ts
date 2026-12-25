@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ME, type PersonId, type ProjectScope } from '../../shared/accessByPerson'
 import type { Level, PeopleChange, PeopleMethod, PeopleView, PersonDevice, PersonEnds, PersonRow } from '../../shared/people'
-import type { PlatformRequestMethod } from '../../shared/platform'
 import { useAppStore } from '../stores/appStore'
 
 /** The people a computer knows, as its Devices page and every question about a device use them (`src/shared/people.ts`). */
@@ -47,7 +46,7 @@ export const deviceOf = (view: PeopleView | undefined, ids: readonly string[]): 
 export const isMe = (id: PersonId): boolean => id === ME
 
 export const askPeople = <T = PeopleView>(method: PeopleMethod, params: Record<string, unknown>): Promise<T> =>
-  window.mousse.platformRequest.request<T>(method as PlatformRequestMethod, params)
+  window.mousse.platformRequest.request<T>(method, params)
 
 /** The people of this computer, or of the owner's computer `node`; read again whenever networking says that something changed. */
 export function usePeople(node?: string, wanted = true): { people?: PeopleView; /** It answered, or failed to. */ asked: boolean; read: () => void } {

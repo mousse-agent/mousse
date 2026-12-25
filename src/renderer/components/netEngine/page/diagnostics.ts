@@ -14,10 +14,10 @@ function accessLines({ there, here }: DeviceAccess): string[] {
     ...(there
       ? [
           `This computer on it: ${there.kind === 'unavailable' ? there.why : `${there.kind === 'level' ? '' : `${there.kind}, last `}${said(levelThere(there))}`}` +
-            (there.ask.state === 'none' ? '' : `, asked for ${said(there.ask.level as Level)}: ${there.ask.state}`)
+            (there.ask.state === 'none' ? '' : `, asked for ${said(there.ask.level)}: ${there.ask.state}`)
         ]
       : []),
-    `It on this computer: ${said(here.level as Level)}`
+    `It on this computer: ${said(here.level)}`
   ]
 }
 

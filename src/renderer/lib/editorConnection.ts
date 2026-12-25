@@ -104,9 +104,7 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
   switch (failure) {
     case 'offline':
       return { message: `${computer} offline`, actions: [retry] }
-    case 'editor_off':
     case 'blocked':
-    case 'setting_off':
     case 'capability':
       return fullHelp(computer, full)
     case 'net_off':
@@ -152,7 +150,6 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
     case 'closed':
     case 'cancelled':
     // A browser tab's loopback refusals: an editor connection never meets them.
-    case 'terminal_off':
     case 'no_server':
       return { message: `Connection to ${computer} ended`, actions: [retry] }
   }

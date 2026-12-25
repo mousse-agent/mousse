@@ -15,7 +15,7 @@ const { useComputerProjectsStore } = await import('../../src/renderer/lib/comput
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
 const COMPUTERS = [device({ node: 'nod_mac', name: 'Mac mini' }), device({ node: 'nod_old', name: 'Old PC' }), device({ node: 'nod_ravi', name: 'Ravi’s desk' })]
-COMPUTERS[2]!.access.there = { kind: 'level', level: 'read', raise: ['full'], ask: { state: 'none' } } as never
+COMPUTERS[2]!.access.there = { kind: 'level', level: 'read', isMe: false, raise: ['full'], ask: { state: 'none' } }
 
 /** The people of Mac mini. This computer is one of its owner's. */
 const people = (): PeopleView => ({

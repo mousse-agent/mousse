@@ -8,17 +8,16 @@
  */
 import type { ApprovalRuleInfo } from '../types'
 import type { NodeId } from '../net/ids'
+import type { PersonId } from '../accessByPerson'
+import type { PersonActivityEntry } from '../people'
 
 /**
- * Local methods of this computer's windows. They read this computer's own records (and let a person here answer an
- * ask for editor connections) and are never routed.
+ * Local methods of this computer's windows. They read this computer's own records and are never routed.
  */
 export const BRIDGE_ACTIVITY_METHODS = [
   'bridge.activity',
   'bridge.clearDeviceRules',
-  'bridge.messageSenders',
-  'bridge.editorAsks',
-  'bridge.editorAsk.answer'
+  'bridge.messageSenders'
 ] as const
 export type BridgeActivityMethod = (typeof BRIDGE_ACTIVITY_METHODS)[number]
 
@@ -27,8 +26,8 @@ export const DEVICE_ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** Rows of the list under the summary. */
 export const DEVICE_ACTIVITY_ROWS = 40
 
-/** One call a device made here, with the names of the thread and project it was about. */
-export interface DeviceActivityEntry {
+/** One call a person's device made here, with the names of the thread and project it was about. */
+export interface DeviceActivityEntry extends PersonActivityEntry {
   at: number
   /** The protocol method (`files.save`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
   method: string
@@ -63,7 +62,6 @@ export interface DeviceRuleView {
 }
 
 export interface DeviceActivity {
-  node: NodeId
   /** The counts cover changes since this time. */
   since: number
   /** Changes that went through, per method. */
@@ -79,15 +77,14 @@ export interface DeviceActivity {
   rules: DeviceRuleView[]
 }
 
+/** Whose activity: a person's, or one device's nobody has placed. */
+export type ActivityOf = { person: PersonId } | { node: NodeId }
+
 export interface BridgeActivityParams {
-  'bridge.activity': { node: NodeId }
-  /** One rule (`threadId` and `ruleId`), or every rule the device made. */
-  'bridge.clearDeviceRules': { node: NodeId; threadId?: string; ruleId?: string }
+  'bridge.activity': ActivityOf
+  /** One rule (`threadId` and `ruleId`), or every rule they made. */
+  'bridge.clearDeviceRules': ActivityOf & { threadId?: string; ruleId?: string }
   'bridge.messageSenders': { threadId: string }
-  /** The asks for editor connections that wait for a person on this computer. */
-  'bridge.editorAsks': Record<string, never>
-  /** Allow turns "Editor connections from this device" on here; Not now records a refusal. */
-  'bridge.editorAsk.answer': { node: NodeId; allow: boolean }
 }
 
 export interface DeviceRulesCleared {
@@ -188,10 +185,8 @@ const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'cha
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 // Settings → Devices of this computer, changed from another of the user's computers with Full control here.
-const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
-const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
+const PEOPLE: Phrase = phrase('Changed who may do what here', 'changed who may do what here', 'changed who may do what here {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
-const DEVICE_WORK: Phrase = phrase('Changed whether your other devices may work here', 'changed whether your other devices may work here', 'changed whether your other devices may work here {n} times')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
 const SECRET_ANSWER: Phrase = phrase('Answered a secret request', 'answered a secret request', 'answered {n} secret requests')
@@ -207,9 +202,6 @@ export const DEVICE_NOTICE_METHODS = [
   'editor.open',
   'editor.close',
   'editor.check',
-  'editor.ask',
-  'editor.ask.allowed',
-  'editor.ask.declined',
   'browser.open'
 ] as const
 
@@ -221,9 +213,6 @@ const NOTICE_ROWS: Record<string, string> = {
   'editor.open': 'Opened its editor here',
   'editor.close': 'An editor connection ended',
   'editor.check': 'Checked an editor connection',
-  'editor.ask': 'Asked to open its editor here',
-  'editor.ask.allowed': 'Asked to open its editor here, and you allowed it',
-  'editor.ask.declined': 'Asked to open its editor here, and you said Not now',
   'browser.open': 'Opened a server of this computer in its browser'
 }
 
@@ -371,10 +360,9 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
-  'devices.policy': DEVICE_ACCESS,
-  'devices.block': DEVICE_BLOCK,
-  'devices.remove': DEVICE_REMOVE,
-  'devices.workOnThreads': DEVICE_WORK,
+  'people.place': PEOPLE,
+  'people.change': PEOPLE,
+  'people.remove': DEVICE_REMOVE,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,
   'secrets.requests.answer': SECRET_ANSWER,
@@ -469,13 +457,10 @@ export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' 
     const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
     return `Tried to open a server of this computer in its browser (refused: ${why})`
   }
-  // A refused editor connection or ask says so; the same words as an open or an ask that went through would mislead.
-  if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.ask' || entry.method === 'editor.check')) {
+  // A refused editor connection says so; the same words as one that went through would mislead.
+  if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.check')) {
     const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
-    if (entry.method === 'editor.check') return `Checked an editor connection (refused: ${why})`
-    return entry.method === 'editor.open'
-      ? `Tried to open its editor here (refused: ${why})`
-      : `Asked to open its editor here (not passed on: ${why})`
+    return entry.method === 'editor.check' ? `Checked an editor connection (refused: ${why})` : `Tried to open its editor here (refused: ${why})`
   }
   const notice = NOTICE_ROWS[entry.method]
   if (notice) return entry.method === 'pty.close' ? `${notice}: ${closedTerminal(entry.outcome)}` : notice

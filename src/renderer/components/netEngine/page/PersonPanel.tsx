@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isPersonName, PERSON_NAME_MAX, type Level, type PeopleChange, type PeopleView, type PersonRow } from '../../../../shared/people'
+import { isPersonName, PERSON_NAME_MAX, type PeopleChange, type PeopleView, type PersonRow } from '../../../../shared/people'
 import { askPeople, isMe, LEVEL_WORDS, useEnds } from '../../../lib/people'
 import { Pencil, Trash2 } from '../../../lib/icons'
 import { errorText } from '../../devices/useDaemonCall'
@@ -51,7 +51,7 @@ export function PersonPanel({ person, view, node, onDone }: { person: PersonRow;
   }
   const save = () => {
     if (!change) return
-    void run(() => askPeople('people.change', { ...at, ...change }), `${person.name}: ${LEVEL_WORDS[change.level as Level]}`, {
+    void run(() => askPeople('people.change', { ...at, ...change }), `${person.name}: ${LEVEL_WORDS[change.level!]}`, {
       person: person.id,
       level: person.level,
       ...(person.level === 'read' ? { projects: person.projects } : {})

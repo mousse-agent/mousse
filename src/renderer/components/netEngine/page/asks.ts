@@ -93,7 +93,7 @@ export function deviceAsks(status: NetEngineStatus | undefined, held: readonly H
         ...systemOf(phone)
       })
   for (const ask of status.accessAsks ?? [])
-    asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false, wants: ask.level as AskedLevel })
+    asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false, wants: ask.level })
   return asks
 }
 
@@ -118,7 +118,7 @@ export function answerCalls(ask: DeviceAsk, answer: AskAnswer, computers: readon
       return yes ? [{ method: 'bridge.allow', params: { node: ask.node, ...whose } }] : []
     case 'access':
       return [
-        ...(answer && answer.change ? [{ method: 'people.change', params: { ...answer.change } } as unknown as PageCall] : []),
+        ...(answer && answer.change ? [{ method: 'people.change' as const, params: { ...answer.change } }] : []),
         { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...whose } }
       ]
   }

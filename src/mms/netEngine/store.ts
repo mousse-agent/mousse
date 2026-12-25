@@ -1,21 +1,21 @@
 import { computerIdOf } from '../identity/computer'
 import type { StatementSync } from 'node:sqlite'
-import { isAgentReach, type BridgeReach } from '../../shared/net/local'
-import { narrowPermissionMode, normalizePermissionMode } from '../../shared/permissionMode'
+import type { BridgeReach } from '../../shared/net/local'
 import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
-import { accessLowered, accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { forgetNode, personIn, placeLike } from '../net/store/people'
+import { isWhose, type Whose } from '../../shared/people'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
 import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEndedWhy } from '../../shared/netEngine/local'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
-/** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
+/** The key under which whose an automatic computer is, is kept between two of its pairings. */
 export const computerReservation = (of: string): string => `account:computer:${of}`
-/** The key the level picked for the phone `identity`, or its block, is kept under until its row exists. */
+/** The key under which whose the phone `identity` is, is kept until its row exists. */
 export const accountReservation = (identity: string): string => `account:${identity}`
 /** What `accountGrant` says for a phone, or a computer its owner let in on the account: it binds only automatic links. */
 export const ACCOUNT_PHONE = 'phone'
@@ -47,7 +47,7 @@ export type EnginePeerState =
   | 'key_replaced'
   /**
    * The other side ended the pairing (`EnginePeerRow.ended`): nothing of it serves and nothing here lists it as a
-   * device. The row stays with the access, nickname and thread references kept under its id, which pairing with that
+   * device. The row stays with whose it is, the nickname and thread references kept under its id, which pairing with that
    * device again takes up.
    */
   | 'ended'
@@ -206,11 +206,6 @@ export interface EnginePeerRow {
    */
   regrant?: boolean
   /**
-   * What the device could do here before this pairing, when this pairing began with another access than that. Devices
-   * says so while it is less now (`accessLowered`), until its owner sets the access or dismisses it.
-   */
-  hadAccess?: AccessPresetFields
-  /**
    * When this computer's key was replaced: when, the state the row had, and the old key's grant numbers it held. On
    * a `key_replaced` row, and on a tombstone of the old key.
    */
@@ -330,7 +325,6 @@ export type EnginePeerChange = Partial<
   ended?: EngineEnded | null
   telling?: number | null
   regrant?: true | null
-  hadAccess?: AccessPresetFields | null
 }
 
 /** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
@@ -372,11 +366,10 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   ended: 'ended',
   telling: 'telling',
   regrant: 'regrant',
-  hadAccess: 'had_access'
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'typed', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended', 'hadAccess'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'typed', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -421,7 +414,6 @@ const ADDED_COLUMNS = [
   'ended',
   'telling',
   'regrant',
-  'had_access'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
@@ -441,26 +433,27 @@ export interface EngineDirectChoice {
   invitation: string
   identity: string
   name: string
-  /** The level picked; none when Allow named none (the device takes the level its role was sent for). */
-  access?: AccessPresetFields
+  /** Whose it is; none when Allow didn't say. */
+  whose?: Whose
   /** The grant its enrollment made, once enrolled. */
   grant?: string
 }
 
 function directChoiceOf(row: Record<string, unknown> | undefined): EngineDirectChoice | undefined {
   if (!row) return undefined
-  let access: AccessPresetFields | undefined
+  let whose: unknown
   try {
-    access = typeof row.access === 'string' ? (JSON.parse(row.access) as AccessPresetFields) : undefined
+    // One an earlier build kept holds switches, which name nobody.
+    whose = typeof row.access === 'string' ? JSON.parse(row.access) : undefined
   } catch {
-    access = undefined
+    whose = undefined
   }
   return {
     request: String(row.request),
     invitation: String(row.invitation),
     identity: String(row.identity),
     name: String(row.name),
-    ...(access ? { access } : {}),
+    ...(isWhose(whose) ? { whose } : {}),
     ...(typeof row.grant === 'string' ? { grant: row.grant } : {})
   }
 }
@@ -503,13 +496,13 @@ export class DeviceRegistry {
     return rows.map((row) => row.local_id)
   }
 
-  /** Called once a policy kept for a device moved to another id (`prune`). */
-  policyMoved?: () => void
+  /** `SqlitePeople.reread`: called once what this store wrote of whose a device is, is on disk. */
+  peopleWritten?: () => void
 
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL,had_access TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -521,10 +514,9 @@ export class DeviceRegistry {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
-      if (!db.database.prepare('PRAGMA table_info(net_engine_pending_access)').all().some((row) => row.name === 'had_access')) {
-        db.database.exec('ALTER TABLE net_engine_pending_access ADD COLUMN had_access TEXT')
-        this.capKeptBlocks()
-      }
+      // An earlier build kept the switches of a device for the account there; those name nobody.
+      if (db.database.prepare('PRAGMA table_info(net_engine_pending_access)').all().some((row) => row.name === 'had_access'))
+        db.database.exec("ALTER TABLE net_engine_pending_access DROP COLUMN had_access; DELETE FROM net_engine_pending_access WHERE invitation LIKE 'account:%'")
       // One column said both that a row is a phone and whether the owner had answered about its bots.
       if (columns.has('phone_bots')) {
         db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
@@ -536,10 +528,7 @@ export class DeviceRegistry {
       db.database.exec(
         'UPDATE net_engine_peers SET ways=NULL,in_unused=NULL,forgetting=NULL,telling=NULL WHERE computer_binding IS NOT NULL'
       )
-      // An earlier build let such a computer work on threads here with nothing saved, and there is no such default any
-      // more: what it may do is saved, once. The table of that build has `kept_out`, or no `in_unused` yet.
-      if (columns.has('kept_out') || !columns.has('in_unused')) this.saveLinkedLevels()
-      for (const column of ['kept_out', 'out_ended'])
+      for (const column of ['kept_out', 'out_ended', 'had_access'])
         if (columns.has(column)) db.database.exec(`ALTER TABLE net_engine_peers DROP COLUMN ${column}`)
       if (!columns.has('device_key')) {
         const write = db.database.prepare('UPDATE net_engine_peers SET device_key=? WHERE local_id=?')
@@ -581,14 +570,14 @@ export class DeviceRegistry {
 
   /**
    * Saves a pairing; a new one gets a fresh local id. `reservedFor`: the row of the device that invitation let in
-   * takes the id `pendingAccess` reserved for it (and the access saved under it), released in the same transaction,
+   * takes the id `pendingAccess` reserved for it (which was placed already), released in the same transaction,
    * so a stop at any point leaves either the reservation or the row.
    *
    * A device whose last pairing the other side ended comes back under that pairing's id, with what was kept for it
-   * (its access, nickname and thread references). The grant that pairing still held here goes on being revoked.
+   * (whose it is, nickname and thread references). The grant that pairing still held here goes on being revoked.
    *
-   * Any other device this one was already paired with keeps the access it had (`earlierAccess`), unless some was picked
-   * for this pairing.
+   * Any other device this one was already paired with is still the same person's (`placedBefore`), unless its owner said
+   * whose it is for this pairing.
    */
   add(
     row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
@@ -598,10 +587,9 @@ export class DeviceRegistry {
     let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node'), ownEnrollment: newEnrollment() }
     this.db.transaction(() => {
       this.db.charge(1)
-      const earlier = older && this.hasAccess(older) ? older : this.earlierAccess(row.endpoint)
+      const earlier = older && this.placed(older) ? older : this.placedBefore(row.endpoint)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
       const back = row.localId ? undefined : this.endedRow(row.endpoint)
-      const lost = reserved && !back ? this.lostAccess(reserved) : undefined
       if (back) {
         const held = back.grant || back.revoking
         saved = {
@@ -615,8 +603,7 @@ export class DeviceRegistry {
       }
       if (reserved) {
         if (!back) saved = { ...saved, localId: reserved }
-        else if (this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get())
-          this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(reserved)
+        else this.takePlace(reserved, back.localId)
         this.db.database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(reservedFor!)
       }
       this.db.database
@@ -655,7 +642,6 @@ export class DeviceRegistry {
         const change: EnginePeerChange = {
           ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
           ...(back.botsPicked ? { botsPicked: true as const } : {}),
-          ...(back.hadAccess ? { hadAccess: back.hadAccess } : {}),
           ...(isPairedState(saved.state) ? {} : { ended: back.ended })
         }
         // A pairing made now proves its computer itself, which may have started over as a new one.
@@ -664,183 +650,95 @@ export class DeviceRegistry {
         this.update(saved.localId, change)
         saved = this.get(saved.localId)!
       }
-      if (lost) {
-        this.update(saved.localId, { hadAccess: lost })
-        saved = this.get(saved.localId)!
-      }
-      if (earlier && earlier !== saved.localId) {
-        this.carryAccess(earlier, saved.localId)
-        saved = this.get(saved.localId)!
-      }
+      if (earlier) this.placeLike(earlier, saved.localId)
+      // Paired by hand: nothing is kept for the account to link it by itself.
+      if (saved.source !== 'account') this.dropPendingAccess((key) => key === computerReservation(saved.endpoint))
       if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
   }
 
-  /**
-   * A store from before levels were kept: what stayed of a blocked Mousse ID computer has all its settings, also when its
-   * owner removed it, and nothing says which it was. So none of them comes back with more than the default, and one its
-   * owner gave less stays at that. The blocks stay.
-   */
-  private capKeptBlocks(): void {
-    if (!this.hasPolicies()) return
-    const kept = this.db.database
-      .prepare(
-        "SELECT node FROM net_node_policy WHERE blocked=1 AND node IN (SELECT local_id FROM net_engine_pending_access WHERE invitation LIKE 'account:computer:%')"
-      )
-      .all()
-    for (const { node } of kept) this.capLevel(node as NodeId)
-  }
-
-  /** Saves the default for each computer the Mousse ID links that has no level saved, so a sign-out keeps it. */
-  private saveLinkedLevels(): void {
-    if (!this.hasPolicies()) return
-    const { fields } = accessPreset('work')
-    this.db.database
-      .prepare(
-        `INSERT OR IGNORE INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,agent_reach,work,created_at) SELECT local_id,0,?,0,0,?,1,paired_at FROM net_engine_peers WHERE computer_binding IS NOT NULL AND state NOT IN (${NOT_SERVING})`
-      )
-      .run(fields.maxPermissionMode, fields.agentReach)
-  }
-
-  /** The access saved for `node` gets no more than the default. What its owner gave less stays at that, and a block stays. */
-  capLevel(node: NodeId): void {
-    if (!this.hasAccess(node)) return
-    const { fields } = accessPreset('work')
-    const { maxPermissionMode, agentReach } = this.savedAccess(node)!
-    this.db.database
-      .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=? WHERE node=?')
-      .run(narrowPermissionMode(maxPermissionMode, fields.maxPermissionMode), agentReach === 'all' ? fields.agentReach : agentReach, node)
-    this.db.afterCommit(() => this.policyMoved?.())
+  /** Whether anybody said whose `localId` is. */
+  placed(localId: NodeId): boolean {
+    return !!personIn(this.db, localId)
   }
 
   /**
-   * The Mousse ID account's request of the computer `endpoint` was refused or blocked: what its owner chose for it before
-   * is over, whether or not it was let in. The row the account made goes only once the helper has forgotten that computer,
-   * one that computer's own sign-out ended stays, and so does a pairing made by hand only to use it: the next one made by
-   * hand takes up what any of them has, which from here on is no more than the default.
+   * The id that says whose the device `endpoint` is, for a new pairing with it: its pairing now, else the newest one that
+   * ended without its owner removing it (its own side did, this computer's network key was replaced, or it left the
+   * Mousse ID account). `endpoint` is the key the device proves on every connection, so this never finds another
+   * device's, whatever its name or address; and Remove deletes what was kept, so it never finds a removed one's.
    */
-  forgetLevel(endpoint: string): void {
-    this.db.transaction(() => {
-      this.db.charge(1)
-      this.forgetKeptLevel(endpoint)
-      for (const row of this.all()) {
-        if (row.endpoint !== endpoint || !notLetInByHand(row) || !this.hasAccess(row.localId)) continue
-        this.capLevel(row.localId)
-        this.update(row.localId, { hadAccess: null })
-      }
-    })
-  }
-
-  /** What is kept of a computer for the account gets no more than the default. What its owner gave less, and a block, stay. */
-  private capKeptLevel(endpoint: string): void {
-    const key = computerReservation(endpoint)
-    const kept = this.reserved(key)
-    if (!kept || !this.hasAccess(kept)) return
-    this.db.charge(1)
-    this.capLevel(kept)
-    this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=NULL WHERE invitation=?').run(key)
-  }
-
-  /** A computer was removed: what is kept of it for the account is no level, only its owner's block. */
-  private forgetKeptLevel(endpoint: string): void {
-    const key = computerReservation(endpoint)
-    const kept = this.reserved(key)
-    if (!kept || !this.hasAccess(kept)) return
-    this.db.charge(1)
-    if (this.db.database.prepare('SELECT blocked FROM net_node_policy WHERE node=?').get(kept)?.blocked === 1) {
-      const { fields } = accessPreset('work')
-      this.db.database
-        .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=?,work=1 WHERE node=?')
-        .run(fields.maxPermissionMode, fields.agentReach, kept)
-      this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=NULL WHERE invitation=?').run(key)
-    } else this.dropPendingAccess((reservation) => reservation === key)
-    this.db.afterCommit(() => this.policyMoved?.())
-  }
-
-  /** Whether an access was saved for `localId`; without one it has the default. */
-  hasAccess(localId: NodeId): boolean {
-    return this.hasPolicies() && !!this.db.database.prepare('SELECT 1 FROM net_node_policy WHERE node=?').get(localId)
-  }
-  private hasPolicies(): boolean {
-    return !!this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get()
-  }
-
-  /**
-   * The id under which the access of the device `endpoint` is kept here, for a new pairing with it: its pairing now, else
-   * the newest one that ended without its owner removing it (its own side did, this computer's network key was replaced,
-   * or it left the Mousse ID account). `endpoint` is the key the device proves on every connection, so this never finds
-   * another device's, whatever its name or address; and Remove deletes what was kept, so it never finds a removed one's.
-   */
-  earlierAccess(endpoint: string): NodeId | undefined {
+  placedBefore(endpoint: string): NodeId | undefined {
     if (!endpoint) return undefined
     const rows = this.all()
-      .filter((row) => row.endpoint === endpoint && row.state !== 'removed' && row.state !== 'replaced' && (row.state !== 'removing' || row.ended) && this.hasAccess(row.localId))
+      .filter((row) => row.endpoint === endpoint && row.state !== 'removed' && row.state !== 'replaced' && (row.state !== 'removing' || row.ended) && this.placed(row.localId))
       .sort((a, b) => Number(isServingState(b.state)) - Number(isServingState(a.state)) || b.pairedAt - a.pairedAt)
     if (rows[0]) return rows[0].localId
     const reserved = this.reserved(computerReservation(endpoint))
-    return reserved && this.hasAccess(reserved) ? reserved : undefined
+    return reserved && this.placed(reserved) ? reserved : undefined
   }
 
-  /**
-   * Gives the pairing `to` the access saved for `from`, an earlier pairing the caller knows is the same device's, when none
-   * was picked for `to`. One that was picked stands, and `to` notes what the device had before (`hadAccess`). `byHand`:
-   * its owner paired with it now, which ends a block of before.
-   */
-  carryAccess(from: NodeId, to: NodeId, byHand = false): void {
-    if (!this.hasAccess(from)) return
+  /** `to`, a pairing the caller knows is with the same device as `from`, is the same person's, unless somebody placed it. */
+  placeLike(from: NodeId, to: NodeId): void {
+    if (from === to || !this.placed(from) || this.placed(to)) return
     this.db.transaction(() => {
       this.db.charge(1)
-      const picked = this.hasAccess(to)
-      const had = this.lostAccess(to) ?? this.lostAccess(from) ?? (picked ? this.savedAccess(from) : undefined)
-      if (!picked) {
-        this.db.database
-          .prepare(
-            `INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) SELECT ?,${byHand ? '0' : 'blocked'},max_permission_mode,terminal,editor,bots,agent_reach,work,created_at FROM net_node_policy WHERE node=?`
-          )
-          .run(to, from)
-        this.db.afterCommit(() => this.policyMoved?.())
-      }
-      if (had) this.update(to, { hadAccess: had })
+      placeLike(this.db, from, to)
+      this.db.afterCommit(() => this.peopleWritten?.())
     })
   }
 
+  /** `to` is whose the reserved id `from` was said to be, whatever it was before; nothing changes when nobody said. */
+  takePlace(from: NodeId, to: NodeId): void {
+    if (!this.placed(from)) return
+    this.db.transaction(() => {
+      this.db.charge(2)
+      if (this.placed(to)) forgetNode(this.db, to)
+      placeLike(this.db, from, to)
+      this.forgetPerson(from)
+      this.db.afterCommit(() => this.peopleWritten?.())
+    })
+  }
+
+  /** `to` takes the place of all of `from`: whose they were, or nobody's when that isn't one and the same. */
+  placeTogether(from: readonly NodeId[], to: NodeId): void {
+    const placed = [...from, to].filter((node) => this.placed(node))
+    const people = new Set(placed.map((node) => personIn(this.db, node)!).map((person) => (person.name ? person.id : person.level)))
+    if (people.size > 1) this.db.transaction(() => this.forgetPerson(to))
+    else if (placed[0]) this.placeLike(placed[0], to)
+  }
+
   /**
-   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, with the access its owner
-   * chose for it before and no block of then. One write: a row still waiting has no computer's access, as the next answer
-   * may be another one's. Answers undefined when it no longer waits.
+   * The computer `endpoint` is in nobody's hands any more, so it may do nothing until its owner here says whose it is. For
+   * one the Mousse ID links or lets go: what an account does never brings back what somebody could do. Serving pairings
+   * made by hand stay as they are.
+   */
+  forgetWhose(endpoint: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.dropPendingAccess((key) => key === computerReservation(endpoint))
+      for (const row of this.all())
+        if (row.endpoint === endpoint && (notLetInByHand(row) || !isServingState(row.state))) this.forgetPerson(row.localId)
+    })
+  }
+
+  /** In the caller's transaction. */
+  private forgetPerson(node: NodeId): void {
+    if (forgetNode(this.db, node)) this.db.afterCommit(() => this.peopleWritten?.())
+  }
+
+  /**
+   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, and whose it was before. One
+   * write: a row still waiting is nobody's, as the next answer may be another computer's. Answers undefined when it no longer waits.
    */
   addedOverSsh(localId: NodeId, change: EnginePeerChange & { endpoint: string }): EnginePeerRow | undefined {
     return this.db.transaction(() => {
       if (this.get(localId)?.state !== 'ssh_requested') return undefined
-      const earlier = this.earlierAccess(change.endpoint)
-      if (earlier) this.carryAccess(earlier, localId, true)
+      const earlier = this.placedBefore(change.endpoint)
+      if (earlier) this.placeLike(earlier, localId)
       return this.advance(localId, ['ssh_requested'], change)
     })
-  }
-
-  /**
-   * What the device of `localId` (a pairing, or an id kept for it) could do before and cannot now, until its owner reads
-   * it or sets the access anew. A later pairing goes on saying this one, not a level in between.
-   */
-  lostAccess(localId: NodeId): AccessPresetFields | undefined {
-    const kept = this.db.database.prepare('SELECT had_access FROM net_engine_pending_access WHERE local_id=?').get(localId)?.had_access
-    const had = this.get(localId)?.hadAccess ?? (typeof kept === 'string' ? (JSON.parse(kept) as AccessPresetFields) : undefined)
-    const now = this.savedAccess(localId)
-    return had && (!now || accessLowered(had, now)) ? had : undefined
-  }
-
-  /** The access saved for `localId`, as an access choice sets it; undefined when none was. */
-  savedAccess(localId: NodeId): AccessPresetFields | undefined {
-    if (!this.hasAccess(localId)) return undefined
-    const row = this.db.database.prepare('SELECT max_permission_mode,terminal,editor,agent_reach,work FROM net_node_policy WHERE node=?').get(localId)!
-    return {
-      work: row.work === 1,
-      terminal: row.terminal === 1,
-      editor: row.editor === 1,
-      maxPermissionMode: normalizePermissionMode(row.max_permission_mode),
-      agentReach: isAgentReach(row.agent_reach) ? row.agent_reach : 'none'
-    }
   }
 
   /** The pairing with `endpoint` that the other side ended, whether or not what it left here is gone yet. */
@@ -1069,17 +967,14 @@ export class DeviceRegistry {
       const gone = this.db.database
         .prepare("DELETE FROM net_engine_peers WHERE local_id=? AND state='consented' AND grant=''")
         .run(localId).changes
-      // Its copy of the access an earlier pairing had; that one's own stays where it was.
-      if (gone && this.hasAccess(localId)) {
-        this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
-        this.db.afterCommit(() => this.policyMoved?.())
-      }
+      // Whose it was, taken from an earlier pairing; that one's own stays where it was.
+      if (gone) this.forgetPerson(localId)
     })
   }
 
   /**
-   * The local id the row of the device let in by `invitation` will take, made when the owner picked its access, so
-   * that access is saved under that id before the helper saves the grant (and before any connection is served).
+   * The local id the row of the device let in by `invitation` will take, made when the owner says whose it is, so
+   * that is saved under that id before the helper saves the grant (and before any connection is served).
    * Kept until the row exists, so a row written at the next start (an owed grant) takes the same id.
    */
   pendingAccess(invitation: string): NodeId {
@@ -1106,7 +1001,7 @@ export class DeviceRegistry {
 
   /**
    * Changes a pairing's row and releases the id reserved for `invitation` in one transaction (a row that existed
-   * before the invitation took its access already). Answers the row.
+   * before the invitation was placed already). Answers the row.
    */
   updateReleasing(localId: NodeId, change: EnginePeerChange, invitation: string | undefined): EnginePeerRow | undefined {
     this.db.transaction(() => {
@@ -1119,38 +1014,26 @@ export class DeviceRegistry {
       this.update(localId, change)
       if (invitation) {
         this.db.charge(1)
-        this.db.database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(invitation)
+        this.dropPendingAccess((key) => key === invitation)
       }
     })
     return this.get(localId)
   }
 
   /**
-   * Drops expired invitation reservations after startup recovery. Account Allows and computer blocks survive
-   * until the helper verifies its account list.
+   * Drops expired invitation reservations after startup recovery. What is kept for the account survives until the
+   * helper verifies its list.
    */
   clearPendingAccess(): void {
     if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
     this.db.transaction(() => this.dropPendingAccess((key) => !key.startsWith('account:')))
   }
 
-  /** What is kept of the device of `localId` for its next automatic pairing (a block, bots Off) goes. */
-  dropKeptAccess(localId: NodeId): void {
-    const row = this.get(localId)
-    if (!row) return
-    const keys = new Set([computerReservation(row.endpoint)])
-    for (const other of this.all())
-      if (other.endpoint === row.endpoint)
-        for (const binding of [other.computerBinding, other.accountGrant]) if (binding) keys.add(computerReservation(binding))
-    if (![...keys].some((key) => this.reserved(key))) return
-    this.db.transaction(() => this.dropPendingAccess((key) => keys.has(key)))
-  }
-
   dropAccountReservation(key: string): void {
     this.db.transaction(() => this.dropPendingAccess((reservation) => reservation === key))
   }
 
-  /** Releases reservations and their unused policies in the caller's transaction. */
+  /** Releases reservations, and whose they were when no row took them, in the caller's transaction. */
   private dropPendingAccess(accept = (_key: string) => true): void {
     const database = this.db.database
     const held = database.prepare('SELECT invitation,local_id FROM net_engine_pending_access').all()
@@ -1158,14 +1041,11 @@ export class DeviceRegistry {
     if (!held.length) return
     {
       this.db.charge(1)
-      const hasPolicy = !!database
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'")
-        .get()
       const drop = database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?')
       for (const row of held) {
-        const localId = String(row.local_id)
+        const localId = row.local_id as NodeId
         const used = database.prepare('SELECT 1 FROM net_engine_peers WHERE local_id=?').get(localId)
-        if (!used && hasPolicy) database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
+        if (!used) this.forgetPerson(localId)
         drop.run(row.invitation)
       }
     }
@@ -1175,7 +1055,7 @@ export class DeviceRegistry {
 
   /**
    * The owner's Allow on a Pair with IP request, kept on disk from the moment it is sent until its grant commits or
-   * the request ends: the name and access picked, and the grant once the helper enrolled it. Nothing sweeps it at a
+   * the request ends: the name and whose it is, and the grant once the helper enrolled it. Nothing sweeps it at a
    * start, so a restart between enrollment and commit keeps it.
    */
   directChoice(request: string): EngineDirectChoice | undefined {
@@ -1224,7 +1104,7 @@ export class DeviceRegistry {
           choice.invitation,
           choice.identity,
           choice.name,
-          choice.access ? JSON.stringify(choice.access) : null
+          choice.whose !== undefined ? JSON.stringify(choice.whose) : null
         )
     })
   }
@@ -1405,40 +1285,24 @@ export class DeviceRegistry {
   }
 
   /**
-   * The last step of a removal (§5.4 step 3), in one transaction: the pairing's policy, its call aliases and its
+   * The last step of a removal (§5.4 step 3), in one transaction: whose it was, its call aliases and its
    * artifacts go; the row stays as a `removed` tombstone.
    *
    * `keepAccess`: nobody removed that computer. Only what linked it here by itself is over (it or this computer left the
-   * Mousse ID account, its binding there changed), so what its owner chose for it is kept for when it
-   * is back. After a Remove, or once let in by an Allow, it starts from the default.
+   * Mousse ID account, its binding there changed), so whose it is is kept for when it is back.
    */
   prune(localId: NodeId, keepAccess = false): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      // Moved to a fresh id in this transaction, kept for the device itself: back through the account it has what its
-      // owner chose, a block too. A Remove of a blocked one keeps the block alone. A pairing a newer one took the place
-      // of keeps nothing: that one has what it is to have.
-      const pruned = this.get(localId)
-      const row = pruned?.state === 'replaced' ? undefined : pruned
-      // A computer's, or a hand-made pairing's the account's grant stands in for; else an account phone's.
-      const phone = !!row && (row.accountGrant ? row.accountGrant === ACCOUNT_PHONE : row.source === 'account' && !row.computerBinding)
-      const computer = !!row && !phone && !!(row.computerBinding || row.accountGrant)
-      const key = !row ? undefined : computer ? computerReservation(row.endpoint) : phone ? accountReservation(row.endpoint) : undefined
-      const kept = key && this.db.database.prepare('SELECT blocked FROM net_node_policy WHERE node=?').get(localId)
-      const keepsAll = keepAccess && computer
-      if (key && kept && (keepsAll || Number(kept.blocked) === 1)) {
-        const lost = keepsAll ? this.lostAccess(localId) : undefined
-        const pending = this.pendingAccess(key)
-        this.db.charge(2)
-        this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=? WHERE invitation=?').run(lost ? JSON.stringify(lost) : null, key)
-        this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(pending)
-        this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
-        this.db.afterCommit(() => this.policyMoved?.())
+      // Moved to a fresh id in this transaction, kept for the computer itself. A pairing a newer one took the place of
+      // keeps nothing: that one has what it is to have.
+      const row = this.get(localId)
+      if (row && row.state !== 'replaced') {
+        const keeps = keepAccess && !row.deviceKind && this.placed(localId)
+        const key = computerReservation(row.endpoint)
+        if (!keepAccess || keeps) this.dropPendingAccess((held) => held === key)
+        if (keeps) this.placeLike(localId, this.pendingAccess(key))
       }
-      // What the owner chose in an Allow is newer than what was kept before: that is over with a refusal, and gives no
-      // more than the default after a sign-out, which itself raises nothing (`dropAccountRow` narrows it by the Allow's).
-      if (row && !keepAccess) this.forgetKeptLevel(row.endpoint)
-      else if (row && phone) this.capKeptLevel(row.endpoint)
       this.dropRows(localId)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
@@ -1542,15 +1406,14 @@ export class DeviceRegistry {
 
   /**
    * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `stays`: its row
-   * goes on, under a new grant or as `ended`, so what belongs to the device stays: its access, and when it was last seen.
+   * goes on, under a new grant or as `ended`, so what belongs to the device stays: whose it is, and when it was last seen.
    */
   private dropRows(localId: NodeId, stays = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
     const streams = new Set<string>()
-    if (!stays && has('net_node_policy'))
-      database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
+    if (!stays) this.forgetPerson(localId)
     // When it was last seen, and what it said of itself (its version, whether it updates itself).
     if (!stays && has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
@@ -1644,7 +1507,6 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(ended ? { ended } : {}),
     ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),
     ...(row.regrant === 'true' ? { regrant: true } : {}),
-    ...(typeof row.had_access === 'string' ? { hadAccess: JSON.parse(row.had_access) as AccessPresetFields } : {}),
     ...(retired ? { retired } : {}),
     ...(proofRefused ? { proofRefused } : {})
   }

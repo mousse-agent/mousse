@@ -1,5 +1,4 @@
 import { join } from 'node:path'
-import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
@@ -27,13 +26,12 @@ import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
-import { cleanDeviceName } from '../../shared/bridge/editorAsk'
+import { cleanDeviceName } from '../../shared/bridge/deviceName'
 import { phoneSpeechMethods } from './remote/speech'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
 import { OwnerRoutes } from './routed/OwnerRoutes'
 import { PeerDirectory } from './peers'
-import { EditorAsks } from './routed/editorAsks'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
 import { launchRecordBot } from '../run/delegation/remoteLaunches'
@@ -53,10 +51,12 @@ import { LiveViews } from './live/LiveViews'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
 import type { PtyUse } from '../terminals/PtyManager'
 import { liveSources } from './live/sources'
+import { readerSources } from './live/reader'
+import { personSees } from '../data/localOnlyThreads'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { DeviceRegistry } from '../netEngine/store'
 import { busyError } from '../../shared/net/busy'
-import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
+import { deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
 import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
@@ -87,7 +87,6 @@ export class BridgeProfileService {
   /** What the user's other devices follow here live. */
   private readonly views: LiveViews
   private readonly admitLiveView: (caller: RpcCaller, subject: LiveSubject) => void
-  private readonly editorAsks: EditorAsks
   private readonly staging: RoutedStaging
   private readonly clock: Clock
   private readonly tasks = new Set<Promise<unknown>>()
@@ -108,6 +107,8 @@ export class BridgeProfileService {
     }
   ) {
     const { services, runtime: rt, net } = options
+    const { sees } = personSees(services.threads)
+    rt.access.sees = sees
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
     // Which of the owner's devices reach which bot here, and what they may do with it: each bot's Devices (About) and
     // each device's access (Settings, Devices), both kept on this computer. Every path that shows a bot to another device asks it.
@@ -200,16 +201,6 @@ export class BridgeProfileService {
     // device gets the devices linked then (`snapshotBotDevices`); until then such a bot reaches this computer alone.
     const dropRemoved = (): void => {
       services.snapshotBotDevices?.(() => this.peers.accountDevices())
-      // A device an earlier version's switch kept from every bot: from here on the bots' own lists say so. One that
-      // reached them on another pairing keeps what it used.
-      if (access.settled())
-        for (const node of rt.policy.botsOff())
-          try {
-            if (pairingsOf(node).every((pairing) => rt.policy.get(pairing).bots === 'off')) access.leaveOut(node)
-            rt.policy.botsMoved(node)
-          } catch (error) {
-            console.warn('a device could not be taken out of the bots; it still reaches none', error instanceof Error ? error.message : String(error))
-          }
       const present = this.peers.accountDevices()
       if (!present) return
       // A pairing not listed (networking off, or a pairing not serving now) is not one that was removed.
@@ -242,8 +233,9 @@ export class BridgeProfileService {
     })
     this.clock = options.clock ?? systemClock
     this.remote = new RemoteApi(
-      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
-      this.clock
+      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => rt.people.personOf(node).level === 'full'),
+      this.clock,
+      { services, people: rt.people }
     )
     for (const method of this.remote.methods())
       rt.rpc.register({
@@ -306,15 +298,8 @@ export class BridgeProfileService {
       admit: (caller, threadId) => routes.admitThreadView(caller as RpcContext['caller'], threadId),
       mayUse: (caller) => routes.mayUseThreadBrowser(caller as RpcContext['caller']),
       shared: (threadId) => routes.sharesThread(threadId),
-      // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
-      onChange: (listener) => {
-        const offPolicy = rt.policy.onChange(() => listener())
-        const offWork = this.options.net.onWorkOnThreads(() => listener())
-        return () => {
-          offPolicy()
-          offWork()
-        }
-      }
+      // A person's access changing ends at once what their devices may no longer have.
+      onChange: (listener) => rt.people.onChange(() => listener())
     })
     const threadViews = this.threadViews
     this.disposers.add(() => threadViews.close())
@@ -323,7 +308,8 @@ export class BridgeProfileService {
       providerEvents,
       threadBrowsers: threadViews,
       rpc: rt.rpc,
-      policy: rt.policy,
+      people: rt.people,
+      host: services.people,
       audit: rt.audit,
       clock: this.clock,
       track: (work) => this.track(work),
@@ -367,45 +353,6 @@ export class BridgeProfileService {
         }),
     })
     routes.register()
-    // Another computer asks for editor connections: a desktop notification and a prompt in the windows of this
-    // computer (none, for a computer with no window, which has the `editor.ask` row in the audit and the CLI).
-    const asks = new EditorAsks({
-      policy: rt.policy,
-      audit: rt.audit,
-      clock: this.clock,
-      name: (node) => deviceLabelOf(rt.identity, node, (other) => this.peers.nicknameOf(other)),
-      // Read again when a person answers: a device that was revoked, or lost Works on threads, is not allowed here.
-      stillAsking: async (node) => {
-        const view = (await this.peers.nodes()) as {
-          nodes: Array<{ node: NodeId; caps: string[]; revoked?: boolean }>
-        }
-        const found = view.nodes.find((entry) => entry.node === node)
-        return !!found && !found.revoked && found.caps.includes('settings')
-      },
-      // The same code as the switch in Devices: roster check, the change, and the update windows wait for.
-      allow: async (node) => {
-        await net.request('bridge.policy', { node, editor: true })
-      },
-      onAsked: ({ name }) =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'remote-editor-ask', device: name } }
-        }),
-      onChanged: () =>
-        services.events.emit({
-          channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'remote-editor-asks' } }
-        })
-    })
-    asks.start()
-    // A device that is revoked, or loses Works on threads, loses its waiting ask too.
-    this.disposers.add(rt.identity.onRosterChanged(() => void asks.reconcile().catch(() => undefined)))
-    services.editorAsks = asks
-    this.editorAsks = asks
-    this.disposers.add(() => {
-      if (services.editorAsks === asks) services.editorAsks = undefined
-      asks.close()
-    })
     // The first editor connection a device opens here is shell access: a desktop notification in the windows of
     // this computer (none, for a computer with no window, which has the `editor.open` row in the audit).
     this.disposers.add(
@@ -497,7 +444,8 @@ export class BridgeProfileService {
     // What another device follows here live. It is asked before every batch whether the device may still read it, and
     // everything open is asked again the moment an access, a bot's reach or the bots themselves change.
     const views = new LiveViews({
-      source: liveSources(services, rt.policy),
+      source: liveSources(services, rt.people),
+      readers: readerSources(services, (node) => rt.people.personOf(node)),
       admit: async (subject, reader) => {
         if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
       },
@@ -513,7 +461,7 @@ export class BridgeProfileService {
     }
     services.ptyManager.on('used', terminalUsed)
     this.admitLiveView = (caller, subject) => {
-      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(subject)
+      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(subject, caller.node)
       const { node } = caller
       if (subject.kind === 'bots') feedCallers.set(node, caller)
       const present = this.peers.accountDevices()
@@ -527,8 +475,10 @@ export class BridgeProfileService {
     services.personalBots?.events.on('changed', recheckViews)
     const offViews = [
       reach.onChange(accessChanged),
-      rt.policy.onChange(accessChanged),
-      net.onWorkOnThreads(accessChanged),
+      rt.people.onChange(({ nodes }) => {
+        for (const node of nodes) this.remote.dropPages(node)
+        accessChanged()
+      }),
       // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
       reach.onChange(() => routes.pages.dropAll())
     ]
@@ -876,10 +826,10 @@ export class BridgeProfileService {
           this.routes.pages.dropCaller(node)
           this.staging.dropCaller(node)
         }
-        // The shells they opened here end with the permission that opened them: the owner's switch going off
-        // (no `granted`) or a computer losing "Works on threads" (or being revoked).
+        // The shells they opened here end with the permission that opened them: Bridge going off
+        // (no `granted`) or a computer being revoked.
         if (keeps) this.routes.terminals.endExcept('access_lost', keeps)
-        else this.routes.terminals.end('setting_off')
+        else this.routes.terminals.end('net_off')
         this.views.recheck(false)
       },
       session: {
@@ -903,7 +853,7 @@ export class BridgeProfileService {
     if (this.activated || this.stopped || !this.bridgeOn()) return
     this.activated = true
     // A device blocked while Bridge was off, or before a restart, is cleaned up after now.
-    this.routes.cleanUpBlockedDevices()
+    this.routes.cleanUpBelowFull()
     void this.track(this.dispatch.recover())
   }
   /** A computer came online or went away over the engine. */
@@ -1066,15 +1016,9 @@ export class BridgeProfileService {
       now: this.clock.now(),
       name: (node: NodeId) => this.peers.name(node, 'another computer')
     }
-    if (method === 'bridge.activity')
-      return deviceActivityOf(sources, (params as BridgeActivityParams['bridge.activity']).node)
+    if (method === 'bridge.activity') return deviceActivityOf(sources, params as BridgeActivityParams['bridge.activity'])
     if (method === 'bridge.clearDeviceRules')
       return clearDeviceRules(sources, params as BridgeActivityParams['bridge.clearDeviceRules'])
-    if (method === 'bridge.editorAsks') return { asks: this.editorAsks.pending() }
-    if (method === 'bridge.editorAsk.answer') {
-      const answer = params as BridgeActivityParams['bridge.editorAsk.answer']
-      return this.track(this.editorAsks.answer(answer.node, answer.allow))
-    }
     return messageSendersOf(sources, (params as BridgeActivityParams['bridge.messageSenders']).threadId)
   }
   private track<T>(work: Promise<T>): Promise<T> {

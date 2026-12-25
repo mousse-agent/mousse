@@ -91,8 +91,6 @@ const FORCED_ENDS: ReadonlySet<string> = new Set<TunnelReason>([
   'net_off',
   'blocked',
   'capability',
-  'setting_off',
-  'editor_off',
   'access_lost'
 ])
 
@@ -483,7 +481,7 @@ export function refusalOf(ask: () => TunnelReason | undefined): TunnelReason | u
   try {
     return ask()
   } catch (error) {
-    return error instanceof AccessRefused && isTunnelReason(error.why) ? error.why : 'capability'
+    return error instanceof AccessRefused && error.why === 'off' ? 'blocked' : 'capability'
   }
 }
 
