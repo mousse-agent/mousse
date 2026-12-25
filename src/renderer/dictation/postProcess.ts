@@ -244,10 +244,15 @@ export function joinTranscriptParts(parts: readonly string[]): string {
   return out
 }
 
-/** The full deterministic pass: credits, then fillers (when asked), then vocabulary: listed spellings first, then names that sound alike. */
+/** The text with the vocabulary's names: listed spellings first, then names that sound alike. */
+export function writeVocabulary(text: string, vocabulary: readonly DictationVocabularyTerm[]): string {
+  return writeSoundAlikeNames(applyVocabularyReplacements(text, vocabulary), vocabulary)
+}
+
+/** The full deterministic pass: credits, then fillers (when asked), then vocabulary. */
 export function postProcessTranscript(text: string, options: PostProcessOptions = {}): string {
   let out = stripHallucinatedCredits(text)
   if (options.stripFillers) out = stripFillerWords(out)
-  if (options.vocabulary?.length) out = writeSoundAlikeNames(applyVocabularyReplacements(out, options.vocabulary), options.vocabulary)
+  if (options.vocabulary?.length) out = writeVocabulary(out, options.vocabulary)
   return out.replace(/[ \t]+/g, ' ').trim()
 }
