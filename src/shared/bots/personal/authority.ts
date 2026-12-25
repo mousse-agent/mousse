@@ -513,11 +513,11 @@ export interface BotCommandSandbox {
    */
   runnerFailed?(unavailable: BotSandboxUnavailable): void
   /**
-   * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
+   * The policy of a command Mousse starts itself for this turn (`command_run`, `secret_run`, `watch_start`): its own runner's, probed
    * now, not the turn's provider's. One that can't start posts the owner's card too, unless `card` is false: the caller
    * posts its own (Mousse's runner keeping a background command, `BotSandboxCard.launch`).
    */
-  runner(launch: 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
+  runner(launch: 'work' | 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
   /**
    * What a held command of Mousse's runner joins to share the bot's own sandbox network (Linux, network Blocked or
    * Public web; `BotLocalNetworks`), started now: the program and arguments it runs under. Undefined: a network of

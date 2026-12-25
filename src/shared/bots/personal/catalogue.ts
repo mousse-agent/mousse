@@ -45,6 +45,8 @@ export const BOT_CORE_TOOLS: readonly string[] = [
   'thread_list', 'thread_read', 'thread_send', 'thread_create', 'thread_archive',
   // A run's own: its report, its wait, its schedule's end; and the web, which the chat calls too, for a quick lookup.
   'run_report', 'work_wait', 'schedule_done', 'web_search', 'web_fetch',
+  // Its commands, where Mousse runs them for its provider: as near as a runtime's own shell.
+  'command_run',
   BOT_CATALOGUE_TOOL, BOT_USE_TOOL
 ]
 
@@ -80,7 +82,7 @@ export function botPromptProfile(config: Record<string, unknown> | undefined, in
 export const BOT_COMPACT_CORE_TOOLS: readonly string[] = [
   'memory_save', 'memory_search', 'memory_read', 'item_list', 'asks_save', 'remind', 'wake', 'permission_ask', 'question_ask',
   'thread_list', 'thread_send', 'thread_create', 'web_search', 'web_fetch', BOT_CHAT_ATTACHMENT_TOOL,
-  'run_report', 'work_wait', 'schedule_done', BOT_CATALOGUE_TOOL, BOT_USE_TOOL
+  'run_report', 'work_wait', 'schedule_done', 'command_run', BOT_CATALOGUE_TOOL, BOT_USE_TOOL
 ]
 
 const COMPACT_CORE: ReadonlySet<string> = new Set(BOT_COMPACT_CORE_TOOLS)

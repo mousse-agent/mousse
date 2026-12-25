@@ -37,8 +37,8 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
 })
 
 /**
- * How Antigravity sandboxes a bot's commands: it can't. It has no command sandbox, so with a bot's sandbox on its
- * commands are unavailable (never faked, `answerBotPermission`); its chat, reads, edits and MCP tools keep working.
+ * How Antigravity sandboxes a bot's commands: it can't. With a bot's sandbox on, Mousse's runner holds them instead
+ * (`command_run`), and its own are refused (`answerBotPermission`); its chat, reads, edits and MCP tools keep working.
  */
 export function antigravityBotSandbox(platform: NodeJS.Platform = process.platform): BotSandboxSupport {
   const none: BotSandboxUnavailable = { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(platform), repair: 'none' }

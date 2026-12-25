@@ -8,6 +8,7 @@ import { abortRace, checkedInHandler, plainSchema, truncateForDisplay, truncateF
 import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome } from '../../../secrets/SecretRequests'
 import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type BotSecretContain, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { BOT_COMMAND_TOOL } from '../../../../shared/bots/personal/manifest'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
 import { botRunnerFolders } from '../../../bots/sandbox/mousseRunner'
@@ -96,6 +97,15 @@ const RUN_DEFINITION: Tool = {
   })
 }
 
+const COMMAND_DEFINITION: Tool = {
+  name: BOT_COMMAND_TOOL,
+  description: 'Run one shell command (sh) from your files folder, in your command sandbox, and get its output when it ends. Each call is a shell of its own: cd and variables do not carry over. For something long, use watch_start.',
+  parameters: Type.Object({
+    command: Type.String({ description: 'The shell command.' }),
+    timeoutSeconds: Type.Optional(Type.Number({ description: `At most ${SECRET_RUN_MAX_TIMEOUT_MS / 1000}; default ${SECRET_RUN_DEFAULT_TIMEOUT_MS / 1000}.` }))
+  })
+}
+
 const LIST_DEFINITION: Tool = {
   name: 'secret_list',
   description: 'List the saved secrets the user keeps in Mousse (API keys, tokens, passwords): each one\'s name, label and expiry, never its value. Use it when the user asks for one of their saved secrets, then secret_read it.',
@@ -127,19 +137,19 @@ function runFolder(host: AppToolHost, turn: AppToolTurn, threadId: string, runId
   return turn.projectPath ?? host.commandFolderFor?.(threadId, runId)
 }
 
-function runAvailable(host: AppToolHost, turn: AppToolTurn): true | string {
-  if (turn.modeFacts.readOnly) return 'secret_run runs a command, which this mode does not allow. Ask for the secret now, and use it in a turn that may run commands.'
+function runAvailable(host: AppToolHost, turn: AppToolTurn, tool = 'secret_run'): true | string {
+  if (turn.modeFacts.readOnly) return tool === BOT_COMMAND_TOOL ? 'This turn only reads, so it runs no command.' : 'secret_run runs a command, which this mode does not allow. Ask for the secret now, and use it in a turn that may run commands.'
   // A personal bot runs it from its files folder, as its commands run.
-  if (turn.bot) return turn.bot.workspace?.files ? true : 'secret_run needs your files folder, and this bot has none.'
+  if (turn.bot) return turn.bot.workspace?.files ? true : `${tool} needs your files folder, and this bot has none.`
   return runFolder(host, turn, turn.threadId, turn.runId) ? true : NO_FOLDER
 }
 
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '')
 
-/** A bot's sandbox that failed to start for `secret_run`: its message is what the bot is told. */
+/** A bot's sandbox that failed to start for `secret_run` or `command_run`: its message is what the bot is told. */
 class SandboxRefusal extends Error {}
 
-/** `secret_request` and `secret_run` (#595, the chat part). */
+/** `secret_request` and `secret_run` (#595, the chat part), and `command_run`, a bot's command on the same runner. */
 export function secretTools(host: AppToolHost): MousseTool[] {
   const secrets = (): SecretToolHost | undefined => host.secrets?.()
   /**
@@ -183,23 +193,25 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     return result
   }
 
-  const runCommand = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
+  /** `secret_run`, and `command_run` (`tool`): the same command, without secrets. */
+  const runCommand = async (args: Record<string, unknown>, ctx: ToolCallContext, tool: 'secret_run' | typeof BOT_COMMAND_TOOL = 'secret_run'): Promise<ToolOutcome> => {
     const threadId = secretThreadOf(ctx, ctx.transport === 'mcp' ? ctx.caller.threadId : ctx.turn.threadId) as string
     const service = secrets()
-    if (!service) return { text: 'secret_run is not available here.', isError: true }
+    if (!service) return { text: `${tool} is not available here.`, isError: true }
     const cwd = runFolder(host, ctx.turn, ctx.transport === 'mcp' ? ctx.caller.threadId : ctx.turn.threadId, ctx.transport === 'mcp' ? ctx.caller.runId : ctx.turn.runId)
-    if (!cwd) return { text: ctx.turn.bot ? 'secret_run needs your files folder, and this bot has none.' : NO_FOLDER, isError: true }
+    if (!cwd) return { text: ctx.turn.bot ? `${tool} needs your files folder, and this bot has none.` : NO_FOLDER, isError: true }
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
     if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
     // A bot's command with a secret is a command: a destructive one waits for its owner's OK, as its other commands do.
     if (ctx.turn.bot) {
-      const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'secret_run', args: { command, cwd } })
+      const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: tool, args: { command, cwd } })
       if (!decided.ok) return { text: checkMessage(decided), isError: true }
     }
-    if (!Array.isArray(args.secrets) || args.secrets.length === 0 || args.secrets.length > 8) return { text: 'Name one to eight secrets.', isError: true }
+    const named = tool === BOT_COMMAND_TOOL ? [] : args.secrets
+    if (!Array.isArray(named) || (tool === 'secret_run' && named.length === 0) || named.length > 8) return { text: 'Name one to eight secrets.', isError: true }
     const wanted: Array<Pick<SecretForCommand, 'name' | 'as'>> = []
-    for (const raw of args.secrets) {
+    for (const raw of named) {
       const entry = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
       const name = entry.name
       if (!isKeyName(name)) return { text: 'Each secret is named like HF_TOKEN.', isError: true }
@@ -213,7 +225,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     if (ctx.turn.bot) {
       const workspace = ctx.turn.bot.workspace
       if (!workspace) return { text: 'A bot with no folders runs no command.', isError: true }
-      const policy = await ctx.turn.bot.sandbox.runner('secret')
+      const policy = await ctx.turn.bot.sandbox.runner(tool === 'secret_run' ? 'secret' : 'work')
       if (policy.kind === 'unavailable') return { text: botSandboxRefusal(policy, ctx.turn.bot.sandbox.computer), isError: true }
       // A held command joins the bot's own sandbox network, where its other commands' servers listen.
       // One that can't start gives it a network of its own, as before.
@@ -223,8 +235,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     const seconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) ? args.timeoutSeconds : SECRET_RUN_DEFAULT_TIMEOUT_MS / 1000
     const timeoutMs = Math.min(Math.max(seconds * 1000, 1_000), SECRET_RUN_MAX_TIMEOUT_MS)
     const mask = service.masker(threadId) ?? ((value: string) => value)
-    const title = `Ran a command with ${wanted.map((entry) => entry.name).join(', ')}`
-    if (ctx.transport !== 'mcp') ctx.timeline?.record({ kind: 'build_tool_call', title, summary: 'The assistant ran a command with a secret.', details: ['Tool: secret_run'], response: mask(command) }, 'start')
+    const title = wanted.length ? `Ran a command with ${wanted.map((entry) => entry.name).join(', ')}` : 'Ran a command'
+    if (ctx.transport !== 'mcp') ctx.timeline?.record({ kind: 'build_tool_call', title, summary: wanted.length ? 'The assistant ran a command with a secret.' : 'The assistant ran a command.', details: [`Tool: ${tool}`], response: mask(command) }, 'start')
     ctx.markEffect?.()
     let outcome: ToolOutcome
     try {
@@ -244,8 +256,13 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       if (error instanceof SandboxRefusal) outcome = { text: message, isError: true }
       else outcome = { text: /^(This thread has no secret named|The secret [A-Z][A-Z0-9_]* is gone|[A-Z][A-Z0-9_]* is bound to [^\r\n]+; use secret_fetch\.)/.test(message) ? message : 'The command could not run.', isError: true }
     }
-    if (ctx.transport !== 'mcp') ctx.timeline?.record({ kind: 'build_tool_result', title, summary: outcome.isError ? 'The command failed.' : 'The command finished.', details: ['Tool: secret_run'], response: truncateForDisplay(outcome.text) }, 'complete')
+    if (ctx.transport !== 'mcp') ctx.timeline?.record({ kind: 'build_tool_result', title, summary: outcome.isError ? 'The command failed.' : 'The command finished.', details: [`Tool: ${tool}`], response: truncateForDisplay(outcome.text) }, 'complete')
     return outcome
+  }
+
+  const commandAvailable = (turn: AppToolTurn): true | string => {
+    if (!turn.bot?.appTools.has(BOT_COMMAND_TOOL) || !secrets()) return `${BOT_COMMAND_TOOL} is not available here.`
+    return runAvailable(host, turn, BOT_COMMAND_TOOL)
   }
 
   const fetchDefinition: Tool = {
@@ -416,6 +433,23 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       offered: () => readable(),
       describe: (args) => `${typeof args.shareWithThreadId === 'string' && args.shareWithThreadId ? 'Gave' : 'Read'} the saved secret ${isKeyName(args.name) ? args.name : ''}`.trim(),
       handler: async (args, ctx) => readSecret(args, ctx)
+    },
+    {
+      name: BOT_COMMAND_TOOL,
+      description: COMMAND_DEFINITION.description,
+      botDescription: COMMAND_DEFINITION.description,
+      inputSchema: plainSchema(COMMAND_DEFINITION),
+      definition: () => COMMAND_DEFINITION,
+      // A bot's shell command, answered as `secret_run` is: by "run commands", and by `bot.check` for a destructive one.
+      access: 'editsWorkspace',
+      permissionKey: `mousse:${BOT_COMMAND_TOOL}`,
+      botGrantAnswers: true,
+      class: 'mutation',
+      listed: (listing) => Boolean(listing.botTurnTools?.has(BOT_COMMAND_TOOL) && secrets()),
+      offered: (turn) => commandAvailable(turn) === true,
+      available: commandAvailable,
+      describe: () => 'Ran a command',
+      handler: (args, ctx) => runCommand(args, ctx, BOT_COMMAND_TOOL)
     }
   ]
 }

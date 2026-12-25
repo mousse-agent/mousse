@@ -59,7 +59,7 @@ import type { PiRpcEvent, PiRpcExit, PiRpcRequest } from './rpcClient'
 import { preparePiHome, type PiSettingsInput } from './settings'
 import { PI_NATIVE_TOOLS } from './nativeTools'
 import type { BotAuthority, BotFileReadResult } from '../../../shared/bots/personal/authority'
-import { botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { botRunnerFolders } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shared/bots/personal/walls'
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
@@ -120,6 +120,7 @@ export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'
   const { policy, computer } = bot.sandbox
   if (policy.kind === 'open') return { kind: 'open' }
   if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
+  if (policy.runner) return { kind: 'unavailable', refusal: BOT_COMMAND_RUN_LINE }
   // A bot with no folders runs no command (it has nowhere to run one from).
   if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
   const folders = botRunnerFolders(bot.workspace)
@@ -1954,6 +1955,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (host.bot) {
       const granted = new Set([...host.bot.tools].flatMap((tool) => PI_NATIVE_TOOLS[tool] ?? []))
       builtins = builtins.filter((name) => granted.has(name))
+      // A network Pi's own `bash` can't give: Mousse's runner runs the commands (`command_run`).
+      const commands = host.bot.sandbox?.policy
+      if (commands?.kind === 'held' && commands.runner) builtins = builtins.filter((name) => name !== 'bash')
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
     turn.chatOnly = this.chatOnly(input.model)
