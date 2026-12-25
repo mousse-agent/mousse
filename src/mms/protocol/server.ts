@@ -4,6 +4,7 @@ import { ACTIVE_RUNS_EVENT, KEEP_AWAKE_CAPABILITY, type SleepBlocker } from '../
 import { KeepAwakeService, serviceSleepBlocker } from '../power/KeepAwakeService'
 import { onSettingsSaved } from '../settings/SettingsStore'
 import { AgentDefinitionError } from '../../shared/agents/errors'
+import { GROUP_LARGE_REPLIES } from '../../shared/groupLargeReplies'
 import { ERROR_INFO_CAPABILITY, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
 /**
  * Local framed duplex protocol server (named pipe / Unix socket).
@@ -1167,6 +1168,8 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
       // A window applies one thread's row; every other session keeps getting the whole list.
       if (v.hello.clientType === 'gui' && requested.has(THREAD_ROWS_CAPABILITY)) session.capabilities.add(THREAD_ROWS_CAPABILITY)
+      // The app joins a large Group's list from its parts; any other client is answered whole or refused.
+      if (v.hello.clientType === 'gui' && requested.has(GROUP_LARGE_REPLIES)) session.capabilities.add(GROUP_LARGE_REPLIES)
       // A client that rebuilds appends is sent streamed text as appends; every other one gets whole messages.
       if (requested.has(MESSAGE_APPEND_CAPABILITY)) session.capabilities.add(MESSAGE_APPEND_CAPABILITY)
       // A client that merges a turn's changed rows is sent them as they are; every other one the newest page whole.

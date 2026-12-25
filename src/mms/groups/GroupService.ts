@@ -163,6 +163,10 @@ function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
 }
 
 const PIPE_VERSION = 2
+/** The client can answer in parts, so a large Group's people and bots are not limited by one frame. */
+const REPLY_PARTS = 'groups.reply.parts'
+/** The client takes a request in parts, so one save can name everyone in a large Group. */
+const REQUEST_PARTS = 'groups.request.parts'
 
 function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
   if (
@@ -187,7 +191,9 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
 type Pending = {
   id: number
   events: PassNeeded[]
-  write: () => void
+  /** The pieces of a reply too large for one frame that have come so far. */
+  parts?: string[]
+  frame: () => Uint8Array
   accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
   // Asked right before it is written: why it must not be (its window closed, or it was taken back).
@@ -204,6 +210,8 @@ class Session {
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
+  private inParts = false
+  private asksInParts = false
   private finish!: () => void
   private readonly done = new Promise<void>((resolve) => {
     this.finish = resolve
@@ -239,7 +247,12 @@ class Session {
       this.finish()
       released()
     })
-    this.ready = this.exchange('hello', { version: PIPE_VERSION }, hello)
+    this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
+      if (!hello(value)) return false
+      this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
+      this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
+      return true
+    })
   }
 
   /** Every operation the client listed, including ones MMS uses itself and never forwards. */
@@ -412,19 +425,28 @@ class Session {
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], write: () => this.child.stdin.write(command(id, op, input)), ...settle })
+    this.queue.push({ id, events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
     this.dispatch()
   }
 
   private dispatch() {
     // Asked right before each write: a request held back is never sent.
+    let frame: Uint8Array | undefined
     while (!this.stopped && !this.timer && this.queue[0]) {
-      const held = this.queue[0].hold?.()
-      if (!held) break
+      let held = this.queue[0].hold?.()
+      if (!held) {
+        try {
+          frame = this.queue[0].frame()
+          break
+        } catch {
+          // Too large for one frame. Only this request is refused: the client never saw it.
+          held = new Unsent('limit')
+        }
+      }
       this.queue.shift()!.reject(held)
     }
     const request = this.queue[0]
-    if (this.stopped || this.timer || !request) return
+    if (this.stopped || this.timer || !request || !frame) return
     this.timer = setTimeout(() => {
       console.warn('[groups] request timed out; stopping client', {
         op: request.id === 1 ? 'hello' : 'request'
@@ -432,7 +454,7 @@ class Session {
       this.stop()
     }, request.id === 1 ? 5000 : 35000)
     try {
-      request.write()
+      this.child.stdin.write(frame)
     } catch {
       console.warn('[groups] request write failed; stopping client')
       this.stop()
@@ -456,6 +478,11 @@ class Session {
       } else if (!this.events.push(raw)) throw failure()
       return
     }
+    const joined = !!value && typeof value === 'object' && 'part' in value
+    if (joined) {
+      value = this.join(value as Record<string, unknown>)
+      if (!value) return
+    }
     if (
       !value ||
       typeof value !== 'object' ||
@@ -466,6 +493,8 @@ class Session {
       throw failure()
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
+    // A reply that began in parts ends in parts.
+    if (request.parts && !joined) throw failure()
     if ('result' in value) request.accept(value.result, request.events)
     else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
       request.reject(new Refused(value.error, request.events))
@@ -476,6 +505,26 @@ class Session {
     if (value.re === 1 && 'error' in value) this.stop()
     // Finish parsing this batch before another ID becomes eligible for a reply.
     else if (this.queue.length) queueMicrotask(() => this.dispatch())
+  }
+
+  /** Keeps one piece of a large reply; the last one gives the whole reply. */
+  private join(piece: Record<string, unknown>): { re: unknown; result: unknown } | undefined {
+    const request = this.queue[0]
+    if (
+      !this.inParts ||
+      !this.timer ||
+      !request ||
+      request.id !== piece.re ||
+      Object.keys(piece).length !== 4 ||
+      // Text without one of its parts can still be valid JSON: a Group with people missing.
+      piece.n !== (request.parts?.length ?? 0) ||
+      typeof piece.part !== 'string' ||
+      !piece.part ||
+      typeof piece.more !== 'boolean'
+    )
+      throw failure()
+    ;(request.parts ??= []).push(piece.part)
+    return piece.more ? undefined : { re: piece.re, result: JSON.parse(request.parts.join('')) }
   }
 
   private retire() {

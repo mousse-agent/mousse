@@ -64,7 +64,7 @@ function botError(action: 'add' | 'remove' | 'bind', error: unknown, name?: stri
     if (action === 'remove') return 'You can’t remove this bot from this computer.'
     return 'This bot runs on another computer, so you can’t change it here.'
   }
-  if (code === 'limit') return 'This Group has reached its bot limit.'
+  if (code === 'limit') return 'This Group’s server has no room for another bot.'
   if (code === 'update_required') return 'This server needs an update before it can do this.'
   if (code === 'invalid_params' || code === 'invalid_request')
     return 'Check your bot choices and try again.'

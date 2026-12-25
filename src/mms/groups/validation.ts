@@ -64,6 +64,8 @@ const list =
     v.length <= max &&
     v.every((item) => rule(item)) &&
     new Set(key ? v.map((item) => item[key]) : v).size === v.length
+// A Group has no limit on people or bots.
+const ANY = Number.MAX_SAFE_INTEGER
 const summary = {
   ...group,
   name,
@@ -110,7 +112,7 @@ const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && 
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
-const roster = { name, memberIds: list(id), botIds: list(id) }
+const roster = { name, memberIds: list(id, undefined, ANY), botIds: list(id, undefined, ANY) }
 const revision = exact({ revision: count })
 const saved = exact({ revision: count, channelId: id })
 const memberInvite = exact({ ...group, inviteId: id, purpose: (v) => v === 'member', locator, expires: millis })
@@ -139,8 +141,8 @@ const cachedPage = exact(
     keptUntil: millis,
     seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis }), 'from', 1024)(v),
     head: count,
-    members: list(member, 'memberId'),
-    bots: list(bot, 'botId'),
+    members: list(member, 'memberId', ANY),
+    bots: list(bot, 'botId', ANY),
     messages: list(message, 'messageId', GROUP_HISTORY_LIMIT)
   },
   { floor: count }
@@ -237,9 +239,8 @@ const botOutputs = {
   'groups.bots.approve': revision,
   'groups.bots.remove': revision,
   'groups.bots.look': revision,
-  // The client's limits: at most 256 bots per Group (`MAX_BOTS`) and 256 bot keys per profile.
-  'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', 256) }),
-  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', 256) }),
+  'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', ANY) }),
+  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) }),
   'groups.bots.mentions': exact({ ...ownBot, start: count, head: count, mentions: list(mention, 'cursor', 12) }),
   'groups.bots.reply': exact({ messageId: id, sequence }),
   'groups.bots.reply.status': (v: unknown) =>
@@ -385,16 +386,16 @@ const outputs: Record<GroupMethod, Rule> = {
   'groups.info': exact({
     ...summary,
     retentionDays: size,
-    members: list(member, 'memberId'),
-    bots: list(bot, 'botId')
+    members: list(member, 'memberId', ANY),
+    bots: list(bot, 'botId', ANY)
   }),
   'groups.channels.info': exact(
     {
       ...channelSummary,
       ...group,
       revision: count,
-      memberIds: list(id),
-      botIds: list(id),
+      memberIds: list(id, undefined, ANY),
+      botIds: list(id, undefined, ANY),
       canManage: flag,
       adminsOnly: flag,
       muted: flag

@@ -59,6 +59,9 @@ describe('Group bot bindings', () => {
       readable = true
       await set([memberId])
       readable = false
+      const everyone = Array.from({ length: 300 }, (_, n) => n.toString(16).padStart(32, '0'))
+      await set(everyone)
+      expect(t.bindings.list()).toEqual([{ ...binding, allowed: everyone }])
       await set([])
       expect(t.bindings.list()).toEqual([{ ...binding, allowed: [] }])
     } finally {

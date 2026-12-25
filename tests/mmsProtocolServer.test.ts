@@ -952,6 +952,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       const row = ROUTED_METHODS[method]
       if (row) expect(row.capability, method).toBe('read')
     }
+    // A part of a Group's list belongs to one profile, which a replay would not check.
+    expect(keepsResponseForReplay('groups.reply.part')).toBe(false)
     // A method nobody listed is treated as a change.
     expect(keepsResponseForReplay('someDomain.newMutation')).toBe(true)
     expect(keepsResponseForReplay('events.subscribe')).toBe(true)

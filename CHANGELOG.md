@@ -33,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - A bot no longer forgets its saved notes and earlier chat for a while after an update or after you change what it may do.
+- A Group can now have any number of people, bots and devices, once its server is updated too. Before, a server stopped at 256 people, 256 bots and 8 devices getting messages live, and a hosted Group at 3 people.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
 - A computer that removed this one while this one was off no longer stays in Devices, and one your Mousse ID refused no longer stays as connected.
 - Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer goes on with its own downloaded model, or asks you to pick one. When speech fails, the message now says why and where to change it.
