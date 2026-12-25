@@ -3557,6 +3557,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
+        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true } : {}),
         ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
@@ -16419,7 +16420,9 @@ export class OrchestratorService extends EventEmitter {
     /** The dispatch token the queue item was claimed under (`QueuedMessage.claim.ownerToken`). */
     claimToken?: string,
     /** The model the turn runs on, and the line that says it changed: saved with the message, in the same write. */
-    ranOn?: { selection: MessageModelSelection; marker?: ChatMessage }
+    ranOn?: { selection: MessageModelSelection; marker?: ChatMessage },
+    /** Said in voice chat (`ChatMessage.spoken`). */
+    spoken?: true
   ): { claimAccepted: boolean } {
     const messagesBefore = this.messages.length
     // A mid-chat mode switch must reach the model even though the transcript UI
@@ -16483,6 +16486,7 @@ export class OrchestratorService extends EventEmitter {
       ...(scheduled ? { scheduled: { jobId: scheduled.jobId, ...(scheduled.jobName ? { jobName: scheduled.jobName } : {}) } } : {}),
       // A message another thread's agent wrote is stored as that agent's, never as something a person typed.
       ...(agent ? { origin: agentOriginOf(agent) } : {}),
+      ...(spoken && displayUserMessage && !agent && !scheduled ? { spoken: true } : {}),
       hidden: displayUserMessage ? undefined : true,
       ...(runId ? { turnId: runId } : {}),
       ...(ranOn ? { modelSelection: ranOn.selection } : {}),
@@ -18719,7 +18723,8 @@ export class OrchestratorService extends EventEmitter {
             opts?.backgroundNotice,
             opts?.settleNotice,
             claimOwnerToken,
-            ranOn
+            ranOn,
+            request.spoken
           )
           admission.accepted = true
           this.takeRetried(session.threadId, opts?.runId)
