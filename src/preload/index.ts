@@ -1944,6 +1944,15 @@ const api = {
       ipcRenderer.on('notifications:openBot', handler)
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
+    /** A Group message's notification was clicked: open its channel. */
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
+      ipcRenderer.on('notifications:openGroup', handler)
+      return () => ipcRenderer.removeListener('notifications:openGroup', handler)
+    },
+    /** The Group channel on screen in this window (null: none), so its messages don't notify while it is. */
+    setViewedGroup: (at: { groupId: string; channelId: string } | null): Promise<void> =>
+      invoke('notifications:viewGroup', at),
     /** The bot whose chat this window shows (null: none), so its replies don't notify while it is on screen. */
     setViewedBot: (botId: string | null): Promise<void> =>
       invoke('notifications:viewBot', botId),
