@@ -14,13 +14,15 @@ this adapter.
 
 - Plus says which Groups an account has, and lets another device of the account in only while
   `PLUS_SPACES_AUTO_BIND_DEVICES` is on there. Without that, nothing here shows them.
-- A window on screen asks Plus every 30 seconds, and when it comes back to the front.
-- A device that made, joined, left or deleted a Group tells the connected devices of its Mousse ID at once, and they
-  ask Plus, a few times over half a minute: Plus lists a new Group only once its host settled it, which can take 15
-  seconds. The word travels in the lists a computer already shares (`ListsState.groups`, `GroupsMark`). It is random,
-  names no Group and gives no access. A paired device outside the Mousse ID is neither told nor heard.
-- A device that was away learns of it from the mark when it connects again. One that isn't connected, or may not use
-  the other computer, finds it at its next look.
+- Plus tells each signed-in computer when the account's Groups changed: the networking helper keeps one stream open and
+  passes on a number (`plus.groups`). MMS lists the Groups once for each new number (`ManagedHosted.heardFromPlus`), and
+  has the windows read theirs when one was added or removed. The number also moves while a computer is away, so it lists
+  once when it is back, and not at all when nothing changed.
+- Nothing asks on a timer. A list that failed is owed until Plus says something, the stream connects again, or a window
+  opens or comes back to the front.
+- Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back. A
+  device that made, joined, left or deleted a Group also tells the connected devices of its Mousse ID
+  (`ListsState.groups`, `GroupsMark`), and they ask Plus once. That word is random, names no Group and gives no access.
 
 ## Reading and sending
 
@@ -29,9 +31,30 @@ this adapter.
   once and reads only what came after them. The composer opens once the server
   answered. A channel keeps up to 240 messages. Older history cannot be requested
   through this interface.
-- A channel keeps itself up to date; there is nothing to press. Live updates bring new
-  messages. While they do not cover the channel it is read again every 10 seconds, and
-  after a failed read again with growing pauses of up to 30 seconds.
+- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
+  every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
+  connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
+  once: new messages, how far the Group was read elsewhere, and its details if its revision changed. After access was
+  refused twice within a minute, Mousse waits until the list of Groups changes or the window comes back.
+- MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
+  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
+  8 channels; the others are read when they are opened and when the window comes back.
+- A server without `watch-resume` takes 8 channels in a watch, and 8 watches from everyone together, so a Group with more
+  can't be live as a whole there. The channel on screen always is: opening another one moves the watch to it. The others
+  are marked in the list as not live until the server is updated (`notLive`). Its restart ends the watch, and the next
+  one covers them all.
+- A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
+  after the one on screen. Each word about one has its unread counts read once.
+- A Group bot reads its mentions when a message arrives, and once whenever its watch starts. An open ownership offer is
+  looked at when a message arrives, and once when its time is over.
+- A read that failed is not repeated by time. It is owed, and done once at the next word: the service says that it may
+  work now (`GroupService.mayWorkNow`), the live connection is back, the list of Groups changed, the person comes back to
+  the window, or presses **Retry**. The service says so once when its client runs again, a request slot is free, a live
+  connection to that Group was made, or Plus answered. When a read fails although the live connection seems to work, that
+  connection is made again once. A server that stays busy after that is asked again at the next of these words.
+- Only a broken connection is tried again with growing pauses: the client process, and the live connection to a Group.
+- Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
+  a read of it that still waits in the service is not sent either. It reads once when it shows again.
 - More new messages than one page holds are read as up to four older pages. If that
   does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New

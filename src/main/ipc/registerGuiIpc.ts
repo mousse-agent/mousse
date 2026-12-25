@@ -333,6 +333,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
+  'groups.away',
   'groups.cached',
   ...HOSTED_GROUP_METHODS,
   ...NET_LOCAL_METHODS,
