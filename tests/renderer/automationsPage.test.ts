@@ -166,6 +166,13 @@ afterEach(() => {
 })
 
 describe('Edit details, from the inbox', () => {
+  it('says why an automation is paused', async () => {
+    const stored = job({ id: 'j1', state: 'paused', enabled: false, nextRunAt: null, pausedReason: 'It was held to Ask before acting.' })
+    await mount([item({ key: 'job:j1' })], [stored])
+    await openForm('job:j1')
+    expect($('[data-testid="automation-next"]')?.textContent).toBe('Paused. It was held to Ask before acting.')
+  })
+
   it('names the keys an automation needs in More, and adds one in a masked field', async () => {
     const stored = job({ id: 'j1', name: 'Bump deps', schedule: { kind: 'manual' }, nextRunAt: null, keys: ['GITHUB_TOKEN'] })
     const run = { at: new Date(Date.now() - 60_000).toISOString(), state: 'incomplete' as const, detail: 'Add key GITHUB_TOKEN', missingKey: 'GITHUB_TOKEN' }
