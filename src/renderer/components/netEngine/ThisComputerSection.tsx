@@ -19,10 +19,9 @@ import '../../styles/devices.css'
 import './engine.css'
 
 /**
- * Settings → This computer: how the user's other devices reach the computer running this window and what they may do
- * here. Always this computer, whichever computer Devices last showed. Networking is the switch for all of it, Who can
- * connect the computer-wide permission, Reach this computer the ways in. Pairing and each device's own access stay on
- * Devices.
+ * Settings → This computer: how other devices reach the computer running this window. Always this computer, whichever
+ * computer Devices last showed. Networking is the switch for all of it, Reach this computer the ways in. Pairing, and
+ * who may do what here, stay on Devices.
  */
 export function ThisComputerSection() {
   const { status, read } = useEngineStatus()

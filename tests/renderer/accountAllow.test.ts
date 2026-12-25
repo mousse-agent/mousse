@@ -1,26 +1,21 @@
 // @vitest-environment jsdom
 /**
- * Allow for phones on the Mousse ID account, in the window (account trust §15): the existing approval card, app-wide,
- * for an approval of kind `account` ("Let <name> (<platform>) use this computer?", its short device id, the level
- * picker starting at Work on threads, Allow, Not now, Block), and the switches in the Mousse ID window that let devices of
- * the account in without asking. The daemon is stubbed at `platformRequest`, answering a fake `netEngine.status`.
+ * A phone on the Mousse ID that waits for a yes, wherever the window is: it is let in only with an answer to whose it
+ * is, here and on the computers left ticked. And the switch in the Mousse ID window that lets one yes count everywhere.
  */
-import { act, createElement } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineAccount, NetEngineAccountApproval, NetEngineStatus } from '../../src/shared/netEngine/local'
+import { button, click, daemon, mount, text, unmount, whose } from './devicesHarness'
 
-const toasts = vi.hoisted(() => [] as Array<{ title?: string; message?: string; tone?: string; durationMs?: number }>)
+const toasts = vi.hoisted(() => [] as Array<{ message?: string; action?: { label: string } }>)
 vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
   ...(await original<typeof import('../../src/renderer/components/ui/Toast')>()),
-  showToast: (input: { title?: string; message?: string }) => toasts.push(input)
+  showToast: (input: { message?: string; action?: { label: string } }) => toasts.push(input)
 }))
 
-;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-
-const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
+const { AskHost } = await import('../../src/renderer/components/netEngine/AskHost')
 const { EnginePlusGroup } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
-const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
 const CARD: NetEngineAccountApproval = {
   kind: 'account',
@@ -47,122 +42,61 @@ function status(extra: Partial<NetEngineStatus> = {}, account?: NetEngineAccount
   }
 }
 
-let current: NetEngineStatus
-let fail: Record<string, Error> = {}
-const calls: Array<[string, Record<string, unknown>]> = []
-let root: Root
-let host: HTMLElement
-
-beforeEach(() => {
-  calls.length = 0
-  toasts.length = 0
-  fail = {}
-  useAppStore.setState({ profileId: 'prf_a', profileReady: true })
-  ;(window as unknown as { mousse: unknown }).mousse = {
-    platformRequest: {
-      request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-        if (method !== 'netEngine.status') calls.push([method, params])
-        if (fail[method]) throw fail[method]
-        return current
-      })
-    },
-    netEngine: { onChanged: () => () => undefined }
-  }
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-})
-afterEach(() => {
-  act(() => root.unmount())
-  host.remove()
-  document.body.innerHTML = ''
-})
-
-const flush = async () => {
-  for (let i = 0; i < 6; i++)
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+let page: ReturnType<typeof daemon>
+const open = async (extra: Partial<NetEngineStatus>, account?: NetEngineAccount) => {
+  page = daemon(status(extra, account))
+  await mount(createElement(AskHost))
 }
-const mount = async (element: ReturnType<typeof createElement>) => {
-  await act(async () => root.render(element))
-  await flush()
-}
-const button = (name: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === name || item.getAttribute('aria-label') === name)
-const click = async (target: HTMLElement | undefined | null) => {
-  expect(target).toBeTruthy()
-  await act(async () => target!.click())
-  await flush()
-}
-const text = () => (document.body.textContent ?? '').replace(/\s+/g, ' ')
-const picked = () => document.querySelector('[role="radio"][aria-checked="true"]')?.textContent ?? ''
+const answers = () => page.called('netEngine.account.answer')
+afterEach(unmount)
 
-describe('the card for a phone on the account', () => {
-  it('Allow sends the level picked', async () => {
-    current = status({ approvals: [CARD] })
-    await mount(createElement(AccountAllowHost))
-    expect(text()).toMatch(/Identity fingerprint\s*A1B2C3/)
-    await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.includes('Full')))
+describe('a phone on the Mousse ID', () => {
+  it('goes in only with whose it is', async () => {
+    await open({ approvals: [CARD] })
+    expect(text()).toContain('a1b2 c3d4')
+    expect(button('Allow')?.disabled).toBe(true)
+    await whose({ name: 'Ravi', level: 'Full' })
     await click(button('Allow'))
-    expect(calls).toEqual([
-      ['netEngine.account.answer', { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'full' } }]
-    ])
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: { name: 'Ravi', level: 'full' } }])
   })
 
-  it.each([
-    ['Not now', 'not_now'],
-    ['Block', 'block']
-  ])('%s sends %s and no level', async (label, choice) => {
-    current = status({ approvals: [CARD] })
-    await mount(createElement(AccountAllowHost))
-    await click(button(label))
-    expect(calls).toEqual([['netEngine.account.answer', { request: CARD.request, choice }]])
+  it('a no blocks it, and can be taken back', async () => {
+    await open({ approvals: [CARD] })
+    await click(button('Don’t allow'))
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'block' }])
+    expect(toasts.at(-1)?.action?.label).toBe('Undo')
+  })
+
+  it('closed without an answer, it says nothing and comes back once it is opened again', async () => {
+    await open({ approvals: [CARD] })
+    await click(button('Close'))
+    expect(answers()).toEqual([])
+    expect(text()).not.toContain('Whose is it?')
+    await page.change({ approvals: [{ ...CARD, opened: 2 }] })
+    expect(text()).toContain('Whose is it?')
   })
 })
 
 describe('Also allow on (account trust §16)', () => {
   const STUDIO = { endpoint: 'c1'.repeat(16), name: 'Studio', device: '1a2b3c4d5e6f7a8b' }
   const LAPTOP = { endpoint: 'd2'.repeat(16), name: 'Windows PC', device: '9f8e7d6c5b4a3921' }
-  const withComputers = () =>
-    status({ approvals: [CARD] }, { state: 'active', phones: [], computers: [STUDIO, LAPTOP] })
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')]
-
-  it('lists the other computers with their short device id, all ticked', async () => {
-    current = withComputers()
-    await mount(createElement(AccountAllowHost))
-    expect(document.querySelector('fieldset legend')?.textContent).toBe('Also allow on')
-    expect(text()).toContain('Studio1a2b 3c4d 5e6f 7a8b')
-    expect(text()).toContain('Windows PC9f8e 7d6c 5b4a 3921')
-    expect(boxes().map((box) => box.checked)).toEqual([true, true])
+  beforeEach(async () => {
+    await open({ approvals: [CARD] }, { state: 'active', phones: [], computers: [STUDIO, LAPTOP] })
+    await whose('Mine')
   })
 
-  it('Allow names every ticked computer, and none unticked', async () => {
-    current = withComputers()
-    await mount(createElement(AccountAllowHost))
+  it('names every ticked computer, and none unticked', async () => {
+    expect(boxes().map((box) => box.checked)).toEqual([true, true])
     await click(boxes()[0])
     await click(button('Allow'))
-    expect(calls).toEqual([
-      [
-        'netEngine.account.answer',
-        { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'read' }, computers: [LAPTOP.endpoint] }
-      ]
-    ])
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me', computers: [LAPTOP.endpoint] }])
   })
 
-  it('Allow with every computer unticked names none', async () => {
-    current = withComputers()
-    await mount(createElement(AccountAllowHost))
+  it('names none with every computer unticked', async () => {
     for (const box of boxes()) await click(box)
     await click(button('Allow'))
-    expect(calls).toEqual([['netEngine.account.answer', { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'read' } }]])
-  })
-
-  it('is not on the card when the account names no other computer', async () => {
-    current = status({ approvals: [CARD] }, { state: 'active', phones: [] })
-    await mount(createElement(AccountAllowHost))
-    expect(text()).not.toContain('Also allow on')
-    expect(boxes()).toHaveLength(0)
+    expect(answers()).toEqual([{ request: CARD.request, choice: 'allow', whose: 'me' }])
   })
 })
 
@@ -172,14 +106,14 @@ describe('the switch in the Mousse ID window', () => {
 
   it('one yes for a phone counts everywhere: off is sent, and it is the only one', async () => {
     const name = 'One yes for a phone counts everywhere'
-    current = ON
-    await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
+    page = daemon(ON)
+    await mount(createElement(EnginePlusGroup, { status: ON, read: () => undefined }))
     await click(button('Manage Mousse ID'))
     await click([...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent === 'Devices'))
     await click(button('Advanced'))
     expect(document.querySelectorAll('[role="switch"]')).toHaveLength(1)
     expect(toggle(name)?.getAttribute('aria-checked')).toBe('true')
     await click(toggle(name))
-    expect(calls).toEqual([['netEngine.account.acceptShared', { on: false }]])
+    expect(page.called('netEngine.account.acceptShared')).toEqual([{ on: false }])
   })
 })

@@ -316,7 +316,7 @@ describe('remote approval requests (SPEC §17)', () => {
     let requestId: string
     try {
       first.orchestrator.setThreadModelOverride(thread.id, PI)
-      const run = await first.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-restart', source: 'gui' })
+      const run = await first.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-restart', source: 'gui' })
       if (run.status !== 'accepted') throw new Error('Could not start the scripted run')
       first.runEngine.markStarting(run.runId)
       first.runEngine.markRunning(run.runId)
@@ -477,7 +477,7 @@ describe('remote approval requests (SPEC §17)', () => {
     const p = await setup(),
       { b } = await p.connect(),
       thread = p.mms.threads.createThread('Always'),
-      sent = await p.mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'always-run', source: 'gui' })
+      sent = await p.mms.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'always-run', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     p.mms.runEngine.markStarting(sent.runId)
     const run = p.mms.runEngine.markRunning(sent.runId)

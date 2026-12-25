@@ -27,14 +27,14 @@ describe('remote subagents over Bridge (issue #469)', () => {
     service.pause()
     // The owner stands in for the far turn: its send records a run; the test ends it with a reply.
     const ownerSend = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (_input, _reuse, opts) => {
-      const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
+      const sent = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
       if (sent.status !== 'accepted') throw new Error('not accepted')
       return { message: '', actions: [], runId: sent.runId, sequence: sent.sequence, accepted: true } as never
     })
     try {
       // A parent run on the caller with a remote task.
       const parentThread = t.caller.threads.createThread('Parent')
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: 'parent-send', source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: 'parent-send', source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)
@@ -134,13 +134,13 @@ describe('remote subagents over Bridge (issue #469)', () => {
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'remote-read-only-')))
     const project = t.owner.projects.openProject(folder)
     vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (_input, _reuse, opts) => {
-      const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
+      const sent = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
       if (sent.status !== 'accepted') throw new Error('not accepted')
       return { message: '', actions: [], runId: sent.runId, sequence: sent.sequence, accepted: true } as never
     })
     try {
       const parentThread = t.caller.threads.createThread('Read-only parent')
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: 'read-only-parent-send', source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: 'read-only-parent-send', source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)
@@ -199,7 +199,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
     }))
     try {
       const parentThread = t.caller.threads.createThread(`Older parent ${field}`)
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: `older-parent-send-${field}`, source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: `older-parent-send-${field}`, source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)

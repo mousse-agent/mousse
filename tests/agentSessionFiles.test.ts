@@ -133,7 +133,7 @@ describe('a deleted thread\'s agent sessions', () => {
   /** A run of `threadId` on Claude Code, as the run engine records it, its attempt naming `sessionId`. */
   const ranOn = (services: MmsProfileServices, threadId: string, sessionId: string): void => {
     const store = services.runEngine.store
-    const run = store.createRun({ threadId, source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId, source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'completed', providerRef: { provider: 'claude-subscription', instanceId: 'claude', model: 'sonnet', sessionId } })
     store.casRunStatus({ runId: run.runId, expectedEpoch: run.epoch, status: 'completed', patch: { completedAt: new Date().toISOString() } })

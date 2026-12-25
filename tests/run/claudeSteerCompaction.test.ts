@@ -72,7 +72,7 @@ describe('a steer while Claude Code cannot answer yet', () => {
     const turn = () => d.orch.getTurnState(thread.id)
     return {
       d, thread, claude, prompt, first, turn,
-      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { source: 'gui-steer' })).toMatchObject({ steered: true }),
+      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true }),
       transcript: () => d.orch.getOrCreateSession(thread.id).messages.filter((message) => !message.hidden && message.kind !== 'tool_call' && message.kind !== 'tool_result')
         .map((message) => (message.kind === 'context_compaction' ? 'compaction' : message.role) + ': ' + String(message.content))
     }

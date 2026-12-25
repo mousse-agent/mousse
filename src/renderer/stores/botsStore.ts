@@ -126,16 +126,8 @@ export interface NewBotDraft {
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
   image: BotModelPick | null
   /**
-   * Devices: the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
-   * only to a service that takes it.
-   */
-  devices: string[]
-  /** "All my devices": null until switched here, which starts it from the owner's last new bot. */
-  everyDevice: boolean | null
-  /**
-   * Lives on: another computer the bot is made on (one where this computer has Full bot access), or null for this
-   * computer, the default. Picking another clears the model rows, the Images row and the devices, which are that
-   * computer's.
+   * Lives on: another computer the bot is made on (one where this computer has Full), or null for this
+   * computer, the default. Picking another clears the model rows and the Images row, which are that computer's.
    */
   node: string | null
   /**
@@ -150,7 +142,7 @@ export interface NewBotDraft {
 }
 /** New bot's steps: the look, then what it does (name, sentence and model), whose More options (`more`) hold the rest. */
 export type NewBotStep = 'look' | 'about' | 'more'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], everyDevice: null, node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
 
 /**
  * The step that can fix a refused create: a model no longer offered, and a name or sentence the service refuses, are
@@ -210,7 +202,7 @@ export function setNewBotRecheckForTests(timing: { everyMs: number; forMs: numbe
 interface BotsState {
   profileId: string | null
   bots: BotSummary[]
-  /** The other computers where this one has Full bot access: New bot's "Lives on" offers those online. */
+  /** The other computers where this one has Full: New bot's "Lives on" offers those online. */
   remoteComputers: BotElsewhereComputer[]
   /** Every paired other computer with online and Full-bot-access state (for moving bots between computers). */
   allComputers: BotComputerChoice[]
@@ -391,7 +383,7 @@ interface BotsState {
   setNewBotStep(step: NewBotStep): void
   /**
    * One create at a time: a second call while one is on its way gets the same answer. `node`: made on that other
-   * computer (New bot's "Lives on"), where this one has Full bot access. While a create is unconfirmed (`newBotSent`),
+   * computer (New bot's "Lives on"), where this one has Full. While a create is unconfirmed (`newBotSent`),
    * it asks again with that one instead, whatever `input` says.
    */
   create(input: NewBotCreateInput, from?: string): Promise<BotSummary | null>
@@ -407,8 +399,8 @@ interface BotsState {
   setPrompt(botId: string, description: string | null): Promise<string | null>
   pause(botId: string): Promise<void>
   resume(botId: string): Promise<void>
-  /** Make private: only this computer reaches the bot from now on, and it takes no offered messages (About's Devices, in one click). */
-  makePrivate(botId: string): Promise<void>
+  /** Private: only the bot's own computer shows it, and it takes no offered messages. Off, my other devices show it too. */
+  setPrivate(botId: string, on: boolean): Promise<void>
   remove(botId: string): Promise<boolean>
   /** Moves a bot from its current computer to `targetNode` (`'this_computer'` or a node id). */
   transfer(botId: string, targetNode: string): Promise<BotTransferResult | null>
@@ -826,7 +818,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         const made = await bots().create({ ...input, clientRequestId })
         if (owner !== epoch) return null
-        // Made on another computer: it lives there, where this computer has Full bot access.
+        // Made on another computer: it lives there, where this computer has Full.
         const there = input.node ? get().remoteComputers.find((computer) => computer.node === input.node) : undefined
         const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
         pendingCreate = undefined
@@ -1791,19 +1783,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try { const bot = await bots().resume(botId); if (owner === epoch) putBot(bot) } catch (cause) { fail(owner, cause, botId) }
     },
 
-    async makePrivate(botId) {
+    async setPrivate(botId, on) {
       const owner = epoch
       try {
         // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
         // while it still takes them, and when that fails it is not made private.
         // A bot of another computer is closed by its computer with the same call, first there too.
         const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
-        if (!remote) await bots().setOffers(botId, false)
-        await bots().setDevices(botId, { mode: 'this_computer' }, { closeOffers: remote })
+        if (on && !remote) await bots().setOffers(botId, false)
+        await bots().setDevices(botId, { mode: on ? 'this_computer' : 'every_device' }, { closeOffers: on && remote })
         if (owner !== epoch) return
-        // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now
-        // reaches its own computer and this one, which its list does not show.
-        set((state) => ({ bots: state.bots.map((bot) => (bot.id === botId && !bot.lives ? { ...bot, reach: 'this_computer' } : bot)) }))
+        // The menu turns round at once; the service's `bots.changed` reads the list again too. A bot of another computer
+        // stays reached from here, which its list does not show.
+        set((state) => ({ bots: state.bots.map((bot) => (bot.id === botId && !bot.lives ? { ...bot, reach: on ? 'this_computer' : 'every_device' } : bot)) }))
       } catch (cause) { fail(owner, cause, botId) }
     },
 

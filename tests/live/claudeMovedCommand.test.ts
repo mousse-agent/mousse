@@ -164,7 +164,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
       /** The commands the agent was not told of yet. */
       records: () => Number(d.engine.store.db.statement('SELECT count(*) AS n FROM moved_commands WHERE told_turn IS NULL').get()!.n),
       replies: () => d.orch.getMessages(thread.id).filter((message) => message.role === 'assistant').map((message) => message.content),
-      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { source: 'gui-steer' })).toMatchObject({ steered: true }),
+      steer: (text: string) => expect(d.orch.steerThreadOrEnqueue(thread.id, text, { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true }),
       /** Undo of the last turn, as `actions.undoLatest` does it. */
       undo: () => {
         const messages = d.orch.getMessagesForPersistence(thread.id).filter((message) => message.hiddenBeforeUndo === undefined)

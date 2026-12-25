@@ -32,7 +32,7 @@ const restart = async (): Promise<void> => {
 /** A thread that gave a subagent on another computer a task and ended its turn. */
 const parentOfRemoteTask = async (): Promise<{ threadId: string; delegationId: string; childRunId: string }> => {
   const { id: threadId } = main.threads.createThread('Parent')
-  const sent = await main.runEngine.dispatch({ kind: 'send', threadId, clientRequestId: 'send-1', source: 'gui' })
+  const sent = await main.runEngine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: 'send-1', source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   const { runId } = sent
   main.runEngine.markStarting(runId)

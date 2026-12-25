@@ -17,7 +17,7 @@ import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotComputerSelect, BotModelRows } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
-import { BotDevicesRow } from './BotDevices'
+import { BotOffersRow } from './BotOffers'
 import { memorySplitText } from './BotMemoryDialog'
 import { BotSystemInstructions } from './BotSystemInstructions'
 import { BotSandboxRow, FULL_COMMANDS_ROW } from './BotSandboxSettings'
@@ -523,7 +523,7 @@ function automationsSummary(runs: BotRunItem[]): string {
  * closes it and the panel sets its width; on its own it has a Close.
  */
 export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPanel?: boolean }) {
-  // A bot of another computer this one can't set up (Use bot access there, or that computer away) is read, not changed.
+  // A bot of another computer this one can't set up (Use there, or that computer away) is read, not changed.
   const blocked = botSetupBlock(bot)
   return blocked ? <BotAboutRead bot={bot} why={blocked} /> : <BotAboutFull bot={bot} inPanel={inPanel} />
 }
@@ -689,7 +689,7 @@ function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
         <div className="settings-group-rows bot-about-surface bot-about-setup">
           <div className="settings-item bot-about-setup-body">
             <RunsOn bot={bot} state={runsOn} />
-            <BotDevicesRow botId={bot.id} name={bot.name} reach={bot.reach} {...(bot.lives ? { home: bot.lives.name } : {})} />
+            {!bot.lives && <BotOffersRow botId={bot.id} name={bot.name} reach={bot.reach} />}
           </div>
         </div>
       </Fold>

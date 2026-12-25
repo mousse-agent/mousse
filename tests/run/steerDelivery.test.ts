@@ -301,13 +301,13 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     let carried: { inboxIds: string[]; effectId: string } | undefined
     if (from === 'notice') {
       // A plain notice: the app gets no items for it.
-      const row = w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
+      const row = w.d.engine.inbox.append({ starter: 'local', threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
       w.d.engine.inbox.markDelivered([row.inboxId], 'effect-1')
       carried = { inboxIds: [row.inboxId], effectId: 'effect-1' }
     }
     const origin = from === 'agent' ? agent : undefined
-    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full')).toBe(true)
-    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin)
+    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full', { starter: 'local' })).toBe(true)
+    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin, undefined, { starter: 'local' })
     w.adapter.release('first')
     await first
     await w.idle('queue drained')

@@ -7,11 +7,12 @@
  */
 import { randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { isBotNetMethod } from '../../src/shared/bots/personal/methodTable'
-import { LIVE_KINDS, type LiveKind } from '../../src/shared/bridge/live'
-import { newId, type RpcId, type StreamId } from '../../src/shared/net'
-import { TUNNEL_KINDS } from '../../src/shared/net/tunnel'
+import type { BridgeArtifacts } from '../../src/mms/bridge/artifacts'
+import { botSendMethod } from '../../src/mms/bridge/remote/RemoteBots'
+import type { RoutedStaging } from '../../src/mms/bridge/routed/staging'
 import { ME, type Person } from '../../src/shared/accessByPerson'
+import { newId, type NodeId, type RpcId, type StreamId } from '../../src/shared/net'
+import { TUNNEL_KINDS } from '../../src/shared/net/tunnel'
 import type { Level } from '../../src/shared/people'
 import { PersonAccess } from '../../src/mms/access/PersonAccess'
 import { HANDSHAKE as SHAKES, OWNER_ONLY, REACHABLE, READS, TUNNEL_NAMES, VIEW_NAMES } from '../../src/mms/access/reachable'
@@ -26,7 +27,6 @@ afterAll(cleanupAll)
 /** What anybody may open, Off too: who each other is, what they may do here, and asking for more. */
 const HANDSHAKE = ['net.info', 'bridge.access.mine']
 const TRANSFER = ['ready', 'import', 'activate', 'ack', 'retirement'].map((step) => `authority.transfer.${step}`)
-const EXCHANGE = ['access.open', 'access.state', 'access.watch', 'pairback']
 
 /** The names the owner's gate was asked for, and the ones it let through. */
 function watchGate(owner: MousseMainService) {
@@ -59,7 +59,7 @@ function expected(name: string, level: Level, offered: ReadonlySet<string>): str
 
 describe('a person who is Off, over the engine', () => {
   let t: Awaited<ReturnType<typeof linked>>
-  let input: StreamId
+  let input: StreamId, stage: string, theirs: { stream: StreamId; stage: string }
   const kept = newId('rpc')
   beforeAll(async () => {
     t = await linked()
@@ -68,6 +68,16 @@ describe('a person who is Off, over the engine', () => {
     await t.session().rpc('routed.threads.rename', { threadId: thread.id, name: 'Plan B' }, { id: kept, idem: 'rename', deadlineMs: 15_000 })
     const opened = (await t.session().rpc('bridge.artifacts.open', { forRpcId: newId('rpc'), forMethod: 'bridge.dispatch' }, { id: newId('rpc'), idem: 'open', deadlineMs: 15_000 })) as { id: StreamId }
     input = opened.id
+    const send = (digit: string) => ({ send: `snd_${digit.repeat(32)}`, method: 'orchestrator.send', items: [{ size: 1, blob: `blb_${'0'.repeat(64)}` }] })
+    const staged = (await t.session().rpc('routed.send.open', send('1'), { id: newId('rpc'), idem: 'send', deadlineMs: 15_000 })) as { result: { items: Array<{ stage: string }> } }
+    stage = staged.result.items[0]!.stage
+    // The same of another device: a request's artifact, and a file on its way to a bot.
+    const { artifacts, staging } = t.owner.bridge as unknown as { artifacts: BridgeArtifacts; staging: RoutedStaging }
+    const other = newId('node') as NodeId
+    const self = t.owner.net.runtime().identity.self()!
+    const made = (artifacts as unknown as { ensure(id: RpcId, method: object, peer: object): { id: StreamId } }).ensure(newId('rpc'), { method: 'bridge.dispatch', capability: 'write', mutating: true }, { node: other, user: self.user })
+    const file = staging.openSend({ ...send('2'), method: botSendMethod('bot-0123456789ab') } as never, other) as { result: { items: Array<{ stage: string }> } }
+    theirs = { stream: made.id, stage: file.result.items[0]!.stage }
     t.may('off')
   }, 120_000)
 
@@ -107,55 +117,72 @@ describe('a person who is Off, over the engine', () => {
     expect(gate.asked).toContain('routed.threads.rename')
   })
 
+  /** What each first message opens, by hand: the name the gate must be asked for is what decides who may open it. */
+  const openings = (): Array<[label: EngineLabel, first: { t: string } & Record<string, unknown>, name: string]> => {
+    const call = { id: newId('rpc'), deadline: 15_000, params: {} }
+    const saved = { id: kept, deadline: 15_000 }
+    return [
+      ['mousse.hello', { t: 'access.open' }, 'access.open'],
+      ['mousse.hello', { t: 'access.state' }, 'access.state'],
+      ['mousse.hello', { t: 'access.watch' }, 'access.watch'],
+      ['mousse.hello', { t: 'pairback' }, 'pairback'],
+      ['mousse.rpc', { t: 'call', ...call, method: 'routed.threads.list' }, 'routed.threads.list'],
+      ['mousse.rpc', { t: 'cancel', ...saved }, 'routed.threads.rename'],
+      ['mousse.rpc', { t: 'result.get', ...saved }, 'routed.threads.rename'],
+      ['mousse.rpc', { t: 'browser.watch' }, 'routed.browser.view.stream'],
+      ['mousse.botrpc', { t: 'call', ...call, method: 'bots.chat.list' }, 'bots.chat.list'],
+      ['mousse.sub', { t: 'view', kind: 'lists' }, 'routed.view.lists'],
+      ['mousse.sub', { t: 'view', kind: 'thread', threadId: 'thread-1' }, 'routed.view.thread'],
+      ['mousse.sub', { t: 'view', kind: 'terminal', threadId: 'thread-1', ptyId: 'pty-1' }, 'routed.view.terminal'],
+      ['mousse.botsub', { t: 'view', kind: 'bots' }, 'bots.view.bots'],
+      ['mousse.botsub', { t: 'view', kind: 'bot', botId: 'bot-0123456789ab' }, 'bots.view.bot'],
+      ['mousse.botview', { t: 'watch' }, 'bots.browser.stream'],
+      ['mousse.blob', { t: 'get', stream: input, blob: 'b' }, 'bridge.dispatch'],
+      ['mousse.blob', { t: 'reply' }, 'routed.page'],
+      ['mousse.blob', { t: 'botFile' }, 'bots.chat.file'],
+      ['mousse.put', { t: 'append', stream: input }, 'bridge.dispatch'],
+      ['mousse.put', { t: 'blob.put', stream: input, blob: 'b', bytes: 1, sealed: false }, 'bridge.dispatch'],
+      ['mousse.put', { t: 'stage.put', stage, offset: 0, bytes: 1 }, 'routed.send.open']
+    ]
+  }
+
   it('opens no stream but the access exchange, whatever its label and first message', async () => {
-    const views: Record<LiveKind, object> = {
-      lists: {},
-      thread: { threadId: 'thread-1' },
-      terminal: { threadId: 'thread-1', ptyId: 'pty-1' },
-      bots: {},
-      bot: { botId: 'bot-0123456789ab' }
-    }
-    const call = { id: newId('rpc'), deadline: 15_000 }
-    const saved = { id: kept, deadline: 15_000, of: 'routed.threads.rename' }
-    /** The rest of a first message, where one is needed to say what it opens: one for each thing it can name. */
-    const rest: Record<string, object[]> = {
-      call: [{ ...call, method: 'routed.threads.list', params: {} }, { ...call, method: 'bots.chat.list', params: {} }],
-      cancel: [saved],
-      'result.get': [saved],
-      view: LIVE_KINDS.map((kind) => ({ kind, ...views[kind] })),
-      get: [{ stream: input, blob: 'b' }],
-      append: [{ stream: input }],
-      'blob.put': [{ stream: input, blob: 'b', bytes: 1, sealed: false }],
-      'stage.put': [{ stage: 'stage-1', offset: 0, bytes: 1 }]
-    }
     const { bridge } = t.owner
     const served = [vi.spyOn(bridge, 'openView'), vi.spyOn(bridge, 'heldReply'), vi.spyOn(bridge, 'botFile'), vi.spyOn(bridge, 'stagedWrite'), vi.spyOn(bridge.botViews, 'attach'), vi.spyOn(bridge.threadViews, 'attach')]
-    for (const label of ENGINE_LABELS) {
-      if (label === 'mousse.tunnel') continue
-      // Every label is in the table: one that is not opens nothing at all.
-      expect(Object.keys(OPENINGS[label] ?? {}), label).not.toEqual([])
-      for (const [first, opening] of Object.entries(OPENINGS[label]!))
-        for (const more of rest[first] ?? [{}]) {
-          // A call, or an earlier one's result or cancel, by its id: these alone leave the gate to the dispatcher.
-          const { method = (more as { of?: string }).of, kind } = more as { method?: string; kind?: LiveKind }
-          if (method && isBotNetMethod(method) !== (label === 'mousse.botrpc')) continue
-          const gate = watchGate(t.owner)
-          const said = await open(label, { t: first, ...more })
-          gate.stop()
-          const what = `${label} ${first} ${method ?? kind ?? ''}`
-          const name = opening === null ? method! : typeof opening === 'string' ? opening : opening({ t: first, ...more }, { artifacts: { methodOf: () => 'bridge.dispatch' } } as never)
-          expect(REACHABLE.engine.has(name ?? ''), `${what} has a name`).toBe(true)
-          expect(gate.asked, `${what} asks the gate`).toContain(name)
-          if (EXCHANGE.includes(name)) expect(gate.passed, what).toContain(name)
-          else expect([said, gate.passed.has(name)], what).toEqual(['off', false])
-        }
-      expect(await open(label, { t: 'something.new' }), label).toMatch(/^(bad_request|ended)$/)
+    const listed = new Set(['mousse.botrpc cancel', 'mousse.botrpc result.get'])
+    for (const [label, first, name] of openings()) {
+      const what = `${label} ${first.t} ${name}`
+      listed.add(`${label} ${first.t}`)
+      const gate = watchGate(t.owner)
+      const said = await open(label, first)
+      gate.stop()
+      expect([...gate.asked], what).toEqual([name])
+      if (label === 'mousse.hello') expect(gate.passed, what).toContain(name)
+      else expect([said, gate.passed.size], what).toEqual(['off', 0])
     }
+    // Nothing else opens: every first message the host takes is in the list above, and a new one fails here.
+    expect([...listed].sort()).toEqual(Object.entries(OPENINGS).flatMap(([label, firsts]) => Object.keys(firsts!).map((first) => `${label} ${first}`)).sort())
+    for (const label of ENGINE_LABELS) if (label !== 'mousse.tunnel') expect(await open(label, { t: 'something.new' }), label).toMatch(/^(bad_request|ended)$/)
     for (const spy of served) {
       expect(spy, spy.getMockName()).not.toHaveBeenCalled()
       spy.mockRestore()
     }
   }, 60_000)
+
+  it('cannot tell what another device sent here from what is not there', async () => {
+    const gone = { stream: newId('stream'), stage: stage.replace(/.$/, (last) => (last === '0' ? '1' : '0')) }
+    for (const [label, first] of openings()) {
+      const id = first.stream ? 'stream' : first.stage ? 'stage' : undefined
+      if (!id) continue
+      const gate = watchGate(t.owner)
+      expect(await open(label, { ...first, [id]: theirs[id] }), first.t).toBe(await open(label, { ...first, [id]: gone[id] }))
+      gate.stop()
+      // Asked under one name for both: what the other device's is for is not told either. Views it opens again by itself
+      // meanwhile are none of this.
+      const itsOwn = [...HANDSHAKE, ...Object.values(VIEW_NAMES)]
+      expect([...gate.asked].filter((name) => !itsOwn.includes(name)), first.t).toHaveLength(1)
+    }
+  })
 
   it('opens no tunnel of any kind', async () => {
     for (const kind of TUNNEL_KINDS) {
@@ -166,16 +193,20 @@ describe('a person who is Off, over the engine', () => {
     }
   })
 
-  it('is on the record: one row for each thing it was refused, and the rest counted', async () => {
+  it('is on the record: one row for each thing it was refused, and nothing for the ones after it', async () => {
     const { audit } = t.owner.net.runtime()
     const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'git.log')
     const search = () => refusal(t.session().rpc('routed.git.log', {}, { id: newId('rpc'), deadlineMs: 15_000 }))
     await search()
     expect(rows()).toMatchObject([{ outcome: 'off' }])
     const { count = 1 } = rows()[0]!
+    const calls = () => audit.reads(t.callerNode).reduce((sum, total) => sum + total.calls, 0)
+    const before = calls()
     for (let asked = 0; asked < 5; asked++) await search()
     expect(rows()).toMatchObject([{ count: count + 5 }])
     expect(rows()[0]!.person).toBe(t.owner.net.runtime().people.personOf(t.callerNode).id)
+    // It read nothing: a refusal is no read.
+    expect(calls()).toBe(before)
   })
 })
 
@@ -230,6 +261,45 @@ describe.each(['engine', 'net'] as const)('each level, over the %s networking', 
     expect(people.list().map(({ id, level }) => [id === ME, level])).toEqual([[true, 'full'], [false, 'off']])
     expect(t.owner.threads.getThread(thread.id)?.name).toBe('Plan B')
   }, 180_000)
+})
+
+describe('a result kept here, over the older networking', () => {
+  it('is never one of a read, and a large one is not downloaded by somebody who is Off', async () => {
+    const t = await linkedOverOldNet()
+    const session = t.caller.net.session(t.node)
+    const thread = t.thread('Plan B')
+    // A read keeps nothing here to be asked for again: the same request reads anew.
+    const read = newId('rpc')
+    const names = async () => JSON.stringify(await session.rpc('threads.list', {}, { id: read, deadlineMs: 15_000 }))
+    expect(await names()).toContain('Plan B')
+    t.owner.threads.updateThreadMeta(thread.id, { name: 'Plan C' })
+    expect(await names()).toContain('Plan C')
+    expect(await refusal(session.rpcResult(read, { deadlineMs: 15_000 }))).toBe('outcome_uncertain')
+    // The large result of a change of its own, which it may download; one kept for a read, by a build that did, it may not.
+    const { artifacts } = t.owner.bridge
+    const peer = t.owner.net.session(t.callerNode).peer
+    const bytes = Buffer.from(JSON.stringify('the whole result'))
+    const rpc = newId('rpc')
+    const made = artifacts.preparePublication(bytes, 'application/json', { id: rpc, caller: peer } as never, 'threads.create')
+    made.commit()
+    const result = { kind: 'bridge.artifact.result.v1', descriptor: made.descriptor, artifact: made.ref, bytes: bytes.length }
+    const download = () => t.caller.bridge.artifacts.resolveRouted(result, session as never, t.node, rpc, 'threads.create', undefined, false)
+    const old = (artifacts as unknown as { ensure(id: RpcId, method: object, peer: object): { id: StreamId } }).ensure(newId('rpc'), { method: 'threads.list', capability: 'read' }, peer)
+    expect([artifacts.canRead(made.ref.stream, peer), artifacts.canRead(old.id, peer)]).toEqual([true, false])
+    expect(await download()).toBe('the whole result')
+
+    t.may('off')
+    // The download is refused, told to the record each time, and on it once.
+    const { audit } = t.owner.net.runtime()
+    const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'threads.create').length
+    const told = vi.spyOn(audit, 'refused')
+    expect(await refusal(download())).toBe('forbidden')
+    // `blob.get` itself, with nothing asked before it: this computer still expects that result.
+    ;(t.caller.bridge.artifacts as unknown as { expected: Map<RpcId, object> }).expected.set(rpc, { method: 'threads.create', target: t.node })
+    for (let asked = 0; asked < 2; asked++) expect(await refusal(session.getBlob(made.ref.stream, made.ref.blob))).toBe('forbidden')
+    expect(told.mock.calls).toEqual(Array(3).fill([t.callerNode, 'threads.create', 'off']))
+    expect(rows()).toBe(1)
+  }, 120_000)
 })
 
 describe('what the gate decides', () => {

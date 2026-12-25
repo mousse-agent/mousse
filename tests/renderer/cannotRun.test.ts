@@ -6,12 +6,11 @@ import { describe, expect, it } from 'vitest'
 import type { DraftProjectPlaces, ProjectOnComputer } from '../../src/renderer/lib/addToMachine'
 import { addTargets } from '../../src/renderer/lib/addToMachine'
 import type { Device } from '../../src/renderer/lib/netDevices'
-import { editorConnectionHelp } from '../../src/renderer/lib/editorConnection'
 import { buildRunOnOptions, canMoveTo, canPickComputer, runOnWithProject } from '../../src/renderer/components/sideCard/deviceMenu'
 import type { NodeId } from '../../src/shared/net'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusKind } from '../../src/shared/netEngine/computerStatus'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
-import type { Level } from '../../src/shared/people'
+import { LEVELS, type Level } from '../../src/shared/people'
 
 const MINI = 'n-mini' as NodeId
 const status = (kind: ComputerStatusKind, side: 'there' | 'here' = 'there') =>
@@ -22,13 +21,13 @@ const mini = (kind: ComputerStatusKind, there?: AccessThere, side?: 'there' | 'h
 }
 const none = { state: 'none' } as const
 const waiting = { state: 'waiting', level: 'full' } as const
-const level = (now: Level, more: object = {}): AccessThere => ({ kind: 'level', level: now, isMe: false, raise: [], ask: none, ...more })
+const level = (now: Level, more: Pick<Partial<AccessThere>, 'ask'> = {}): AccessThere => ({ kind: 'level', level: now, isMe: false, raise: now === 'full' ? [] : ['full'], ask: none, ...more })
 const row = (device: Device, node?: NodeId) => buildRunOnOptions({ localName: 'Studio', devices: [device], node }).find((option) => option.id === MINI)
 
 describe('Run on, for a computer this one knows', () => {
   it.each<[string, Device, string | undefined, boolean]>([
     ['it lets this one do everything', mini('online', level('full')), undefined, false],
-    ['it lets this one only look', mini('online', level('read')), 'Read-only', true],
+    ['it lets this one only read', mini('online', level('read')), 'Read-only', true],
     ['it gives this one nothing', mini('online', level('off')), 'No access', true],
     ['it never let this one in', mini('not_used', level('off')), 'No access', true],
     ['it refused this one', mini('denied', level('off')), 'No access', true],
@@ -57,7 +56,7 @@ describe('Run on, for a computer this one knows', () => {
   it('never leaves one out, and never offers one it has no access to', () => {
     const theres: Array<AccessThere | undefined> = [
       undefined,
-      ...(['off', 'read', 'full'] as const).flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind): AccessThere => ({ kind, last: now, ask: none }))]),
+      ...LEVELS.flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind) => ({ kind, last: now, ask: none }))]),
       { kind: 'offline', ask: none }, { kind: 'reading', ask: none },
       { kind: 'unavailable', why: 'link', ask: none }, { kind: 'unavailable', why: 'one_way', ask: none }
     ]
@@ -80,8 +79,7 @@ describe('Run on, for a computer this one knows', () => {
     const refusing = buildRunOnOptions({ localName: 'Studio', devices: [mini('online', { kind: 'reading', ask: none })], notSharing: new Set([MINI]) })
     const reasons = [
       refusing.find(({ id }) => id === MINI)?.reason,
-      row(mini('online', level('off')))?.reason,
-      editorConnectionHelp({ failure: 'blocked', computer: 'Mac mini' }).tip
+      row(mini('online', level('off')))?.reason
     ]
     for (const reason of reasons) expect(reason).toContain('Settings, Devices')
   })

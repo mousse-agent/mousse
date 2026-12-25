@@ -10,7 +10,7 @@ export type DeviceIssue =
   | { kind: 'old_copy' }
   | { kind: 'stale' }
 
-/** The lower, the higher up the list. What asks this owner to let something in (0) comes from elsewhere. */
+/** The lower, the higher up the list. */
 export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Object.freeze({
   fix: 1,
   no_way: 1,

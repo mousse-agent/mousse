@@ -384,7 +384,7 @@ describe('a usage limit pauses the run', () => {
       d.orch.setThreadModelOverride(thread.id, PI)
       const first = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
       await waitFor(() => pi.turns.length === 1, 'the first turn')
-      const queued = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'schedule:job:2', source: 'schedule' })
+      const queued = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'schedule:job:2', source: 'schedule' })
       if (queued.status !== 'accepted') throw new Error('send rejected')
       gate.release()
       await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
@@ -402,7 +402,7 @@ describe('a usage limit pauses the run', () => {
       const { thread, run } = await paused(d, pi)
 
       for (const source of ['wake', 'provider-continuation', 'delegation', 'steer-late']) {
-        const result = await d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `behalf:${source}`, source })
+        const result = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `behalf:${source}`, source })
         expect(result).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
       }
       expect(d.engine.getRun(run.runId)!.status).toBe('paused')
@@ -415,7 +415,7 @@ describe('a usage limit pauses the run', () => {
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
       const reconciler = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: new ToolInvocations(d.engine.store), now: () => new Date().toISOString(), capabilitiesFor: () => PI_TEST_CAPABILITIES })
-      d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      d.engine.inbox.append({ starter: 'local', inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
 
       expect(reconciler.runOnce().wakes.wakes).toEqual([])
       expect(d.engine.inbox.listForThread(thread.id)[0]).toMatchObject({ status: 'pending' })
@@ -440,7 +440,7 @@ describe('a usage limit pauses the run', () => {
       const first = await d.orch.send('Do the work', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
       await waitFor(() => pi.turns.length === 1, 'the first turn')
       // The live turn takes the steer into its pending text; the limit ends the turn before it is read.
-      expect(d.orch.steerThread(thread.id, 'also check the logs')).toBe(true)
+      expect(d.orch.steerThread(thread.id, 'also check the logs', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       gate.release()
       await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
       await new Promise((resolve) => setTimeout(resolve, 300))
@@ -471,7 +471,7 @@ describe('a usage limit pauses the run', () => {
     const pausedWithRow = async (home: string, pi: ScriptedAdapter, fault: (point: string) => void) => {
       const d = boot(home, [pi], { pid: 1, fault })
       const out = await paused(d, pi)
-      d.engine.inbox.append({ inboxId: rowId(out.thread.id), threadId: out.thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      d.engine.inbox.append({ starter: 'local', inboxId: rowId(out.thread.id), threadId: out.thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
       return { d, ...out }
     }
 
@@ -547,7 +547,7 @@ describe('a usage limit pauses the run', () => {
       })
       const { thread, run } = await paused(d, pi)
       target = { d, runId: run.runId }
-      d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      d.engine.inbox.append({ starter: 'local', inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
 
       await waitFor(() => landed && queueOf(d, thread.id).length === 0 && effectsOf(d, run.runId, 'run.resume').every((effect) => effect.status === 'succeeded'), 'the item to be retired')
 
@@ -591,7 +591,7 @@ describe('a usage limit pauses the run', () => {
       const first = boot(home, [pi], { pid: 1 })
       vi.spyOn(first.orch as any, 'scheduleQueueDrain').mockImplementation(() => undefined)
       const { thread, run } = await paused(first, pi)
-      first.engine.inbox.append({ inboxId: rowId(thread.id), threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
+      first.engine.inbox.append({ starter: 'local', inboxId: rowId(thread.id), threadId: thread.id, kind: 'reconcile_notice', payload: { text: NOTICE } })
       await waitFor(() => queueOf(first, thread.id).length === 1, 'the item to be on disk')
       await first.crash()
 
@@ -618,7 +618,7 @@ describe('a usage limit pauses the run', () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const { thread, run } = await paused(d, pi)
-      d.orch.enqueueForThread(thread.id, 'queued before', { source: 'gui' })
+      d.orch.enqueueForThread(thread.id, 'queued before', { starter: 'local', source: 'gui' })
       const read = vi.spyOn(d.engine.store, 'getPausedRun').mockImplementation(() => { throw new Error('the run database could not be read') })
 
       expect((d.orch as any).pausedHoldsQueue(thread.id, [])).toBe(true)

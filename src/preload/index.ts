@@ -1983,7 +1983,7 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, status: NetStatus) => cb(status)
       ipcRenderer.on('net:updated', handler)
       return () => ipcRenderer.removeListener('net:updated', handler)
-    },
+    }
   },
   netEngine: {
     /** A profile's new networking changed (its switch, helper, a device or its connection): read `netEngine.status` again. */

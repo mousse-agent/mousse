@@ -16,6 +16,7 @@ import { ChevronDown, Code2, Folder } from '../../lib/icons'
 import { useAppStore } from '../../stores/appStore'
 import { loadEditors, refreshEditors, useEditorsStore } from '../../stores/editorsStore'
 import { UNKNOWN_COMPUTER_NAME, useComputer, useComputers } from '../../lib/computers'
+import { askForFull, useAskFull } from '../../lib/askAccess'
 import { openDevice } from '../../lib/settingsNavigation'
 import { ApproveSshRouteDialog } from '../devices/ApproveSshRouteDialog'
 import type { NodeId } from '../../../shared/net'
@@ -66,7 +67,7 @@ export function OpenInEditor({ compact = false }: { compact?: boolean } = {}) {
     if (local || remote) void loadEditors()
   }, [local, remote])
 
-  // Keyed by thread: an open still under way for the previous thread reports nothing in this one.
+  // Keyed by thread: an open or ask still under way for the previous thread reports nothing in this one.
   if (node) return projectId && threadId ? <OpenInRemoteEditor key={threadId} threadId={threadId} node={node} computer={computer?.name ?? UNKNOWN_COMPUTER_NAME} profileId={profileId} /> : null
   if (!projectId || !path || !editors) return null
   const open = async (editor: EditorInfo, options: { remember?: boolean } = {}) => {
@@ -89,17 +90,19 @@ type SignInAdvice = NonNullable<Extract<RemoteOpenResult, { ok: true }>['advice'
 /**
  * The editor item of a thread that lives on another computer: the same button, which opens the thread's
  * folder in an editor installed here, over SSH. When it cannot open, the item says why in plain words, with
- * the next step and a button for what Mousse can do (try again, open Devices). The file manager is not offered: it would open this computer's own disk.
+ * the next step and a button for what Mousse can do (ask that computer's owner for Full, try
+ * again, open Devices). The file manager is not offered: it would open this computer's own disk.
  */
 export function OpenInRemoteEditor({ threadId, node, computer, profileId }: { threadId: string; node: string; computer: string; profileId: string }) {
   const editors = useEditorsStore((s) => s.editors)
   const { kind: route, reload: reloadRoute } = useRemoteRoute(threadId)
   const { devices } = useComputers(true)
   const device = devices.find((entry) => entry.node === node)
+  const full = useAskFull(node)
   const [approving, setApproving] = useState(false)
   const [lastId, setLastId] = useState<string | null>(() => loadLastEditorId(profileId))
   const [outcome, setOutcome] = useState<Outcome | null>(null)
-  const [working, setWorking] = useState(false)
+  const [working, setWorking] = useState<'opening' | 'asking' | null>(null)
   const [opens, setOpens] = useState(0)
   useEffect(() => { setLastId(loadLastEditorId(profileId)) }, [profileId])
   if (!editors) return null
@@ -121,7 +124,7 @@ export function OpenInRemoteEditor({ threadId, node, computer, profileId }: { th
     setLastId(editor.id)
     saveLastEditorId(profileId, editor.id)
     setOutcome(null)
-    setWorking(true)
+    setWorking('opening')
     try {
       // Also while the note shows: the route may have been added since the window last looked.
       const result = await window.mousse.editors.openRemote(editor.id, threadId)
@@ -129,16 +132,22 @@ export function OpenInRemoteEditor({ threadId, node, computer, profileId }: { th
       else if (result.reason === 'no_route') reloadRoute()
       else setOutcome({ kind: 'refused', result })
     } finally {
-      setWorking(false)
+      setWorking(null)
       // An open may have added the Include line; the notice reads it again.
       setOpens((value) => value + 1)
     }
+  }
+  const ask = async () => {
+    setWorking('asking')
+    await askForFull(node)
+    setWorking(null)
   }
   const run = (action: EditorHelpAction): EditorStateAction => ({
     key: action.kind,
     label: action.label,
     onClick: () => {
-      if (action.kind === 'retry') void open(current).catch(() => undefined)
+      if (action.kind === 'ask') void ask()
+      else if (action.kind === 'retry') void open(current).catch(() => undefined)
       else openDevice(node)
     }
   })
@@ -150,15 +159,15 @@ export function OpenInRemoteEditor({ threadId, node, computer, profileId }: { th
   if (offlineNow && outcome?.kind !== 'opened') state = { help: editorConnectionHelp({ failure: 'offline', computer }), tone: 'alert' }
   else if (outcome?.kind === 'opened' && outcome.advice) state = { help: signInAdvice(outcome.advice, computer, device?.platform), tone: 'status' }
   else if (outcome?.kind === 'refused') {
-    const found = helpForOpenResult(outcome.result, computer, device?.platform)
+    const found = helpForOpenResult(outcome.result, computer, device?.platform, full)
     if (found) state = { help: found, tone: 'alert' }
     else refusal = remoteRefusalMessage(outcome.result, current, computer)
   }
   const extra = (
     <>
-      {working && route === 'mousse' && <p className="side-card-open-editor-note" role="status">Checking…</p>}
+      {working === 'opening' && route === 'mousse' && <p className="side-card-open-editor-note" role="status">Checking…</p>}
       {!working && outcome?.kind === 'opened' && outcome.via && <p className="side-card-open-editor-via" role="status">{openedWords(outcome.via)}</p>}
-      {!working && state && <EditorStateNote key={state.help.message} help={state.help} tone={state.tone} actions={state.help.actions.map(run)} />}
+      {working !== 'opening' && state && <EditorStateNote key={state.help.message} help={state.help} tone={state.tone} busy={working === 'asking'} actions={state.help.actions.map(run)} />}
     </>
   )
   return (
@@ -205,7 +214,7 @@ interface OpenInEditorViewProps {
   refusal?: string | null
   /** The folder was opened; the editor may still need its Remote - SSH extension. */
   hint?: string | null
-  /** What an editor connection to another computer says under the button: progress, a state with its next step. */
+  /** What an editor connection to another computer says under the button: progress, or a state with its next step. */
   extra?: ReactNode
   /** Icon buttons for the card header's row: the editor's icon names it in the tooltip, and the file manager sits beside it. */
   compact?: boolean

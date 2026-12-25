@@ -1,25 +1,23 @@
-import { askNode } from '../inviteAsks'
-import type { PersonId } from '../../../../shared/accessByPerson'
-import type { AskedLevel, Level } from '../../../../shared/people'
+import type { AskedLevel, PeopleChange, Whose } from '../../../../shared/people'
 import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
+import type { HeldDevice } from '../../../lib/netDevices'
 import { accountPhonesShown, platformLabel } from '../accountPhones'
-import { asSomebody } from './accessWords'
+import { askNode } from '../inviteAsks'
 import type { PageCall } from './pageApi'
 
-/** What an asking device gets when this owner says yes; `keep`: it stays whose it was here (`DeviceAsk.person`). */
-export type AskAnswer = AskedLevel | 'keep'
-
 /**
- * A device that wants to use this computer and waits for a yes here: it used a code or link of this computer
- * (`invite`), it signed in with the owner's Mousse ID (`account`), or it is paired and asks for a level (`access`).
+ * A device that waits for a yes on this computer: it used a code or link of it (`invite`), signed in with the owner's
+ * Mousse ID (`account`), came in over the older network (`held`), or is paired and asks for more (`access`).
  */
 export interface DeviceAsk {
-  kind: 'invite' | 'account' | 'access'
-  /** Its pill while it isn't in the list yet; the device's own for `access`. */
+  kind: 'invite' | 'account' | 'access' | 'held'
+  /** The device's own for `access` and `held`; the others have none yet. */
   node: string
   request: string
   name: string
+  /** The profile there that is being paired. */
+  profile?: string
   phone: boolean
   platform?: string
   /** The short id it shows too, to compare. */
@@ -27,12 +25,10 @@ export interface DeviceAsk {
   invitation?: string
   /** A phone of the Mousse ID: what a no blocks, and Undo lets ask again. */
   identity?: string
-  /** `access`: the level it asks for, what it may do here now, and whether somebody said whose it is. */
+  /** `access`: the level it asks for. */
   wants?: AskedLevel
-  has?: Level
-  placed?: boolean
-  /** Whose it was here when it was last paired. */
-  person?: PersonId
+  /** `held`: this computer joined the other one. Only one that let the other in can remove it. */
+  joined?: true
   /** It has its yes and is being let in; `away`: it went away before that, and is let in once it is back. */
   letting?: 'now' | 'away'
 }
@@ -43,84 +39,87 @@ function systemOf({ name, platform }: { name: string; platform: string }): { pla
   return system ? { platform: system } : {}
 }
 
+/** "studio (Work)": what a computer is called, and the profile on it that asks. */
+export function nameAndProfile(text: string): { name: string; profile?: string } {
+  const found = /^(.+) \(([^()]+)\)$/.exec(text.trim())
+  return found ? { name: found[1]!, profile: found[2]! } : { name: text.trim() }
+}
+
 /** Everything that waits for a yes here, in the order it came. */
-export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
-  if (!status?.on) return []
-  const asks: DeviceAsk[] = status.approvals.flatMap((approval): DeviceAsk[] => {
-    if (isInviteApproval(approval))
-      return [
-        {
-          kind: 'invite',
-          node: askNode(approval.request),
-          request: approval.request,
-          name: approval.name || 'A device',
-          phone: false,
-          ...(approval.device ? { shortId: groupedId(approval.device) } : {}),
-          invitation: approval.invitation,
-          ...(approval.person ? { person: approval.person } : {}),
-          ...(approval.decision === 'allowed' ? { letting: approval.state === 'away' ? 'away' : 'now' } : {})
-        }
-      ]
-    return [
-      {
-        kind: 'account',
-        node: askNode(approval.request),
-        request: approval.request,
-        name: approval.name || 'A phone',
-        phone: true,
-        ...systemOf(approval),
-        shortId: groupedId(approval.device),
-        identity: approval.identity
-      }
-    ]
-  })
-  // A phone answered with Not now still waits, and can be let in later.
+export function deviceAsks(status: NetEngineStatus | undefined, held: readonly HeldDevice[] = []): DeviceAsk[] {
+  const asks: DeviceAsk[] = held.map(({ device, side }) => ({
+    kind: 'held',
+    node: device.node,
+    request: `held-${device.node}`,
+    name: device.name,
+    phone: device.kind === 'phone',
+    ...(side === 'joiner' ? { joined: true as const } : {})
+  }))
+  if (!status?.on) return asks
+  for (const approval of status.approvals)
+    asks.push(
+      isInviteApproval(approval)
+        ? {
+            kind: 'invite',
+            node: askNode(approval.request),
+            request: approval.request,
+            ...nameAndProfile(approval.name || 'A device'),
+            phone: false,
+            ...(approval.device ? { shortId: groupedId(approval.device) } : {}),
+            invitation: approval.invitation,
+            ...(approval.decision === 'allowed' ? { letting: approval.state === 'away' ? 'away' : 'now' } : {})
+          }
+        : {
+            kind: 'account',
+            node: askNode(approval.request),
+            request: approval.request,
+            name: approval.name || 'A phone',
+            phone: true,
+            ...systemOf(approval),
+            shortId: groupedId(approval.device),
+            identity: approval.identity
+          }
+    )
+  // A phone that was set aside still waits, and can be let in later.
   for (const phone of accountPhonesShown(status)?.phones ?? [])
     if (phone.waiting && !phone.blocked && !asks.some((ask) => ask.request === phone.waiting))
       asks.push({
         kind: 'account',
-        node: `ask-${phone.waiting}`,
+        node: askNode(phone.waiting),
         request: phone.waiting,
         name: phone.name || 'A phone',
         phone: true,
         identity: phone.id,
         ...systemOf(phone)
       })
-  for (const ask of status.accessAsks ?? []) {
-    const here = status.devices.find((device) => device.node === ask.node)?.access.here
-    asks.push({
-      kind: 'access',
-      node: ask.node,
-      request: ask.request,
-      name: ask.name,
-      phone: false,
-      wants: ask.level,
-      has: here?.level ?? 'off',
-      placed: !!here?.person
-    })
-  }
+  for (const ask of status.accessAsks ?? [])
+    asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false, wants: ask.level })
   return asks
 }
 
-export const DEFAULT_ANSWER: AskedLevel = 'read'
+/** The answer to `ask`: a no, or whose it is; `change`: what the person it belongs to may do from now on. */
+export type AskAnswer = false | { whose: Whose; change?: PeopleChange }
 
-/** What Allow gives unless this owner picks something else: what it asks for, or to stay whose it was when it was here before. */
-export const firstAnswer = (ask: DeviceAsk): AskAnswer => ask.wants ?? (ask.person ? 'keep' : DEFAULT_ANSWER)
-
-/** The request that answers `ask`. A no to a phone of the Mousse ID leaves it waiting; Block is a separate answer. */
-export function answerCall(
-  ask: DeviceAsk,
-  answer: AskAnswer | false,
-  status: Pick<NetEngineStatus, 'account'> | undefined
-): PageCall {
-  const yes = answer !== false
-  // A device that is somebody's stays theirs: a request for a level raises them.
-  const whose = !answer || answer === 'keep' || ask.placed ? {} : { whose: asSomebody(ask.name, answer) }
-  if (ask.kind === 'access') return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...whose } }
-  if (ask.kind === 'invite') return { method: 'netEngine.approve', params: { request: ask.request, yes, ...whose } }
-  const computers = (status?.account?.computers ?? []).map((computer) => computer.endpoint)
-  return {
-    method: 'netEngine.account.answer',
-    params: { request: ask.request, choice: yes ? 'allow' : 'block', ...whose, ...(yes && computers.length ? { computers } : {}) }
+/** The requests that answer `ask`, in order. A no to a phone of the Mousse ID blocks it, which can be taken back. */
+export function answerCalls(ask: DeviceAsk, answer: AskAnswer, computers: readonly string[] = []): PageCall[] {
+  const yes = !!answer
+  const whose = answer ? { whose: answer.whose } : {}
+  switch (ask.kind) {
+    case 'invite':
+      return [{ method: 'netEngine.approve', params: { request: ask.request, yes, ...whose } }]
+    case 'account':
+      return [
+        {
+          method: 'netEngine.account.answer',
+          params: { request: ask.request, choice: yes ? 'allow' : 'block', ...whose, ...(yes && computers.length ? { computers } : {}) }
+        }
+      ]
+    case 'held':
+      return yes ? [{ method: 'bridge.allow', params: { node: ask.node, ...whose } }] : []
+    case 'access':
+      return [
+        ...(answer && answer.change ? [{ method: 'people.change' as const, params: { ...answer.change } }] : []),
+        { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...whose } }
+      ]
   }
 }

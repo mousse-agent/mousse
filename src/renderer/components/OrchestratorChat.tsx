@@ -52,8 +52,9 @@ import {
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
+import { useSendNewestNow } from '../hooks/useSendNewestNow'
 import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
-import { nextSteerableQueueItem, type SendingQueueItem } from '../lib/queuedContent'
+import type { SendingQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
 import { cachedContextUsage, contextUsageKey, rememberContextUsage } from '../lib/threadContextUsage'
@@ -942,7 +943,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Deterministic agent-elements adapter: sorted transcript -> UIMessage[]
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
-  // A turn that a person on another of the user's computers sent says which one (the sender is kept on the run).
+  // A turn sent from another device says whose it is, or which of mine (the sender is kept on the run).
   const userTurns = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && message.turnId ? 1 : 0), 0), [messages])
   const turnSenders = useTurnSenders(activeThreadId, Boolean(activeThread?.sentFrom && !activeThread.node), userTurns)
   // Permission requests show inline in the turn that asked them, with the answer they got; agent questions keep the dialog.
@@ -968,10 +969,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const secretRequestsElsewhere = useSecretRequestsElsewhere(secretCardsThere ? activeThread?.node : undefined, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests), turnSenders))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
+  }, [uiMessages, turnSenders, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },
@@ -1502,7 +1503,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           enqueuedAt: new Date().toISOString(),
           order: Number.MAX_SAFE_INTEGER,
           ...(request.steer ? { intent: 'steer' as const, state: 'steering' as const } : { intent: 'normal' as const, state: 'pending' as const }),
-          source: 'gui'
+          source: 'gui',
+          starter: 'local'
         }])
       } else if (options?.preparingQueueId) {
         setOptimisticQueueItems((current) => current.filter((item) => item.id !== options.preparingQueueId))
@@ -1994,6 +1996,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Activity is a separate push and may still describe the turn we just stopped.
   const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
   const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
+  const { sendNewestNow, sentSteer } = useSendNewestNow({ queue, messages, turn: turnState, working: composerWorking || turnStoppable || stopping })
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
@@ -2253,7 +2256,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         preparingQueueId = id
         setOptimisticQueueItems((current) => [...current, {
           id, threadId: activeThreadId, content, mode: skillMode ?? chatMode, enqueuedAt: at,
-          order: Number.MAX_SAFE_INTEGER, intent: 'normal', state: 'pending', source: 'gui'
+          order: Number.MAX_SAFE_INTEGER, intent: 'normal', state: 'pending', source: 'gui', starter: 'local'
         }])
       } else {
         firstPrompt = { id, at, taken: false }
@@ -3233,6 +3236,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ReconnectingSendNotice waiting={shownReconnectingSends.length > 0} onCancel={() => shownReconnectingSends.forEach((entry) => entry.cancel())} />
         <ApprovalNotice
           request={approvalRequest}
+          from={approvalRequest?.runId ? turnSenders?.[approvalRequest.runId]?.person : undefined}
           composerHasText={composerHasContent}
           placed={approvalPlaced}
           isShown={() => !inputAreaRef.current?.closest('[inert]')}
@@ -3426,14 +3430,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
-              onSend={(skillMode, options) => void handleSend(skillMode, options)}
-              onSteerQueued={() => {
+              onSend={(skillMode, options) => {
+                if (options?.steer) sentSteer()
+                void handleSend(skillMode, options)
+              }}
+              onSendNewestNow={() => {
                 // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
-                const next = nextSteerableQueueItem(queue.items, queue.busyIds)
-                if (!next) return false
-                void queue.steer(next.id)
-                return true
+                return sendNewestNow()
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}

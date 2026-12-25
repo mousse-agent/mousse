@@ -183,7 +183,7 @@ export function Segmented<T extends string | number>({
   return (
     <div
       id={id}
-      className="settings-seg"
+      className={anyOn ? 'settings-seg' : 'settings-seg unset'}
       role="radiogroup"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}

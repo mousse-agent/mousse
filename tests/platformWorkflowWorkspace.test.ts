@@ -372,6 +372,7 @@ function startRequest(f: Awaited<ReturnType<typeof agentFixture>>, record: Retur
     revisionId: record.head!.revisionId,
     actor: { kind: 'workflow', definitionId: record.definitionId, definitionRevision: record.semanticHash },
     source: 'gui',
+    starter: 'local',
     input: {},
     installationPolicy: {
       allowedTools: ['workflow.node', 'workflow.agent', 'read', 'write'],
@@ -407,6 +408,7 @@ function runningManifest(f: Awaited<ReturnType<typeof agentFixture>>, request: S
     cancellationId: randomUUID(),
     actor,
     source: request.source,
+    starter: request.starter,
     state: 'running',
     journalSeq: 1,
     limits: {},

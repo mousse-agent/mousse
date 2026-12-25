@@ -215,7 +215,7 @@ describe('one Bots list', () => {
     const items = await rowMenu()
     expect(items.map((item) => item.textContent)).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', ...SETUP])
     expect(greyed(items)).toEqual([])
-    expect(items.find((item) => item.textContent === 'Make private')!.title).toBe('Only Laptop and this computer reach it. Change it in About.')
+    expect(items.find((item) => item.textContent === 'Make private')!.title).toBe('Only Laptop and this computer show it')
     await click(items.find((item) => item.textContent === 'Pause'))
     await settle()
     expect(fake.calls).toContainEqual(['pause', 'n_laptop:b_inbox'])
@@ -224,7 +224,7 @@ describe('one Bots list', () => {
   it('with Use bot access there, its setup shows greyed, saying why, and does nothing', async () => {
     await show([local, remote()])
     const items = await rowMenu()
-    expect(greyed(items)).toEqual(SETUP.map((label) => [label, 'Needs Full control on Laptop']))
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, 'Needs Full on Laptop']))
     await click(items.find((item) => item.textContent === 'Pause'))
     await settle()
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
@@ -265,14 +265,14 @@ describe('the chat of a bot of another computer', () => {
     await click(button('Hide side panel'))
     // Its model button shows greyed, saying why.
     expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')
-    expect(host.querySelector<HTMLElement>('.bot-header-model')?.title).toBe('Needs Full control on Laptop')
+    expect(host.querySelector<HTMLElement>('.bot-header-model')?.title).toBe('Needs Full on Laptop')
     expect(host.querySelector('.bot-header-name .computer-badge')?.getAttribute('title')).toBe('Lives on Laptop')
     expect(button('Resume', host.querySelector('.bot-paused-line')!)).toBeUndefined()
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
     expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
-      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full control on Laptop']))
+      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full on Laptop']))
     await click(items.find((item) => item.textContent === 'Rename'))
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
@@ -334,7 +334,7 @@ describe('the chat of a bot of another computer', () => {
     await settle()
     const about = host.querySelector<HTMLElement>('aside.bot-about')!
     expect(about.querySelector('.bot-about-description')?.textContent).toBe('Sorts the inbox every morning.\nFlags invoices.')
-    expect(about.textContent).toContain('Needs Full control on Laptop')
+    expect(about.textContent).toContain('Needs Full on Laptop')
     expect(about.querySelectorAll('button, input, [role="switch"]')).toHaveLength(0)
   })
 
@@ -387,7 +387,7 @@ describe('the chat of a bot of another computer', () => {
       await click(button('Pick a model', transcript()))
       await settle()
       expect(useBotsStore.getState().aboutOpen).toBe(true)
-      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full control on Laptop')
+      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full on Laptop')
     })
 
     it('offers none while the bot\'s computer is offline', async () => {
@@ -439,7 +439,7 @@ describe('the chat of a bot of another computer', () => {
     expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
     const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
     const greyed = actions.filter((item) => item.disabled)
-    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full control on Laptop'], ['Forget', 'Needs Full control on Laptop']])
+    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full on Laptop'], ['Forget', 'Needs Full on Laptop']])
     // Ask only quotes the entry in the composer here: it still works.
     expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
@@ -498,14 +498,14 @@ describe('the chat of a bot of another computer', () => {
       await type(box()!, '/')
       const greyed = options().filter((option) => option.getAttribute('aria-disabled') === 'true')
       // Each says why in place of what it does.
-      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full control on Laptop`))
-      expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full control on Laptop']))
+      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full on Laptop`))
+      expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full on Laptop']))
       // A greyed row is not picked.
       await click(greyed[0])
       expect(box()!.value).toBe('/')
       await press('Escape')
       await run('/clear')
-      expect(notes()).toEqual(['Needs Full control on Laptop.'])
+      expect(notes()).toEqual(['Needs Full on Laptop.'])
       // `/status` is a read, which Use allows: it reads the bot there.
       await run('/status')
       expect(fake.calls).toContainEqual(['get', 'n_laptop:b_inbox'])

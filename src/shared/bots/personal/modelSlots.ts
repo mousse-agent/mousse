@@ -283,13 +283,13 @@ export interface BotTurnModel {
  * automation's model by hand) replaces the row. Work the bot routed to one of the owner's custom slots (`work_start`'s
  * `slot`) runs on that slot's pick while `spec` has the slot; its own pick still comes first.
  */
-export function turnModelOf(spec: Pick<BotThreadSpec, 'model' | 'slots'>, activation: { lane: BotLane; trigger: BotActivationTrigger; modelOverride?: BotModelOverride | null }): BotTurnModel {
+export function turnModelOf(spec: Pick<BotThreadSpec, 'model' | 'slots'>, activation: { lane: BotLane; trigger: { kind: BotActivationTrigger['kind']; slot?: string }; modelOverride?: BotModelOverride | null }): BotTurnModel {
   const slots = slotsOf(spec)
   const slot: BotModelSlotKey = activation.lane === 'run' && slots.work ? 'work' : 'talk'
   const own = activation.modelOverride
   if (own?.mode === 'named') return { slot, pick: copyPick(own) }
   const routed = activation.lane === 'run' && activation.trigger.kind === 'work' && activation.trigger.slot
-    ? customSlotsOf(spec).find((entry) => entry.name === (activation.trigger as { slot?: string }).slot)
+    ? customSlotsOf(spec).find((entry) => entry.name === activation.trigger.slot)
     : undefined
   if (routed) return { slot: `custom:${routed.name}`, pick: routed.pick }
   return { slot, pick: slots[slot] }

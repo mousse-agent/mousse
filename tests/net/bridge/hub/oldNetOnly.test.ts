@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { newId, type NodeDelegation, type Roster } from '../../../../src/shared/net'
+import { NetError, newId, type NodeDelegation, type Roster } from '../../../../src/shared/net'
 import { canonicalJson } from '../../../../src/mms/net/sync/codec'
 import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
 import { validateHubParams } from '../../../../src/mms/bridge/hub/validation'
@@ -218,4 +218,47 @@ it('holds a request to the capabilities signed for the device, and gives no held
   f.targetIdentity.revoke(f.callerNode)
   f.callerIdentity().acceptRoster(f.targetIdentity.roster()!, f.targetKeys.rootKey()!)
   await expect(f.hub().query(id)).rejects.toMatchObject({ code: 'revoked' })
+})
+
+it('puts a list longer than one reply back together from its pages, and refuses one whose pages do not come', async () => {
+  const f = await oldNetFixture()
+  await f.connect()
+  for (let i = 0; i < 140; i++) f.mms.threads.createThread(`Thread ${i} ${'x'.repeat(480)}`)
+  const threads = () => executeBridgeHubLocal(f.hub(), 'bridge.hub.threads', { target: f.targetNode }) as Promise<{ threads: unknown[] }>
+  expect((await threads()).threads).toHaveLength(140)
+  const request = f.targetRpc.request.bind(f.targetRpc)
+  f.targetRpc.request = (header, ...rest) => request(header.method === 'reply.page' ? { ...header, params: { ...(header.params as object), id: 'gone' } } : header, ...rest)
+  await expect(threads()).rejects.toMatchObject({ code: 'snapshot_required' })
+})
+
+it('sends a read again beside its first try still running there, and keeps neither its answer nor its refusal', async () => {
+  const f = await oldNetFixture()
+  await f.connect()
+  f.mms.threads.createThread('First')
+  const id = newId('rpc'),
+    sent: Array<{ id: string; idem?: string }> = []
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const request = f.targetRpc.request.bind(f.targetRpc)
+  f.targetRpc.request = async (header, ...rest) => {
+    sent.push({ id: header.id, idem: header.idem })
+    if (sent.length === 1) await held
+    if (sent.length === 3) throw new NetError('forbidden')
+    return request(header, ...rest)
+  }
+  f.hub().prepare(f.targetNode, 'threads.list', {}, { id, idem: 'list', deadlineMs: 300 })
+  await expect(f.hub().submit(id)).rejects.toMatchObject({ code: 'deadline_exceeded' })
+  const first = { threads: [{ name: 'First' }] }
+  expect(await f.hub().submit(id)).toMatchObject(first)
+  expect(f.caller().state()).toBe('open')
+  await expect(f.hub().submit(id)).rejects.toMatchObject({ code: 'forbidden' })
+  expect(f.hub().status(id)).toMatchObject({ state: 'failed', error: 'forbidden' })
+  expect(await f.hub().submit(id)).toMatchObject(first)
+  expect(f.hub().status(id)).not.toHaveProperty('error')
+  expect(new Set(sent.map((each) => each.id)).size).toBe(4)
+  expect(sent.map((each) => each.idem)).toEqual(['list', undefined, undefined, undefined])
+  const row = f.callerDb().database.prepare('SELECT record FROM net_bridge_hub_requests WHERE id=?').get(id) as { record: string }
+  expect(JSON.parse(row.record)).toMatchObject({ state: 'completed' })
+  expect(row.record).not.toContain('First')
+  release()
 })

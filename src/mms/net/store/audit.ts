@@ -52,7 +52,7 @@ export const BRIDGE_READ_TOTALS_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const PRUNE_EVERY = 50
 /** How long a refusal of the same kind is only counted after its row. */
-export const REFUSED_AGAIN_MS = HOUR_MS
+const REFUSED_AGAIN_MS = HOUR_MS
 
 /**
  * What other computers did on this one (`bridge_audit`), and how much they read (`bridge_audit_reads`).

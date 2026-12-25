@@ -1,5 +1,6 @@
 import { editorSshProblemWords } from './editorSsh'
 import type { EditorConnectionFailure, RemoteOpenResult } from '../../shared/remoteEditor'
+import { ASK_FULL, type AskFull } from './askAccess'
 
 /**
  * Why an editor cannot open a folder of another computer, as the side card says it: one terse line and one
@@ -8,6 +9,8 @@ import type { EditorConnectionFailure, RemoteOpenResult } from '../../shared/rem
  */
 
 export type EditorHelpAction =
+  /** Asks the computer's owner for Full. */
+  | { kind: 'ask'; label: string }
   /** Opens the folder again. */
   | { kind: 'retry'; label: string }
   /** Opens Settings, Devices at that computer. */
@@ -83,21 +86,25 @@ export interface EditorHelpInput {
   message?: string
   /** For `key_refused`: the command that puts this computer's key on the other one. */
   command?: string
+  /** For a refusal of its owner: how it stands with asking for more. */
+  full?: AskFull
+}
+
+/** An editor there takes Full: ask for it, wait for the answer, or open once it is given. */
+function fullHelp(computer: string, full: AskFull | undefined): EditorHelp {
+  if (full === 'waiting') return { message: 'Asked · waiting', tip: `Someone has to say yes on ${computer}.`, actions: [retry] }
+  if (full === 'given') return { message: `${computer} allows it`, actions: [{ kind: 'retry', label: 'Open' }] }
+  return { message: `Needs Full on ${computer}`, actions: [full === 'ask' ? { kind: 'ask', label: ASK_FULL } : { kind: 'devices', label: 'Devices' }] }
 }
 
 /** The state for one failure of the editor connection to `computer`. */
-export function editorConnectionHelp({ failure, computer, platform, message, command }: EditorHelpInput): EditorHelp {
+export function editorConnectionHelp({ failure, computer, platform, message, command, full }: EditorHelpInput): EditorHelp {
   switch (failure) {
     case 'offline':
       return { message: `${computer} offline`, actions: [retry] }
     case 'blocked':
-      return { message: `No access to ${computer} yet`, tip: 'Ask for it in Settings, Devices.', actions: [{ kind: 'devices', label: 'Devices' }] }
     case 'capability':
-      return {
-        message: `Not allowed on ${computer}`,
-        tip: 'Turn on Works on threads for this computer in Settings, Devices, on the computer that manages your devices.',
-        actions: [{ kind: 'devices', label: 'Devices' }]
-      }
+      return fullHelp(computer, full)
     case 'net_off':
       return { message: `Mousse Net off on ${computer}`, tip: `Turn it on in Settings, Devices on ${computer}.`, actions: [retry] }
     case 'no_ssh_server':
@@ -150,13 +157,15 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
 export function helpForOpenResult(
   result: Extract<RemoteOpenResult, { ok: false }>,
   computer: string,
-  platform?: string
+  platform?: string,
+  full?: AskFull
 ): EditorHelp | undefined {
   if (result.reason === 'connection' && result.failure)
     return editorConnectionHelp({
       failure: result.failure,
       computer,
       platform,
+      ...(full ? { full } : {}),
       ...(result.message ? { message: result.message } : {}),
       ...(result.command ? { command: result.command } : {})
     })

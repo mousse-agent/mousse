@@ -141,6 +141,7 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     workspace: job.workspace,
     permissionMode: job.permissionMode,
     permissionCeiling: job.permissionCeiling,
+    starter: job.starter,
     // Made by a bot in a turn held to another device: its runs stay held to that device (`ScheduledJobHeldTo`).
     ...(job.heldTo ? { heldTo: { ...job.heldTo } } : {}),
     createdBy: job.createdBy,

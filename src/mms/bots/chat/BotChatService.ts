@@ -39,12 +39,13 @@ import type { HeardPart } from '../../../shared/heardReply'
 import type { VoiceValues } from '../../../shared/voiceAsk'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
+import type { Starter } from '../../../shared/accessByPerson'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
 import { identityChange, REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
-import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -441,7 +442,7 @@ export class BotChatService {
         const said = wait.messages.flatMap((id) => this.store.message(id) ?? []).filter((row) => !this.store.messageForgotten(botId, row.id))
         if (!said.length) continue
         const prompt = said.map((row) => messageInput({ ...row, questionId: undefined }, (id) => this.store.message(id))).join('\n\n')
-        const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, wait.owner, { spoken: true })
+        const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, wait.owner, { starter: starterOfOwner(wait.owner), spoken: true })
         queued.push({ activationId: wait.activationId, ...(refused ? { refused } : {}), messages: said.map((row) => row.id) })
       }
     })
@@ -775,7 +776,7 @@ export class BotChatService {
    * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
    * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[] }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; starter: Starter }): Promise<{ bot: BotSummary }> {
     // New bot's Extensions step (opt-in, Mousse Extensions Rule 7): installed extensions the owner ticked, approved with
     // the bot's first grant. None ticked: the grant has no `extensions` and hashes as every bot's did before.
     if (input.extensions !== undefined && (!Array.isArray(input.extensions) || input.extensions.length > MAX_NEW_BOT_EXTENSIONS || !input.extensions.every((id) => typeof id === 'string' && botExtensionIdValid(id))))
@@ -850,7 +851,7 @@ export class BotChatService {
     // which the next start takes off (`BotDeviceAccessStore.dropBots`); a retry makes the bot under a new id.
     const held = this.holdNewBot(botId, access)
     try {
-      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen) }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
+      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen), starter: input.starter }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
     } catch (error) {
       // Not published: its choice goes too. Published but a later step failed: the choice stays with the bot.
       if (held && !this.store.registry(botId)) {
@@ -858,7 +859,7 @@ export class BotChatService {
       }
       throw error
     }
-    await this.engine.enqueueChat(botId, key, firstMessagePrompt(description, !named.chosen))
+    await this.engine.finishCreation(key)
     return { bot: this.summaryOf(botId) }
   }
 
@@ -1235,9 +1236,9 @@ export class BotChatService {
    * The owner's Skip on a question in the needs-you slot (`BotEngine.skipQuestion`): it closes, and what asked carries on
    * without the answer. No message is written: the question's bubble says "Skipped".
    */
-  async skipQuestion(input: { botId: string; questionId: string }): Promise<{ question?: BotChatMessage }> {
+  async skipQuestion(input: { botId: string; questionId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
-    await this.engine.skipQuestion(input.botId, input.questionId)
+    await this.engine.skipQuestion(input.botId, input.questionId, starterOfOwner(input.from))
     return this.bubbleOf(input.questionId)
   }
 
@@ -1267,7 +1268,7 @@ export class BotChatService {
     // A question the bot's work waits on: the tap answers the work, which goes on with it; no chat turn starts. Once the
     // work ended (it went on with its default), a late tap is an ordinary reply to the chat (below).
     if (question.lane === 'run') {
-      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId }, [], question, choice.label)
+      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId, from: input.from }, [], question, choice.label)
       if (message && message !== 'chat') return { message, ...this.bubbleOf(question.id) }
       if (!message) {
         const withdrawn = this.store.question(question.id)?.status === 'withdrawn'
@@ -1309,7 +1310,7 @@ export class BotChatService {
    * `input.replyTo`: the bubble the owner replied on, already checked to be this bot's message of this question (the
    * question's own bubble or a nudge of it), kept as their message's quote; a tap quotes the question's bubble.
    */
-  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
+  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string; from: BotOwnerTurn | undefined }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
     if (this.workAnswerMode(question) === 'chat') return 'chat'
     const closed = new Error('question no longer open')
     const toChat = new Error('work ended')
@@ -1333,8 +1334,8 @@ export class BotChatService {
           questionId: current.id
         })
         const answered = mode === 'answer'
-          ? this.engine.answerWorkInTx(current.id, choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id)
-          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id)
+          ? this.engine.answerWorkInTx(current.id, choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id, starterOfOwner(input.from))
+          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id, starterOfOwner(input.from))
         if (!answered) throw closed
         // The owner wrote: the chat turn running now stops its calls known to only read, as for any of their messages.
         this.engine.ownerWroteInTx(input.botId, undefined)
@@ -1430,7 +1431,7 @@ export class BotChatService {
     let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       workSaved = await copyFiles()
-      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id }, workSaved, workQuestion)
+      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id, from: input.from }, workSaved, workQuestion)
       if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
       // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
       if (answered !== 'chat') workSaved = undefined
@@ -1526,7 +1527,7 @@ export class BotChatService {
         if (joined && this.store.narrowOwnerRun(joined, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
         // A voice chat's message that joins a turn asks for a reply read aloud: the turn's steer or start says so, never its text.
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt, input.spoken)
-        else refused = this.engine.queueChatInTx(input.botId, key, prompt, ownTurn, owner, { spoken: input.spoken })
+        else refused = this.engine.queueChatInTx(input.botId, key, prompt, ownTurn, owner, { starter: starterOfOwner(owner), spoken: input.spoken })
         return posted.id
       })
     } catch (error) {
@@ -1647,8 +1648,8 @@ export class BotChatService {
     return this.engine.resumeBrowserAsk(botId, workId, askId)
   }
 
-  reminderSnooze(botId: string, messageId: string, choice: import('../../../shared/bots/personal/chat').BotSnoozeChoice): BotChatMessage {
-    this.engine.snoozeReminder(botId, messageId, choice)
+  reminderSnooze(botId: string, messageId: string, choice: import('../../../shared/bots/personal/chat').BotSnoozeChoice, starter: Starter): BotChatMessage {
+    this.engine.snoozeReminder(botId, messageId, choice, starter)
     return this.engine.chat.toMessage(this.store.message(messageId)!)
   }
 
@@ -2086,7 +2087,7 @@ export class BotChatService {
    */
   async addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string, from?: BotOwnerTurn): Promise<BotDetail> {
     const pick = await this.scheduleChecked(botId, when, prompt, model)
-    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner', false, from)
+    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner', starterOfOwner(from), false, from)
     return this.detailOf(botId)
   }
 
@@ -2306,8 +2307,8 @@ export class BotChatService {
   }
 
   /** `bots.schedules.setPaused`: Pause and Resume on an automation's row, from this computer or another device. */
-  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): BotDetail {
-    if (!this.engine.setSchedulePaused(botId, scheduleId, paused)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean, starter: Starter): BotDetail {
+    if (!this.engine.setSchedulePaused(botId, scheduleId, paused, starter)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
     return this.detailOf(botId)
   }
 

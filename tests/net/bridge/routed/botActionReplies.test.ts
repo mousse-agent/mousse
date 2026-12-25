@@ -6,9 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { getDefaultSettings } from '../../../../src/shared/settings'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { BotChatMessage } from '../../../../src/shared/bots/personal/chat'
-import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
+import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
+import { BotMcp, callForBot } from '../../../../src/mms/bots/mcp/BotMcp'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
 const BOT = 'bot-0123456789ab'
@@ -19,7 +22,7 @@ let f: BotFixture
 let realBot: string
 let daemonHomes: string[] = []
 let check = () => {}
-let answer = vi.fn(async () => ({ status: 'declined' }))
+let answer = vi.fn(async (_input?: unknown) => ({ status: 'declined' }))
 beforeAll(async () => {
   const create = vi.spyOn(MousseMainService, 'create')
   try { t = await linked() } finally {
@@ -39,7 +42,7 @@ beforeAll(async () => {
     filesFolderOf: () => '/no-files',
     actionMessage: () => message,
     actionCheck: () => check(),
-    answerAction: () => answer()
+    answerAction: (input: unknown) => answer(input)
   }
   Object.defineProperty(t.owner, 'personalBots', { value: { service, events: new EventEmitter(), liveActivity: () => undefined }, configurable: true })
   // A bot reaches only its own computer until the owner adds a device to its Devices: the calling device is added.
@@ -205,3 +208,38 @@ it.each(['ready', 'unreachable', 'changed'] as const)('cold admission over the b
     expect(answer).not.toHaveBeenCalled()
   }
 })
+
+it('a Send from another computer, on an action proposed in local chat, starts a turn that is that computer\'s', async () => {
+  f.store.run('DELETE FROM bot_actions')
+  f.store.setPaused(realBot, null)
+  const tool = { configRevision: 'r1', toolName: 'send', providerName: 'mail_send', inputSchema: { type: 'object', properties: {} }, installationId: 'mail', serverId: 'mail', serverName: 'Mail' }
+  const catalog = {
+    ensure: async () => undefined, listed: () => true, listing: () => [{ ...tool, name: 'Mail__send' }],
+    servers: () => [{ installationId: 'mail', serverName: 'Mail', configDigest: 'c1', failing: false, tools: [tool] }]
+  }
+  const mcp = new BotMcp({ enabled: () => true, catalog, manager: { callTool: async () => ({ content: [{ type: 'text', text: 'delivered' }] }) } } as never)
+  f.host.mcp = mcp
+  const settings = getDefaultSettings()
+  settings.experimental.botAsksFirstOff = false
+  f.host.settings = { get: () => settings, set: () => undefined } as never
+  const manifest = { ...f.store.activeGrant(realBot)!.manifest, mcp: [{ serverId: 'mail', tool: 'send', level: 'asks_first' as const }] }
+  f.store.approve(realBot, botManifestDigest(manifest), manifest)
+  // The owner asks for it in this computer's own window; the bot proposes it and its turn ends.
+  await f.bots.service.chatSend({ botId: realBot, text: 'Send it.', clientRequestId: 'here' })
+  const asked = f.store.laneActivations(realBot, 'chat', ['running'])[0]!
+  const talk = await start(f, asked.id)
+  const outcome = await callForBot({ bot: talk.prepared.authority, mcp, name: 'Mail__send', args: { to: 'one@example.test' }, toolCallId: 'c1', signal: new AbortController().signal })
+  expect(outcome.text).toContain('held for your owner')
+  await finish(f, talk.payload)
+  expect(asked.trigger.starter).toBe('local')
+  const held = f.bots.actions.forWork(asked.id)!
+  f.store.run('UPDATE bot_actions SET id = ? WHERE id = ?', ACTION, held.id)
+  message = { ...message, text: 'Review', action: { ...message.action!, args: {}, digest: held.args_digest, status: 'open' } }
+  check = () => f.bots.service.actionCheck({ botId: realBot, actionId: ACTION, digest: held.args_digest, answer: 'send' })
+  answer = vi.fn((input) => f.bots.service.answerAction({ ...input as Parameters<typeof f.bots.service.answerAction>[0], botId: realBot }))
+  expect(await t.session().rpc('bots.actions.answer', { botId: BOT, actionId: ACTION, digest: held.args_digest, answer: 'send' }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 15_000 })).toMatchObject({ status: 'done' })
+  await flush()
+  const result = f.store.listActivations(realBot).find((row) => row.idempotencyKey === `action:${ACTION}`)!
+  expect(result.trigger.starter).toBe(t.callerNode)
+  expect(f.runs.getRun(f.store.dispatch(result.id, 1)!.runId!)!.starter).toBe(t.callerNode)
+}, 60_000)

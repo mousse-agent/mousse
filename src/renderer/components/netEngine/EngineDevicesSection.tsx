@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { plusLinked, type NetEngineRemoval, type NetEngineStatus, type NetEngineWay } from '../../../shared/netEngine/local'
 import type { SshRecordView } from '../../../shared/net/local'
 import { refreshComputers, useComputers } from '../../lib/computers'
-import { canWorkOnThreads, sshRecordFor, workOnThreadsDisclosure, WORKS_ON_THREADS, type Device } from '../../lib/netDevices'
+import { heldDevices, sshRecordFor } from '../../lib/netDevices'
+import { usePeople } from '../../lib/people'
 import { openSettingsSection, takePendingAddDevice, takePendingDevice } from '../../lib/settingsNavigation'
-import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
 import { UndoSetupDialog } from '../devices/SshRecordDialogs'
 import { Modal } from '../ui/Modal'
@@ -14,28 +14,26 @@ import { EnginePlusGroup, EnginePlusOffGroup, PlusSignInError } from './EnginePl
 import { legacyOn, useLegacyNet } from './legacyRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { hostLabel } from './plusRows'
+import { useAskOnPage } from './AskHost'
 import { useEngineStatus } from './useEngineStatus'
 import { plusWhenOn } from './usePlusAccount'
 import { AddDevice } from './page/AddDevice'
-import { deviceAsks, firstAnswer, type DeviceAsk } from './page/asks'
-import { runFix } from './page/Between'
-import { DevicePills, type Pill } from './page/DevicePills'
+import { AskBox } from './page/Ask'
+import { deviceAsks } from './page/asks'
+import { DevicesBody, pageDevices } from './page/DevicesBody'
 import { DevicesHead, FIND_FROM } from './page/DevicesHead'
-import { viewTone, type DeviceView } from './page/deviceView'
-import { sendAnswer } from './page/HereCard'
-import { issueItems } from './page/issueItems'
-import { IssueList } from './page/IssueList'
+import type { DeviceView } from './page/deviceView'
 import { followCards } from './page/cardMotion'
 import { OldNetworking } from './page/OldNetworking'
 import { OpenLinks } from './page/OpenLinks'
 import { PageProvider, type PageApi } from './page/pageApi'
-import { AskView, PairView } from './page/PairView'
+import type { Opened } from './page/People'
+import { HERE } from './page/place'
 import { RemoveCard } from './page/RemoveCard'
-import { seenId, useKeptDevices } from './page/seenDevices'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { useDeviceViews } from './page/useDeviceViews'
-import { RunningDialog } from './page/RunningDialog'
 import { usePageRequests } from './page/usePageRequests'
+import { computerWord } from './page/versions'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
@@ -61,39 +59,43 @@ function removalLine(item: NetEngineRemoval): string | undefined {
   return `${host} drops ${name} when it’s next online.`
 }
 
-const PLATFORM: Record<string, string> = { darwin: 'Mac', win32: 'Windows', linux: 'Linux' }
-
 /**
- * Settings → Devices: this computer and one device face to face, what each may do on the other, and how they connect.
- * One entry per device, whatever pairings with it are stored; what needs the owner is listed above everything.
+ * Settings → Devices: my devices, then each person with theirs, and what is open under its row: a person with what they
+ * may do here, or a device face to face with this computer. What needs the owner is listed above everything.
  */
-export function EngineDevicesSection() {
+export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
+  useAskOnPage()
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1On = legacyOn(legacy.status)
   const v1Ready = v1On && !!legacy.status?.self && legacy.status.keystore === 'unlocked'
   const { devices: nodes, listed } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((state) => state.currentVersion) || undefined
-  const profile = useAppStore((state) => state.profileId)
+  const { people, asked: peopleAsked, read: readPeople } = usePeople()
   const reloadLegacy = legacy.reload
   const reload = useCallback(() => {
     read()
     void refreshComputers()
     void reloadLegacy().catch(() => undefined)
-  }, [read, reloadLegacy])
+    readPeople()
+  }, [read, reloadLegacy, readPeople])
   const { views, held } = useDeviceViews({ status, legacy, nodes, listed, current })
-  const { asking, error, ...requests } = usePageRequests(reload, (node) => views.find((view) => view.node === node)?.name ?? 'This device')
+  const { error, ...requests } = usePageRequests(reload)
   const { act, busy } = requests
 
-  const asks = useMemo(() => deviceAsks(status), [status])
+  const [notNow, setNotNow] = useState<readonly string[]>([])
+  const asks = useMemo(
+    () => deviceAsks(status, heldDevices(legacy.devices)).filter((ask) => !notNow.includes(ask.request)),
+    [status, legacy.devices, notNow]
+  )
   const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
   askedOn.current = new Set(asks.map((ask) => ask.invitation))
-  const [selected, setSelected] = useState<string>()
+  /** What was opened, or closed again; undefined until something was. */
+  const [chosen, setChosen] = useState<Opened | null>()
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string>()
   const [find, setFind] = useState('')
   const [undoing, setUndoing] = useState<{ record: SshRecordView; name: string }>()
-  const [granting, setGranting] = useState<Device>()
   const root = useRef<HTMLDivElement>(null)
   const drawn = !!status || !!legacy.status
   useLayoutEffect(() => (drawn && root.current ? followCards(root.current) : undefined), [drawn])
@@ -122,7 +124,7 @@ export function EngineDevicesSection() {
     const pick = () => {
       const node = takePendingDevice()
       if (!node) return
-      setSelected(node)
+      setChosen({ device: node })
       setAdding(false)
       setRemoving(undefined)
     }
@@ -137,7 +139,7 @@ export function EngineDevicesSection() {
   }, [])
 
   const show = useCallback((node: string) => {
-    setSelected(node)
+    setChosen({ device: node })
     setAdding(false)
     setLink(undefined)
     setWay(undefined)
@@ -157,7 +159,6 @@ export function EngineDevicesSection() {
     show(next)
   }, [here, adding, show])
 
-  const seen = useKeptDevices(profile)
   const updates = useDeviceUpdates(nodes, current, reload)
   const cutOff = (status?.devices ?? [])
     .filter((device) => device.needsUpdate)
@@ -178,77 +179,31 @@ export function EngineDevicesSection() {
   }, [follow])
 
   const page: PageApi = {
+    place: HERE,
+    can: () => true,
     status,
+    people,
     current,
-    platform: PLATFORM[window.mousse?.platform ?? ''] ?? '',
+    platform: computerWord(window.mousse?.platform),
     ...requests,
     pair: openAdd,
     remove: (node) => {
       setAdding(false)
-      setSelected(node)
+      setChosen({ device: node })
       setRemoving(node)
     },
     thisComputer: (anchor) => openSettingsSection('this-computer', anchor),
     reload
   }
-  if (!status && !legacy.status) return null
+  if ((!status && !legacy.status) || !peopleAsked) return null
 
-  const answer = (ask: DeviceAsk, yes: boolean) => {
-    if (yes) follow()
-    void sendAnswer(page, ask, yes && firstAnswer(ask))
-  }
-  const fix = (view: DeviceView) => runFix(page, view)
-  // The pairing a device was opened by may since be kept under another one of the same device.
-  const chosen = views.find((view) => view.node === selected || (selected && view.others.includes(selected)))
-  const asked = asks.find((ask) => ask.node === selected)
-  const node = chosen?.node ?? asked?.node ?? views[0]?.node ?? asks[0]?.node
-  const open = adding ? undefined : node
-  const items = issueItems({
-    page,
-    views,
-    // The one that is open asks right there.
-    asks: asks.filter((ask) => ask.node !== open),
-    now: Date.now(),
-    seen: {
-      isKept: (view) => seen.isKept(seenId(view), view.lastSeenAt),
-      keep: (view) => seen.keep(seenId(view))
-    },
-    open: show,
-    answer,
-    fix
-  })
-
-  const askOf = new Map(asks.map((ask) => [ask.node, ask]))
-  const pills: Pill[] = [
-    ...asks
-      .filter((ask) => ask.kind !== 'access')
-      .map((ask): Pill => ({
-        node: ask.node,
-        name: ask.name,
-        phone: ask.phone,
-        tone: ask.letting ? 'off' : 'ask',
-        status: ask.letting ? 'being let in' : 'wants to use this computer',
-        fromAccount: ask.kind === 'account'
-      })),
-    ...views.map((view): Pill => ({
-      node: view.node,
-      name: view.name,
-      phone: view.phone,
-      tone: viewTone(view, askOf.has(view.node)),
-      status: view.line.text,
-      fromAccount: view.fromAccount
-    }))
-  ]
-  const wanted = find.trim().toLowerCase()
-  const shown = wanted ? pills.filter((pill) => pill.name.toLowerCase().includes(wanted)) : pills
-  const view = views.find((item) => item.node === node)
-  const ask = node ? askOf.get(node) : undefined
+  const count = pageDevices(people, views).all.length
   // One that waits for a yes on the old networking has no page of its own to remove it on.
   const heldRemoval = removing ? held.find((item) => item.node === removing) : undefined
-  const addPage = on && !notInBuild && !!status?.on && (adding || pills.length === 0)
+  const addPage = on && !notInBuild && !!status?.on && (adding || !count)
   // Before the first device, Add a device is the page's body, and what needs the owner, their Mousse ID and a phone they
   // turned away stay around it (signed out, Add a device shows Sign in itself). Opened by the button, it is the whole page.
-  const addOnly = addPage && pills.length > 0
+  const addOnly = addPage && count > 0
   const removals = (status?.on ? (status.removals ?? []) : []).flatMap((item) => {
     const line = removalLine(item)
     return line ? [{ key: `${item.host}-${item.removed}`, line }] : []
@@ -261,14 +216,23 @@ export function EngineDevicesSection() {
     await saveDeviceNickname(target, name)
     reload()
   }
-  const record = view && (view.legacy ? sshRecordFor(view.legacy, legacy.ssh) : undefined)
-  const keepsList = !!legacy.status?.self?.isAuthority
+  // What only this computer's own page knows of a device, or can do.
+  const extra = (view: DeviceView) => {
+    const record = view.legacy && sshRecordFor(view.legacy, legacy.ssh)
+    return {
+      update: updates.updateOf(view, record),
+      record,
+      onRename: rename,
+      onUndoSetup: (found: SshRecordView) => setUndoing({ record: found, name: view.name })
+    }
+  }
 
   return (
     <PageProvider value={page}>
       <div ref={root} className="dp" data-settings-anchor="devices-list">
         <DevicesHead
-          find={pills.length >= FIND_FROM && !addPage ? { text: find, onText: setFind } : undefined}
+          computerMenu={computerMenu}
+          find={count >= FIND_FROM && !addPage ? { text: find, onText: setFind } : undefined}
           onAdd={on && !notInBuild && !addPage ? openAdd : undefined}
           addDisabled={!status?.on}
         />
@@ -282,69 +246,84 @@ export function EngineDevicesSection() {
             {error}
           </p>
         )}
-        {!addOnly && <IssueList items={items} busy={busy} onOpen={show} />}
-        <OldNetworking legacy={legacy} onUndo={(found, name) => setUndoing({ record: found, name })} />
-        {addOnly || (addPage && !plusLinked(status?.plus)) ? null : status?.on && status.plus?.configured ? (
-          <EnginePlusGroup status={status} read={read} />
-        ) : (
-          plusWhenOn(status) && <EnginePlusOffGroup read={read} />
-        )}
-        <PlusSignInError />
-        {!on && !notInBuild && (
-          <section className="dp-off">
-            <b>Networking is off</b>
-            <p className="dp-muted">Nothing can reach this computer, and it can’t use other devices. Devices you paired stay saved.</p>
-            <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void act('netEngine.enable', {})}>
-              Turn on
-            </button>
-          </section>
-        )}
-        {addPage ? (
-          <AddDevice
-            status={status!}
-            first={pills.length === 0}
-            initialLink={link}
-            initialWay={way}
-            mine={views.filter((item) => item.fromAccount)}
-            asked={askedOn}
-            onOpen={show}
-            signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}
-            onBack={() => {
-              before.current = undefined
-              setAdding(false)
-              setLink(undefined)
-              setWay(undefined)
-            }}
-          />
-        ) : (
-          <>
-            {pills.length > 0 && <DevicePills pills={shown} selected={node} onSelect={show} />}
-            {heldRemoval ? (
-              <RemoveCard key={heldRemoval.node} view={heldRemoval} onClose={() => setRemoving(undefined)} />
-            ) : view ? (
-              <PairView
-                view={view}
+        {asks.map((ask) =>
+          ask.letting ? (
+            <p key={ask.request} className="dp-note">
+              <span>You let {ask.name} in. It shows up as soon as it’s connected.</span>
+              {ask.invitation && (
+                <button type="button" className="dp-text" disabled={busy} onClick={() => void act('netEngine.invite.cancel', { invitation: ask.invitation })}>
+                  Cancel
+                </button>
+              )}
+            </p>
+          ) : (
+            <section key={ask.request} className="dp-ask" aria-label={ask.name}>
+              <AskBox
                 ask={ask}
-                update={updates.updateOf(view, record)}
-                record={record}
-                removing={removing === view.node}
-                onRemoving={(next) => setRemoving(next ? view.node : undefined)}
-                onRename={rename}
-                onUndoSetup={(found) => setUndoing({ record: found, name: view.name })}
-                onWorksOnThreads={
-                  view.legacy && keepsList && canWorkOnThreads(view.legacy)
-                    ? (next) =>
-                        next
-                          ? setGranting(view.legacy)
-                          : void act('bridge.setCaps', { node: view.node, caps: view.legacy!.caps.filter((cap) => cap !== WORKS_ON_THREADS) })
-                    : undefined
-                }
+                people={people}
+                status={status}
+                {...(ask.kind === 'held'
+                  ? ask.joined || !legacy.status?.self?.isAuthority
+                    ? { noWords: 'Not now', onNo: () => setNotNow((now) => [...now, ask.request]) }
+                    : { noWords: 'Remove…', onNo: () => page.remove(ask.node) }
+                  : {})}
+                onDone={(yes) => {
+                  if (yes) follow()
+                  reload()
+                }}
               />
-            ) : (
-              ask && <AskView key={ask.node} ask={ask} />
-            )}
-          </>
+            </section>
+          )
         )}
+        <DevicesBody
+          views={views}
+          asking={new Set(asks.map((ask) => ask.node))}
+          notices={!addOnly}
+          chosen={chosen}
+          onChoose={setChosen}
+          removing={removing}
+          onRemoving={setRemoving}
+          find={find}
+          extra={extra}
+          instead={
+            addPage ? (
+              <AddDevice
+                status={status!}
+                first={!count}
+                initialLink={link}
+                initialWay={way}
+                mine={views.filter((item) => item.fromAccount)}
+                asked={askedOn}
+                onOpen={show}
+                signIn={status!.plus?.configured ? <EnginePlusGroup status={status!} read={read} /> : undefined}
+                onBack={() => {
+                  before.current = undefined
+                  setAdding(false)
+                  setLink(undefined)
+                  setWay(undefined)
+                }}
+              />
+            ) : undefined
+          }
+        >
+          <OldNetworking legacy={legacy} onUndo={(found, name) => setUndoing({ record: found, name })} />
+          {addOnly || (addPage && !plusLinked(status?.plus)) ? null : status?.on && status.plus?.configured ? (
+            <EnginePlusGroup status={status} read={read} />
+          ) : (
+            plusWhenOn(status) && <EnginePlusOffGroup read={read} />
+          )}
+          <PlusSignInError />
+          {!on && !notInBuild && (
+            <section className="dp-off">
+              <b>Networking is off</b>
+              <p className="dp-muted">Nothing can reach this computer, and it can’t use other devices. Devices you paired stay saved.</p>
+              <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void act('netEngine.enable', {})}>
+                Turn on
+              </button>
+            </section>
+          )}
+          {heldRemoval && !addPage && <RemoveCard key={heldRemoval.node} view={heldRemoval} onClose={() => setRemoving(undefined)} />}
+        </DevicesBody>
         {status && <OpenLinks status={status} />}
         {!addOnly &&
           blocked.map((phone) => (
@@ -370,34 +349,8 @@ export function EngineDevicesSection() {
         </Modal>
       )}
       {updates.dialogs}
-      {asking && <RunningDialog ask={asking} />}
       {undoing && (
         <UndoSetupDialog record={undoing.record} name={undoing.name} onClose={() => setUndoing(undefined)} onDone={reload} />
-      )}
-      {granting && (
-        <Modal
-          open
-          title={`Let ${granting.name} work on threads here?`}
-          onClose={() => setGranting(undefined)}
-          footer={
-            <button
-              type="button"
-              className="settings-btn ui-btn-primary"
-              disabled={busy}
-              onClick={() => {
-                const device = granting
-                setGranting(undefined)
-                void act('bridge.setCaps', { node: device.node, caps: [...device.caps, WORKS_ON_THREADS] })
-              }}
-            >
-              Turn on
-            </button>
-          }
-        >
-          <div className="devices-dialog">
-            <p>{workOnThreadsDisclosure(granting.name, granting.policy?.maxPermissionMode)}</p>
-          </div>
-        </Modal>
       )}
     </PageProvider>
   )

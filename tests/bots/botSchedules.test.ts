@@ -82,13 +82,13 @@ describe('bot schedules in the shared scheduler', () => {
   it('an edit from the Automations page keeps Who, Where and May the bot\'s', async () => {
     await scheduled()
     const job = f.scheduler.getJob(entry().jobId)!
-    expect(() => f.book.update(job, { selection: { instanceId: 'claude', llmProvider: 'claude', model: 'opus' } })).toThrow(/stay the bot's/)
-    expect(() => f.book.update(job, { projectId: 'p1' })).toThrow(/stay the bot's/)
-    expect(() => f.book.update(job, { permissionMode: 'full' })).toThrow(/stay the bot's/)
-    expect(() => f.book.update(job, { prompt: '/release-notes' })).toThrow(/workflow/)
-    expect(() => f.book.update(job, { schedule: { kind: 'once', runAt: iso(T0 - MIN) } })).toThrow(/in the past/)
-    expect(() => f.book.update(job, { schedule: { kind: 'interval', minutes: 0 } })).toThrow(/at least 1/)
-    f.book.update(job, { name: 'Tidy up', prompt: 'Tidy the blog.', tellMe: 'problems' })
+    expect(() => f.book.update(job, { selection: { instanceId: 'claude', llmProvider: 'claude', model: 'opus' } }, 'local')).toThrow(/stay the bot's/)
+    expect(() => f.book.update(job, { projectId: 'p1' }, 'local')).toThrow(/stay the bot's/)
+    expect(() => f.book.update(job, { permissionMode: 'full' }, 'local')).toThrow(/stay the bot's/)
+    expect(() => f.book.update(job, { prompt: '/release-notes' }, 'local')).toThrow(/workflow/)
+    expect(() => f.book.update(job, { schedule: { kind: 'once', runAt: iso(T0 - MIN) } }, 'local')).toThrow(/in the past/)
+    expect(() => f.book.update(job, { schedule: { kind: 'interval', minutes: 0 } }, 'local')).toThrow(/at least 1/)
+    f.book.update(job, { name: 'Tidy up', prompt: 'Tidy the blog.', tellMe: 'problems' }, 'local')
     expect(entry()).toMatchObject({ name: 'Tidy up', prompt: 'Tidy the blog.', tellMe: 'needs_you' })
     // The bot's own list shows the same record.
     expect(f.bots.listSchedules(botId)).toEqual([{ scheduleId: entry().scheduleId, label: 'every 5 minutes', nextAt: iso(T0 + 5 * MIN) }])
@@ -115,7 +115,7 @@ describe('bot schedules in the shared scheduler', () => {
     f.scheduler.pauseJob(entry().jobId)
     expect(entry().paused).toBe(true)
     expect((await f.tickSchedules(new Date(T0 + 30 * MIN))).inserted).toEqual([])
-    f.scheduler.resumeJob(entry().jobId)
+    f.scheduler.resumeJob(entry().jobId, 'local')
     expect(entry()).toMatchObject({ paused: false })
   })
 
@@ -138,7 +138,7 @@ describe('bot schedules in the shared scheduler', () => {
 })
 
 describe('a bot automation\'s request URL and one-time run, held until the bot can take them', () => {
-  const ownerAdds = (when: BotJobWhen, prompt = 'Look at {{body.title}}.') => f.book.add(botId, { when, prompt }, 'owner')
+  const ownerAdds = (when: BotJobWhen, prompt = 'Look at {{body.title}}.') => f.book.add(botId, { when, prompt }, 'owner', { starter: 'local' })
   const hooked = () => {
     const added = ownerAdds({ kind: 'manual' })
     f.jobStore.setWebhookTrigger(added.jobId, { scheme: 'mousse', secretRef: `scheduled-webhook-${added.jobId}`, createdAt: iso(T0) })
@@ -194,13 +194,13 @@ describe('a bot automation\'s request URL and one-time run, held until the bot c
     await f.bots.reconcileOnStartup()
     const runAt = f.clock.now + 60 * MIN
     const added = ownerAdds({ kind: 'once', runAt: iso(runAt) }, 'Tidy the site.')
-    f.scheduler.triggerJob(added.jobId)
+    f.scheduler.triggerJob(added.jobId, 'local')
     const [early] = (await f.tickSchedules(new Date(Date.now() + 1000))).inserted
     expect(early).toBeDefined()
     await runDispatch(f, early!, 1, { text: 'Tidied.' })
     expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null })
     f.scheduler.pauseJob(added.jobId)
-    f.scheduler.resumeJob(added.jobId)
+    f.scheduler.resumeJob(added.jobId, 'local')
     expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null, enabled: true })
     expect((await f.tickSchedules(new Date(runAt + MIN))).inserted).toEqual([])
   })

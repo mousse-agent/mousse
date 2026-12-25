@@ -6,7 +6,6 @@ import type { AccessThere } from '../../shared/netEngine/deviceAccess'
 import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
-import { describePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
 import { compareVersions, isDevBuild } from '../../shared/net/version'
 import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
@@ -96,14 +95,6 @@ export function connectStep(device: Pick<Device, 'connection' | 'routeHeld' | 'n
 export const WORKS_ON_THREADS: NodeCapability = 'settings'
 
 /**
- * What turning on "Works on threads" for a computer, or marking a device as a computer, opens. This computer
- * holds the grant itself when it manages the devices, so the reach is in both directions.
- */
-export function workOnThreadsDisclosure(name: string, mode: PermissionMode = 'accept_edits'): string {
-  return `${name} will be able to run and change threads on this computer, up to ${describePermissionMode(mode)}: it can read their transcripts, files and Git state, start turns, answer approvals, and commit and push with this computer's sign-ins. This computer can do the same on ${name}. Terminals stay off. You can limit or block ${name} in Devices.`
-}
-
-/**
  * Why a join failed, with the one thing to do next. The daemon names the reason and the other
  * computer in the error's details; a daemon from before them sends only the code.
  */
@@ -131,11 +122,6 @@ export function joinErrorWords(error: { code?: unknown; details?: unknown; messa
   return serviceFailureLine(error) ?? String(error.message ?? error.code ?? 'The connection failed.')
 }
 
-/** Words for a capability in the device line; `settings` is "work on threads". */
-export function capabilityLabel(cap: NodeCapability): string {
-  return cap === WORKS_ON_THREADS ? 'work on threads' : cap
-}
-
 /** Whether the device holds the signed grant to work on threads. */
 export function worksOnThreads(device: Pick<Device, 'caps'>): boolean {
   return device.caps.includes(WORKS_ON_THREADS)
@@ -154,11 +140,6 @@ export function providerComputers(devices: readonly Device[]): Array<{ node: str
   return devices
     .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
     .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
-}
-
-/** Only a device recorded as a computer can be given "Works on threads". */
-export function canWorkOnThreads(device: Pick<Device, 'kind'>): boolean {
-  return device.kind === 'computer'
 }
 
 const ROUTE_LABELS: Record<string, string> = {
@@ -185,7 +166,7 @@ export function lastSeenLabel(lastSeenAt: number | undefined, now: number): stri
 
 const INCOMPATIBLE = new Set(['incompatible_peer', 'unsupported_version'])
 
-export function isIncompatible(device: Device): boolean {
+export function isIncompatible(device: Pick<Device, 'state' | 'error'>): boolean {
   return device.state !== 'open' && !!device.error && INCOMPATIBLE.has(device.error)
 }
 
@@ -196,7 +177,9 @@ export function isIncompatible(device: Device): boolean {
  */
 export function versionTag(
   device: Pick<Device, 'name' | 'version' | 'olderThanThis' | 'newerThanThis' | 'otherChannel' | 'update'>,
-  current?: string
+  current?: string,
+  /** The computer it is set beside. */
+  here = 'this computer'
 ): { label: 'Behind' | 'Newer' | 'Nightly' | 'Stable'; detail: string } | undefined {
   const label = device.otherChannel
     ? (device.update?.channel ?? (device.version ? channelForVersion(device.version) : undefined)) === 'nightly'
@@ -211,14 +194,14 @@ export function versionTag(
   const runs = device.version
     ? `${device.name} runs ${device.version}${device.update ? ` (${device.update.channel})` : ''}`
     : `${device.name} runs a Mousse too old to say its version`
-  const here = current ? `, this computer ${current}` : ''
+  const beside = current ? `, ${here} ${current}` : ''
   const update = device.update
   const how = !update
     ? ''
     : update.self
       ? ' It updates itself.'
       : ` It can't update itself${update.reason ? `: ${update.reason.replace(/\.$/, '')}` : ''}.`
-  return { label, detail: `${runs}${here}.${how}` }
+  return { label, detail: `${runs}${beside}.${how}` }
 }
 
 /** The user's other computers that are online now and run an older Mousse than this one, each once. */
@@ -254,33 +237,6 @@ export function isBehind(device: Pick<Device, 'version' | 'olderThanThis'>, targ
   return !isDevBuild(device.version) && compareVersions(device.version, target) === -1
 }
 
-/** The version as shown; a device too old to report one says so. */
-export function versionLabel(device: Device): string | undefined {
-  return device.version ?? (device.olderThanThis ? 'older version' : undefined)
-}
-
-/** One line under a device's name, for example `Online · via SSH · 0.1.3 · can read, chat`. */
-export function deviceLine(device: Device, now: number): string {
-  const parts = [device.state === 'open' ? 'Online' : device.state === 'connecting' ? 'Connecting' : 'Offline']
-  if (isIncompatible(device)) parts.push('incompatible version')
-  if (device.state === 'open' && device.route?.transport) parts.push(`via ${routeLabel(device.route.transport)}`)
-  if (device.state !== 'open') {
-    const seen = lastSeenLabel(device.lastSeenAt, now)
-    if (seen) parts.push(seen)
-  }
-  const version = versionLabel(device)
-  if (version) parts.push(version)
-  if (device.caps.length) parts.push(`can ${device.caps.map(capabilityLabel).join(', ')}`)
-  // What this computer lets the device do here: shown for a computer that works on threads, so the defaults are not a secret.
-  if (device.policy && !device.policy.blocked && isComputer(device) && worksOnThreads(device))
-    parts.push(`highest mode here: ${describePermissionMode(device.policy.maxPermissionMode)}`, device.policy.terminal ? 'terminals on' : 'terminals off')
-  // Editor connections are shell access too, so when they are on the line says so (off is the default and stays unsaid).
-  if (device.policy && !device.policy.blocked && isComputer(device) && worksOnThreads(device) && device.policy.editor)
-    parts.push('editor connections on')
-  if (device.policy?.blocked) parts.push('blocked on this computer')
-  return parts.join(' · ')
-}
-
 /**
  * This computer's device pass lapsed (it was away too long): its own connections fail with
  * `bad_delegation`, or another computer refuses it for that. It comes back by itself once the
@@ -291,31 +247,20 @@ export function passLapsed(status?: Pick<NetStatus, 'error' | 'peers'>): boolean
   return status.error === 'bad_delegation' || (status.peers ?? []).some((peer) => peer.error === 'bad_delegation')
 }
 
-/**
- * A device's state on this computer, for its row: connected here, held (it came in by a connect link and waits for
- * Allow), or not connected. A daemon from before the record sends none.
- */
-export type DeviceConnectionState = 'connected' | 'held' | 'not_connected'
-export function connectionState(device: Pick<Device, 'connection'>): DeviceConnectionState | undefined {
-  if (device.connection === undefined) return undefined
-  return device.connection === 'connected' || device.connection === 'held' ? device.connection : 'not_connected'
+/** A device that waits for Allow, and which side this computer is on: it made the link (`maker`) or joined through it. */
+export interface HeldDevice {
+  device: Device
+  side: 'maker' | 'joiner'
 }
-
-/** The held devices, each with which side this computer is on: it made the link (`maker`) or joined through it. */
-export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'maker' | 'joiner' }> {
+export function heldDevices(devices: Device[]): HeldDevice[] {
   return devices
     .filter((device) => !device.self && !device.revoked && device.connection === 'held')
     // Only a computer that joined holds the one that keeps the list.
     .map((device) => ({ device, side: device.keeper ? 'joiner' as const : 'maker' as const }))
 }
 
-/** What Allow does, for its tooltip. */
-export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
-  return `Allow connects ${name} here. It can read this computer’s threads.`
-}
-
 /** Hover text: the connection in use and every known route with its last result. */
-export function routeDetails(device: Device): string {
+export function routeDetails(device: Pick<Device, 'state' | 'route' | 'routes'>): string {
   const lines: string[] = []
   if (device.state === 'open' && device.route) {
     const how = device.route.direction === 'in' ? 'connected to this computer' : 'this computer connected'

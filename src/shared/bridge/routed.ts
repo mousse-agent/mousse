@@ -1133,6 +1133,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
   'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
   'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
+  // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
+  'devices.read': read('computer', [], KEYS, { version: 3 }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
@@ -1347,17 +1350,18 @@ export interface RoutedPaged {
   sha256: string
 }
 export type RoutedPagedReply = { ok: true; paged: RoutedPaged }
-export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply => {
-  if (!value || typeof value !== 'object') return false
-  const reply = value as { ok?: unknown; paged?: Partial<RoutedPaged> }
+/** Whether an answer says where its pages are: the phone API's, which has no `ok`, or a routed one. */
+export const isPagedAnswer = (value: unknown): value is { paged: RoutedPaged } => {
+  const paged = (value as { paged?: Partial<RoutedPaged> } | null | undefined)?.paged
   return (
-    reply.ok === true &&
-    typeof reply.paged?.id === 'string' &&
-    Number.isSafeInteger(reply.paged.bytes) &&
-    Number.isSafeInteger(reply.paged.pages) &&
-    typeof reply.paged.sha256 === 'string'
+    typeof paged?.id === 'string' &&
+    Number.isSafeInteger(paged.bytes) &&
+    Number.isSafeInteger(paged.pages) &&
+    typeof paged.sha256 === 'string'
   )
 }
+export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
+  isPagedAnswer(value) && (value as { ok?: unknown }).ok === true
 
 /**
  * A paged reply read whole on the bulk lane: `mousse.blob` with `{ t: 'reply', id }` (the paged reply's `id`) answers

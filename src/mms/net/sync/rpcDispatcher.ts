@@ -360,7 +360,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const alias = this.alias(id, peer)
     if (!alias) throw new NetError('outcome_uncertain')
     this.options.gate?.(alias.method, peer)
-    this.authorize(alias.method, peer, alias.capability)
+    // A read keeps no result; one of an older build stays where it is until it expires.
+    if (!this.authorize(alias.method, peer, alias.capability).mutating) throw new NetError('outcome_uncertain')
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
     const execution = alias.execution as ExecutionRecord['id']
     const method = this.registry.get(alias.method)

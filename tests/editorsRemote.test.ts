@@ -310,14 +310,14 @@ describe('opening a folder of another computer', () => {
         expect(await openRemoteInEditor(id, threadId, f.ask, f.io), id).toEqual({ ok: true, via: { path: 'direct', transport: 'direct' } })
         expect(f.asked, id).toEqual(['net.ssh.target', 'net.editor.ssh.status', 'editor.folder', 'net.editor.alias', 'net.editor.probe', 'net.editor.ssh.prepare'])
         expect(f.launched, id).toEqual([[opened]])
-        const off = setup({ detected: editors, probe: refused({ ok: false, reason: 'editor_off', message: 'off' }) })
-        expect(await openRemoteInEditor(id, threadId, off.ask, off.io), id).toMatchObject({ ok: false, failure: 'editor_off' })
+        const off = setup({ detected: editors, probe: refused({ ok: false, reason: 'capability', message: 'off' }) })
+        expect(await openRemoteInEditor(id, threadId, off.ask, off.io), id).toMatchObject({ ok: false, failure: 'capability' })
         expect(off.launched, id).toEqual([])
       }
     })
 
     it.each([
-      ['editor_off', 'editor connections are off'],
+      ['capability', 'not allowed to work'],
       ['timeout', 'did not answer']
     ] as const)('%s: starts no editor and leaves the user’s ~/.ssh/config alone', async (reason, message) => {
       const f = setup({ probe: refused({ ok: false, reason, message }) })
@@ -351,12 +351,12 @@ describe('opening a folder of another computer', () => {
       expect(await openRemoteInEditor('vscode', threadId, other.ask, other.io)).toMatchObject({ ok: true, advice: { failure: 'ssh_failed', message: 'Connection reset by peer' } })
     })
 
-    it('says a computer that stopped allowing editor connections is refused, also when an earlier open went through', async () => {
+    it('says a computer that no longer gives Full is refused, also when an earlier open went through', async () => {
       const f = setup()
       expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toMatchObject({ ok: true })
-      const off = setup({ probe: refused({ ok: false, reason: 'editor_off', message: 'off' }) })
+      const off = setup({ probe: refused({ ok: false, reason: 'capability', message: 'off' }) })
       off.io.signedIn.add(node)
-      expect(await openRemoteInEditor('vscode', threadId, off.ask, off.io)).toMatchObject({ ok: false, failure: 'editor_off' })
+      expect(await openRemoteInEditor('vscode', threadId, off.ask, off.io)).toMatchObject({ ok: false, failure: 'capability' })
       expect(off.launched).toEqual([])
     })
 
@@ -364,7 +364,8 @@ describe('opening a folder of another computer', () => {
       for (const [error, failureReason] of [
         [router('computer_offline'), 'offline'],
         [router('computer_forbidden', { reason: 'blocked' }), 'blocked'],
-        [router('computer_forbidden', { reason: 'capability' }), 'capability'],
+        [router('computer_forbidden', { reason: 'off' }), 'blocked'],
+        [router('computer_forbidden', { reason: 'read_only' }), 'capability'],
         [router('computer_outdated'), 'unsupported'],
         [router('rate_limited'), 'rate_limited'],
         [router('deadline_exceeded'), 'timeout']

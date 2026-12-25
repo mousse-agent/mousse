@@ -386,7 +386,7 @@ describe('new thread settings row', () => {
 
   it('names a computer that gives this one no access, and a press opens its card, where it can be asked', () => {
     const onSelect = vi.fn()
-    const mini: Device = { ...computer('n-mini', 'Mac mini'), there: { kind: 'level', level: 'off', isMe: false, raise: ['full'], ask: { state: 'none' } } }
+    const mini: Device = { ...computer('n-mini', 'Mac mini'), there: { kind: 'level', level: 'off', isMe: false, raise: ['read', 'full'], ask: { state: 'none' } } }
     renderSettings({ worktreeEnabled: false }, { ...deviceProps([mini]), onSelect })
     act(() => computerButton()!.click())
     const row = document.querySelector<HTMLButtonElement>('[role="menu"][aria-label="Run on"] [data-node="n-mini"]')!
