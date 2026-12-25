@@ -1,6 +1,6 @@
 /**
  * bots.db v16 → v17 → now: the device a held call was answered from (`answered_from_json`), and whose a waiting reminder
- * is. v17 kept the device and its limit with a reminder (`device_json`); what a person may do is theirs now, so v30 keeps
+ * is. v17 kept the device and its limit with a reminder (`device_json`); what a person may do is theirs now, so v31 keeps
  * only that it is theirs. Real SQLite, no engine.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -40,7 +40,7 @@ it('opening a v16 bots.db with reminders keeps them: who started one was not kep
 it('a waiting reminder held to a device is that device\'s person\'s, and no limit is kept with it', () => {
   const home = folder()
   const db = new ProfileDatabase({ profileHome: home, name: 'bots' })
-  db.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 29))
+  db.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 30))
   const phone = `nod_${'7'.repeat(26)}`
   const saved = { phone: JSON.stringify({ limit: 'ask', node: phone }), nodeless: '{"limit":"ask"}', broken: '{limit', mine: null }
   for (const [id, device] of Object.entries(saved))
