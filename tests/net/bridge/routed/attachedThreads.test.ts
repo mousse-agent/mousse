@@ -360,6 +360,12 @@ describe('a thread of another computer that cannot be read', () => {
     expect(read.offline).toBeUndefined()
   })
 
+  it('says busy at once when its computer is too busy and the thread is not here yet', async () => {
+    const t = setup()
+    t.call.mockRejectedValue(translateNetError(new NetError('rate_limited'), { node: NODE, name: 'Studio' }))
+    await expect(t.read()).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
   it('a read made while it is being opened again hears how that goes, not why the time before failed', async () => {
     const t = setup()
     t.views.refusals.push(new NetError('internal'))
