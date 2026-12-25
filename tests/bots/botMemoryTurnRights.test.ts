@@ -156,7 +156,7 @@ it('a schedule\'s run has the right of whoever wrote the words it runs, also whe
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
   const { jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
-  const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, editor)
+  const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, 'local', editor)
   const runs = () => f!.store.listActivations(botId).filter((row) => row.trigger.kind === 'schedule')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => [row.trigger.input, !row.readOutside])
   const due = async () => {

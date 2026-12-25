@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { SQLOutputValue } from 'node:sqlite'
+import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
 import { isStricter, type PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
@@ -79,6 +80,8 @@ export type RunCommand =
   | {
       kind: 'send'
       threadId: string
+      /** Who started it: whoever sent it, or for work a run makes, who started that run. */
+      starter: Starter
       clientRequestId: string
       source: string
       userMessageId?: string
@@ -343,6 +346,8 @@ export interface DelegationRequest {
   model?: string
   effort?: string
   role?: string
+  /** Who asked for a person's review from the app (`fork.origin` `direct`). Any other task is its parent run's. */
+  startedBy?: Starter
   workspace: 'isolated' | 'shared'
   /**
    * A read-only child (`delegate_task` `readOnly`): it works in the parent's folder (`workspace: 'shared'`) with the
@@ -1344,6 +1349,8 @@ un_time_limits). */
     }
     const run = store.createRun({
       threadId,
+      // Which run started the background work a restart cut off isn't recorded: it has a starter only where all runs have the same.
+      starter: cutOff ? cutOff.starter : commonStarter(store.listRuns(threadId).map((entry) => entry.starter)),
       source: RESTART_SOURCE,
       clientRequestId: `restart:${continuationOf ?? `${threadId}:epoch:${epoch}`}`,
       ...(Object.keys(outcome).length ? { outcome } : {})
@@ -1723,6 +1730,7 @@ un_time_limits). */
         if (!depths.has(delegation.parentThreadId) && delegation.parentThreadId !== request.requesterThreadId)
           this.inbox.append({
             threadId: delegation.parentThreadId,
+            starter: this.store.starterOf(delegation.childRunId),
             runId: delegation.parentRunId,
             kind: 'reconcile_notice',
             payload: { kind: 'delegation_stopped', delegationId: delegation.delegationId, childThreadId: delegation.childThreadId }
@@ -2104,6 +2112,7 @@ un_time_limits). */
       })
     const child = this.store.createRun({
       threadId: childThreadId,
+      starter: input.fork?.origin === 'direct' ? readStarter(input.startedBy) : this.store.starterOf(input.parentRunId),
       source: 'delegation',
       clientRequestId: `${input.clientRequestId}:child`,
       // The subagent's task is part of the chain of the run that delegated it.
@@ -2185,7 +2194,7 @@ un_time_limits). */
       return this.store.db.transaction(() => {
         this.checkFollowUp(input.childThreadId, input.delegation)
         const tracked = input.delegation
-        const run = this.store.createRun({ threadId: input.childThreadId, source: 'delegation', clientRequestId: input.clientRequestId, outcome: { agentChain: chainIdOf(this.store, input.delegation.parentRunId) } })
+        const run = this.store.createRun({ threadId: input.childThreadId, starter: this.store.starterOf(tracked.parentRunId), source: 'delegation', clientRequestId: input.clientRequestId, outcome: { agentChain: chainIdOf(this.store, input.delegation.parentRunId) } })
         const delegation = this.delegations.create({
           parentRunId: tracked.parentRunId,
           parentThreadId: tracked.parentThreadId,
@@ -2564,7 +2573,7 @@ un_time_limits). */
    * overwrite the active session checkpoint.
    */
   async runCompaction(
-    input: { threadId: string; instanceId: string; clientRequestId?: string },
+    input: { threadId: string; instanceId: string; starter: Starter; clientRequestId?: string },
     compact: (ctx: {
       run: RunRecord
       attemptId: string
@@ -2585,7 +2594,7 @@ un_time_limits). */
     let status: 'compacted' | 'unchanged' | 'stopped' = 'unchanged'
     try {
       const { runId } = await this.runLocalAction(
-        { threadId: input.threadId, source: 'compact', clientRequestId: input.clientRequestId },
+        { threadId: input.threadId, source: 'compact', starter: input.starter, clientRequestId: input.clientRequestId },
         async (running) => {
           const attemptId = running.activeAttemptId!
           const expectedEpoch = running.epoch
@@ -2645,7 +2654,7 @@ un_time_limits). */
    * run. `options.outcome` is merged into the completed run's outcome (e.g. the undo strategy).
    */
   async runLocalAction<T>(
-    input: { threadId: string; source: string; clientRequestId?: string },
+    input: { threadId: string; starter: Starter; source: string; clientRequestId?: string },
     action: (run: RunRecord) => Promise<T>,
     options: { gate?: () => void; outcome?: RunOutcome } = {}
   ): Promise<{ runId: string; result: T }> {
@@ -2655,7 +2664,7 @@ un_time_limits). */
       return this.store.db.transaction(() => {
         const active = this.store.getActiveRun(input.threadId)
         if (active) reject('thread_busy', `Thread ${input.threadId} has active run ${active.runId}.`)
-        return this.store.createRun({ threadId: input.threadId, source: input.source, clientRequestId: input.clientRequestId })
+        return this.store.createRun({ threadId: input.threadId, starter: input.starter, source: input.source, clientRequestId: input.clientRequestId })
       })
     })
     this.markStarting(created.runId)
@@ -2938,6 +2947,7 @@ un_time_limits). */
       }
       const run = store.createRun({
         threadId: command.threadId,
+        starter: command.starter,
         source: command.source,
         clientRequestId: command.clientRequestId,
         userMessageId: command.userMessageId,

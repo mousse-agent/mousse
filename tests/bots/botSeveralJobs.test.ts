@@ -106,7 +106,7 @@ describe('a note reaches running work while it works', () => {
     /** A wake's chat turn: no owner message is behind it. */
     function wakeTurn(): string {
       const id = 'act_wake_w1'
-      f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:w1', 'Wake-up is due.', id))
+      f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:w1', 'Wake-up is due.', id, undefined, { starter: 'local' }))
       return id
     }
     const sources = (workId: string) => f.store.all('SELECT from_message FROM bot_work_notes WHERE activation_id = ? ORDER BY id', workId).map((row) => row.from_message)

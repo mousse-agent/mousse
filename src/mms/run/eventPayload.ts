@@ -26,8 +26,10 @@ export const PACK_MIN_BYTES = 1024
 export const PACKED_SCHEMA = 41
 export const TEXT_SCHEMA = 40
 
-/** The newest schema `restoreTextPayloads` goes back from: 42 only adds `moved_commands`, which it takes out. */
-export const RESTORABLE_SCHEMA = 42
+/** The newest schema `restoreTextPayloads` goes back from: what 42 (`moved_commands`) and 43 (`starter`) add, it takes out. */
+export const RESTORABLE_SCHEMA = 43
+/** The schema that adds `starter` to `runs` and `inbox`. */
+const STARTER_SCHEMA = 43
 
 /** The first byte of `packed`: zlib, whose checksum makes a damaged value an error instead of different text. */
 const CODEC_ZLIB = 1
@@ -66,8 +68,8 @@ export function packedTextBytes(db: ProfileDatabase): number {
 
 /**
  * Puts every compressed event back as text and takes the column out, so a build of schema 40 opens the database again with
- * nothing lost; `moved_commands`, which only later builds read, goes too. For a database no daemon has open
- * (`prepareDowngrade`): dropping the column rewrites the table. One transaction, so a failure (a damaged event, a full
+ * nothing lost; `moved_commands` and who started a run or a notice, which only later builds read, go too. For a database no daemon has open
+ * (`prepareDowngrade`): dropping a column rewrites its table. One transaction, so a failure (a damaged event, a full
  * disk) leaves the database as it was. Returns how many events it put back.
  */
 export function restoreTextPayloads(db: ProfileDatabase): number {
@@ -81,6 +83,7 @@ export function restoreTextPayloads(db: ProfileDatabase): number {
       write.run(payloadText(row), Number(row.seq))
       restored++
     }
+    if (schema >= STARTER_SCHEMA) db.database.exec('ALTER TABLE runs DROP COLUMN starter; ALTER TABLE inbox DROP COLUMN starter')
     db.database.exec(`DROP TABLE IF EXISTS moved_commands; ALTER TABLE thread_events DROP COLUMN packed; DELETE FROM run_schema_migrations WHERE version >= ${PACKED_SCHEMA}; PRAGMA user_version=${TEXT_SCHEMA}`)
     return restored
   })

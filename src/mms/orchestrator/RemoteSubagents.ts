@@ -708,6 +708,7 @@ export class RemoteSubagents {
     inbox.append({
       inboxId,
       threadId: task.parentThreadId,
+      starter: this.deps.engine.store.starterOf(task.childRunId),
       runId: task.parentRunId,
       kind: 'reconcile_notice',
       payload: { childRunId: task.childRunId, text }

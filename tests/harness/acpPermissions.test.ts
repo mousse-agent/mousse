@@ -165,7 +165,7 @@ describe('ACP "Always for this thread" is Mousse\'s own rule, never the agent\'s
       continuationDue: () => undefined
     })
     for (const threadId of threads) {
-      const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `run-${threadId}`, source: 'gui' })
+      const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `run-${threadId}`, source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)

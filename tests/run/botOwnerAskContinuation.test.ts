@@ -56,7 +56,7 @@ async function world() {
   let beforeReply: ((threadId: string) => void) | undefined
   let beforeSend: ((threadId: string) => Promise<unknown> | void) | undefined
   const runOn = async (threadId: string, key: string, extra: Record<string, unknown> = {}) => {
-    const result = await f.runs.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'mcp', prompt: 'work', ...extra })
+    const result = await f.runs.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'mcp', prompt: 'work', ...extra })
     if (result.status !== 'accepted') throw Object.assign(new Error(`Send refused: ${result.reason}.`), { code: result.reason })
     return result
   }
@@ -241,7 +241,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     const why = refused(await notice.call('thread_send', { threadId, ask, content: 'Carry on.' }))
     expect(why).toMatch(how === 'uncertain' ? /press Continue/ : new RegExp(`restart: \\["${jobId}"\\]`))
     // The thread's own check holds too, whatever reached it.
-    if (how === 'stop') expect(await w.f.runs.dispatch({ kind: 'send', threadId, clientRequestId: 'late-wake', source: 'mcp', continuationOfRunId: firstRun, restartRecovery: true }))
+    if (how === 'stop') expect(await w.f.runs.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: 'late-wake', source: 'mcp', continuationOfRunId: firstRun, restartRecovery: true }))
       .toMatchObject({ status: 'rejected', reason: 'continuation_stopped' })
     expect(w.sends.filter((send) => send.threadId === threadId)).toHaveLength(0)
     // The owner's own message restarts it: an explicit owner action.

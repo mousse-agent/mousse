@@ -215,7 +215,8 @@ interface Host {
   sentAlone?(): void
   settled(row: BotActivationRow): void
   publish(messageId: string): void
-  ownerAnswered(row: BotActivationRow): void
+  /** The owner answered card `actionId` (inside its transaction), on the device `from` (absent: this computer). */
+  ownerAnswered(row: BotActivationRow, actionId: string, from: { limit: PermissionMode; node?: string } | undefined): void
   held(): void
   forgottenRequest(row: BotActivationRow): void
   /**
@@ -578,7 +579,7 @@ export class BotActions {
       this.host.store.db.transaction(() => {
         this.answeredFrom(action.id, input.from)
         if (!this.transition(action.id, 'open', 'declined', { text: 'Your owner chose Not now; nothing was sent. Carry on without it and say what you skipped.' })) throw changed()
-        this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
+        this.host.ownerAnswered(this.host.store.activation(action.activation_id)!, action.id, input.from)
       })
       this.finish(action)
       return { status: 'declined' }
@@ -586,7 +587,7 @@ export class BotActions {
     this.host.store.db.transaction(() => {
       this.answeredFrom(action.id, input.from)
       if (!this.transition(action.id, 'open', 'approved')) throw changed()
-      this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
+      this.host.ownerAnswered(this.host.store.activation(action.activation_id)!, action.id, input.from)
     })
     this.host.held()
     await this.runApproved(action.id, true)

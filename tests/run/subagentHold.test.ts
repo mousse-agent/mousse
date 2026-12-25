@@ -128,16 +128,16 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
 
   describe('what keeps a child busy', () => {
     it.each([
-      ['a queued run of C', (x: DelegationFixture, threadId: string) => { x.store.createRun({ threadId, source: 'gui' }) }, true],
-      ['a running run of C', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId) }, true],
-      ['a pending inbox row', (x: DelegationFixture, threadId: string) => { x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }) }, true],
-      ['a delivered inbox row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere') }, true],
-      ['a delivered row a queue item owns', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'queue:item-1') }, true],
-      ['a delivered row with no owner (detached by a Stop, or from before owners)', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'queue:item-1'); x.engine.inbox.detachDelivery([row.inboxId], 'queue:item-1') }, false],
-      ['a delivered row whose effect belongs to a run that is still live', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId); const e = x.outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId, text: 't' } }); x.outbox.cancel(e.effectId, x.now(), 'spent'); const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], e.effectId) }, true],
-      ['a delivered row whose effect belongs to a run the user stopped', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId); const e = x.outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId, text: 't' } }); x.outbox.cancel(e.effectId, x.now(), 'spent'); const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], e.effectId); x.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'user' }) }, false],
-      ['an acknowledged inbox row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markAcknowledged([row.inboxId]) }, false],
-      ['an exhausted delivered row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere'); x.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: true, attempts: 4, lastError: 'x' }) }, false],
+      ['a queued run of C', (x: DelegationFixture, threadId: string) => { x.store.createRun({ starter: 'local', threadId, source: 'gui' }) }, true],
+      ['a running run of C', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ starter: 'local', threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId) }, true],
+      ['a pending inbox row', (x: DelegationFixture, threadId: string) => { x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }) }, true],
+      ['a delivered inbox row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere') }, true],
+      ['a delivered row a queue item owns', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'queue:item-1') }, true],
+      ['a delivered row with no owner (detached by a Stop, or from before owners)', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'queue:item-1'); x.engine.inbox.detachDelivery([row.inboxId], 'queue:item-1') }, false],
+      ['a delivered row whose effect belongs to a run that is still live', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ starter: 'local', threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId); const e = x.outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId, text: 't' } }); x.outbox.cancel(e.effectId, x.now(), 'spent'); const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], e.effectId) }, true],
+      ['a delivered row whose effect belongs to a run the user stopped', (x: DelegationFixture, threadId: string) => { const run = x.store.createRun({ starter: 'local', threadId, source: 'gui' }); x.engine.markStarting(run.runId); x.engine.markRunning(run.runId); const e = x.outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId, text: 't' } }); x.outbox.cancel(e.effectId, x.now(), 'spent'); const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], e.effectId); x.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'user' }) }, false],
+      ['an acknowledged inbox row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markAcknowledged([row.inboxId]) }, false],
+      ['an exhausted delivered row', (x: DelegationFixture, threadId: string) => { const row = x.engine.inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: 'n' } }); x.engine.inbox.markDelivered([row.inboxId], 'effect:nowhere'); x.engine.inbox.patchPayload(row.inboxId, { deliveryFailed: true, attempts: 4, lastError: 'x' }) }, false],
       ['a pending wake effect', (x: DelegationFixture, threadId: string) => { x.outbox.enqueue({ threadId, kind: 'turn.start', payload: { kind: 'wake', threadId, runId: 'r', inboxIds: [] } }) }, true],
       ['a pending steer effect', (x: DelegationFixture, threadId: string) => { x.outbox.enqueue({ threadId, kind: 'turn.steer', payload: { runId: 'r', threadId, text: 't' } }) }, true],
       ['a pending effect that is not a delivery', (x: DelegationFixture, threadId: string) => { x.outbox.enqueue({ threadId, kind: 'turn.interrupt', payload: { runId: 'r', threadId } }) }, false],
@@ -217,7 +217,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
     it('the current run is picked in the query: only that run is loaded, however long the queue', async () => {
       f = delegationFixture()
       const working = await f.runningRun('busy')
-      for (let n = 0; n < 15; n += 1) f.store.createRun({ threadId: 'busy', source: 'gui', clientRequestId: `held-${n}` })
+      for (let n = 0; n < 15; n += 1) f.store.createRun({ starter: 'local', threadId: 'busy', source: 'gui', clientRequestId: `held-${n}` })
       const loads = vi.spyOn(f.store, 'getRun')
       expect(currentRun(f.store, 'busy')?.runId).toBe(working.runId)
       expect(loads.mock.calls).toEqual([[working.runId]])
@@ -251,7 +251,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
 
   describe('which run\'s result a task publishes', () => {
     const run = (x: DelegationFixture, threadId: string, source: string, end: (id: string) => void, started = true) => {
-      const created = x.store.createRun({ threadId, source, clientRequestId: `${source}:${Math.random()}` })
+      const created = x.store.createRun({ starter: 'local', threadId, source, clientRequestId: `${source}:${Math.random()}` })
       if (started) {
         x.engine.markStarting(created.runId)
         x.engine.markRunning(created.runId)
@@ -290,7 +290,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       const parentRun = await f.runningRun('parent')
       const a = await f.delegate(parentRun.runId, 'a')
       f.finish(a.childRunId, 'first answer')
-      const sent = await f.engine.dispatch({ kind: 'send', threadId: a.childThreadId, clientRequestId: 'b', source: 'gui', prompt: 'b' })
+      const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: a.childThreadId, clientRequestId: 'b', source: 'gui', prompt: 'b' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       const b = f.engine.delegations.getByChildRun(sent.runId)!
       f.engine.markTerminal(sent.runId, 'cancelled', { interruptedBy: 'user' })
@@ -381,7 +381,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
     it('a legacy steer row (master-shaped: succeeded steer, completed run, no steerHeldBy or steerTakenBy) is consumed: it does not hold the task', async () => {
       const { pc, cg } = await nested()
       f!.finish(cg.childRunId, 'G result')
-      const live = f!.store.createRun({ threadId: pc.childThreadId, source: 'gui' })
+      const live = f!.store.createRun({ starter: 'local', threadId: pc.childThreadId, source: 'gui' })
       f!.engine.markStarting(live.runId)
       f!.engine.markRunning(live.runId)
       const steerId = f!.reconciler.runOnce().wakes.steers[0]
@@ -402,7 +402,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
     it('a steer that succeeded but was never read, on a run that completed, holds until the row is restored and delivered again', async () => {
       const { pc, cg } = await nested()
       f!.finish(cg.childRunId, 'G result')
-      const live = f!.store.createRun({ threadId: pc.childThreadId, source: 'gui' })
+      const live = f!.store.createRun({ starter: 'local', threadId: pc.childThreadId, source: 'gui' })
       f!.engine.markStarting(live.runId)
       f!.engine.markRunning(live.runId)
       const steerId = f!.reconciler.runOnce().wakes.steers[0]
@@ -425,7 +425,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
 
     it('internal steer-followup runs are result runs: the subagent answers a notice through one', async () => {
       const pc = await holdBy((x, threadId) => {
-        const run = x.store.createRun({ threadId, source: 'steer-followup' })
+        const run = x.store.createRun({ starter: 'local', threadId, source: 'steer-followup' })
         x.engine.markStarting(run.runId)
         x.engine.markRunning(run.runId)
         x.engine.markTerminal(run.runId, 'completed', undefined, { resultText: 'answered the steer' })
@@ -440,7 +440,7 @@ describe('a subagent\'s result waits for its own subagents (issue #142)', () => 
       const { pc, cg } = await nested()
       f!.finish(cg.childRunId, 'G result')
       // C is running a turn when G's result arrives and a native steer carries it.
-      const live = f!.store.createRun({ threadId: pc.childThreadId, source: 'gui' })
+      const live = f!.store.createRun({ starter: 'local', threadId: pc.childThreadId, source: 'gui' })
       f!.engine.markStarting(live.runId)
       f!.engine.markRunning(live.runId)
       const steer = f!.reconciler.runOnce().wakes.steers[0]

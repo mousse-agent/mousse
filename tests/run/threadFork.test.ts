@@ -95,7 +95,7 @@ describe('thread fork (SPEC §16.2)', () => {
 
   /** A run on `threadId` left in `status` without a provider turn. */
   const runIn = async (d: Phase6Daemon, threadId: string, status: RunTerminalStatus | 'running') => {
-    const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: `seed:${Math.random()}`, source: 'gui' })
+    const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `seed:${Math.random()}`, source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     d.engine.markStarting(sent.runId)
     d.engine.markRunning(sent.runId)
@@ -423,7 +423,7 @@ describe('fork point seeding (M5)', () => {
   }
 
   const completedRun = async (service: MousseMainService, threadId: string, clientRequestId: string) => {
-    const sent = await service.runEngine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
+    const sent = await service.runEngine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId, source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     service.runEngine.markStarting(sent.runId)
     service.runEngine.markRunning(sent.runId)
@@ -663,7 +663,7 @@ describe('fork point seeding (M5)', () => {
       const run2Action = actions.find((action) => action.turnId === `run:thread:${source.id}:ordinal:2`)!
       // Simulate Undo of run 2: action2 is marked undone while its endSha (v2) remains recorded.
       run2Action.state = 'undone'
-      const run3 = await service.runEngine.dispatch({ kind: 'send', threadId: source.id, clientRequestId: 'undo-cf-3', source: 'gui' })
+      const run3 = await service.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: source.id, clientRequestId: 'undo-cf-3', source: 'gui' })
       if (run3.status !== 'accepted') throw new Error('run3 not accepted')
       service.runEngine.markStarting(run3.runId)
       service.runEngine.markRunning(run3.runId)

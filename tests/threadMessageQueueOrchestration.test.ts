@@ -72,8 +72,8 @@ describe('OrchestratorService concurrent threads and queue', () => {
     })
     s1.activeTurn = { abort: new AbortController() }
 
-    orch.enqueueForThread(t1.id, 'q1')
-    orch.enqueueForThread(t2.id, 'q2')
+    orch.enqueueForThread(t1.id, 'q1', { starter: 'local' })
+    orch.enqueueForThread(t2.id, 'q2', { starter: 'local' })
 
     expect(orch.getMessages(t1.id).map((m) => m.content)).toEqual(['thread-one'])
     expect(orch.getMessages(t2.id)).toEqual([])
@@ -93,7 +93,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
 
-    const item = orch.enqueueForThread(thread.id, 'please prefer tests')
+    const item = orch.enqueueForThread(thread.id, 'please prefer tests', { starter: 'local' })
     expect(orch.promoteQueueItemToSteer(thread.id, item.id)).toBe(true)
     // The row is the steer: it waits as `steering` until the turn's delivery takes it, never drained as a later turn,
     // and the transcript gets its row only once the turn reads it.
@@ -106,7 +106,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController() }
-    orch.enqueueForThread(thread.id, 'should-not-run')
+    orch.enqueueForThread(thread.id, 'should-not-run', { starter: 'local' })
 
     orch.markThreadDeleted(thread.id)
     expect(orch.listQueue(thread.id)).toHaveLength(0)
@@ -122,7 +122,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController() }
-    orch.enqueueForThread(thread.id, 'keep-me')
+    orch.enqueueForThread(thread.id, 'keep-me', { starter: 'local' })
 
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
     expect(orch.listQueue(thread.id).map((i) => i.content)).toEqual(['keep-me'])
@@ -134,8 +134,8 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController() }
     session.turnAdmitted = true
-    orch.enqueueForThread(thread.id, 'resume')
-    const later = orch.enqueueForThread(thread.id, 'carry on')
+    orch.enqueueForThread(thread.id, 'resume', { starter: 'local' })
+    const later = orch.enqueueForThread(thread.id, 'carry on', { starter: 'local' })
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
 
     expect(orch.promoteQueueItem(thread.id, later.id)).toEqual({ ok: true })
@@ -158,9 +158,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     // Admitted, still setting up: no active turn yet.
     session.turnAdmitted = true
     session.admissionRunId = 'run-setup'
-    orch.enqueueForThread(thread.id, 'A')
-    orch.enqueueForThread(thread.id, 'B')
-    const c = orch.enqueueForThread(thread.id, 'C')
+    orch.enqueueForThread(thread.id, 'A', { starter: 'local' })
+    orch.enqueueForThread(thread.id, 'B', { starter: 'local' })
+    const c = orch.enqueueForThread(thread.id, 'C', { starter: 'local' })
 
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
     expect(orch.listQueue(thread.id).find((item) => item.id === c.id)).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-setup' })
@@ -176,9 +176,9 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     session.turnAdmitted = true
     session.admissionRunId = 'run-setup'
-    orch.enqueueForThread(thread.id, 'A')
-    const b = orch.enqueueForThread(thread.id, 'B')
-    const c = orch.enqueueForThread(thread.id, 'C')
+    orch.enqueueForThread(thread.id, 'A', { starter: 'local' })
+    const b = orch.enqueueForThread(thread.id, 'B', { starter: 'local' })
+    const c = orch.enqueueForThread(thread.id, 'C', { starter: 'local' })
     expect(orch.promoteQueueItem(thread.id, b.id)).toEqual({ ok: true })
     expect(orch.promoteQueueItem(thread.id, c.id)).toEqual({ ok: true })
     ;(orch as unknown as { clearTurnAdmission: (s: unknown, runId: string, stopped: boolean) => void }).clearTurnAdmission(session, 'run-setup', true)
@@ -193,8 +193,8 @@ describe('OrchestratorService concurrent threads and queue', () => {
     const session = orch.getOrCreateSession(thread.id)
     const turn = { abort: new AbortController(), runId: 'run-live' }
     session.activeTurn = turn
-    orch.enqueueForThread(thread.id, 'A')
-    const c = orch.enqueueForThread(thread.id, 'C', { steerRunId: 'run-live' })
+    orch.enqueueForThread(thread.id, 'A', { starter: 'local' })
+    const c = orch.enqueueForThread(thread.id, 'C', { starter: 'local', steerRunId: 'run-live' })
     expect(orch.listQueue(thread.id).find((item) => item.id === c.id)?.state).toBe('steering')
     expect(orch.abortActiveTurn(thread.id)).toBe(true)
     ;(orch as unknown as { handOffUnreadSteers: (s: unknown, t: unknown, aborted: boolean) => boolean }).handOffUnreadSteers(session, turn, true)
@@ -220,7 +220,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
-    expect(orch.steerThread(thread.id, 'local-fast')).toBe(true)
+    expect(orch.steerThread(thread.id, 'local-fast', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
     expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })
@@ -331,8 +331,8 @@ describe('OrchestratorService concurrent threads and queue', () => {
   it('a transcript write that fails after the message was consumed emits a diagnostic, keeps the message once and never queues it again', async () => {
     const thread = store.createThread('Drain claim')
     orch.bindThread(thread.id, [], undefined, [])
-    orch.enqueueForThread(thread.id, 'queued-1')
-    orch.enqueueForThread(thread.id, 'queued-2')
+    orch.enqueueForThread(thread.id, 'queued-1', { starter: 'local' })
+    orch.enqueueForThread(thread.id, 'queued-2', { starter: 'local' })
 
     const failures: Array<{ threadId: string; error: string }> = []
     orch.on('queue-drain-failed', (payload) => failures.push(payload))

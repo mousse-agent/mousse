@@ -108,7 +108,7 @@ describe('scheduled jobs run as turns', () => {
 
   /** Starts a manual job on the next tick. */
   const runNow = (w: World, job: ScheduledJob) => {
-    w.jobs.triggerJob(job.id)
+    w.jobs.triggerJob(job.id, 'local')
     return w.tick()
   }
 
@@ -381,7 +381,7 @@ describe('scheduled jobs run as turns', () => {
       expect(w.engine.getRun(runId)?.status).toBe('queued')
       expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'scheduled', nextRunAt: PAST })
       for (let index = 0; index < 2; index += 1) await w.tick()
-      w.jobs.triggerJob(job.id)
+      w.jobs.triggerJob(job.id, 'local')
       await w.tick()
       expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(1)
@@ -466,7 +466,7 @@ describe('scheduled jobs run as turns', () => {
     const admitWithoutStart = async (w: World, jobId: string, threadId: string, claimed: ScheduledJob, options: { recordRun: boolean }) => {
       const key = claimed.runClaim!.occurrenceKey
       w.jobs.markClaimThread(jobId, claimed.runClaim!.token, threadId)
-      const sent = await w.engine.dispatch({ kind: 'send', threadId, clientRequestId: `schedule:${jobId}:${key}`, source: 'schedule' })
+      const sent = await w.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `schedule:${jobId}:${key}`, source: 'schedule' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       if (options.recordRun) w.jobs.markOccurrenceAdmitted(jobId, claimed.runClaim!.token, sent.runId)
       return sent.runId
@@ -558,7 +558,7 @@ describe('scheduled jobs run as turns', () => {
       const thread = first.store.createThread('Busy', project.id, project.path)
       first.orch.setThreadModelOverride(thread.id, PI)
       // A person's turn is running when the daemon dies (a crash does not wait for it).
-      const person = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'person-1', source: 'gui' })
+      const person = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'person-1', source: 'gui' })
       if (person.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(person.runId)
       first.engine.markRunning(person.runId)
@@ -812,10 +812,11 @@ describe('scheduled jobs run as turns', () => {
       // recorded on the claim and its item, carrying the job's mode, is in the durable queue.
       const { token, occurrenceKey } = claimed.runClaim!
       first.jobs.markClaimThread(job.id, token, thread.id)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `schedule:${job.id}:${occurrenceKey}`, source: 'schedule' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `schedule:${job.id}:${occurrenceKey}`, source: 'schedule' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.jobs.markOccurrenceAdmitted(job.id, token, sent.runId)
       first.orch.enqueueForThread(thread.id, { content: job.prompt, mode: 'agent' }, {
+        starter: 'local',
         source: 'schedule',
         runId: sent.runId,
         permissionMode: 'ask',
@@ -877,8 +878,8 @@ describe('scheduled jobs run as turns', () => {
           create: (input) => w.jobs.createJob(input),
           update: (id, patch) => w.jobs.updateJob(id, patch),
           pause: (id, reason) => w.jobs.pauseJob(id, reason),
-          resume: (id) => w.jobs.resumeJob(id),
-          trigger: (id) => w.jobs.triggerJob(id),
+          resume: (id, starter) => w.jobs.resumeJob(id, starter),
+          trigger: (id, starter) => w.jobs.triggerJob(id, starter),
           wake: () => undefined
         } as never)
         return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.limits({ threadId, runId })

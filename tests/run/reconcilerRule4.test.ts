@@ -85,7 +85,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
   it('an agent note waits while the thread waits on a person: a native steer would settle the request', async () => {
     const { f, parent } = await childFinished({ parentStaysActive: true })
     const note: AgentNotePayload = { kind: 'agent_note', senderThreadId: 'child-1', senderRunId: 'run-x', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'fyi', attention: 'needed' }
-    const noteRow = f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: note })
+    const noteRow = f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: note })
     f.awaiting.add('parent')
     const held = f.reconciler.runOnce().wakes
     expect(held.steers).toHaveLength(1)
@@ -107,7 +107,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
       // wake: 'always' result plus a notice row: neither may interrupt the live turn.
       const { f, parent } = await childFinished({ parentStaysActive: true, wake: 'always' })
       f.capabilities.set('parent', caps)
-      f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'heads up' } })
+      f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'heads up' } })
       for (let pass = 0; pass < 2; pass++)
         expect(f.reconciler.runOnce().wakes).toEqual({ wakes: [], steers: [], cancelled: [], restored: [] })
       expect(f.outbox.listForThread('parent').filter((effect) => effect.kind === 'turn.steer')).toEqual([])
@@ -153,7 +153,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
   it('a second result while a wake is waiting stays pending for the next wake', async () => {
     const { f } = await childFinished()
     f.reconciler.runOnce()
-    f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'later' } })
+    f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'later' } })
     expect(f.reconciler.runOnce().wakes.wakes).toEqual([])
     expect(f.engine.inbox.listPending('parent')).toHaveLength(1)
   })
@@ -169,7 +169,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
     }
     // The executor found the thread busy and deferred it: the wake stays queued, its rows delivered.
     f.outbox.defer(claimed.effectId, '1:1', f.now(), new Date(Date.parse(f.now()) + 5000).toISOString(), 'thread_busy')
-    f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'more' } })
+    f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'more' } })
     for (let pass = 0; pass < 3; pass++) expect(f.reconciler.runOnce().wakes.wakes).toEqual([])
     expect(f.engine.listRuns('parent').filter((run) => run.source === 'wake')).toHaveLength(1)
   })
@@ -418,7 +418,7 @@ describe('Reconciler rule 4: a child result wakes its parent (SPEC §14.3)', () 
       expect(f.reconciler.runOnce().wakes.steers).toHaveLength(1)
       const [row] = f.engine.inbox.listByStatus('parent', 'delivered')
       // The steer missed its turn and became its own run, whose turn.start now carries the row.
-      const late = await f.engine.dispatch({ kind: 'send', threadId: 'parent', clientRequestId: 'late', source: 'steer-late' })
+      const late = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'parent', clientRequestId: 'late', source: 'steer-late' })
       if (late.status !== 'accepted') throw new Error('send rejected')
       const effect = f.outbox.enqueue({ threadId: 'parent', runId: late.runId, kind: 'turn.start', payload: { runId: late.runId, threadId: 'parent', input: 'notice' } })
       // The row is the queue item's while it waits, and the late run's once it starts.

@@ -167,7 +167,7 @@ describe('the draft tool in an ordinary chat', () => {
       update: (id, patch) => scheduler.updateJob(id, patch),
       remove: (id) => scheduler.deleteJob(id),
       pause: (id, reason, until) => scheduler.pauseJob(id, reason, until),
-      resume: (id) => scheduler.resumeJob(id),
+      resume: (id, starter) => scheduler.resumeJob(id, starter),
       projects: () => [{ id: 'p1', name: 'mousse' }],
       thread: (id) => threads.get(id),
       personCeiling: () => 'accept_edits',
@@ -209,7 +209,7 @@ describe('the draft tool in an ordinary chat', () => {
     // Another chat cannot save over it.
     expect((await save.handler({ ...CHECK, draftId: result.draftId }, ctx('other-chat'))).isError).toBe(true)
     // Turn on keeps where it came from; its runs never post into that chat (a new thread each run).
-    const job = service.turnOn(result.draftId)
+    const job = service.turnOn(result.draftId, 'local')
     expect(job).toMatchObject({ enabled: true, createThread: true })
     expect(job.threadId).toBeUndefined()
     expect(service.contract(job)).toMatchObject({ createdFrom: { threadId: 'chat' }, context: CHECK.context })

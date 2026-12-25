@@ -1,3 +1,4 @@
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types'
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
@@ -24,6 +25,12 @@ export function connectionSeesSubagents(connection: { readonly clientType?: Prot
  */
 export function connectionIsLocal(connection: { readonly clientType?: ProtocolClientType } | undefined): boolean {
   return connection?.clientType === 'gui' || connection?.clientType === 'cli'
+}
+
+/** Who starts what a request asks for: the computer it came from, or this one. */
+export function starterOfCaller(connection: { readonly clientType?: ProtocolClientType; readonly bridgeCaller?: { readonly node: string } } | undefined): Starter {
+  if (connection?.bridgeCaller) return readStarter(connection.bridgeCaller.node)
+  return connectionIsLocal(connection) ? 'local' : 'unknown'
 }
 
 /**
