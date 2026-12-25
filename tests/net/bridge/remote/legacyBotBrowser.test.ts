@@ -9,6 +9,7 @@ import { newId, NetError, type NodeId } from '../../../../src/shared/net'
 import type { BotLevel } from '../../../../src/shared/net/local'
 import { BrowserHostTransportError, type BrowserHostFocus, type BrowserHostInput, type BrowserHostLiveTab } from '../../../../src/shared/browserHostTransport'
 import { TabControls } from '../../../../src/mms/browser/TabControl'
+import { botGate } from '../../../access/botGate'
 import { LegacyBotBrowsers } from '../../../../src/mms/bridge/remote/legacyBotBrowser'
 import { RemoteBrowsers } from '../../../../src/mms/bridge/routed/remoteBrowsers'
 import { BOT, OTHER_BOT, nativeHost } from './legacyFakes'
@@ -63,12 +64,13 @@ function devicePair(views: LegacyBotBrowsers) {
   const node = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
+    gate: () => undefined,
     caller: () => ({ node, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Desk',
     rpc: { dispatch: async () => ({}), result: async () => null, cancel: async () => undefined },
-    botview: (_connection: unknown, stream: never) => views.accept(node, stream)
+    botview: (_caller: unknown, channel: Channel) => views.attach(node, channel)
   } as never)
   helloFirst(link.outbound)
   return { node, link }
@@ -123,7 +125,8 @@ function phoneView(link: ReturnType<typeof fakeLink>, options: { botId?: string;
   }
 }
 
-async function call(methods: RpcMethod[], name: string, params: unknown, node: string): Promise<unknown> {
+async function call(methods: RpcMethod[], name: string, params: unknown, node: string, level: BotLevel = 'full'): Promise<unknown> {
+  botGate(() => level)(node, name)
   const context = { caller: { node, user: 'u' }, signal: new AbortController().signal, progress: () => undefined } as unknown as RpcContext
   const method = methods.find((entry) => entry.method === name)!
   const valid = method.validate ? method.validate(params) : params
@@ -193,8 +196,8 @@ describe('the rows of the phone apps released before the native browser', () => 
 
   it('refuses holds and input to a device at Use, and every row once the bot is out of its reach', async () => {
     const use = computer({ level: 'use' })
-    expect((await refusal(call(use.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, 'phone'))).code).toBe('forbidden')
-    expect((await refusal(call(use.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] }, 'phone'))).code).toBe('forbidden')
+    expect((await refusal(call(use.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, 'phone', 'use'))).code).toBe('forbidden')
+    expect((await refusal(call(use.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] }, 'phone', 'use'))).code).toBe('forbidden')
     await call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone')
     use.access.reach = false
     expect((await refusal(call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone'))).code).toBe('stream_unknown')
@@ -696,7 +699,7 @@ describe('a hold and its input', () => {
     const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
     expect(viewOnly.browser.ask).toBeUndefined()
     expect(viewOnly.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node))).toMatchObject({ code: 'forbidden' })
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'use'))).toMatchObject({ code: 'forbidden' })
     c.access.level = 'full'
 
     // Resume without holding is refused with hold_ended.

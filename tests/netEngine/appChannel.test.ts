@@ -598,6 +598,8 @@ describe('the helper, as the app sees it', () => {
     hostPipe.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'client', dir: 'in', grant: 1 }))
 
     new EngineHost(hostConn, {
+      gate: () => undefined,
+      check: () => undefined,
       caller: () => ({ node: 'client' as NodeId }) as never,
       name: () => 'Host',
       view: async (_caller: unknown, channel: Channel) => {
@@ -1050,6 +1052,8 @@ describe('a value sent with a message, read slower than it comes', () => {
       peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
       attach: async (connection) =>
         void new EngineHost(connection, {
+          gate: () => undefined,
+          check: () => undefined,
           caller: () => ({ node: 'node' as NodeId, grant: '1' }),
           revoked: () => new AbortController().signal,
           now: () => Date.now(),

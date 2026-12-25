@@ -1388,17 +1388,18 @@ export interface RoutedPaged {
   sha256: string
 }
 export type RoutedPagedReply = { ok: true; paged: RoutedPaged }
-export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply => {
-  if (!value || typeof value !== 'object') return false
-  const reply = value as { ok?: unknown; paged?: Partial<RoutedPaged> }
+/** Whether an answer says where its pages are: the phone API's, which has no `ok`, or a routed one. */
+export const isPagedAnswer = (value: unknown): value is { paged: RoutedPaged } => {
+  const paged = (value as { paged?: Partial<RoutedPaged> } | null | undefined)?.paged
   return (
-    reply.ok === true &&
-    typeof reply.paged?.id === 'string' &&
-    Number.isSafeInteger(reply.paged.bytes) &&
-    Number.isSafeInteger(reply.paged.pages) &&
-    typeof reply.paged.sha256 === 'string'
+    typeof paged?.id === 'string' &&
+    Number.isSafeInteger(paged.bytes) &&
+    Number.isSafeInteger(paged.pages) &&
+    typeof paged.sha256 === 'string'
   )
 }
+export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
+  isPagedAnswer(value) && (value as { ok?: unknown }).ok === true
 
 /**
  * A paged reply read whole on the bulk lane: `mousse.blob` with `{ t: 'reply', id }` (the paged reply's `id`) answers

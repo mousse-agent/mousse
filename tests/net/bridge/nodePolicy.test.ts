@@ -311,33 +311,30 @@ describe('blocking a device on a computer', () => {
     const rpc = a.runtime().rpc
     // A routed method is answered only while the owner's switch is on (it is off by default).
     await a.request('bridge.workOnThreads', { enabled: true })
-    for (const family of ['bridge', 'routed'] as const)
+    for (const method of ['threads.list', 'routed.threads.list'])
       rpc.register({
-        method: `test.${family}`,
-        family,
+        method,
         capability: 'read',
         mutating: false,
-        ephemeral: true,
-        handle: async () => ({ family })
+        handle: async () => ({ method })
       })
     let effects = 0
     rpc.register({
-      method: 'test.write',
-      family: 'bridge',
+      method: 'threads.rename',
       capability: 'write',
       mutating: true,
       handle: async () => ({ effects: ++effects })
     })
-    expect(await call(laptop.net, a, 'test.bridge')).toEqual({ family: 'bridge' })
-    expect(await call(laptop.net, a, 'test.routed')).toEqual({ family: 'routed' })
+    expect(await call(laptop.net, a, 'threads.list')).toEqual({ method: 'threads.list' })
+    expect(await call(laptop.net, a, 'routed.threads.list')).toEqual({ method: 'routed.threads.list' })
     const written = newId('rpc')
-    expect(await call(laptop.net, a, 'test.write', 'write-1', written)).toEqual({ effects: 1 })
+    expect(await call(laptop.net, a, 'threads.rename', 'write-1', written)).toEqual({ effects: 1 })
 
     const blocked = body(await a.request('bridge.policy', { node: laptop.node, blocked: true }))
     expect((blocked.policy as BridgeNodePolicy).blocked).toBe(true)
-    await expect(call(laptop.net, a, 'test.bridge')).rejects.toMatchObject({ code: 'forbidden' })
-    await expect(call(laptop.net, a, 'test.routed')).rejects.toMatchObject({ code: 'forbidden' })
-    await expect(call(laptop.net, a, 'test.write', 'write-2')).rejects.toMatchObject({
+    await expect(call(laptop.net, a, 'threads.list')).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(call(laptop.net, a, 'routed.threads.list')).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(call(laptop.net, a, 'threads.rename', 'write-2')).rejects.toMatchObject({
       code: 'forbidden'
     })
     // What it asked for earlier cannot be read back either.
@@ -363,7 +360,7 @@ describe('blocking a device on a computer', () => {
     })
 
     await a.request('bridge.policy', { node: laptop.node, blocked: false })
-    expect(await call(laptop.net, a, 'test.bridge')).toEqual({ family: 'bridge' })
+    expect(await call(laptop.net, a, 'threads.list')).toEqual({ method: 'threads.list' })
     expect(
       await laptop.net
         .session(a.runtime().identity.self()!.node)

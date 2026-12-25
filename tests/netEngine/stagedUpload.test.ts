@@ -56,6 +56,7 @@ function pair(
   let staging = stagingOf()
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
   const port: Partial<EngineHostPort> = {
+    gate: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

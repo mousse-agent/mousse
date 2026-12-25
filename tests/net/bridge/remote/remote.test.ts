@@ -356,9 +356,7 @@ describe('P3 real MMS remote Bridge', () => {
     const p = await setup(),
       first = await p.connect(),
       id = newId('rpc')
-    expect(await first.b.rpc('projects.list', {}, { id, deadlineMs: 2000 })).toEqual({
-      projects: []
-    })
+    expect(await first.b.rpc('threads.create', { name: 'Kept' }, { id, idem: 'kept', deadlineMs: 2000 })).toMatchObject({ thread: { name: 'Kept' } })
     p.aIdentity.issueNodeDelegation({
       node: p.bIdentity.self()!.node,
       keys: p.bKeys.nodeKeys(),

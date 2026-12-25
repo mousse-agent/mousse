@@ -15,10 +15,8 @@ import { EngineComputers } from './computers'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
-import { newId, type NodeCapability, type NodeId } from '../../shared/net'
+import { newId, type NodeId } from '../../shared/net'
 import { ACCESS_LOWER_METHOD, type BridgeAccessThere, type BridgeNodePolicy, type BridgeReach } from '../../shared/net/local'
-import { methodAccess } from '../../shared/net/accessClasses'
-import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
 import { THREAD_VIEW_STREAM_METHOD, type RoutedReply } from '../../shared/bridge/routed'
 import type { Running } from '../../shared/bridge/workRunning'
 import { deviceAccess, heardCovers, type AccessLevel } from '../../shared/netEngine/deviceAccess'
@@ -58,8 +56,7 @@ import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { refusalError } from '../bridge/routed/computerErrors'
 import { askAccessThere } from '../net/askAccessThere'
-import { checkNodePolicy } from '../net/checkNodePolicy'
-import type { EngineCaller, RpcMethod } from '../net/contracts'
+import type { EngineCaller } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
 import {
   ENGINE_PRESENCE_TABLE,
@@ -118,7 +115,7 @@ import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from '.
 import { EngineAccess } from './access'
 import { HeardAccess } from './accessHeard'
 import { dropOwnerRoles, grantRole } from './roles'
-import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
+import { EngineEditor, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
 import {
   deviceRelay,
@@ -231,8 +228,6 @@ interface Started {
   access: EngineAccess
   /** The engine's own editor tunnels and SSH endpoint (Phase 1b §9.2). */
   editor: EngineEditor
-  /** What reads a right for the editor refusal, live. */
-  rights: EngineEditorRights
   /** Listeners to let go of at stop. */
   release: Array<() => void>
   /** Set when `stop` begins: the store may close (the profile's Net shuts down alongside) before the helper has. */
@@ -2861,6 +2856,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const sessions: EngineSessions = new EngineSessions({
       name: () => this.selfName(),
       host: {
+        gate: (caller, name) => rt.access.gate(caller.node, name, 'engine'),
+        check: (caller, name) => this.authorizeEngine(name, caller),
         rpc: rt.rpc,
         blobs: rt.blobs,
         now: () => Date.now(),
@@ -2874,6 +2871,7 @@ export class NetEngineService implements EngineDirectoryPort {
         heldReply: (caller, id) => bridge().heldReply(caller, id),
         botFile: (caller, request) => bridge().botFile(caller, request),
         artifacts: {
+          methodOf: (...args) => bridge().artifacts.methodOf(...args),
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
           blobCommitted: (...args) => bridge().artifacts.blobCommitted(...args),
           append: (...args) => bridge().artifacts.append(...args),
@@ -2881,16 +2879,13 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         name: () => this.selfName(),
         stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
+        stagedBy: (stage, caller) => bridge().stagedBy(stage, caller),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
-        // served by the Bridge under the bot level and the bot's Devices.
+        // served by the Bridge under the bot's Devices.
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
-        botview: (connection, stream) => {
-          const views = this.options.bridge()?.botViews
-          if (!views) return stream.reset('not_supported')
-          views.accept(this.callerOf(connection).node, stream)
-        },
+        botview: (caller, channel) => bridge().botViews.attach(caller.node, channel),
         // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
         threadview: (caller, channel) => bridge().threadViews.attach({ node: caller.node, caller }, channel),
         calledBy: (caller, name, features, deviceKind, about) => {
@@ -2992,27 +2987,15 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!service) throw new NetError('disabled')
       return service
     }
-    const rights: EngineEditorRights = {
-      on: () => this.started?.rt === rt,
-      row: (node) => peers.serving(node),
-      blocked: (node) => rt.policy.get(node).blocked,
-      connected: (node) => sessions.serving(node),
-      workOnThreads: () => net.nodePolicyConfig().workOnThreads !== false,
-      editor: (node) => rt.policy.get(node).editor,
-      terminal: (node) => {
-        const policy = rt.policy.get(node)
-        return policy.work && policy.terminal
-      }
-    }
     const editor = new EngineEditor({
       rt,
       directory: this.directory,
-      rights,
-      devices: () =>
-        peers
-          .all()
-          .map((row) => row.localId)
-          .filter((node) => engineEditorRefusal(rights, node) === undefined),
+      rights: {
+        on: () => this.started?.rt === rt,
+        row: (node) => peers.serving(node),
+        connected: (node) => sessions.serving(node)
+      },
+      devices: () => peers.all().map((row) => row.localId),
       saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
       onFirstOpen: (node) => net.editorFirstOpened(node),
@@ -3194,7 +3177,7 @@ export class NetEngineService implements EngineDirectoryPort {
         editor.reconcile()
       })
     ]
-    this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, rights, release }
+    this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, release }
     try {
       this.options.botDeviceAccess?.migrateDeviceKeys()
     } catch {
@@ -3202,9 +3185,7 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     // Drop late writes and tombstones after migrating the surviving bot preferences.
     peers.sweep()
-    net.setEngineAuthorizer((method, caller, capability) =>
-      this.authorizeEngine(method, caller, capability)
-    )
+    net.setEngineAuthorizer((name, caller) => this.authorizeEngine(name, caller))
     net.setEngineReach((node) => this.reachFor(node))
     net.setEngineEditor({
       owns: (node) => this.started?.editor === editor && !!peers.get(node),
@@ -3475,10 +3456,10 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Engine RPC authorization uses the caller's current grant. The app's allowlist and per-device policy narrow that
-   * grant for the operation being requested.
+   * Whether `caller` may still use what it opened as `name`: its current grant, and the gate asked again. The gate
+   * itself comes before this, when something opens.
    */
-  authorizeEngine(method: RpcMethod, caller: EngineCaller, _capability: NodeCapability): void {
+  authorizeEngine(name: string, caller: EngineCaller): void {
     const started = this.started
     if (!started) throw new NetError('forbidden')
     this.renewIfDue()
@@ -3487,23 +3468,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row.grant !== caller.grant) throw new NetError('stale_generation')
     if (needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false))
       throw new NetError('update_needed')
-    if (!ENGINE_OWNER_METHODS.has(method.method)) throw new NetError('policy_denied')
-    try {
-      checkNodePolicy(method, caller.node, started.rt.policy, this.options.net.nodePolicyConfig())
-    } catch (error) {
-      if (error instanceof NetError && error.code === 'forbidden')
-        throw new NetError('policy_denied', undefined, { details: error.details })
-      throw error
-    }
-    // The editor rows answer as the editor tunnel would (§9.2); the ask to turn the editor on works while it is off.
-    if (method.method.startsWith('routed.editor.')) {
-      const why = engineEditorRefusal(started.rights, caller.node, caller.grant)
-      if (why && !(why === 'editor_off' && method.method === 'routed.editor.ask')) {
-        // In the words a routed refusal has (`FORBIDDEN_REASONS`); the editor switch has none of its own there.
-        const reason = why === 'net_off' ? 'not_connected' : why === 'editor_off' ? undefined : why
-        throw new NetError('policy_denied', undefined, reason ? { details: { reason } } : undefined)
-      }
-    }
+    started.rt.access.check(caller.node, name, 'engine')
   }
 
   /**
