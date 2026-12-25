@@ -646,6 +646,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
+- Away from home, your computers find each other through the relay in about half a second, not two.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
