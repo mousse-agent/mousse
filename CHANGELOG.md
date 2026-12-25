@@ -616,6 +616,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Add provider now has a button for the sign-in this computer already has, for Claude Code, Codex, Antigravity and OpenCode. Before, "Continue with Claude" could use that sign-in without asking.
 - When Mousse opens after an update, it keeps your account and your latest threads on screen and connects by itself, even when that takes a while. Before, it could look signed out, show old threads and wait for a click on Retry.
 - Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
+- A new profile now starts with no providers, and so does a new installation. It uses a sign-in on this computer only after you add it in Add provider. Profiles you already have keep theirs.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)

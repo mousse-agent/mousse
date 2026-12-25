@@ -127,8 +127,7 @@ The providers this profile can pick, and its default selection. **Secrets (API k
 | `providers.llmProvider` | `string` | `""` | Provider of the default selection (kept for older readers) |
 | `providers.model` | `string` | `""` | Model of the default selection |
 | `providers.instanceId` | `string` | — | Provider instance of the default selection; wins over `llmProvider` when set |
-| `providers.instances` | `Record<string, ProviderInstanceConfig>` | the built-in entries | The provider instances of this profile, by instance id (below) |
-| `providers.instancesSeedVersion` | `number` | — | Which set of built-in entries the profile was last given |
+| `providers.instances` | `Record<string, ProviderInstanceConfig>` | `{}` | The provider instances of this profile, by instance id (below) |
 | `providers.removedInstances` | `string[]` | `[]` | Instance ids removed from this profile (below) |
 | `providers.modelPrefs` | `Record<string, object>` | `{}` | Per instance: hidden and favourite models, their order, and custom models |
 

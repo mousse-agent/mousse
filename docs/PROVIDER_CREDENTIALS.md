@@ -4,6 +4,8 @@ Where each provider's sign-in and keys live, what Mousse does with them, and how
 
 ## Where sign-ins and keys live
 
+A new profile, the first one too, has no providers. Nothing uses a sign-in this computer has until a person adds that agent with "Use this computer's sign-in", or with `--this-computer` in the CLI.
+
 - **The agent's own home.** Claude Code and Codex entries on your own setup use the sign-in in your own folder (`~/.claude`, `~/.codex`), exactly as in a terminal. Mousse reads whether they are signed in and never changes that folder.
 - **A home of its own (private home).** A second account of Claude Code or Codex gets its own folder, `<profile>/harness/<id>/home`, and every process of the entry runs there. Your own sign-in, keys and cloud routes in Mousse's environment are not passed to it. Removing the entry leaves the folder, and the sign-in in it, on disk; sign out first, or delete the folder afterwards.
 - **Claude for bots.** When you create a bot while your Claude Code entry is signed in on a Claude subscription, Mousse adds a "Claude for bots" entry (`claude:bots`) that runs only bots, in a home of its own. It starts signed out: sign in once on its card (a bot's Sign in opens it). Your own `~/.claude` sign-in is never copied into it. If you remove it, Mousse does not add it again.
