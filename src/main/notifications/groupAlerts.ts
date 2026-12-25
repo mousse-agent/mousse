@@ -27,6 +27,8 @@ type Channel = {
   head: bigint
   /** How far this person has read, on any device. */
   read: bigint
+  /** Muted here, or its access ended, since the message being read was asked for. */
+  hushed?: boolean
 }
 
 /**
@@ -75,6 +77,17 @@ export class GroupAlerts<Window> {
     }
   }
 
+  /**
+   * This computer muted the channel, or was told that access to it, to the Group or to all Groups ended: what is being
+   * read of it is not shown. Later messages ask the server again.
+   */
+  hush(profileId: string, groupId?: string, channelId?: string): void {
+    for (const [key, state] of this.channels) {
+      const [profile, group, channel] = JSON.parse(key) as string[]
+      if (profile === profileId && (groupId ?? group) === group && (channelId ?? channel) === channel) state.hushed = true
+    }
+  }
+
   /** Access ended, or the server went back to an earlier state: what is being read of it is not shown any more. */
   private forget(profileId: string, groupId: string, channelId?: string): void {
     for (const key of [...this.channels.keys()]) {
@@ -98,10 +111,11 @@ export class GroupAlerts<Window> {
         this.due.delete(key)
         const channel = this.channels.get(key)
         if (!channel) continue
+        channel.hushed = false
         try {
           const alert = await this.read(window, groupId, channelId, head)
-          // Read elsewhere, opened here, switched off or no longer this person's to see, while it was being read.
-          if (alert && this.channels.get(key) === channel && channel.read < head && this.wanted(window, profileId, groupId, channelId))
+          // Read elsewhere, opened or muted here, switched off or no longer this person's to see, while it was being read.
+          if (alert && this.channels.get(key) === channel && !channel.hushed && channel.read < head && this.wanted(window, profileId, groupId, channelId))
             this.deps.show(window, profileId, alert)
         } catch (error) {
           console.warn('[groups] a message was not alerted', { code: (error as { code?: unknown } | null)?.code ?? 'unknown' })

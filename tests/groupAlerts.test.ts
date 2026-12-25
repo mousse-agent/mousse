@@ -121,6 +121,9 @@ it('makes one alert, for the newest, of what comes in a channel while another me
 it.each<[string, (t: ReturnType<typeof setup>) => void]>([
   ['was read on another device', (t) => t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'read', maxRead: '1' })],
   ['was opened here', (t) => { t.person.viewing = C }],
+  ['is of a channel that was muted here', (t) => t.alerts.hush('p', G, C)],
+  ['is of a Group whose access ended, as the service says', (t) => t.alerts.hush('p', G)],
+  ['is of an account that left', (t) => t.alerts.hush('p')],
   ['was switched off, or its window went to another profile', (t) => { t.person.wants = false }],
   ['was read, as only the Group says yet', (t) => { t.server.unread = 0 }],
   ['is of a channel the Group no longer lists for this person', (t) => { t.server.listed = false }],
@@ -149,6 +152,23 @@ it('says nothing of the messages a channel had when its watch began, and alerts 
   t.hear(2)
   await t.settle()
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2'])
+})
+
+it('still alerts a message when another channel, Group or profile is muted, and later ones of a channel unmuted again', async () => {
+  const t = setup()
+  t.say(1)
+  const release = t.hold('groups.history')
+  t.hear(1)
+  t.alerts.hush('p', G, D)
+  t.alerts.hush('p', 'd'.repeat(32))
+  t.alerts.hush('other')
+  await release()
+  expect(t.shown).toHaveLength(1)
+  t.alerts.hush('p', G, C)
+  t.say(2)
+  t.hear(2)
+  await t.settle()
+  expect(t.shown).toHaveLength(2)
 })
 
 it('alerts the message that waited, not the later one a new watch of its channel began at', async () => {

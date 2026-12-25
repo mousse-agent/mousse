@@ -133,6 +133,7 @@ beforeEach(() => {
       snapshotThreadForSender: async () => ({ messages: [], queue: [], activeTurn: { active: false, running: false }, turnState: null, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
+      getWindowBinding: () => ({ profileId: 'profile' }),
       getWindowBindingForSender: () => ({ profileId: 'profile' })
     },
     settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
@@ -685,6 +686,25 @@ describe('a message in a Group', () => {
     expect(main.restore).toHaveBeenCalled()
     expect(main.focus).toHaveBeenCalled()
     expect(main.webContents.send).toHaveBeenLastCalledWith('notifications:openGroup', at)
+  })
+
+  it.each<[string, () => unknown]>([
+    ['is muted in this app', () => invoke('platform:request', main, { method: 'groups.channels.mute', params: { ...at, opId: 'c'.repeat(32), muted: true } })],
+    ['is no longer open to this person', () => bus.emit('window-event', { senderId: 1, event: { type: 'ui.notify', profileId: 'profile', sequence: ++sequence, data: { kind: 'groups.forgotten', ...at } } })]
+  ])('is not alerted when its channel %s while its text is being read', async (_name, happen) => {
+    const answer = request.getMockImplementation()!
+    const text = Promise.withResolvers<void>()
+    request.mockImplementation(async (method: string, params: unknown): Promise<any> => {
+      if (method === 'groups.history') await text.promise
+      return answer(method, params)
+    })
+    await hear()
+    await happen()
+    text.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
   })
 
   it('stays quiet only while its channel is on screen in a focused window', async () => {

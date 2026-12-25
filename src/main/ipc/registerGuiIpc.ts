@@ -712,6 +712,8 @@ export function registerGuiIpc(
       } else {
         value = await guiMms.request(method, params)
         if (method.startsWith('groups.')) value = await wholeGroupReply(value, (input) => guiMms.request(GROUP_REPLY_PART, input))
+        const muted = method === 'groups.channels.mute' ? params as { groupId: string; channelId: string; muted: boolean } : undefined
+        if (muted?.muted && askedFor) groupAlerts.hush(askedFor, muted.groupId, muted.channelId)
       }
       // The profile button's account, for the next start. A window's first request binds it; one that changed profile
       // while this was asked is not noted.
@@ -1682,6 +1684,8 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
+        // Only messages past their time (`before`) says nothing about access.
+        if (before === undefined) groupAlerts.hush(binding.profileId, groupId, channelId)
       }
     }
     const activity = activityForWindow(win, binding.profileId)
