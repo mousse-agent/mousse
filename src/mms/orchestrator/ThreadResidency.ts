@@ -23,6 +23,8 @@ export const IDLE_SWEEP_MS = 60_000
 export const MAX_RELEASES_PER_SWEEP = 50
 /** A thread someone is about to talk to (`OrchestratorService.prepareThread`) stays loaded this long after they last said so. */
 export const PREPARED_HOLD_MS = 5 * 60_000
+/** At most this many threads are held that way; past it the one held longest ago is an ordinary idle thread again. */
+export const MAX_PREPARED = 4
 
 export interface ResidencyHost {
   /** Threads with a session now (the bound one excluded). */
@@ -128,9 +130,11 @@ export class ThreadResidency {
     return (this.warming.get(threadId) ?? 0) > 0
   }
 
-  /** Keeps the thread loaded for `ms` from now, whatever the cap on idle threads; a later hold only ever extends it. */
+  /** Keeps the thread loaded for `ms` from now, whatever the cap on idle threads. Only the last `MAX_PREPARED` are held. */
   hold(threadId: string, ms: number): void {
-    this.held.set(threadId, Math.max(this.held.get(threadId) ?? 0, this.now() + ms))
+    this.held.delete(threadId)
+    this.held.set(threadId, this.now() + ms)
+    if (this.held.size > MAX_PREPARED) this.held.delete(this.held.keys().next().value!)
   }
 
   isHeld(threadId: string): boolean {

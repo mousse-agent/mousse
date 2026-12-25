@@ -3231,7 +3231,7 @@ export class CodexProviderService {
    */
   warm(): void {
     if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
-    if (this.app?.generation === this.launchGeneration) this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
+    if (this.app) this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
     if (this.app || this.launching || this.held || this.draining) return
     if (this.probeResult && this.probeResult.result.kind !== 'signed_in') return
     void (async () => {

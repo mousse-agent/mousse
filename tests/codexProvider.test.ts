@@ -941,7 +941,7 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(server.launches).toHaveLength(1)
   })
 
-  it('warm on a running app-server restarts the time it stays, and never keeps one started with older settings', async () => {
+  it('warm on a running app-server restarts the time it stays, and starts no other', async () => {
     const server = turnServer()
     const service = create(server)
     service.warm()

@@ -10256,6 +10256,7 @@ export class OrchestratorService extends EventEmitter {
    * setup would read or start is made ready now, and stays for `PREPARED_HOLD_MS`; each call starts that time again. It
    * sends no message and calls no model, returns at once and never fails: a turn that comes first, or finds something
    * not ready, does it itself as before. `instanceId`: the agent a bot's chat runs on, which its thread does not say.
+   * Everything is started before it returns, none of it after a wait: whoever asked was allowed to at that moment.
    */
   prepareThread(threadId: string, instanceId?: string): void {
     const thread = this.threadStore?.getThread(threadId)
@@ -10263,10 +10264,15 @@ export class OrchestratorService extends EventEmitter {
     this.residency.hold(threadId, PREPARED_HOLD_MS)
     const directory = this.resolveThreadDir(threadId)
     if (directory) void new ThreadJournal(directory, { readOnly: true }).readAhead()
-    if (instanceId) this.harness.warm(instanceId, threadId)
-    void this.ensureSessionLoaded(threadId).then((session) => {
-      if (!instanceId) this.warmTurnProvider(session, '')
-    }).catch(() => undefined)
+    try {
+      this.harness.warm(instanceId ?? this.harness.resolveStored(thread.modelOverride ?? this.defaultAgentModel(), {
+        purpose: 'turn',
+        scope: this.threadScope(threadId)
+      }).instanceId, threadId)
+    } catch {
+      // Nothing to warm: the turn resolves its selection again and says what is wrong.
+    }
+    void this.ensureSessionLoaded(threadId).catch(() => undefined)
   }
 
   /** The instance serving the thread's selected model, disabled ones included (work already running). */
