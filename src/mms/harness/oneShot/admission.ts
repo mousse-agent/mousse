@@ -143,6 +143,8 @@ export function admit(op: OneShotOp, binding: OneShotBinding, view: AdmissionVie
     // Voice Learning asks only the model the person chose for it, and a local one keeps their words on their own server.
     return no(instanceId, 'local_only', 'A local model names only the threads that run on it.')
   }
+  // What people said is sent once, to a model that is offered no tool: a route that cannot hold that is not used.
+  if (op === 'voice_learning' && routeLabel(route) !== 'held') return no(instanceId, 'refused', `${entry.label} cannot promise a single request with no tools.`)
   const effort = binding.kind === 'model' ? binding.effort : undefined
   return Object.freeze({
     op,

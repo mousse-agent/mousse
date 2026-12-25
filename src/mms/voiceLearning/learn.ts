@@ -42,7 +42,7 @@ const MAX_PHRASE_WORDS = 4
 /** How alike two spellings must sound, 0 to 1. Keeps out synonyms and changes of mind ("blue", no, "red"). */
 const MIN_ALIKE = 0.6
 
-/** Words too common to replace: a wrong rule for one would rewrite most messages. */
+/** Everyday words that are never replaced: a wrong rule for one would rewrite most messages. Not every ordinary word. */
 const COMMON = new Set(
   `a about after again all also always am an and any are as ask at away back be because been before being best better big
   both but by call came can change check come could day did different do does done down each even every few find first for
@@ -53,7 +53,9 @@ const COMMON = new Set(
   some something soon start still stop such sure take talk tell than thank thanks that the their them then there these
   they thing things think this those though thought three through time to today told too try turn two under until up us
   use used very voice wait want was way we week well went were what when where which while who why will with word words
-  work would write yeah year yes yet you your`.split(/\s+/)
+  work would write mail email message call phone file folder page book list line link name names note number button
+  light sound image picture video music song meeting email date hour hours minute minutes morning night monday tuesday
+  wednesday thursday friday saturday sunday money car door food water city country school family friend friends yeah year yes yet you your`.split(/\s+/)
 )
 
 const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
@@ -114,17 +116,17 @@ export function readAnswer(text: string): Claim[] {
 const LEAD = /^(?:(?:no|nope|sorry|oh|actually|wait|well) )*/
 
 /**
- * Whether a message of the person's is nothing but the correction: "No, I said Mousse", "Mousse, not moose", or what they
- * said again with the right word. One that only holds the word, even after "said" or "called", is about something else.
+ * Whether a message of the person's is nothing but the correction and says that it is one: "No, I said Mousse", "Mousse,
+ * not moose", "I said open Mousse". One that only holds the word is about something else: "Call Joan" after "Call John"
+ * may be the next thing they want.
  */
 function corrects(text: string, said: string, heard: string, meant: string): boolean {
-  const message = phrase(text).replace(LEAD, '')
+  const message = phrase(text).replaceAll('’', "'").replace(LEAD, '')
   const again = ` ${phrase(said)} `.replaceAll(` ${heard} `, ` ${meant} `).trim()
   const right = [meant, again]
   return [
-    again,
     ...right.flatMap((words) => [`i said ${words}`, `i meant ${words}`, `i mean ${words}`]),
-    ...['', 'i said ', 'i meant ', 'it s ', 'it is '].flatMap((start) => [`${start}${meant} not ${heard}`, `${start}not ${heard} ${meant}`, `${start}not ${heard} but ${meant}`])
+    ...['', 'i said ', 'i meant ', "it's ", 'it is '].flatMap((start) => [`${start}${meant} not ${heard}`, `${start}not ${heard} ${meant}`, `${start}not ${heard} but ${meant}`])
   ].includes(message)
 }
 

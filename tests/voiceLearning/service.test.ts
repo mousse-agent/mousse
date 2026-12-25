@@ -268,6 +268,17 @@ describe('what one day sends', () => {
     expect(texts(oneDay([{ id: 't', after: at(T + 2), messages }], at(T + 2), at(T + 10)))).toEqual([['read', 'new', 'answer']])
   })
 
+  it('never sends more than a day holds, whatever redaction adds or how much came at one instant, nor a thread\'s id', () => {
+    const secrets = Array.from({ length: 60 }, (_, index) => message(index + 1, 'token=x '.repeat(180)))
+    const together = Array.from({ length: 41 }, () => message(1, 'x'.repeat(1_500)))
+    for (const messages of [secrets, together]) {
+      const day = oneDay([{ id: 'real-thread-id', after: at(T), messages }], at(T), at(T + 1_000))
+      expect(texts(day).flat().join('').length).toBeLessThanOrEqual(60_000)
+      expect(texts(day).flat().join('').length).toBeGreaterThan(20_000)
+      expect(JSON.stringify(day.exchanges)).not.toContain('real-thread-id')
+    }
+  })
+
   it('sends each message once, and nothing far from what was said', () => {
     const typed = { spoken: false }
     const messages = [message(1, 'a', typed), message(2, 'b', typed), message(3, 'C'), message(4, 'D'), message(5, 'e', typed), message(6, 'f', typed), message(7, 'g', typed), message(8, 'h', typed), message(9, 'i', typed), message(10, 'J')]

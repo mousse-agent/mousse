@@ -1,4 +1,7 @@
-/** Which single requests a model on a local server may serve: Voice Learning, when the person chose it, and no other. */
+/**
+ * Which models Voice Learning may ask: one on a local server, which serves no other request but its own threads', and only
+ * those whose route promises one request with no tools.
+ */
 import { expect, it } from 'vitest'
 import { admit, isPlan, type AdmissionEntry } from '../../src/mms/harness/oneShot/admission'
 
@@ -12,4 +15,16 @@ const entry = {
 
 it.each([['voice_learning', true], ['thread_title', false], ['bot_digest', false]] as const)('a local model may serve %s: %s', (op, may) => {
   expect(isPlan(admit(op, { kind: 'model', instanceId: 'local', model: 'small' }, { entry: () => entry }))).toBe(may)
+})
+
+it.each([
+  ['one request with no tools', {}, true],
+  ['tools of the agent\'s own', { tools: 'detected_on_report' }, false],
+  ['retries below Mousse', { attempts: 'unenforced' }, false],
+  ['config that may still load', { isolation: 'env_only' }, false]
+])('asks a route with %s: %s', (_what, different, may) => {
+  const other = { ...entry, model: () => ({}), route: () => ({ route: { id: 'other', facts: { ...facts, audience: 'any', ...different } } }) } as unknown as AdmissionEntry
+  const admitted = (op: 'voice_learning' | 'thread_title') => isPlan(admit(op, { kind: 'model', instanceId: 'other', model: 'm' }, { entry: () => other }))
+  expect(admitted('voice_learning')).toBe(may)
+  expect(admitted('thread_title')).toBe(true)
 })

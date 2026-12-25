@@ -48,7 +48,12 @@ describe('what Voice Learning keeps', () => {
       expect(taught(exchange('Read my mail', about), 'mail', 'Mel').terms, about).toEqual([])
   })
 
-  it.each(['I said Mousse', 'No, sorry, I meant Mousse.', 'Mousse, not moose!', 'Not moose, Mousse', 'Open Mousse on my phone', 'I said open Mousse on my phone'])('takes "%s" for a correction', (correction) => {
+  it('does not take the next thing the person wants for a correction', () => {
+    const messages = [['person', 'Call John', true], ['agent', 'Done. John answered.', false], ['person', 'Call Joan', true]].map(([from, text, spoken], index) => ({ id: `j${index}`, from, text, spoken })) as LearningExchange['messages']
+    expect(learn(EMPTY, [{ heard: 'John', meant: 'Joan', message: 'j0', evidence: 'j2' }], [{ messages }]).terms).toEqual([])
+  })
+
+  it.each(['I said Mousse', 'No, sorry, I meant Mousse.', 'Mousse, not moose!', 'Not moose, Mousse', 'It’s Mousse, not moose', "It's Mousse, not moose", 'I said open Mousse on my phone'])('takes "%s" for a correction', (correction) => {
     expect(taught(exchange('Open moose on my phone', correction), 'moose', 'Mousse').terms).toEqual([{ term: 'Mousse', soundsLike: ['moose'] }])
   })
 

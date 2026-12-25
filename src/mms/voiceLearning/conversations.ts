@@ -52,6 +52,7 @@ export function botConversation(rows: readonly BotMessageRow[]): ConversationMes
 }
 
 interface Stretch {
+  /** `text` as it is sent. `id` is only this request's: the model is never told a thread's or bot's. */
   messages: Array<ConversationMessage & { id: string }>
 }
 
@@ -59,14 +60,15 @@ interface Stretch {
  * The stretches of a conversation around what was said, each message in at most one. Every message in them, not only
  * the spoken ones, was written after `since` (Voice Learning was on), was not read before, and is settled (`through`).
  */
-function stretches({ id, after, messages }: Conversation, since: string, through: string): Stretch[] {
+function stretches({ after, messages }: Conversation, name: string, since: string, through: string): Stretch[] {
   const open = messages
-    .map((message, index) => ({ ...message, id: `${id}.${index}` }))
+    .map((message, index) => ({ ...message, id: `${name}.${index}` }))
     .filter((message) => message.at > after && message.at <= through && message.at > since && (message.saidAt ?? message.at) > since)
   const near = new Set(open.flatMap((message, index) => (message.spoken ? Array.from({ length: AFTER + 2 }, (_, step) => index - 1 + step) : [])))
   const found: Stretch[] = []
-  for (const [index, message] of open.entries()) {
+  for (const [index, full] of open.entries()) {
     if (!near.has(index)) continue
+    const message = { ...full, text: clip(full.text) }
     if (near.has(index - 1) && index > 0) found.at(-1)!.messages.push(message)
     else found.push({ messages: [message] })
   }
@@ -95,13 +97,20 @@ function lastOfDay(inOrder: readonly ConversationMessage[], found: readonly Stre
 
 /** One day's request: the oldest of what is new, as much as fits, and the time it reaches. The rest waits a day. */
 export function oneDay(conversations: readonly Conversation[], since: string, through: string): { exchanges: LearningExchange[]; through: string } {
-  const all = (until: string): Stretch[] => conversations.flatMap((conversation) => stretches(conversation, since, until))
+  const all = (until: string): Stretch[] => conversations.flatMap((conversation, index) => stretches(conversation, `c${index}`, since, until))
   const found = all(through)
   const inOrder = found.flatMap((stretch) => stretch.messages).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
   let chars = 0
-  const over = inOrder.findIndex((message) => (chars += Math.min(message.text.length, MESSAGE_CHARS)) > DAY_CHARS)
+  const over = inOrder.findIndex((message) => (chars += message.text.length) > DAY_CHARS)
   const reached = over < 0 ? through : inOrder[lastOfDay(inOrder, found, over - 1)]!.at
-  const exchanges = (over < 0 ? found : all(reached)).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: clip(text), spoken })) }))
+  // Only more than a day's worth at one instant can still be too long; it is cut, since it cannot be split.
+  let left = DAY_CHARS
+  const fit = (text: string): string => {
+    const part = text.slice(0, left)
+    left -= part.length
+    return part
+  }
+  const exchanges = (over < 0 ? found : all(reached)).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: fit(text), spoken })) }))
   return { exchanges, through: reached }
 }
 

@@ -233,7 +233,11 @@ export class VoiceLearningService {
       }
       // Newer than any revision a phone saw, so a change it still has to send cannot turn this on again.
       const fresh = { ...FRESH, revision: this.deps.now() }
-      atomicWriteJsonSync(this.file, fresh, { mode: 0o600 })
+      try {
+        atomicWriteJsonSync(this.file, fresh, { mode: 0o600 })
+      } catch {
+        // A full disk never keeps the profile from starting; the next change saves it.
+      }
       return fresh
     }
   }
