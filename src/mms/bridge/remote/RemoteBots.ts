@@ -28,11 +28,10 @@ import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MOD
 import { cardAnswersShaped, MAX_CHOICE_LABEL_CHARS, type BotCardAnswer } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_REMOTE_BOT_CHAT_BYTES, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
-import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
+import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
 import { forwardChangeProblem, isBotSandboxServers, isBotSettingRefusalReason, type BotForwardChange, type BotSandboxServers } from '../../../shared/bots/personal/localServers'
-import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
@@ -192,7 +191,7 @@ const imagePickOf = (value: unknown): boolean =>
 
 /**
  * Rule 5: a grant that would let the bot use threads with full access needs Full access here, as setting a bot up at all
- * does (`botLevelOf`); checked again where it matters, whatever the level says. Only the reason crosses
+ * does; checked again where it matters, whatever the level says. Only the reason crosses
  * the wire, and the device says it in its own words ("Allow this on <computer>.").
  */
 const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
@@ -1172,29 +1171,7 @@ export function remoteBotMethods(options: {
       return 'ask'
     }
   }
-  /**
-   * The gate: the device's bot level here against the row's level (`BOT_METHODS`), read on every admission, every run
-   * and every saved-result lookup, so a change applies to the device's next request. Off refuses every call alike, and
-   * a Use device every Full row alike: only the code and the reason cross the wire, the same for every bot, so nothing
-   * tells one bot from another. Which bot it reaches is the second check (`reachable`).
-   */
-  const admit = (node: string, name: RemoteBotMethod | 'use'): void => {
-    if (!options.reach) return
-    let level: BotLevel
-    try {
-      level = options.reach.level(node)
-    } catch {
-      level = 'off'
-    }
-    if (level === 'off')
-      throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
-    if (!botLevelReaches(level, name === 'use' ? 'use' : remoteBotLevel(name)))
-      throw new NetError('forbidden', 'This computer lets this device use its bots, not set them up. That needs Full control here.', {
-        details: { reason: 'bots_full_needed' }
-      })
-  }
-  const bots = (context: RpcContext, name: RemoteBotMethod): RemoteBotsPort => {
-    admit(context.caller.node, name)
+  const bots = (): RemoteBotsPort => {
     const port = options.bots()
     if (!port) throw new NetError('conflict', 'Bots are unavailable on this computer.')
     return port
@@ -1222,8 +1199,7 @@ export function remoteBotMethods(options: {
     if (named.size > 4096) named.delete(named.keys().next().value as string)
   }
   /** Before a saved result of a bot call is handed back: the device must still reach the bot it named. */
-  const savedResult = (execution: string, caller: RpcContext['caller'], name: RemoteBotMethod): void => {
-    admit(caller.node, name)
+  const savedResult = (execution: string, caller: RpcContext['caller']): void => {
     if (!options.reach) return
     const botId = named.get(execution)
     if (botId !== undefined) {
@@ -1237,17 +1213,16 @@ export function remoteBotMethods(options: {
     if (!hidden || hidden(caller.node) !== undefined) throw new NetError('outcome_uncertain')
   }
   /** A bot the call names must be there, and within the device's reach; checked before the call is admitted. */
-  const known = (params: unknown, context: RpcContext, name: RemoteBotMethod): void => {
+  const known = (params: unknown, context: RpcContext): void => {
     const botId = (params as { botId?: unknown }).botId
-    const port = bots(context, name)
+    const port = bots()
     if (typeof botId !== 'string') return
     reachable(botId, context)
     refusing(() => port.get(botId))
   }
   type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void | Promise<void>
   /**
-   * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
-   * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
+   * One remote row, behind the gate with this row's level. `firstCheck` (`first`) adds a check for a new call only.
    */
   const phone = (context: RpcContext): boolean => {
     try {
@@ -1272,29 +1247,25 @@ export function remoteBotMethods(options: {
     recover?: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => unknown
   ): RpcMethod => ({
     method: name,
-    family: 'bridge',
     ...REMOTE_BOT_METHODS[name],
-    // A read's result is the chat itself: it is never kept in the request ledger on disk.
-    ...(REMOTE_BOT_METHODS[name].mutating ? {} : { ephemeral: true }),
     // A secret value (`/secform`) is no part of what a retry is matched on.
     ...(remoteBotLedgerMatch(name) ? { ledgerMatch: remoteBotLedgerMatch(name) } : {}),
     validate: (value) => validateRemoteBotParams(name, value),
-    authorize: (value, context) => known(value, context, name),
+    authorize: (value, context) => known(value, context),
     authorizeResult: (execution, caller, result) => {
       const message = (result as { message?: { id?: unknown } } | undefined)?.message?.id
       if (name === 'bots.chat.send' && typeof message === 'string') {
-        admit(caller.node, name)
         const bot = options.bots()?.botOfSentMessage(message)
         if (!bot || (options.reach && !options.reach.canReach(bot, caller.node))) absent()
         return
       }
-      savedResult(execution, caller, name)
+      savedResult(execution, caller)
     },
     ...(firstCheck
       ? {
           authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {
             const p = value as Record<string, unknown>
-            const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
+            const checked = refusing(() => firstCheck.check(p, bots(), context))
             // An async check (one that reads what this computer offers now) refuses as plainly.
             return checked instanceof Promise ? checked.catch(refusal) : undefined
           }
@@ -1305,14 +1276,14 @@ export function remoteBotMethods(options: {
           recover: async (value: unknown, context: RpcContext): Promise<unknown> => {
             const p = value as Record<string, unknown>
             if (typeof p.botId === 'string') reachable(p.botId, context)
-            const found = recover(p, bots(context, name), context)
+            const found = recover(p, bots(), context)
             return found === undefined ? undefined : phone(context) ? phoneBotResult(found) : found
           }
         }
       : {}),
     handle: async (value, context) => {
       const p = value as Record<string, unknown>
-      const port = bots(context, name)
+      const port = bots()
       // Read again as the call runs: a device taken off the bot meanwhile gets nothing.
       if (typeof p.botId === 'string') {
         reachable(p.botId, context)
@@ -1733,7 +1704,8 @@ export function remoteBotMethods(options: {
       let limit = limitOf(context)
       const writers = p.from as string[] | undefined
       for (const node of writers ?? []) {
-        admit(node, 'use')
+        if (options.reach?.level(node) === 'off')
+          throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
         reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
         let theirs: PermissionMode | null = 'ask'
         try {

@@ -4,7 +4,7 @@
  * downloads the exact version, counts down on screen and installs. See docs/releases.md.
  */
 
-/** The Net methods another computer calls; each is held to Full control (`checkNodePolicy`). */
+/** The Net methods another computer calls; each is held to Full control. */
 export const UPDATE_NET_METHODS = ['update.prepare', 'update.status', 'update.install', 'update.cancel'] as const
 export type UpdateNetMethod = (typeof UPDATE_NET_METHODS)[number]
 

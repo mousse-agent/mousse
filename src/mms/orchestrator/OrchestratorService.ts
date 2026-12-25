@@ -670,6 +670,8 @@ export interface TurnSender extends SenderDevice {
 
 interface TurnExecutionOptions extends SenderDevice {
   source?: string
+  /** As `QueuedMessage.taskRunId`. */
+  taskRunId?: string
   queueItemId?: string
   claimOwnerToken?: string
   returnQueuedNotices?: () => void
@@ -1131,6 +1133,8 @@ export interface TurnStartPayload extends SenderDevice {
   reuseLastUser: boolean
   displayUserMessage: boolean
   source?: string
+  /** As `QueuedMessage.taskRunId`. */
+  taskRunId?: string
   queueItemId?: string
   claimOwnerToken?: string
   /** The caller already set `session.turnAdmitted`; the turn inherits it. */
@@ -3530,6 +3534,7 @@ export class OrchestratorService extends EventEmitter {
     let read = false
     for (const item of items) {
       const content = item.content.trim()
+      const origin = this.shownOrigin(item)
       const message: ChatMessage = {
         id: item.id,
         role: 'user',
@@ -3539,7 +3544,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
-        ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {})
+        ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
       const consumed = item.origin?.kind === 'agent' && item.runId && item.runId !== runId
@@ -9391,6 +9396,7 @@ export class OrchestratorService extends EventEmitter {
         payload.displayUserMessage,
         {
           source: payload.source,
+          taskRunId: payload.taskRunId,
           sentFrom: payload.sentFrom,
           localSender: payload.localSender,
           queueItemId: payload.queueItemId,
@@ -12338,17 +12344,35 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The origin a subagent's task is stored with: its parent thread, so the chat shows the task as that agent's words
-   * ("Agent · <parent>", which opens the parent) and never as a message a person typed. Only for a turn its delegation
-   * started (`source` 'delegation': the first task, or a follow-up the parent sent, queued or not); a person's own message
-   * on a subagent's thread stays theirs. The words shown are the task, without the guidance Mousse puts before a first
-   * task; the model still reads the whole text. A review a person started has the same origin, so it is given nothing a
-   * person's own turn is, and shows as the person's (`isPersonsReviewQuestion`).
+   * ("Agent · <parent>", which opens the parent) and never as a message a person typed. Only for a run its delegation
+   * started (its `source` is 'delegation': the first task, or a follow-up the parent sent, queued or not, also one put
+   * back in the queue); a person's own message on a subagent's thread stays theirs. The words shown are the task, without
+   * the guidance Mousse puts before a first task; the model still reads the whole text. A review a person started has the
+   * same origin, so it is given nothing a person's own turn is, and shows as the person's (`isPersonsReviewQuestion`).
    */
-  private delegatedOrigin(source: string | undefined, runId: string | undefined, content: string): AgentOrigin | undefined {
-    if (source !== 'delegation' || !runId) return undefined
+  private delegatedOrigin(runId: string | undefined, content: string): AgentOrigin | undefined {
+    if (!runId || this.runEngine?.getRun(runId)?.source !== 'delegation') return undefined
     const delegation = this.runEngine.delegations.getByChildRun(runId)
     if (!delegation) return undefined
-    return this.parentOrigin(delegation.parentThreadId, delegation.parentRunId, { head: content.length - withoutSubagentPreamble(content).length, tail: 0 })
+    const head = content.length - withoutSubagentPreamble(content).length
+    // The person rewrote the whole question while it waited: without the guidance, only this says it is theirs.
+    if (!head && isDirectForkDelegation(delegation.delegationId)) return undefined
+    return this.parentOrigin(delegation.parentThreadId, delegation.parentRunId, { head, tail: 0 })
+  }
+
+  /**
+   * Who a queued message shows as from: its own origin, or, for a delegated task, the origin its turn will store
+   * (`delegatedOrigin`). Never saved on the item: what the queue allows goes by the item's own origin.
+   */
+  private shownOrigin(item: QueuedMessage): QueuedMessage['origin'] {
+    if (item.origin || item.internal) return item.origin
+    try {
+      return this.delegatedOrigin(item.taskRunId ?? item.runId, item.content)
+    } catch (error) {
+      // The queue can still change as the profile stops, after its run database closed.
+      logDebug('OrchestratorService', 'who a queued message is from could not be read', error, { threadId: item.threadId })
+      return undefined
+    }
   }
 
   /**
@@ -14002,7 +14026,7 @@ export class OrchestratorService extends EventEmitter {
   getMessageQueue(threadId?: string): QueuedMessage[] {
     const id = threadId ?? this.getBoundThreadId()
     if (!id) return []
-    return this.withQueueWait(id, listVisibleQueue(this.getOrCreateSession(id).queue))
+    return this.queueAsShown(id, listVisibleQueue(this.getOrCreateSession(id).queue))
   }
 
   listQueue(threadId: string): QueuedMessage[] {
@@ -14045,7 +14069,7 @@ export class OrchestratorService extends EventEmitter {
     this.noteTranscriptChanged(threadId)
     const session = this.loadedSession(threadId)
     if (session) session.queueWaitShown = this.queueWaitOf(session) ?? null
-    this.emit('queue-updated', { threadId, items: this.withQueueWait(threadId, pending) })
+    this.emit('queue-updated', { threadId, items: this.queueAsShown(threadId, pending) })
   }
 
   /**
@@ -14070,6 +14094,17 @@ export class OrchestratorService extends EventEmitter {
       const waitsFor = item.state === 'pending' && item.intent === 'normal' && !item.heldAfterStop ? wait : undefined
       if (item.waitsFor === waitsFor) return item
       return { ...item, waitsFor }
+    })
+  }
+
+  /**
+   * Queued `items` as every reader is given them: why each waits now, and who it is from (`shownOrigin`). For showing
+   * only: a rule of the queue reads the saved items.
+   */
+  queueAsShown(threadId: string, items: QueuedMessage[]): QueuedMessage[] {
+    return this.withQueueWait(threadId, items).map((item) => {
+      const origin = this.shownOrigin(item)
+      return origin === item.origin ? item : { ...item, origin }
     })
   }
 
@@ -14388,7 +14423,9 @@ export class OrchestratorService extends EventEmitter {
       const result = promoteQueuedMessageToSteer(items, itemId, bind)
       promotedRunId = result.item.origin?.kind === 'agent' ? undefined : result.item.runId
       if (!promotedRunId) return result.items
-      const { runId: _runId, ...steer } = result.item
+      const { runId, ...sent } = result.item
+      // A delegated task still says whose it is.
+      const steer = this.delegatedOrigin(runId, sent.content) ? { ...sent, taskRunId: runId } : sent
       return result.items.map((entry) => (entry.id === steer.id ? steer : entry))
     }
     if (this.queueStore) {
@@ -14503,14 +14540,14 @@ export class OrchestratorService extends EventEmitter {
 
   private applyQueuedSendSteer(session: ThreadSession, item: QueuedMessage, steerRunId: string | undefined, tryPromote: boolean): { queueItem: QueuedMessage; steerApplied: boolean } {
     const threadId = session.threadId
-    let [queueItem] = this.withQueueWait(threadId, [item])
+    let [queueItem] = this.queueAsShown(threadId, [item])
     if (item.intent === 'steer') return { queueItem, steerApplied: true }
     const takesSteer = session.takesSteer() || (!session.turnAdmitted && !session.activeTurn && !session.stopping && !session.abortRequested)
     if (tryPromote && item.state === 'pending' && !item.heldAfterStop && takesSteer && (!steerRunId || this.steerTarget(session) === steerRunId)) {
       try {
         const { ok } = this.promoteQueueItem(threadId, item.id, { expectedRunId: steerRunId })
         const saved = session.queue.find((entry) => entry.id === item.id)
-        if (saved) [queueItem] = this.withQueueWait(threadId, [saved])
+        if (saved) [queueItem] = this.queueAsShown(threadId, [saved])
         return { queueItem, steerApplied: ok }
       } catch (error) {
         logDebug('OrchestratorService', 'a steer sent with its message could not join the turn', error, { threadId })
@@ -14735,12 +14772,12 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === 'merge_back_pending') blocked = 'merge_back_pending'
     }
-    const visible = this.withQueueWait(threadId, listVisibleQueue(all))
+    const visible = this.queueAsShown(threadId, listVisibleQueue(all))
     const pending = visible.filter((item) => item.state === 'pending' || item.state === 'steering')
     const uncertain = visible.filter((item) => item.state === 'uncertain')
     return {
       items: pending,
-      claimed: listClaimedQueue(all).filter((item) => !item.internal),
+      claimed: this.queueAsShown(threadId, listClaimedQueue(all).filter((item) => !item.internal)),
       ...(uncertain.length ? { uncertain } : {}),
       revision: queueRevision(all),
       open: blocked === undefined,
@@ -17383,7 +17420,7 @@ export class OrchestratorService extends EventEmitter {
           item.runId === result.runId || (opts?.clientRequestId && item.clientRequestId === opts.clientRequestId)
         )
         if (item) {
-          const [queueItem] = this.withQueueWait(threadId, [item])
+          const [queueItem] = this.queueAsShown(threadId, [item])
           return { message: '', actions: [], queued: true, queueItem, ...(result.heldByPause ? { heldByPause: true } : {}), ...(item.intent === 'steer' ? { steerApplied: true } : {}), ...replayed }
         }
       }
@@ -18637,7 +18674,7 @@ export class OrchestratorService extends EventEmitter {
             turnPermission,
             opts?.schedule,
             approvalNote,
-            opts?.agent ?? this.delegatedOrigin(opts?.source, opts?.runId, userContent),
+            opts?.agent ?? this.delegatedOrigin(opts?.taskRunId ?? opts?.runId, userContent),
             opts?.backgroundNotice,
             opts?.settleNotice,
             claimOwnerToken,
@@ -20138,6 +20175,7 @@ export class OrchestratorService extends EventEmitter {
         queueItemId: queued.id,
         claimOwnerToken: claimToken,
         source: queued.source,
+        ...(queued.taskRunId ? { taskRunId: queued.taskRunId } : {}),
         sentFrom: queued.sentFrom,
         localSender: queued.localSender,
         admissionHeld,

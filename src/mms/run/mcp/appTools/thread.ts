@@ -5,7 +5,7 @@ import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { isIncognitoThread, isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
 import type { ChatMessage, QueuedMessage, Thread, ThreadNativeHelper, UserQuestionAnswers } from '../../../../shared/types'
-import { agentMessageWords } from '../../../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../../../shared/agentMessageWords'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ThreadPullRequestLink } from '../../../../shared/pullRequests'
 import { describeApprovalRefusal } from '../../approvalRights'
@@ -862,7 +862,7 @@ function queueItemSummary(item: QueuedMessage): Record<string, unknown> {
     source: item.source ?? null,
     contentLength: item.content.length,
     hasImages: Boolean(item.images?.length),
-    origin: originView(item.origin)
+    origin: isPersonsReviewQuestion(item.content, item.origin) ? null : originView(item.origin)
   }
 }
 

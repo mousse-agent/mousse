@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { validateWireMessage } from '../../shared/net/schemas'
+import { TUNNEL_NAMES } from '../../shared/net/accessClasses'
 import type { TunnelKind, TunnelReason } from '../../shared/net/tunnel'
 import type { TunnelMessage } from '../../shared/net/wire'
 import type { SessionState, SessionTunnelPort, TunnelLink } from '../net/contracts'
@@ -11,7 +12,7 @@ import type { ProcessHost } from '../net/editor/endpoint/host'
 import type { EditorEndpointPort } from '../net/editor/endpoint/port'
 import { systemProcessHost } from '../net/editor/endpoint/systemHost'
 import { findSshdHelper } from '../net/editor/endpoint/windowsHost'
-import { EditorTunnels, type EditorTunnelOptions } from '../net/editor/tunnel'
+import { EditorTunnels, refusalOf, type EditorTunnelOptions, type TunnelRefusal } from '../net/editor/tunnel'
 import type { NetRuntime } from '../net/NetService'
 import { engineLimits } from './limits'
 import { LoopbackTunnels, type LoopbackLink } from './loopback'
@@ -202,58 +203,26 @@ function isTunnelMessage(value: { t: string }): value is TunnelMessage {
   return TUNNEL_TYPES.has(value.t) && validateWireMessage(value)
 }
 
-/** What the engine refusal reads, live, for each open and each reconcile. */
-export interface EngineEditorRights {
+/** What of a pairing a tunnel stands on, live, for each open and each reconcile. */
+export interface EnginePairingRights {
   /** The profile's engine is on. */
   on(): boolean
   /** The pairing's serving row (not removing or removed), with the grant the other computer holds here. */
   row(node: NodeId): { grant: string } | undefined
-  blocked(node: NodeId): boolean
   /** The other computer has a connection open to this one. */
   connected(node: NodeId): boolean
-  /** "Let my other computers work on this computer's threads". */
-  workOnThreads(): boolean
-  /** "Editor connections from this device". */
-  editor(node: NodeId): boolean
-  /** The device may work on threads and open terminals here ("Work on threads" and "Terminal" for it). */
-  terminal(node: NodeId): boolean
 }
 
 /**
- * Why `node` may not have an editor tunnel on this computer now (the engine twin of `NetService.deviceRefusal`), in
- * this order: networking off; the pairing missing, removing, removed, blocked or not connected; its grant not the
- * live one (`grant`, the connection's, when known); the work switch off; the device's editor switch off.
+ * Why the pairing with `node` carries no tunnel now (the engine twin of `NetService.deviceRefusal`), in this order:
+ * networking off; the pairing missing, removing, removed or not connected; its grant not the live one (`grant`, the
+ * connection's, when known). What the device may do here is the gate's.
  */
-export function engineEditorRefusal(
-  rights: EngineEditorRights,
-  node: NodeId,
-  grant?: string
-): TunnelReason | undefined {
+function pairingRefusal(rights: EnginePairingRights, node: NodeId, grant?: string): TunnelReason | undefined {
   if (!rights.on()) return 'net_off'
   const row = rights.row(node)
-  if (!row || rights.blocked(node) || !rights.connected(node)) return 'blocked'
+  if (!row || !rights.connected(node)) return 'blocked'
   if (!row.grant || (grant !== undefined && grant !== row.grant)) return 'capability'
-  if (!rights.workOnThreads()) return 'setting_off'
-  if (!rights.editor(node)) return 'editor_off'
-  return undefined
-}
-
-/**
- * Why `node` may not have a loopback tunnel (a browser connection to one of this computer's servers) here now: the
- * rule of a terminal, which could reach the same servers. As `engineEditorRefusal` up to the work switch, then the
- * device's own right to work on threads and open terminals; the editor switch plays no part.
- */
-export function engineLoopbackRefusal(
-  rights: EngineEditorRights,
-  node: NodeId,
-  grant?: string
-): TunnelReason | undefined {
-  if (!rights.on()) return 'net_off'
-  const row = rights.row(node)
-  if (!row || rights.blocked(node) || !rights.connected(node)) return 'blocked'
-  if (!row.grant || (grant !== undefined && grant !== row.grant)) return 'capability'
-  if (!rights.workOnThreads()) return 'setting_off'
-  if (!rights.terminal(node)) return 'terminal_off'
   return undefined
 }
 
@@ -300,12 +269,12 @@ export class EngineEditor {
   private readonly hostLinks = new WeakMap<EngineConnection, EngineTunnelLink>()
   private readonly clientLinks = new WeakMap<EngineClient, EngineTunnelLink>()
   constructor(options: {
-    rt: Pick<NetRuntime, 'audit' | 'keys'>
+    rt: Pick<NetRuntime, 'access' | 'audit' | 'keys'>
     /** Where the endpoint's own files go (its account's home on Windows, its host's scratch). */
     directory: string
-    rights: EngineEditorRights
-    /** The pairings that may have a tunnel here now, for the sweep of what the endpoint started. */
-    devices(): NodeId[] | undefined
+    rights: EnginePairingRights
+    /** Every pairing, for the sweep of what the endpoint started for the ones that may have no tunnel here now. */
+    devices(): NodeId[]
     /** Whether `node`'s hello said `loopback-tunnel`: only then is it sent a loopback open. */
     saysLoopback?(node: NodeId): boolean
     useSystemSsh(node: NodeId): boolean
@@ -326,16 +295,19 @@ export class EngineEditor {
             onEvent: (event) => this.tunnels.recordEndpointEvent(event)
           }))
     this.endpoint = endpoint
+    const { access, audit } = options.rt
+    const refusal = (node: NodeId, kind: TunnelKind, opening: boolean, grant?: string): TunnelReason | undefined => {
+      const why = pairingRefusal(options.rights, node, grant)
+      if (!why) access[opening ? 'gate' : 'check'](node, TUNNEL_NAMES[kind], 'engine')
+      return why
+    }
+    const linkRefusal: TunnelRefusal = (link, kind, opening) =>
+      refusal(link.peer.node, kind, opening, link instanceof EngineTunnelLink ? link.grant : undefined)
     this.tunnels = new EditorTunnels({
       clock: systemClock,
-      audit: options.rt.audit,
-      refusal: (link) =>
-        engineEditorRefusal(
-          options.rights,
-          link.peer.node,
-          link instanceof EngineTunnelLink ? link.grant : undefined
-        ),
-      allowedDevices: () => options.devices(),
+      audit,
+      refusal: linkRefusal,
+      allowedDevices: () => options.devices().filter((node) => !refusalOf(() => refusal(node, 'ssh', false))),
       useSystemSsh: (node) => options.useSystemSsh(node),
       ...(endpoint ? { endpoint } : {}),
       transportOf: () => 'engine',
@@ -344,13 +316,8 @@ export class EngineEditor {
     })
     this.loopback = new LoopbackTunnels({
       clock: systemClock,
-      audit: options.rt.audit,
-      refusal: (link) =>
-        engineLoopbackRefusal(
-          options.rights,
-          link.peer.node,
-          link instanceof EngineTunnelLink ? link.grant : undefined
-        )
+      audit,
+      refusal: linkRefusal
     })
     this.port = tunnelDispatch(this.tunnels, this.loopback)
     this.saysLoopback = options.saysLoopback ?? (() => false)
