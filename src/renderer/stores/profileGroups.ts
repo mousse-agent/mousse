@@ -967,7 +967,7 @@ export function profileGroups(profile: string) {
       })
       if (updated) {
         useGroupsStore.setState({ groups })
-        if (hadUnread) void state().refresh()
+        if (hadUnread) void state().reread()
       }
     } else if (event.reason === 'revision') {
       if (covered && (event.channelsAdded || event.channelsRemoved)) {

@@ -6216,6 +6216,22 @@ it('finishes saving a setting although Retry is pressed meanwhile', async () => 
   untouched()
 })
 
+it('changes unread marks behind what is being written when a channel is read on another device', async () => {
+  api.group.channels.find((c) => c.isGeneral)!.unread = 3
+  const { untouched, caretKept, push } = await writing('channel')
+  // This person reads it on their phone.
+  api.group.channels.find((c) => c.isGeneral)!.unread = 0
+  const details = holdDetails()
+  await push({ groupId: 'atlas', channelId: 'general', reason: 'read', maxRead: '3' })
+  untouched()
+  caretKept()
+  await details.release()
+  await settle()
+  expect(useGroupsStore.getState().groups[0].channels.find((c) => c.isGeneral)!.unread).toBe(0)
+  untouched()
+  caretKept()
+})
+
 it('closes Channel info while a setting is still being saved, and saves it', async () => {
   await writing('channel')
   const details = holdDetails()
