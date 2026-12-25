@@ -223,7 +223,7 @@ describe('a message to a bot on another computer', () => {
     // The row names the sender by where it lives, so the chat there can draw it as that bot's.
     expect(botMessageFrom(rows[0]!)).toEqual({ botId: qualifyId(laptop.node, loki), name: 'Loki', message: 'The laptop build fails on the login page.' })
     const got = await messageTurn(pc, alpha)
-    expect(got.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(laptop.node, loki), name: 'Loki', chain: 1 }, owner: { limit: 'accept_edits', node: laptop.node } })
+    expect(got.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(laptop.node, loki), name: 'Loki', chain: 1 }, owner: { limit: 'accept_edits', node: laptop.node }, starter: laptop.node })
     // Loki is one of the owner's bots, on a computer of theirs the link identified: the PC handles it as the owner's,
     // naming them as the PC does ("adi"), never as the laptop does ("Aen").
     expect(got.activation.trigger).toMatchObject({ ownerBot: { messageId: expect.any(String) } })
@@ -239,7 +239,7 @@ describe('a message to a bot on another computer', () => {
     expect(messageRows(laptop, loki).map((row) => botMessageFrom(row))).toEqual([{ botId: qualifyId(pc.node, alpha), name: 'Alpha', message: 'Logged it as bug 12.' }])
     // Its turn waits behind the owner's, which still runs in Loki's chat; Alpha is the owner's bot too.
     const answered = laptop.f.store.listActivations(loki).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
-    expect(answered.trigger).toMatchObject({ fromBot: { botId: qualifyId(pc.node, alpha), name: 'Alpha', chain: 2 }, owner: { node: pc.node } })
+    expect(answered.trigger).toMatchObject({ fromBot: { botId: qualifyId(pc.node, alpha), name: 'Alpha', chain: 2 }, owner: { node: pc.node }, starter: pc.node })
     expect(ownerChatTurn(answered)).toBe(true)
   })
 })
@@ -273,7 +273,7 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     const [turn] = threadTurns()
     // Named by the calling computer's node and the thread's id there: never a bot's message, never the owner's.
     expect(turn!.idempotencyKey.startsWith(`threadmsg:${qualifyId(laptop.node, 'desk')}:`)).toBe(true)
-    expect(turn!.trigger).toMatchObject({ kind: 'manual', owner: { limit: 'accept_edits', node: laptop.node } })
+    expect(turn!.trigger).toMatchObject({ kind: 'manual', owner: { limit: 'accept_edits', node: laptop.node }, starter: laptop.node })
     expect((turn!.trigger as { fromBot?: unknown }).fromBot).toBeUndefined()
     expect(ownerChatTurn(turn!)).toBe(false)
     const input = (turn!.trigger as { input: string }).input

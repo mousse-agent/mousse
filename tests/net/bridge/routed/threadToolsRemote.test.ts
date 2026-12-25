@@ -497,6 +497,7 @@ describe('what the other computer records of a webhook request that started the 
     /** What that computer keeps of it, and goes by when the run asks for one of its owner's actions. */
     const said = (runId: string) => {
       const kept = t.owner.runEngine.getRun(runId)!.outcome?.webhookRooted
+      expect(t.owner.runEngine.getRun(runId)!.starter, 'whoever started the work there, it came from this computer').toBe(t.callerNode)
       expect(rootedInWebhook(runEngineTreeFacts(t.owner.runEngine), runId)).toBe(kept)
       return kept
     }
@@ -518,7 +519,7 @@ describe('what the other computer records of a webhook request that started the 
     expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
     // A message kept there with no run yet, such as a note its turn ended before it read, runs as its sender's.
     const waiting = t.owner.runEngine.queue.list(far).find((item) => item.runId === queued.body.runId)!
-    const kept = enqueueMessage([], { starter: 'local', threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
+    const kept = enqueueMessage([], { starter: waiting.starter, threadId: far, content: waiting.content, source: 'steer-late', origin: waiting.origin }).items[0]!
     const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
     expect(said(late), 'a note kept with no run').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)

@@ -19,6 +19,7 @@ import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import type { PermissionMode } from '../../src/shared/permissionMode'
+import type { Starter } from '../../src/shared/accessByPerson'
 import { refusalOfResponse as refusal } from './appToolsFixture'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -130,6 +131,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
   const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
   const GO = 'Go'
+  const PHONE = `nod_${'7'.repeat(26)}` as Starter
 
   /**
    * A daemon whose threads all run on one scripted runtime that talks to the real MCP server. `parent` is the
@@ -184,6 +186,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const release = deferred()
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
+      let edited: QueuedMessage[] = []
       const w = world(async (input, mcp, d, adapter) => {
         if (input.prompt === 'hold') {
           await adapter.hold(input, release.promise)
@@ -196,6 +199,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         seen.enqueue = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note from me', expectedRevision: await rev() })
         const queued = (parse(seen.enqueue) as { item: { id: string } }).item.id
         seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: w.other.id, itemId: ids.one, content: 'reworded', expectedRevision: await rev() })
+        edited = w.queue(w.other.id).filter((item) => item.id !== queued)
         seen.reorder = await call(mcp!, 'queue_update', { op: 'move', threadId: w.other.id, orderedIds: [ids.two, ids.one, queued], expectedRevision: await rev() })
         seen.promote = await call(mcp!, 'queue_update', { op: 'send_now', threadId: w.other.id, itemId: ids.two, expectedRevision: await rev(), expectedRunId: d.engine.getActiveRun(w.other.id)!.runId })
         seen.remove = await call(mcp!, 'queue_update', { op: 'remove', threadId: w.other.id, itemId: ids.one, expectedRevision: await rev() })
@@ -206,8 +210,10 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       ids.one = w.typed(w.other.id, 'typed one').id
       ids.two = w.typed(w.other.id, 'typed two').id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go', starter: PHONE })
 
+      // The message the agent reworded is from whoever started the agent's run; the other is still the person's here.
+      expect(edited.map((item) => [item.id, item.starter])).toEqual([[ids.one, PHONE], [ids.two, 'local']])
       for (const name of ['list', 'enqueue', 'edit', 'reorder', 'promote', 'remove']) expect(verdict(seen[name]), name).toBe('ok')
       expect((parse(seen.list) as { items: Array<{ content: string }> }).items.map((item) => item.content)).toEqual(['typed one', 'typed two'])
       expect(w.events(w.other.id, 'agent.action').map((event) => (event.payload as { action: string }).action)).toEqual([

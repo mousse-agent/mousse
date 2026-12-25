@@ -64,6 +64,28 @@ describe('one owning computer per automation', () => {
     expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: unreadable.id })).toBe('ask')
   }, 60_000)
 
+  it('is whoever\'s computer last made, reworded or resumed it; pausing it or turning it off leaves whose it is', async () => {
+    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Whose') })
+    const id = job.id.split(':')[1]
+    const whose = () => t.owner.scheduled.getJob(id)!.starter
+    const here = (method: string, params: unknown) => dispatchMethod(
+      { mms: t.owner, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => t.owner.protocolSequence() } as never, method, params)
+    expect(whose()).toBe(t.callerNode)
+    for (const [method, params, owner] of [
+      ['scheduled.pause', { id }, t.callerNode],
+      ['scheduled.resume', { id }, 'local']
+    ] as const) {
+      await here(method, params)
+      expect(whose(), `${method} here`).toBe(owner)
+    }
+    await t.dispatch('scheduled.update', { id: job.id, patch: { prompt: 'Something else' } })
+    expect(whose(), 'reworded there').toBe(t.callerNode)
+    await here('scheduled.update', { id, patch: { enabled: false } })
+    expect(whose(), 'turned off here').toBe(t.callerNode)
+    await here('scheduled.update', { id, patch: { prompt: 'Back again' } })
+    expect(whose(), 'reworded here').toBe('local')
+  }, 60_000)
+
   it('never lets another computer give an automation a schedule that runs above its limit', async () => {
     const cron = { kind: 'cron', expr: '* * * * *' }
     // The owner's own window: no device limit applies to a person there.

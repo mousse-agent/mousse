@@ -37,12 +37,13 @@ it('opening a v16 bots.db with reminders adds both columns empty; an older remin
   const old = store.reminder('rem-old')!
   expect(old).toMatchObject({ id: 'rem-old', status: 'waiting', text: 'Sort my threads.' })
   expect(old.device).toBeUndefined()
+  expect(old.starter, 'who started it was not kept then').toBe('unknown')
 
   store.insertReminder({ starter: 'local', id: 'rem-new', botId: 'b', dueAt: T, text: 'Again.', workTitle: 'Sort', workBrief: 'Sort again.', replyTo: null, createdAt: T, device: { limit: 'ask', node: 'n_phone' } })
   store.close()
   stores.splice(stores.indexOf(store), 1)
   store = open(home)
-  expect(store.reminder('rem-new')!.device).toEqual({ limit: 'ask', node: 'n_phone' })
+  expect(store.reminder('rem-new')).toMatchObject({ device: { limit: 'ask', node: 'n_phone' }, starter: 'local' })
   expect(store.reminder('rem-old')!.device).toBeUndefined()
 })
 

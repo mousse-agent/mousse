@@ -12,6 +12,7 @@ import { eventsPass } from '../../src/mms/run/forgetInBatches'
 import { forgetThreadText } from '../../src/mms/run/forgetThreadText'
 import { Inbox } from '../../src/mms/run/Inbox'
 import { RunStore } from '../../src/mms/run/RunStore'
+import type { Starter } from '../../src/shared/accessByPerson'
 
 /**
  * Inputs that change what happens to an event: its type (listed, or not), its size (each side of the threshold), its text
@@ -188,6 +189,36 @@ describe('large run events are stored compressed', () => {
       expect(db.database.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'moved_commands'").get()!.n).toBe(0)
       expect(readBefore()).toEqual(events)
       expect(reopen().listEvents('t').map((event) => event.payload)).toEqual(events)
+    })
+
+    it('who started a run or a notice: not known for older rows, gone again after going back, and nothing else changes', () => {
+      connect().migrate(RUN_MIGRATIONS.filter((migration) => migration.version <= 42))
+      const raw = (sql: string) => db.database.prepare(sql).all().map(({ starter: _starter, ...row }) => row)
+      const kept = () => [raw('SELECT * FROM runs ORDER BY ordinal'), raw('SELECT * FROM inbox ORDER BY inbox_id')]
+      db.database.prepare("INSERT INTO runs(run_id, thread_id, ordinal, status, source, requested_at) VALUES('run-old', 't', 1, 'completed', 'gui', '2026-12-01')").run()
+      db.database.prepare("INSERT INTO inbox(inbox_id, thread_id, kind, payload, status, created_at) VALUES('note-old', 't', 'reconcile_notice', '{}', 'pending', '2026-12-01')").run()
+
+      const store = reopen()
+      expect(store.getRun('run-old')!.starter).toBe('unknown')
+      expect(new Inbox(store).get('note-old')!.starter).toBe('unknown')
+      const starter = `nod_${'7'.repeat(26)}` as Starter
+      const { runId } = store.createRun({ starter, threadId: 't', source: 'gui' })
+      const { inboxId } = new Inbox(store).append({ starter, threadId: 't', kind: 'reconcile_notice', payload: { text: 'new' } })
+      const again = reopen()
+      expect(again.getRun(runId)!.starter).toBe(starter)
+      expect(new Inbox(again).get(inboxId)!.starter).toBe(starter)
+
+      const before = kept()
+      restoreTextPayloads(db)
+      asBefore()
+      expect(kept()).toEqual(before)
+      for (const table of ['runs', 'inbox'])
+        expect(db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, 'starter')).toBeUndefined()
+
+      const upgraded = reopen()
+      expect(db.userVersion()).toBe(43)
+      expect(upgraded.getRun(runId)!.starter).toBe('unknown')
+      expect(new Inbox(upgraded).get(inboxId)!.starter).toBe('unknown')
     })
 
     it('going back past a damaged event changes nothing', () => {

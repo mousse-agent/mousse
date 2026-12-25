@@ -1,0 +1,335 @@
+/**
+ * Every piece of work says who started it (`Starter`): this computer, another one by its node id, or `unknown`
+ * (docs/plans/access-by-person.md, "Who started it").
+ *
+ * Inputs: who started it (each of the three), what makes the run (the seven places in the run engine and the
+ * orchestrator that write one, and the queue, a goal, a schedule, a note and a bot's wake-up that lead to one), and
+ * whether Mousse restarted between accepting the work and running it.
+ *
+ * `RESTARTS` is the list to extend: each row accepts work for a starter, restarts, and answers with the runs that came
+ * of it, so a rule about what a starter may do can be asserted on the same rows.
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
+import type { RunRecord } from '../../src/mms/run/types'
+import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
+import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
+import { botFixture, createBot, finish, start, type BotFixture } from '../bots/botFixture'
+import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
+
+vi.setConfig({ testTimeout: 30_000 })
+
+const PHONE = `nod_${'7'.repeat(26)}` as Starter
+const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
+const STARTERS: Starter[] = ['local', PHONE, 'unknown']
+
+const undo: Array<() => unknown> = []
+afterEach(async () => {
+  for (const step of undo.splice(0).reverse()) await step()
+})
+
+/** The run database and engine alone; `restart` opens them again as the next daemon does after a crash. */
+function engineWorld() {
+  let f: DelegationFixture = delegationFixture()
+  let pid = 1
+  f.engine.reconcileOnBoot()
+  undo.push(() => f.dispose())
+  return {
+    get f() { return f },
+    /** `update`: Mousse restarted for one, which also carries on a turn that was itself carried on. */
+    restart: (update = false) => {
+      if (update) {
+        f.engine.noteEnding('update')
+        f.engine.shutdown()
+      }
+      f.dispose(true)
+      f = delegationFixture({ profileHome: f.profileHome, pid: ++pid })
+      f.engine.reconcileOnBoot({ continueWork: true })
+    },
+    running: (starter: Starter, threadId = 'parent') => f.runningRun(threadId, `send:${threadId}`, 'gui', starter),
+    run: (runId: string) => f.engine.getRun(runId)!,
+    last: (threadId: string) => f.engine.listRuns(threadId, { limit: 1 })[0]!
+  }
+}
+
+/** A whole daemon whose agent replies at once; `restart` ends it as a crash and boots the next one as the profile does. */
+function daemonWorld() {
+  const home = mkdtempSync(join(tmpdir(), 'mousse-who-started-'))
+  const previous = process.env.MOUSSE_HOME
+  process.env.MOUSSE_HOME = home
+  let pid = 0
+  const boot = () => phase6Daemon(home, [piAdapter(() => 'done')], { pid: ++pid, orchestratorBoot: true })
+  let d: Phase6Daemon = boot()
+  undo.push(async () => {
+    await d.stop().catch(() => undefined)
+    if (previous === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  })
+  return {
+    home,
+    get d() { return d },
+    restart: async () => {
+      d.store.flushStandaloneIndex()
+      await d.crash()
+      d = boot()
+      d.orch.scheduleStartupQueueRecovery()
+    },
+    thread: () => {
+      const made = d.store.createThread('Work')
+      d.orch.setThreadModelOverride(made.id, PI)
+      return made.id
+    },
+    /** The runs of `threadId`, oldest first, once `count` of them ended. */
+    ended: async (threadId: string, count = 1): Promise<RunRecord[]> => {
+      const done = () => d.engine.listRuns(threadId).filter((run) => run.status === 'completed')
+      await waitFor(() => done().length >= count, `${count} runs to end`)
+      return done().reverse()
+    }
+  }
+}
+
+const remote = {
+  node: 'nod_mac', computer: 'Mac', projectId: 'far', projectName: 'Far', permissionMode: 'accept_edits' as const, worktree: true,
+  prompt: 'Run the tests', instanceId: null, model: null, deadlineAt: null
+}
+
+/** A schedule of `starter`'s in `home`'s store, as the profile runs it; each `tick` runs what is due. */
+function scheduler(w: ReturnType<typeof daemonWorld>) {
+  const jobs = new ScheduledJobStore(MousseConfigStore.loadProfile(w.home))
+  jobs.setRunProbe(w.d.orch.scheduledRunProbe())
+  const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => w.d.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, w.d.store, w.d.projects)
+  w.d.orch.setScheduledHooks({ onOccurrenceSettled: (event) => service.occurrenceSettled(event), currentPermissionRequest: () => undefined })
+  undo.push(() => service.stop())
+  return { jobs, service, tick: () => (service as unknown as { tick(): Promise<void> }).tick() }
+}
+
+/** A bot, and a chat turn of it that a message from `starter`'s device started. */
+async function botWorld(starter: Starter) {
+  const f: BotFixture = botFixture()
+  undo.push(() => f.close())
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { name: 'Pip', reply: 'Hello.' })
+  const from = starter === 'local' ? undefined : { limit: 'full' as const, ...(starter === 'unknown' ? {} : { node: starter }) }
+  await f.bots.service.chatSend({ botId, text: 'Look at the deploy later', clientRequestId: 'm1', ...(from ? { from } : {}) } as never)
+  const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  const { payload } = await start(f, activation.id)
+  const runOf = (key: string) => {
+    const row = f.store.listActivations(botId).find((entry) => entry.idempotencyKey === key)!
+    return f.runs.getRun(f.store.dispatch(row.id, 1)!.runId!)!
+  }
+  return { f, botId, activation, payload, runOf }
+}
+
+const note = (senderRunId: string) => ({ kind: 'agent_note' as const, senderThreadId: 'sender', senderRunId, senderTitle: null, senderAccess: 'agent' as const, from: 'sibling' as const, text: 'Look.', attention: 'needed' as const })
+
+/** The seven places that write a run. */
+const PLACES: Array<[place: string, make: (starter: Starter) => Promise<RunRecord>]> = [
+  ['a message that is sent', async (starter) => {
+    const w = engineWorld()
+    return w.running(starter)
+  }],
+  ['a subagent its run starts', async (starter) => {
+    const w = engineWorld()
+    const { childRunId } = await w.f.delegate((await w.running(starter)).runId, 'call-1')
+    return w.run(childRunId)
+  }],
+  ['another task for a subagent on another computer', async (starter) => {
+    const w = engineWorld()
+    const first = await w.f.delegate((await w.running('local', 'earlier')).runId, 'call-1', { remote })
+    w.f.engine.remoteSubagents.update(first.delegationId, { remoteThreadId: 'far-thread', remoteRunId: 'far-run', state: 'running' })
+    await w.f.engine.settleRemoteRun(first.childRunId, 'completed', undefined, 'Done')
+    w.f.engine.remoteSubagents.update(first.delegationId, { state: 'done' })
+    w.f.finish(w.last('earlier').runId)
+    const parent = await w.f.runningRun('earlier', 'send:again', 'gui', starter)
+    const next = await w.f.engine.requestRemoteFollowUp({
+      childThreadId: first.childThreadId, clientRequestId: 'follow-up-1',
+      delegation: { parentThreadId: 'earlier', parentRunId: parent.runId, prompt: 'Again', wake: 'always', workspace: 'isolated' },
+      remote: { ...remote, remoteThreadId: 'far-thread' }
+    })
+    return w.run(next.childRunId)
+  }],
+  ['an action here with no agent, such as an undo', async (starter) => {
+    const w = engineWorld()
+    return w.run((await w.f.engine.runLocalAction({ threadId: 't', starter, source: 'undo' }, async () => 'ok')).runId)
+  }],
+  ['the wake of a thread its subagent answers', async (starter) => {
+    const w = engineWorld()
+    const parent = await w.running(starter)
+    const { childRunId } = await w.f.delegate(parent.runId, 'call-1')
+    w.f.finish(parent.runId)
+    // Someone else wrote in the thread meanwhile: the wake is still for the work that asked.
+    w.f.finish((await w.f.runningRun('parent', 'send:other', 'gui', LAPTOP)).runId)
+    w.f.finish(childRunId)
+    return w.run(w.f.reconciler.runOnce().wakes.wakes[0]!)
+  }],
+  ['the turn that carries on after a restart', async (starter) => {
+    const w = engineWorld()
+    await w.running(starter)
+    w.restart()
+    expect(w.last('parent').source).toBe('restart')
+    return w.last('parent')
+  }],
+  ['a waiting message that had no run yet', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    w.d.orch.enqueueForThread(threadId, { content: 'later' }, { starter, source: 'gui' })
+    w.d.orch.recoverAndDrainPendingQueues()
+    return (await w.ended(threadId))[0]!
+  }]
+]
+
+/** Work that is accepted, then Mousse restarts, then it runs. */
+const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunRecord[]>]> = [
+  ['a message whose turn had not started', async (starter) => {
+    const w = engineWorld()
+    const sent = await w.f.engine.dispatch({ kind: 'send', starter, threadId: 't', clientRequestId: 'send-1', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    w.restart()
+    return [w.run(sent.runId)]
+  }],
+  ['a turn cut off twice in a row', async (starter) => {
+    const w = engineWorld()
+    await w.running(starter)
+    w.restart()
+    const { runId } = w.last('parent')
+    w.f.engine.markStarting(runId)
+    w.f.engine.markRunning(runId)
+    w.restart(true)
+    expect(w.last('parent').runId).not.toBe(runId)
+    return [w.run(runId), w.last('parent')]
+  }],
+  ['a waiting message', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    w.d.orch.enqueueForThread(threadId, { content: 'later' }, { starter, source: 'gui' })
+    expect(w.d.engine.queue.list(threadId), 'it waits when Mousse goes down').toHaveLength(1)
+    await w.restart()
+    return w.ended(threadId)
+  }],
+  ['a goal, over its next turns', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const drain = vi.spyOn(w.d.orch as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
+    w.d.orch.threadGoal(threadId, 'set', starter, 'Ship it')
+    expect(w.d.engine.listRuns(threadId), 'nothing ran before the restart').toEqual([])
+    drain.mockRestore()
+    await w.restart()
+    // The agent reports nothing: the goal gives it a second turn before it stops.
+    const runs = await w.ended(threadId, 2)
+    expect(w.d.store.getThread(threadId)?.goal?.starter).toBe(starter)
+    return runs
+  }],
+  ['a schedule', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const job = scheduler(w).jobs.createJob({ name: 'Report', prompt: 'Write it', schedule: { kind: 'manual' }, threadId, starter })
+    await w.restart()
+    const after = scheduler(w)
+    after.service.start()
+    after.jobs.triggerJob(job.id)
+    await after.tick()
+    return w.ended(threadId)
+  }],
+  ['a note to an idle thread', async (starter) => {
+    const w = engineWorld()
+    postNote(w.f.engine, 'note-1', note('run-1'), 'idle', starter)
+    w.restart()
+    return [w.run(w.f.reconciler.runOnce().wakes.wakes[0]!)]
+  }],
+  ['a bot\'s wake-up', async (starter) => {
+    const w = await botWorld(starter)
+    const { wakeId } = await w.f.bots.tools.wakes!.add(w.botId, w.activation.id, { brief: 'Check it.', dueAt: new Date(w.f.clock.now + 60_000).toISOString() })
+    await finish(w.f, w.payload, 'completed', { text: 'Later, then.' })
+    await w.f.restart({ down: 120_000 })
+    await w.f.bots.deliverDueReminders()
+    return [w.runOf(`wake:${wakeId}`)]
+  }],
+  ['a bot\'s reminder that starts work', async (starter) => {
+    const w = await botWorld(starter)
+    const { reminderId } = w.f.bots.tools.reminders.add(w.botId, w.activation.id, { dueAt: new Date(w.f.clock.now + 60_000).toISOString(), text: 'Checking.', work: { title: 'Check', brief: 'Check it.' } })
+    await finish(w.f, w.payload, 'completed', { text: 'Later, then.' })
+    await w.f.restart({ down: 120_000 })
+    await w.f.bots.deliverDueReminders()
+    return [w.runOf(`reminder:${reminderId}`)]
+  }],
+  ['a bot\'s schedule', async (starter) => {
+    const w = await botWorld(starter)
+    const { scheduleId } = w.f.bots.tools.schedules!.add(w.botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check it.' }, w.activation.id)
+    await finish(w.f, w.payload, 'completed', { text: 'Every hour, then.' })
+    await w.f.restart()
+    const { inserted } = await w.f.tickSchedules(new Date(w.f.clock.now + 61 * 60_000))
+    expect(w.f.store.activation(inserted[0]!)!.trigger).toMatchObject({ kind: 'schedule', scheduleId })
+    return [w.f.runs.getRun(w.f.store.dispatch(inserted[0]!, 1)!.runId!)!]
+  }]
+]
+
+describe('a run says who started it', () => {
+  it.each(PLACES)('%s', async (_place, make) => {
+    for (const starter of STARTERS) expect((await make(starter)).starter).toBe(starter)
+  })
+})
+
+describe('work accepted before a restart is still whoever\'s started it after', () => {
+  it.each(RESTARTS)('%s', async (_work, runs) => {
+    for (const starter of STARTERS) {
+      const made = await runs(starter)
+      expect(made.length).toBeGreaterThan(0)
+      expect(made.map((run) => run.starter)).toEqual(made.map(() => starter))
+    }
+  })
+})
+
+describe('a waiting message somebody else edits is theirs from then on', () => {
+  it.each([
+    ['its words', { content: 'other words' }],
+    ['only its mode', { mode: 'build' as const }]
+  ])('%s, with a run made for it or not', async (_what, patch) => {
+    for (const withRun of [false, true]) {
+      const w = daemonWorld()
+      const threadId = w.thread()
+      const drain = vi.spyOn(w.d.orch as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
+      const { orch, engine } = w.d
+      const [edited, moved] = ['one', 'two'].map((content) => orch.enqueueForThread(threadId, { content }, { starter: 'local', source: 'gui' }))
+      if (withRun) for (const item of [edited!, moved!]) await (orch as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(item)
+      orch.editQueuedItem(threadId, edited!.id, patch, { starter: PHONE, sentFrom: { node: PHONE } })
+      orch.reorderQueue(threadId, [moved!.id, edited!.id])
+      const whose = () => engine.queue.list(threadId).map((item) => [item.id, item.starter, item.runId ? engine.getRun(item.runId)!.starter : undefined])
+      expect(whose()).toEqual([[moved!.id, 'local', withRun ? 'local' : undefined], [edited!.id, PHONE, withRun ? PHONE : undefined]])
+      drain.mockRestore()
+      await w.restart()
+      expect((await w.ended(threadId, 2)).map((run) => run.starter)).toEqual(withRun ? [PHONE, 'local'] : ['local', PHONE])
+    }
+  })
+})
+
+describe('work with several causes', () => {
+  it.each([
+    ['the same computer', [PHONE, PHONE], PHONE],
+    ['two computers', [PHONE, LAPTOP], 'unknown'],
+    ['this computer and one not known', ['local', 'unknown'], 'unknown'],
+    ['nothing', [], 'unknown']
+  ] as Array<[string, Starter[], Starter]>)('from %s', (_from, starters, expected) => {
+    expect(commonStarter(starters)).toBe(expected)
+  })
+
+  it('one wake for notes from two computers is nobody\'s; for two from the same one, it is theirs', () => {
+    for (const [second, expected] of [[LAPTOP, 'unknown'], [PHONE, PHONE]] as const) {
+      const w = engineWorld()
+      postNote(w.f.engine, 'note-1', note('run-1'), 'idle', PHONE)
+      postNote(w.f.engine, 'note-2', note('run-2'), 'idle', second)
+      expect(w.run(w.f.reconciler.runOnce().wakes.wakes[0]!).starter).toBe(expected)
+    }
+  })
+})
+
+it('reads back only what a starter can be', () => {
+  for (const starter of [...STARTERS, LAPTOP]) expect(readStarter(starter)).toBe(starter)
+  for (const other of [undefined, null, '', 'phone', 'nod_short', 'LOCAL', 7, {}]) expect(readStarter(other)).toBe('unknown')
+})
