@@ -326,5 +326,10 @@ button.pp-who:hover {
   /* Under the name, which begins after the icon. */
   .pp-new > small {
     padding-left: 31px;
+    white-space: nowrap;
+  }
+
+  .pp-new > small > span {
+    display: none;
   }
 }

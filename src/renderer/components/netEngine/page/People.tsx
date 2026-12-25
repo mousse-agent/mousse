@@ -230,7 +230,10 @@ export function WhoseAreThese({ duo, ...list }: ListProps) {
             <div className="pp-row">
               <div className="pp-new">
                 <DevicePill device={device} {...list} />
-                <small className="who-muted">{[platformWord(device.platform), `${LEVEL_WORDS[device.level]} for now`].filter(Boolean).join(' · ')}</small>
+                <small className="who-muted">
+                  {platformWord(device.platform) && <span>{platformWord(device.platform)} · </span>}
+                  {LEVEL_WORDS[device.level]} for now
+                </small>
               </div>
               {people.mayChange && (
                 <Segmented<'mine' | 'theirs' | ''>
