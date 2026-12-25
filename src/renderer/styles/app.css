@@ -1650,6 +1650,11 @@ html[data-chat-width='full'] .chat {
   line-height: 1;
 }
 
+/* No run of light on each selection (polish.css): on something this small it hardly shows. */
+.composer-emoji-strip .composer-command-suggestion.selected::before {
+  content: none;
+}
+
 /* Pinned to the bottom of the scrolling list, so a long list never hides it. */
 .composer-mention-footer {
   position: sticky;
