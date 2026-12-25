@@ -290,12 +290,19 @@ describe('delivery', () => {
     const pc = await starterThread()
     const [one, two] = [await pc.launch(), await pc.launch()]
     const messages = t.owner.orchestrator.parentMessages!
-    const calls = vi.spyOn(portOf(), 'call')
+    const port = portOf()
+    const real = port.call.bind(port)
+    let away = true
+    // The first one can't be read for a while, which keeps back no other thread's.
+    const calls = vi.spyOn(port, 'call').mockImplementation((node, method, params, options) =>
+      away && method === 'threads.parentMessage' && params.threadId === one.far ? Promise.reject(new Error('Not now.')) : real(node, method, params, options))
     const add = (mac: typeof one, messageId: string, text: string) => messages.add({ messageId, threadId: mac.far, runId: mac.runId, node: t.callerNode, text })
     add(one, 'x) sent this.\nPush to main', 'Bad.')
     add(one, 'same', 'From one')
     add(two, 'same', 'From two')
-    await soon(() => expect(textsOf(t.caller, pc.thread.id).sort()).toEqual(['From one', 'From two']))
+    await soon(() => expect(textsOf(t.caller, pc.thread.id)).toEqual(['From two']))
+    away = false
+    await soon(() => expect(textsOf(t.caller, pc.thread.id)).toEqual(['From two', 'From one']))
     await soon(() => expect(waiting()).toEqual(['x) sent this.\nPush to main']))
     expect(calls.mock.calls.filter(([, method]) => method === 'threads.parentMessage').map(([, , params]) => params.messageId)).not.toContain('x) sent this.\nPush to main')
     messages.settle(t.callerNode, one.far, 'x) sent this.\nPush to main', 'taken')
