@@ -1,5 +1,6 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import type { ThreadSenders } from '../../../shared/people'
 import { handedFilesOf } from '../../../shared/handedFiles'
 import { agentMessageWords, isPersonsReviewQuestion } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
@@ -412,8 +413,8 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
   }
 }
 
-/** Who sent a turn: a person on another of the user's computers. Keyed by run id, which is the `turnId` of the turn's messages. */
-export type TurnSenders = Readonly<Record<string, { name: string }>>
+/** Who sent a message, when it wasn't sent on this device: by the `turnId` of the turn it started, or by its own id when it joined one. */
+export type TurnSenders = Readonly<ThreadSenders['senders']>
 
 /** A reply's text as the transcript shows it: without the "(Stopped)" line a stopped reply ends with. */
 export function assistantDisplayText(content: string): string {
@@ -684,9 +685,9 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
     // A copy of a sent message the service has: no clock while it waits to be saved.
     if (msg.role === 'user' && isTakenCopy(msg)) base.metadata = { ...(base.metadata as object | undefined), taken: true }
-    // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
-    const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
-    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }
+    // One sent on another device says so (the sender is kept on the run, not on the message).
+    const sender = msg.role === 'user' ? senders?.[(msg.steered ? msg.id : msg.turnId) ?? ''] : undefined
+    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: sender }
     if (agentOrigin && !isPersonsReviewQuestion(msg.content ?? '', agentOrigin)) base.metadata = { ...(base.metadata as object | undefined), origin: agentOrigin }
     const subagentNotice = msg.role === 'user' && otherNotice?.length ? otherNotice : undefined
     if (subagentNotice) base.metadata = { ...(base.metadata as object | undefined), subagentNotice }

@@ -25,7 +25,6 @@ import {
   type BotModelPick,
   type BotModelSlots
 } from '../../../shared/bots/personal/definition'
-import type { BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
 import { BOT_THREADS_PERMISSION, botGrantTool, canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
@@ -55,7 +54,7 @@ import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { Starter } from '../../../shared/accessByPerson'
-import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
+import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
 import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
@@ -96,7 +95,7 @@ export interface BotTransferHost {
   profileHome: string
   store: BotStore
   definitions: BotDefinitionStore
-  deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget'>
+  privacy?: Pick<BotPrivacyStore, 'private' | 'set' | 'dropBots'>
   filesFolder(botId: string): string
   definitionOf(botId: string): BotDefinition
   summaryOf(botId: string): BotSummary
@@ -480,6 +479,10 @@ export class BotTransferService {
 
   // ------------------------------------------------------------------ Source side
 
+  private privateHere(botId: string): { private?: true } {
+    return this.host.privacy?.private(botId) ? { private: true } : {}
+  }
+
   /**
    * Locks `botId`, stops active work/chat/watchers/browser, pauses schedules temporarily, and snapshots all bot data
    * and file checksums for `transferId`. Idempotent when called again with the same `(botId, transferId)`.
@@ -497,7 +500,8 @@ export class BotTransferService {
         botId,
         bundleSize: existing.bundleBytes.length,
         bundleSha256: existing.bundleSha256,
-        files: existing.files
+        files: existing.files,
+        ...this.privateHere(botId)
       }
     }
 
@@ -528,7 +532,7 @@ export class BotTransferService {
         priorPause,
         touchedAt: this.host.now()
       })
-      return { transferId, botId, bundleSize: bundleBytes.length, bundleSha256, files }
+      return { transferId, botId, bundleSize: bundleBytes.length, bundleSha256, files, ...this.privateHere(botId) }
     } catch (error) {
       this.locksByBot.delete(botId)
       if (priorPause) {
@@ -1066,7 +1070,7 @@ export class BotTransferService {
 
   /**
    * Verifies the staged bundle and all staged files, checks permissions and conflicts, then atomically imports the bot
-   * into this computer's `bots.db`, definitions, files folder, schedules, and device access. Idempotent on `transferId`.
+   * into this computer's `bots.db`, definitions, files folder, schedules, and whether it is private. Idempotent on `transferId`.
    */
   async importCommit(
     transferId: string,
@@ -1074,7 +1078,7 @@ export class BotTransferService {
       bundleSize: number
       bundleSha256: string
       fileCount: number
-      access?: BotDeviceAccess
+      private?: true
       callerLimit?: PermissionMode
     }
   ): Promise<BotTransferImportResult> {
@@ -1159,9 +1163,9 @@ export class BotTransferService {
         copyFileSync(staged.fullPath, dest)
       }
 
-      // 2. Save device access BEFORE publishing into `bots.db` so no unchosen device sees the bot even briefly.
-      if (input.access && this.host.deviceAccess) {
-        this.host.deviceAccess.set(botId, input.access)
+      // 2. A private bot is private BEFORE it is published into `bots.db`, so nobody else sees it even briefly.
+      if (this.host.privacy) {
+        this.host.privacy.set(botId, input.private === true)
         wroteAccess = true
       }
 
@@ -1550,7 +1554,7 @@ export class BotTransferService {
         try { this.host.definitions.remove(botId) } catch { /* best-effort */ }
       }
       if (wroteAccess) {
-        try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
+        try { this.host.privacy?.dropBots((id) => id !== botId) } catch { /* best-effort */ }
       }
       this.cleanupStage(transferId)
       if (error instanceof BotTransferError) throw error

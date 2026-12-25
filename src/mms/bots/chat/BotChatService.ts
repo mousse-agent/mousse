@@ -2,7 +2,6 @@ import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, Bo
 import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
-import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotCarriedMessage, BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { showChatOnly } from '../../../shared/chatOnly'
@@ -48,15 +47,7 @@ import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedB
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
-import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import {
-  DEFAULT_BOT_DEVICE_ACCESS,
-  botDeviceAccessProblem,
-  newBotAccessOf,
-  type BotDeviceAccess,
-  type BotDeviceChoice,
-  type NewBotAccess
-} from '../../../shared/bots/personal/deviceAccess'
+import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
 import { cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
 import { replyWebImage } from '../../webPictures/replyWebImage'
@@ -376,10 +367,8 @@ export class BotChatService {
     computerName?(): string
     /** The person's other computers, online or not, with whether this computer has Full bot access there. */
     otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
-    /** Which devices reach each bot (`BotEngineHost.deviceAccess`). */
-    deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
-    /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
-    devices?(): Promise<BotDeviceChoice[] | undefined>
+    /** Which bots are private (`BotEngineHost.privacy`). */
+    privacy?: Pick<BotPrivacyStore, 'private' | 'set'>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
     /** Which pictures from the web an applet of its chats shows. */
@@ -389,7 +378,7 @@ export class BotChatService {
     /** Draws them as wide as their boxes. Default the process's one. */
     pictureThumbs?: PictureThumbs
     /** Which bots take offered messages (issue #2490). Absent: none does. */
-    offerAccess?: Pick<BotOfferAccessStore, 'open'>
+    offerAccess?: Pick<BotSwitchStore, 'open' | 'set'>
   }) {
     engine.events.on('changed', (event: { botId?: string }) => this.releaseSpokenSoon(event.botId))
   }
@@ -459,27 +448,25 @@ export class BotChatService {
   }
 
   private summaryOf(botId: string): BotSummary {
-    return this.withReach(this.engine.chat.summary(this.engine.definitionOf(botId), this.options.now()))
+    return this.withState(this.engine.chat.summary(this.engine.definitionOf(botId), this.options.now()))
   }
 
   private detailOf(botId: string): BotDetail {
     const detail = this.engine.chat.detail(this.engine.definitionOf(botId), this.options.now())
-    return { ...detail, summary: this.withReach(detail.summary) }
+    const offers = this.options.offerAccess?.open(botId)
+    return { ...detail, summary: this.withState(detail.summary), ...(offers !== undefined ? { offers } : {}) }
   }
 
   /**
-   * The summary with which devices reach the bot, for the menu's Make private (this computer alone, or other devices
-   * too: a list, or every device), the key its face picture was drawn from, so the app draws it again only when that changes
-   * (`bots.facePicture.save`), and its open browser tab (`browser`).
+   * The summary with whether the bot is private, the key its face picture was drawn from, so the app draws it again only
+   * when that changes (`bots.facePicture.save`), and its open browser tab (`browser`).
    */
-  private withReach(summary: BotSummary): BotSummary {
-    const access = this.options.deviceAccess?.get(summary.id).access
-    const reach = access?.mode === 'chosen' && access.nodes.length === 0 ? 'this_computer' : access?.mode
+  private withState(summary: BotSummary): BotSummary {
     const key = this.engine.facePictureKey(summary.id)
     const browser = this.engine.browserTabSummary(summary.id)
     return {
       ...summary,
-      ...(reach ? { reach } : {}),
+      ...(this.options.privacy?.private(summary.id) ? { private: true as const } : {}),
       facePicture: key ? { key } : {},
       ...(browser ? { browser } : {})
     }
@@ -771,24 +758,14 @@ export class BotChatService {
    * The models (#673, `slots`) are the owner's picks on every row, each offered now: one that is not is refused in plain
    * words, never swapped for another. The bot names itself and says its first message on its Talk pick. An app from
    * before rows sends one `model` by name (on every row), and one from before picks none (by usage).
-   * `access`: which devices reach it (New bot's Devices step, or the device that made it). Absent, this computer alone;
-   * an older app's Everywhere (`all`) is this computer alone too. It is saved before the bot is published, so a device
-   * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
-   * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
+   * It isn't private. `sandbox`: New bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; starter: Starter }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; extensions?: string[]; starter: Starter }): Promise<{ bot: BotSummary }> {
     // New bot's Extensions step (opt-in, Mousse Extensions Rule 7): installed extensions the owner ticked, approved with
     // the bot's first grant. None ticked: the grant has no `extensions` and hashes as every bot's did before.
     if (input.extensions !== undefined && (!Array.isArray(input.extensions) || input.extensions.length > MAX_NEW_BOT_EXTENSIONS || !input.extensions.every((id) => typeof id === 'string' && botExtensionIdValid(id))))
       throw new BotEngineError('invalid_params', 'An extension id is invalid.')
     const extensions = normalizeBotExtensions(input.extensions)
-    const access = input.access ? newBotAccessOf(input.access) : DEFAULT_BOT_DEVICE_ACCESS
-    if (input.access) {
-      const problem = botDeviceAccessProblem(access)
-      if (problem) throw new BotEngineError('invalid_params', problem)
-      // Without a place to keep the choice, a bot that should reach other devices is not made at all.
-      if (!this.options.deviceAccess && access.mode !== 'this_computer') throw new BotEngineError('invalid_params', 'Which devices reach a bot can only be set on its own computer.')
-    }
     const description = input.description.trim()
     if (!description || description.length > MAX_BOT_DESCRIPTION_CHARS) throw new BotEngineError('invalid_params', `Say what the bot should do in 1 to ${MAX_BOT_DESCRIPTION_CHARS} characters.`)
     const given = input.name?.trim()
@@ -846,40 +823,31 @@ export class BotChatService {
       await this.engine.finishCreation(key)
       return { bot: this.summaryOf(raced.botId) }
     }
-    // Which devices reach it is saved first: the bot is listed nowhere until `createBot` publishes it, and from then on
-    // every list and call reads this choice. A crash between the two leaves only a choice for a bot that does not exist,
-    // which the next start takes off (`BotDeviceAccessStore.dropBots`); a retry makes the bot under a new id.
-    const held = this.holdNewBot(botId, access)
-    try {
-      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen), starter: input.starter }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
-    } catch (error) {
-      // Not published: its choice goes too. Published but a later step failed: the choice stays with the bot.
-      if (held && !this.store.registry(botId)) {
-        try { this.options.deviceAccess?.forget(botId) } catch { /* the next start takes it off */ }
-      }
-      throw error
-    }
+    // Not private, also where what is stored can't be read and so every other bot is.
+    this.options.privacy?.set(botId, false)
+    this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen), starter: input.starter }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
     await this.engine.finishCreation(key)
     return { bot: this.summaryOf(botId) }
   }
 
   /**
-   * Saves which devices reach a bot about to be made; true when something was written. This computer alone (the default)
-   * is written only when what a bot without a choice reads is something else (an earlier build's every device, before
-   * the snapshot), so a bot made the usual way leaves the file as it is, and the snapshot never widens a new bot. A
-   * choice that can't be saved refuses the create.
+   * `bots.private.set`: a private bot is seen on this computer alone. It takes no offered messages either (issue #2490),
+   * closed first, so it never shows as private while it still takes them.
    */
-  private holdNewBot(botId: string, access: BotDeviceAccess): boolean {
-    const store = this.options.deviceAccess
-    if (!store) return false
-    const stored = store.get(botId)
-    if (access.mode === 'this_computer' && !store.needsSnapshot() && stored.access.mode === 'this_computer' && !stored.unreadable) return false
-    try {
-      store.set(botId, access)
-    } catch {
-      throw new BotEngineError('bot_create_failed', "Which devices reach the bot couldn't be saved, so it wasn't made. Try again.")
-    }
-    return true
+  setPrivate(botId: string, on: boolean): { bot: BotSummary } {
+    this.engine.definitionOf(botId)
+    if (!this.options.privacy) throw new BotEngineError('invalid_params', 'A bot is made private on its own computer.')
+    if (on) this.options.offerAccess?.set(botId, false)
+    this.options.privacy.set(botId, on)
+    this.engine.privacyChanged(botId)
+    return { bot: this.summaryOf(botId) }
+  }
+
+  /** `bots.offers.set`: whether the bot takes offered messages (`BotDetail.offers`). */
+  setOffers(botId: string, open: boolean): BotDetail {
+    this.engine.definitionOf(botId)
+    this.options.offerAccess?.set(botId, open)
+    return this.detailOf(botId)
   }
 
   /**
@@ -2126,7 +2094,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, suggested: _suggested, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const { last: _last, suggested: _suggested, sandboxOnCreate: _sandbox, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -2156,8 +2124,6 @@ export class BotChatService {
     }
     const model = await this.options.suggestedModel?.().catch(() => undefined)
     const suggested = model && offeredOption(options, model) ? model : undefined
-    // New bot's Devices: the owner's other devices (phones too), offered only where the choice can be saved.
-    const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
     if (this.options.images) {
@@ -2179,10 +2145,7 @@ export class BotChatService {
       ...imageChoices,
       ...(remembered ? { last: { talk: lastRow('talk'), work: lastRow('work') } } : {}),
       ...(suggested ? { suggested } : {}),
-      ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
-      ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
       sandboxOnCreate: true,
-      ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
       computers: this.computerChoices('new')
     }
@@ -2391,7 +2354,7 @@ export class BotChatService {
   }
 
   /** Verifies and atomically commits a staged bot transfer onto this computer. */
-  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; access?: BotDeviceAccess; callerLimit?: PermissionMode }) {
+  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; private?: true; callerLimit?: PermissionMode }) {
     return this.engine.transfer.importCommit(transferId, input)
   }
 

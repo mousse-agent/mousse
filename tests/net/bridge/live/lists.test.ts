@@ -51,7 +51,7 @@ function profile(threads: Thread[], projects: Project[] = []) {
       isActiveTurnRunning: () => false
     }),
     threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: vi.fn((id: string) => activity[id]), getActivitySnapshot: () => activity }),
-    questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [], listPendingForDevice: () => [] }),
+    questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [] }),
     events: new EventEmitter()
   }
   return {

@@ -6,12 +6,11 @@
 import { describe, expect, it } from 'vitest'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
-import { registerBotDeviceMethods } from '../../src/mms/bots/deviceMethods'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_METHODS, REMOTE_BOT_METHOD_NAMES, localBotMethods, type BotMethod } from '../../src/shared/bots/personal/methodTable'
-import { ACCESS_CLASSES, METHOD_ACCESS } from '../../src/shared/net/accessClasses'
+import { READS, REACHABLE } from '../../src/mms/access/reachable'
 
-const rows = BOT_METHODS as Record<BotMethod, { level: string; local?: { by: string }; remote?: object }>
+const rows = BOT_METHODS as Record<BotMethod, { level: string; local?: object; remote?: object }>
 
 /** What one local registration registers, on its own registry. */
 function registered(register: (domains: DomainHandlerRegistry) => void): string[] {
@@ -20,30 +19,24 @@ function registered(register: (domains: DomainHandlerRegistry) => void): string[
   return [...domains.methods()]
 }
 
-const local = {
-  chat: registered((domains) => registerPersonalBotMethods(domains, () => undefined)),
-  devices: registered((domains) => registerBotDeviceMethods(domains, () => undefined))
-}
+const local = registered((domains) => registerPersonalBotMethods(domains, () => undefined))
 const remote = remoteBotMethods({ bots: () => undefined }).map((method) => method.method)
 
 describe('the bot method table', () => {
-  it('has one row for every bot method registered here, under the registration the row names', () => {
-    const all = [...local.chat, ...local.devices]
-    // One registry would refuse a second registration; across the two, no method is registered twice either.
-    expect(new Set(all).size).toBe(all.length)
-    for (const [by, methods] of Object.entries(local)) expect([...methods].sort(), by).toEqual([...localBotMethods(by as 'chat')].sort())
-    for (const name of Object.keys(rows) as BotMethod[]) expect(all.includes(name) || remote.includes(name), name).toBe(true)
+  it('has one row for every bot method registered here', () => {
+    expect([...local].sort()).toEqual([...localBotMethods()].sort())
+    for (const name of Object.keys(rows) as BotMethod[]) expect(local.includes(name) || remote.includes(name), name).toBe(true)
   })
 
-  it('offers another device exactly its remote rows, once each, each with the access class of its level', () => {
+  it('offers another device exactly its remote rows, once each, all with Full alone', () => {
     expect(new Set(remote).size).toBe(remote.length)
     expect([...remote].sort()).toEqual([...REMOTE_BOT_METHOD_NAMES].sort())
     for (const name of REMOTE_BOT_METHOD_NAMES) {
-      expect(ACCESS_CLASSES, name).toContain(METHOD_ACCESS[name])
-      expect(METHOD_ACCESS[name], name).toBe(rows[name].level === 'full' ? 'bots_full' : 'bots_use')
+      expect(REACHABLE.engine.has(name) && REACHABLE.net.has(name), name).toBe(true)
+      expect(READS.has(name), name).toBe(false)
     }
-    // No bot method has a class without being offered remotely, and a row only this computer serves offers nothing.
-    expect(Object.keys(METHOD_ACCESS).filter((name) => name in rows && !rows[name as BotMethod].remote)).toEqual([])
+    // No bot method is reachable without being offered remotely, and a row only this computer serves offers nothing.
+    expect([...REACHABLE.engine, ...REACHABLE.net].filter((name) => name in rows && !rows[name as BotMethod].remote)).toEqual([])
     expect((Object.keys(rows) as BotMethod[]).filter((name) => rows[name].level === 'local' && rows[name].remote)).toEqual([])
   })
 
@@ -116,8 +109,7 @@ describe('the bot method table', () => {
       'bots.model.choices': 'full',
       'bots.model.setSlots': 'full',
       'bots.model.setImage': 'full',
-      'bots.devices.get': 'full',
-      'bots.devices.set': 'full',
+      'bots.private.set': 'full',
       // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule: Full only.
       'bots.chat.clear': 'full',
       'bots.memory.wipe': 'full',

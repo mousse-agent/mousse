@@ -136,91 +136,6 @@ describe('New bot', () => {
     expect(creates()).toHaveLength(0)
   })
 
-  /** Runs on's choices from a home that takes `access`, with these other devices of the owner's. */
-  const choicesWith = (devices?: Array<{ node: string; name: string; kind: 'phone' | 'computer' }>) =>
-    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, reachOnCreate: true, ...(devices ? { devices } : {}) }))
-  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reach"]`)
-
-  it('with another device (a phone counts), Devices under More options: each device off at first, this computer always on', async () => {
-    choicesWith([{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }, { node: 'nod_tablet', name: 'Tablet', kind: 'computer' }])
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    expect(stepLabels()).toEqual(['Look', 'What it does'])
-    await toMore()
-    expect(stepNow()).toBe('more')
-    expect(deviceSwitch('This computer')?.getAttribute('aria-checked')).toBe('true')
-    expect(deviceSwitch('This computer')?.disabled).toBe(true)
-    expect(deviceSwitch('Pocket')?.getAttribute('aria-checked')).toBe('false')
-    expect(deviceSwitch('Tablet')?.getAttribute('aria-checked')).toBe('false')
-    await click(deviceSwitch('Pocket')!)
-    expect(deviceSwitch('Pocket')?.getAttribute('aria-checked')).toBe('true')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'chosen', nodes: ['nod_pocket'] } })
-    // The next bot starts with every other device off again: this computer alone.
-    await act(async () => useBotsStore.setState({ newBotOpen: true }))
-    await toAbout('Keep my diary.')
-    await toMore()
-    expect(deviceSwitch('Pocket')?.getAttribute('aria-checked')).toBe('false')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[1]![1]).toMatchObject({ access: { mode: 'this_computer' } })
-  })
-
-  it('All my devices: sent as every device, with the switches of single devices away while it is on', async () => {
-    choicesWith([{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }])
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    await toMore()
-    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('false')
-    await click(deviceSwitch('Pocket')!)
-    await click(deviceSwitch('All my devices')!)
-    expect(deviceSwitch('Pocket')).toBeNull()
-    expect(deviceSwitch('This computer')).toBeNull()
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'every_device' } })
-  })
-
-  it('with no other device yet, All my devices alone; it starts as the last new bot had it, and off is this computer alone', async () => {
-    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, reachOnCreate: true, lastEveryDevice: true }))
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    await toMore()
-    expect(dialog()!.querySelectorAll('[data-testid="bot-new-devices"] [role="switch"]')).toHaveLength(1)
-    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('true')
-    await click(deviceSwitch('All my devices')!)
-    expect(dialog()!.querySelectorAll('[data-testid="bot-new-devices"] [role="switch"]')).toHaveLength(1)
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'this_computer' } })
-  })
-
-  it('left untouched, All my devices as the last new bot had it is what the bot is made with', async () => {
-    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({
-      ...readyBotModelChoices, reachOnCreate: true, lastEveryDevice: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' as const }]
-    }))
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    await toMore()
-    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('true')
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'every_device' } })
-  })
-
-  it('has no Devices with a home that can\'t take the choice at creation, and sends none', async () => {
-    // The default service here answers model choices without `reachOnCreate`: one from before this choice.
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    expect(dialog()!.querySelector('[data-testid="bot-new-devices"]')).toBeNull()
-    expect(dialog()!.textContent).not.toMatch(/device|everywhere/i)
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).not.toHaveProperty('access')
-    expect(creates()[0]![1]).not.toHaveProperty('sandbox')
-  })
-
   it('with a home that takes it, Sandbox under More options: off at first, and what is set there goes with the create', async () => {
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, sandboxOnCreate: true }))
     await open([])
@@ -560,14 +475,12 @@ describe('The model a new bot starts on', () => {
 describe('Lives on: a new bot made on another computer', () => {
   const livesOn = () => dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')
   const optionsShown = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => [option.textContent, option.getAttribute('aria-disabled')])
-  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reach"]`)
   const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-  /** Each computer answers Runs on with its own models and devices, as rows; the laptop lists this computer (`caller`) among them. */
+  /** Each computer answers Runs on with its own models, as rows. */
   const provider = (label: string, id: string) => [{ id: 'claude', instanceId: 'claude', label: `${label} Claude`, models: [{ id, label: id === 'opus' ? 'Opus' : 'Sonnet', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', thinkingOff: false }] }]
   const choicesByComputer = () => vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => (node === 'nod_laptop'
-    ? { providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], reachOnCreate: true,
-      devices: [{ node: 'nod_desk', name: 'Desk', kind: 'computer', caller: true }, { node: 'nod_pocket', name: 'Pocket', kind: 'phone' }] }
-    : { providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], reachOnCreate: true }) as never)
+    ? { providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }
+    : { providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }) as never)
   const OPUS = { instanceId: 'claude', model: 'opus' }
   const SONNET = { instanceId: 'claude', model: 'sonnet' }
   const pickBoth = async (entry: string) => { await pick('Talk', entry); await pick('Work', entry) }
@@ -591,57 +504,45 @@ describe('Lives on: a new bot made on another computer', () => {
     expect(livesOn()!.compareDocumentPosition(rowPicker('Talk')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('makes it on the computer picked: that computer\'s models and devices, and this computer always reaches it', async () => {
+  it('makes it on the computer picked, with that computer\'s models', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
     await open([])
     await toAbout('Sort my inbox.')
     await onLaptop()
     expect(vi.mocked(fake.client.modelChoices).mock.calls).toEqual([[undefined], ['nod_laptop']])
-    // The laptop's other devices: Devices, with the laptop and this computer always on.
     expect(stepLabels()).toEqual(['Look', 'What it does'])
     await toMore()
-    expect(deviceSwitch('Laptop')?.getAttribute('aria-checked')).toBe('true')
-    expect(deviceSwitch('Laptop')?.disabled).toBe(true)
-    expect(deviceSwitch('This computer')?.disabled).toBe(true)
-    expect(deviceSwitch('Desk')).toBeNull()
-    expect(deviceSwitch('Pocket')?.getAttribute('aria-checked')).toBe('false')
-    await click(deviceSwitch('Pocket')!)
     await click(createButton())
     await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, work: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, work: OPUS } })
     expect(creates()[0]![1]).not.toHaveProperty('model')
     expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop', level: 'full' })
   })
 
-  it('picking this computer again clears the other computer\'s model and devices, and asks this computer', async () => {
+  it('picking this computer again clears the other computer\'s model, and asks this computer', async () => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
     await open([])
     await toAbout('Sort my inbox.')
     await onLaptop()
-    await toMore()
-    await click(deviceSwitch('Pocket')!)
-    await click(backButton())
     await click(livesOn()!)
     await pickOption('This computer')
     await settle()
     expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual([undefined])
     expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe("New bot's model: Pick a model")
     await pickBoth('Sonnet')
-    await toMore()
-    expect(deviceSwitch('Pocket')).toBeNull()
     await click(createButton())
     await settle()
     expect(creates()[0]![1]).not.toHaveProperty('node')
-    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, work: SONNET }, access: { mode: 'this_computer' } })
+    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, work: SONNET } })
   })
 
   // #2746: these replace tests that expected the bot to be made on this computer instead. The computer picked stays
   // picked; Create bot (and Ctrl+Enter) waits for it and never sends the bot anywhere else.
   it.each([
     ['goes offline', [{ node: 'nod_laptop', name: 'Laptop', offline: true }], 'Laptop is offline. Create bot waits until it’s back, or pick another computer.', 'Laptop · offline'],
-    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full control. Pick another computer to create the bot.', 'Laptop · no access']
+    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full. Pick another computer to create the bot.', 'Laptop · no access']
   ])('the computer picked %s before Create bot: it stays picked, Create bot waits, and nothing is made on this computer', async (_case, after, notice, shown) => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
@@ -649,7 +550,6 @@ describe('Lives on: a new bot made on another computer', () => {
     await toAbout('Sort my inbox.')
     await onLaptop()
     await toMore()
-    await click(deviceSwitch('Pocket')!)
     await act(async () => { useBotsStore.setState({ remoteComputers: after }) })
     await settle()
     // Said where Create bot is, and the button waits; Ctrl+Enter sends nothing either.
@@ -659,8 +559,8 @@ describe('Lives on: a new bot made on another computer', () => {
     await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
     await settle()
     expect(creates()).toEqual([])
-    // Still the laptop's: its models and devices stay, and this computer's models are never asked for.
-    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_laptop', devices: ['nod_pocket'], slots: { talk: OPUS, work: OPUS } })
+    // Still the laptop's: its models stay, and this computer's models are never asked for.
+    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, work: OPUS } })
     expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual(['nod_laptop'])
     await click(backButton())
     expect(livesOn()?.textContent).toContain(shown)
@@ -671,7 +571,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await click(createButton())
     await settle()
     expect(creates()).toHaveLength(1)
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', access: { mode: 'chosen', nodes: ['nod_pocket'] } })
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
   })
 
   // Reads of the choices answer in any order: only the newest, for the computer still picked, is applied.
@@ -726,8 +626,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
     await settle()
     expect(creates()).toEqual([])
-    await act(async () => read.resolve({ providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], reachOnCreate: true,
-      devices: [{ node: 'nod_desk', name: 'Desk', kind: 'computer', caller: true }, { node: 'nod_pocket', name: 'Pocket', kind: 'phone' }] } as never))
+    await act(async () => read.resolve({ providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] } as never))
     await settle()
     expect(createButton()?.disabled).toBe(false)
     await click(createButton())
@@ -786,14 +685,14 @@ describe('A create the other computer did not confirm (#2746)', () => {
     // It says so, with what was sent in place of the steps, and its button asks again instead of making a bot.
     expect(stepNow()).toBe('sent')
     expect(stepLabels()).toEqual([])
-    expect(sentRows()).toMatchObject({ Name: 'Garden', 'What it does': 'Remind me to water the plants.', 'Lives on': 'Laptop', Model: expect.stringContaining('Opus'), Work: expect.stringContaining('Opus'), Devices: 'Laptop and this computer' })
+    expect(sentRows()).toMatchObject({ Name: 'Garden', 'What it does': 'Remind me to water the plants.', 'Lives on': 'Laptop', Model: expect.stringContaining('Opus'), Work: expect.stringContaining('Opus') })
     expect(sentNote()).toBe('Laptop didn’t confirm the new bot, so it may already be there. Mousse asks again once Laptop answers.')
     expect(createButton()).toBeUndefined()
     expect(buttonNamed('Try again')?.disabled).toBe(false)
     expect(useChatsStore.getState().activeBotId).toBeNull()
     // Whatever changes meanwhile (the draft, the computers, their models) is not what is sent again.
     await act(async () => {
-      useBotsStore.getState().setNewBotDraft({ name: 'Other', description: 'Something else.', node: null, slots: null, devices: ['nod_pocket'] })
+      useBotsStore.getState().setNewBotDraft({ name: 'Other', description: 'Something else.', node: null, slots: null })
       useBotsStore.setState({ remoteComputers: [] })
     })
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => { throw Object.assign(new Error('No answer'), { code: 'timeout' }) })
@@ -884,10 +783,10 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(sentCalls()[2]).toMatchObject({ node: 'nod_laptop', slots: { talk: { model: 'sonnet' }, work: { model: 'sonnet' } } })
   })
 
-  it('reopened while that computer is offline: the summary shows what was sent from More options, devices too, and a later offer does not change it', async () => {
+  it('reopened while that computer is offline: the summary shows what was sent, and a later offer does not change it', async () => {
     fake.remoteComputers = [LAPTOP]
     vi.mocked(fake.client.modelChoices).mockImplementation(async (node?: string) => (node === 'nod_laptop'
-      ? { providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], reachOnCreate: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }] }
+      ? { providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }
       : { providers: provider('Desk', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }) as never)
     await open([])
     await fillIn()
@@ -898,7 +797,6 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await pick('Work', 'Opus')
     await toMore()
     expect(stepNow()).toBe('more')
-    await click(dialog()!.querySelector<HTMLElement>('[role="switch"][aria-label^="Pocket reaches"]')!)
     lostOnce()
     await click(createButton())
     await settle()
@@ -907,7 +805,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await act(async () => useBotsStore.setState({ remoteComputers: [{ ...LAPTOP, offline: true }] }))
     await act(async () => useBotsStore.getState().openNewBot())
     await settle()
-    expect(sentRows()).toMatchObject({ 'Lives on': 'Laptop', Devices: 'Laptop, this computer and 1 other device' })
+    expect(sentRows()).toMatchObject({ 'Lives on': 'Laptop' })
     expect(sentRows().Model).toContain('pus')
     // Back, offering Sonnet only: its read changes the draft's rows, not what was sent or what is shown.
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ providers: provider('Laptop', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }] }) as never)
@@ -917,7 +815,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await click(buttonNamed('Try again'))
     await settle()
     expect(sentCalls()[1]).toEqual(first)
-    expect(first).toMatchObject({ slots: { talk: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
+    expect(first).toMatchObject({ slots: { talk: OPUS } })
   })
 
   it('Make a new request: the draft can change, says the first may still have made a bot, and the next create is a new request', async () => {

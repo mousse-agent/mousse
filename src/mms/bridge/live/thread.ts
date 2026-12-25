@@ -38,7 +38,7 @@ export class ThreadSource implements LiveSource {
   }
 
   full(reader: NodeId): unknown {
-    return this.backend.snapshot(this.threadId, { newestOnly: true, deviceLimit: this.limits.of(reader), reader })
+    return this.backend.snapshot(this.threadId, { newestOnly: true, reader })
   }
 
   /**
@@ -105,7 +105,7 @@ export class ThreadSource implements LiveSource {
       sink.change(
         'questions',
         'questions.updated',
-        new ForReader((reader) => ({ threadId, pending: s.questions.listPendingForDevice(threadId, this.limits.of(reader)) }))
+        { threadId, pending: s.questions.listShownForThread(threadId) }
       )
     on(s.questions, 'pending', questions)
     on(s.questions, 'cleared', questions)

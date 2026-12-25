@@ -9,9 +9,13 @@ export interface Place {
   start: string
   /** "here", "on Studio" */
   at: string
-  other?: true
+  /** What the devices of that computer's owner go by. */
+  mine: string
+  /** The other computer, which answers and decides everything on this page. */
+  node?: string
 }
 
-export const HERE: Place = Object.freeze({ name: 'this computer', start: 'This computer', at: 'here' })
+export const HERE: Place = Object.freeze({ name: 'this computer', start: 'This computer', at: 'here', mine: 'Mine' })
 
-export const placeOf = (name: string): Place => ({ name, start: name, at: `on ${name}`, other: true })
+/** `owned`: that computer is this person's too. */
+export const placeOf = (name: string, node: string, owned = true): Place => ({ name, start: name, at: `on ${name}`, mine: owned ? 'Mine' : 'Owner', node })

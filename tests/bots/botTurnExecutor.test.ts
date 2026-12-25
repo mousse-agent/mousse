@@ -314,7 +314,7 @@ describe('a bot subagent in the turn executor', () => {
     engine.markRunning(sent.runId)
     const accepted = await engine.requestBotDelegation({
       parentThreadId: 'bot-work', parentRunId: sent.runId, childThreadId: 'sub-1', newChild: true, clientRequestId: 'botsub:1',
-      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', access: null, readOnly: false }, subagent: { title: 'Prices' }
+      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', readOnly: false }, subagent: { title: 'Prices' }
     })
     return { parentRunId: sent.runId, accepted, effect: outbox.listForRun(accepted.childRunId).find((effect) => effect.kind === 'turn.start')! }
   }

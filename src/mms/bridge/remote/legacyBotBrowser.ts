@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { NetError } from '../../../shared/net'
+import { NetError, forbiddenReason, type ForbiddenReason } from '../../../shared/net'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import {
   BROWSER_HOST_INPUT_KEYS,
@@ -434,7 +434,7 @@ export class LegacyBrowsers {
   /** Throws unless the device may still watch (`use`) or use (`full`) it: read again after a wait, before acting on it. */
   private still(node: string, scopeId: string, level: 'use' | 'full'): void {
     this.admit(node, scopeId)
-    if (!this.allowed(node, scopeId, level)) throw new NetError('forbidden')
+    if (!this.allowed(node, scopeId, level)) throw new NetError('forbidden', undefined, { details: { reason: 'read_only' } })
   }
 
   /** The device and person behind a call: its node and the user it called as (a bot's rows name the node only). */
@@ -1401,17 +1401,27 @@ export class LegacyBrowsers {
     }
   }
 
-  /** Ends a view in order on its stream: why it ends, then the stream's FIN. */
+  /** Ends a view in order on its stream: why it ends (`why`: what a refusal of its device says), then the stream's FIN. */
   private finish(view: View, reason: string): void {
     if (view.ended) return
     try {
       if (view.holdEnded && view.watchId) view.channel.send({ t: 'update', event: { watchId: view.watchId, holdEnded: view.holdEnded, control: 'bot', holder: 'bot' } })
-      view.channel.send({ t: 'end', reason })
+      const why = reason === 'forbidden' ? this.refusalOf(view) : undefined
+      view.channel.send({ t: 'end', reason, ...(why ? { why } : {}) })
     } catch {
       this.reset(view, reason)
       return
     }
     this.end(view)
+  }
+
+  private refusalOf(view: View): ForbiddenReason | undefined {
+    try {
+      if (view.scopeId !== undefined) this.admit(view.node, view.scopeId)
+    } catch (error) {
+      return error instanceof NetError ? forbiddenReason(error.details) : undefined
+    }
+    return undefined
   }
 
   /**
@@ -1496,7 +1506,7 @@ function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[
     watch: { t: 'watch', key: 'botId', isId: isBotId },
     owns: (source, botId, threadId) => source.owns(botId, threadId),
     admit: (node, _caller, botId) => {
-      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
+      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'off' } })
       if (!allowed(node, botId, 'use') || !present(botId)) throw new NetError('stream_unknown', 'This bot is gone.')
     },
     allowed: (node, _caller, botId, wanted) => allowed(node, botId, wanted),

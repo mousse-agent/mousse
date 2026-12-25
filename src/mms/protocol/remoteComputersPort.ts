@@ -7,8 +7,7 @@ import type { ComputerId } from '../../shared/ref'
  * with Bridge; without it no agent can start a subagent on another computer.
  *
  * The calls are those a window of this computer may make (`shared/bridge/routed.ts`), and the other
- * computer applies the same limits to them: its switch for working on its threads, and the permission
- * limit it set for this computer. Results name that computer's threads by its own ids, unqualified.
+ * computer decides whether this one may make them. Results name that computer's threads by its own ids, unqualified.
  */
 export interface RemoteComputer {
   /** Its Net node id. */

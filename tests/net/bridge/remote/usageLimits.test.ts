@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BRIDGE_REMOTE_METHODS, validateRemoteParams } from '../../../../src/mms/bridge/remote'
 import { deviceAccountKey, deviceUsageLimits, deviceUsageOf } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
-import { METHOD_ACCESS } from '../../../../src/shared/net/accessClasses'
+import { READS } from '../../../../src/mms/access/reachable'
 import type { ProviderUsage } from '../../../../src/shared/providerAuth'
 
 // Synthetic accounts only: example.com addresses that belong to no one.
@@ -37,9 +37,9 @@ function strings(value: unknown, found: string[] = []): string[] {
 }
 
 describe('usage.limits', () => {
-  it('is a read-only device method in the view class that takes no parameters', () => {
+  it('is a device method that changes nothing, needs Full and takes no parameters', () => {
     expect(BRIDGE_REMOTE_METHODS['usage.limits']).toEqual({ capability: 'read', mutating: false })
-    expect(METHOD_ACCESS['usage.limits']).toBe('view')
+    expect(READS.has('usage.limits')).toBe(false)
     expect(() => validateRemoteParams('usage.limits', {})).not.toThrow()
     for (const bad of [{ refresh: true }, { providerId: 'claude' }, null, [], 'x'])
       expect(() => validateRemoteParams('usage.limits', bad)).toThrow()

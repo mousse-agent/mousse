@@ -7,9 +7,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
+- What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
+- A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer stays private.
+- A message someone else sent, or you sent from another device, now says who it is from, also when it joined a running reply and in threads on another computer.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
-- Blocking a computer, or taking away its right to work here, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages.
+- Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
 - On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
@@ -655,8 +658,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
-- Settings → Devices of another of your computers now looks as it does on that computer. With Full control it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
-- With Full control on another of your computers, you can choose which of its bots each device can use, in Settings → Devices there.
+- Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

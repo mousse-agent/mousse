@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { groupedId, type NetEngineJoinCheck, type NetEngineJoinPreview, type NetEngineJoinProbe } from '../../../shared/netEngine/local'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { AlsoLet, CheckIcon } from './pairingParts'
+import { usePage } from './page/pageApi'
+import { useWhose } from './page/Whose'
+import { CheckIcon } from './pairingParts'
 import { JoinRoutes } from './SendLinkParts'
 import { cannotUse, linkWays, waysText } from './ways'
 
@@ -11,7 +13,7 @@ const UNNAMED_HOST = 'the other computer'
 
 /**
  * "Use <name> from here": the ways its link names and whether it answered from here, or why it can't work and what
- * to do (with Check again) before anything is sent. "Also let <name> use this computer", unticked, then Connect.
+ * to do (with Check again) before anything is sent. Then whose it is, which says what it may do here, and Connect.
  *
  * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks first:
  * "<name> · <device id> — same as on the other screen?". Connect is the yes: the join goes as a link with that id
@@ -31,7 +33,7 @@ export function CheckStep({
   onJoined: () => void
   onCancel?: () => void
 }) {
-  // Checking and connecting each have their own call, so a slow check never holds the checkbox.
+  // Checking and connecting each have their own call, so a slow check never holds the question.
   const checker = useDaemonCall()
   const checkCall = checker.call
   const { busy, error, call } = useDaemonCall()
@@ -41,7 +43,7 @@ export function CheckStep({
   const [probe, setProbe] = useState<NetEngineJoinProbe>()
   const [probing, setProbing] = useState(false)
   const [round, setRound] = useState(0)
-  const [back, setBack] = useState(false)
+  const { question, whose, letsIn } = useWhose(usePage().people, busy)
   const [share, setShare] = useState<string[]>([])
   const [joining, setJoining] = useState(false)
 
@@ -108,10 +110,10 @@ export function CheckStep({
     setJoining(true)
     const answer = await call('netEngine.join', {
       ticket,
-      back,
+      whose,
       ...(arrival === 'link' ? { arrival } : {}),
       ...(confirming && device ? { confirmed: device } : {}),
-      ...(back && share.length ? { share } : {})
+      ...(letsIn && share.length ? { share } : {})
     })
     setJoining(false)
     if (answer) onJoined()
@@ -194,20 +196,12 @@ export function CheckStep({
           </p>
         )
       )}
-      <AlsoLet
-        name={name}
-        checked={back}
-        disabled={busy}
-        onChange={(next) => {
-          setBack(next)
-          if (!next) setShare([])
-        }}
-      />
+      {question}
       {preview && (
         <JoinRoutes
           preview={preview}
           name={name}
-          back={back}
+          back={letsIn}
           share={share}
           onShare={(route, on) =>
             setShare((list) => (on ? [...list, route] : list.filter((item) => item !== route)))
@@ -229,7 +223,7 @@ export function CheckStep({
           type="button"
           className="settings-btn ui-btn-primary"
           disabled={
-            busy || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
+            busy || whose === undefined || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
           }
           onClick={() => void connect()}
         >

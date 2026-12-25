@@ -5,7 +5,6 @@ import { isAbsolute } from 'node:path'
 import { BOT_CHAT_STOP_TURN_VERSION, BOT_METHODS, BOT_PERSON_KEY, BOT_QUESTION_SEND_VERSION, BOT_SPOKEN_SEND_VERSION, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
-import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
 import type { Starter } from '../../../shared/accessByPerson'
@@ -304,7 +303,7 @@ export interface BotRouterOptions {
  *
  * A call names its bot by a qualified id (`<node>:<botId>`), or names a computer and no bot (`node`, for `bots.create`
  * and New bot's choices). It is sent as that computer's own remote bot method (`remoteBotMethods`), which holds it to
- * the gate every other device meets there: the device's bot level, the bot's Devices, and for a chat turn the device's
+ * the gate every other device meets there: the device's bot level, whether the bot is private, and for a chat turn the device's
  * thread ceiling. This side never decides what a device may do; it only refuses what can't go at all:
  *
  * - Only a window routes (`gui`). The command line, agents and bots of this computer never reach another computer's
@@ -341,6 +340,7 @@ export class BotRouter implements BotRouterPort {
   constructor(private readonly options: BotRouterOptions) {
     this.browsers = new RemoteBrowsers({
       whose: 'bot',
+      computer: (node) => this.computer(node),
       open: (node) => options.openBrowserView(node),
       call: (node, method, params, signal) =>
         options.client.callBot(node, method, params, { write: false, noRetry: true, deadlineMs: REMOTE_BROWSER_DEADLINE_MS, ...(signal ? { signal } : {}) })
@@ -497,7 +497,7 @@ export class BotRouter implements BotRouterPort {
         })
       } catch (error) {
         const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
-        if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
+        if (reason === 'read_only') this.options.registry.levelRefused?.(node)
         throw error
       }
     }
@@ -570,7 +570,7 @@ export class BotRouter implements BotRouterPort {
         }
       }
       // Phase 2c: verify and atomically commit on target.
-      const commitInput = { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length }
+      const commitInput = { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length, ...(prepared.private ? { private: true as const } : {}) }
       let commitResult: BotTransferImportResult
       try {
         commitResult = await targetCommit(commitInput)
@@ -653,8 +653,6 @@ export class BotRouter implements BotRouterPort {
   async dispatch(ctx: HandlerContext, method: string, params: unknown): Promise<{ result: unknown } | undefined> {
     const row = rowOf(method)
     if (!row || !isRecord(params)) return undefined
-    // A method of this computer alone about one device (`bots.forDevice.*`): its `node` says which, not where it runs.
-    if (row.level === 'local' && row.local.keys.includes('node')) return undefined
     const ref = parseQualifiedId(params.botId)
     const target = params.node
     // A plain id, and no computer named: this computer's bot.
@@ -720,16 +718,8 @@ export class BotRouter implements BotRouterPort {
     if (sending && ref && owner.questionId !== undefined && (await this.sendVersion(node, 'bots.chat.send')) < BOT_QUESTION_SEND_VERSION) delete owner.questionId
     // A Stop of the turn shown to a bot's computer from before `activationId`: it stops the owner's reply, as it always did there.
     if (method === 'bots.chat.stop' && owner.activationId !== undefined && (await this.sendVersion(node, method)) < BOT_CHAT_STOP_TURN_VERSION) delete owner.activationId
-    // Make private from this window (`offers: false`): the bot takes no offered messages on its computer either, when
-    // that computer takes the word (`bots.devices.set` version 2); an older one keeps them as they were.
-    if (method === 'bots.devices.set' && owner.offers !== undefined) {
-      if (owner.offers !== false) throw new DomainRpcError('invalid_params', 'offers is false: Make private closes them.')
-      if ((await this.sendVersion(node, method)) < 2) delete owner.offers
-    }
-    // The devices the window was shown, to a computer from before the word (version 3).
-    if (method === 'bots.devices.set' && owner.listed !== undefined && (await this.sendVersion(node, method)) < 3) delete owner.listed
-    // Who reaches the bot changes from here (Make private among them): its chat's grant ends first, whatever that answers.
-    if (method === 'bots.devices.set' && ref) this.grants.end(node, ref.id, 'private')
+    // Its chat's grant ends first, whatever that computer answers.
+    if (method === 'bots.private.set' && ref) this.grants.end(node, ref.id, 'private')
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection?.lifetime
@@ -749,7 +739,7 @@ export class BotRouter implements BotRouterPort {
     } catch (error) {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
       // Refused there for this computer's bot level: its setup greys now, and the level is asked again.
-      if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
+      if (reason === 'read_only') this.options.registry.levelRefused?.(node)
       if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' && isBotFileAccessRefusalReason(reason))
         throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason], error.details)
       // A pick that computer refused before it made anything (`BotCreateModelRefused`): certain, as for a bot made here.
@@ -761,12 +751,6 @@ export class BotRouter implements BotRouterPort {
       // an update; one that lists it refused this device's chat grant there, which an update does not change.
       if (person && error instanceof DomainRpcError && error.code === 'computer_forbidden' && reason === 'unknown')
         throw (await this.offers(node, method)) ? chatNotAllowed(computer) : computerOutdated(computer, method)
-      // A device choice refused there before it ran: the window's own wrong params, said in its words.
-      if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
-        throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
-      // A kind of choice that computer does not know (a Mousse from before All my devices) is refused with no word of why.
-      if ((method === 'bots.devices.set' || method === 'bots.create') && owner.access !== undefined && (error as Error).message === NET_ERRORS.bad_request.message)
-        throw new DomainRpcError('invalid_params', `${computer.name} doesn't know this choice of devices. Update Mousse there, or pick the devices one by one.`, (error as { details?: unknown }).details)
       // A custom slot or a schedule refused there before it ran: said in the words its computer uses, from these params.
       if (BOT_SETUP_REFUSAL_METHODS.includes(method) && isBotSetupRefusal(reason))
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)

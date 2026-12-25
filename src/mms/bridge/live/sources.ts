@@ -1,12 +1,14 @@
 import type { LiveSubject } from '../../../shared/bridge/live'
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
+import { DeviceLimits } from '../../access/deviceLimits'
+import { DevicesRevision, PeopleHost } from '../../access/people'
+import type { SqlitePeople } from '../../net/store/people'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import { botTalkUsages } from '../remote/botTalkUsage'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { ModelListRevision } from '../remote/modelListRevision'
-import { DevicesRevision, type DevicesHost } from '../routed/devicesHost'
+import { DevicesHost } from '../routed/devicesHost'
 import { botsFeedSource, botStreamSource } from './bots'
 import { ListsSource, type ListsServices } from './lists'
 import type { LiveViewsOptions } from './LiveViews'
@@ -19,9 +21,7 @@ const LISTENERS = 256
 /** Where each kind of live view of this profile comes from. */
 export function liveSources(
   services: MmsProfileServices,
-  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>,
-  /** What answers `devices.read`, whose revision the lists carry. */
-  host: Pick<DevicesHost, 'digest'>
+  people: Pick<SqlitePeople, 'personOf' | 'onChange'>
 ): LiveViewsOptions['source'] {
   const emitters: Array<{ getMaxListeners(): number; setMaxListeners(count: number): unknown } | undefined> = [
     services.orchestrator,
@@ -37,18 +37,10 @@ export function liveSources(
 
   const threads = new MmsRemoteBackend(services)
   const models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-  const bots = {
-    onChange: (listener: () => void) => {
-      const events = services.personalBots?.events
-      events?.on('changed', listener)
-      const offReach = services.botReach?.onChange(listener)
-      return () => {
-        events?.off('changed', listener)
-        offReach?.()
-      }
-    }
-  }
-  const devices = new DevicesRevision(host, { policy, bots, events: services.events })
+  const page = [services.people ?? new PeopleHost(services), new DevicesHost(services)]
+  const digest = async () => (await Promise.all(page.map((host) => host.digest()))).join('.')
+  const devices = new DevicesRevision({ digest }, { people, events: services.events })
+  const policy = new DeviceLimits(people)
   const limits: ConstructorParameters<typeof ThreadSource>[3] = {
     of: (reader) => policy.get(reader).maxPermissionMode,
     onChange: (listener) => policy.onChange(listener)

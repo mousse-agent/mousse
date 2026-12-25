@@ -941,9 +941,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Deterministic agent-elements adapter: sorted transcript -> UIMessage[]
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
-  // A turn that a person on another of the user's computers sent says which one (the sender is kept on the run).
-  const userTurns = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && message.turnId ? 1 : 0), 0), [messages])
-  const turnSenders = useTurnSenders(activeThreadId, Boolean(activeThread?.sentFrom && !activeThread.node), userTurns)
+  // A message sent on another device says whose it is, or which of mine.
+  const userMessages = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && (message.turnId || message.steered) ? 1 : 0), 0), [messages])
+  const turnSenders = useTurnSenders(activeThreadId, activeThread?.node, Boolean(activeThread?.sentFrom), userMessages)
   // Permission requests show inline in the turn that asked them, with the answer they got; agent questions keep the dialog.
   const permissionRequests = usePermissionRequests(activeThreadId, setSendError, describeAnswerOutcome, sidePanel)
   const placePermissionRequests = permissionRequests.place
@@ -967,10 +967,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const secretRequestsElsewhere = useSecretRequestsElsewhere(secretCardsThere ? activeThread?.node : undefined, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests), turnSenders))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
+  }, [uiMessages, turnSenders, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },
@@ -3196,6 +3196,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ReconnectingSendNotice waiting={shownReconnectingSends.length > 0} onCancel={() => shownReconnectingSends.forEach((entry) => entry.cancel())} />
         <ApprovalNotice
           request={approvalRequest}
+          from={approvalRequest?.runId ? turnSenders?.[approvalRequest.runId]?.person : undefined}
           composerHasText={composerHasContent}
           placed={approvalPlaced}
           isShown={() => !inputAreaRef.current?.closest('[inert]')}
@@ -3402,7 +3403,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
-                <RemoteSubagentNotice threadId={activeThread?.id} runsOn={activeThread?.runsOn} />
+                <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}

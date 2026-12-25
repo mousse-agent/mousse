@@ -48,7 +48,7 @@ describe('a folder the Files panel browses outside the thread', () => {
       id: `conn-${clientType}`,
       capabilities: new Set<string>(),
       clientType,
-      ...(bridge ? { bridgeCaller: { node: 'other-computer', user: 'me', maxPermissionMode: 'full' as const } } : {})
+      ...(bridge ? { bridgeCaller: { node: 'other-computer', user: 'me' } } : {})
     }
   })
   const window = () => as('gui')

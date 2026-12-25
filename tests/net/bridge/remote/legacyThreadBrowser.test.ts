@@ -52,6 +52,7 @@ function device(views: LegacyThreadBrowsers) {
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     caller: () => caller,
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

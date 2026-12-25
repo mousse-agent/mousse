@@ -433,12 +433,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // folder, resolved here from the thread. The call carries no path, and the reply names this computer's system
   // so the caller can build a Remote-SSH address (`editorFolder.ts`).
   'editor.folder': read('thread', ['threadId'], KEYS),
-  // Asks a person on the computer (named by `node`, which only routes the call) to allow editor connections from the
-  // calling computer. It takes nothing and changes no setting there: the switch is turned on by a person on that
-  // computer, never by this call (`shared/bridge/editorAsk.ts`). It is not a ledger row; the computer keeps one pending
-  // ask per device and the audit row of each ask that reached a person.
-  'editor.ask': read('computer', [], KEYS),
   'threads.approvalRules': read('thread', ['threadId'], KEYS),
+  // Who sent its messages, by name (`src/mms/access/senders.ts`).
+  'threads.senders': read('thread', ['threadId'], KEYS),
   // The thread's saved approval requests and their answers, which its transcript shows where they were asked.
   'threads.approvalRequests': read('thread', ['threadId'], KEYS),
   // Version 2: `view: 'prompts'` answers only what the thread's prompts show (`PromptHistory`), not every action and receipt.
@@ -655,8 +652,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.noteHeard': chat('thread', ['threadId', 'parts'], KEYS, { required: ['parts'] }),
   // The answer of the device a voice chat runs on to its agent's voice tools (`voice.ask`), as the owner asked it.
   'threads.voiceAnswer': chat('thread', ['threadId', 'askId', 'values'], KEYS, { required: ['askId', 'values'] }),
-  // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
-  // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
+  // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it.
   'threads.goal': chat('thread', ['threadId', 'action', 'text'], KEYS, { required: ['action'] }),
   // Version 2: `attachments`, images sent with the answers by question id, which may be staged.
   'orchestrator.answerQuestions': chat('thread', ['threadId', 'requestId', 'answers', 'attachments', ROUTED_STAGED_KEY], KEYS, {
@@ -1061,8 +1057,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // nothing of it. The caller's page reads with `providers.events` what happened to the operations it started
   // (progress, sign-in prompts) and whether the entries changed: answered from memory, never written to disk on either
   // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
-  // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
-  // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
+  // entry again keeps nothing in the ledger but starts its agent, so it needs Full.
   // `ack` (version 2): what the window that started an operation has applied of it, so its events go for every window.
   'providers.events': read('computer', ['after', 'ack'], KEYS, { version: 2, since: { ack: 2 } }),
   'providers.catalog.addOptions': read('computer', [], KEYS),
@@ -1129,43 +1124,23 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.resolve': read('project', ['projectId', 'reference'], KEYS, { required: ['reference'] }),
 
   // ---------------------------------------------------------------- Settings → Devices of the owner
-  // Its devices, what each may do there and, with Full control, how each is connected: never its keys, addresses,
-  // SSH records or invitations. And the caller's own level there. `devices.read` 2: each device once, with its link.
-  // Each change is one owner operation with the row revision it saw and, for a change that ends the caller's own
-  // Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to change, any other
-  // row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
-  'devices.read': read('computer', [], KEYS, { version: 2 }),
-  'devices.let': write('computer', ['device', 'access', 'revision', 'clientRequestId'], KEYS, {
-    required: ['device', 'access', 'revision']
-  }),
-  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'change', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'blocked', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  // Which of its bots a device can use, of the ones the caller itself reaches; an empty list takes every bot away.
-  'devices.bots': write('computer', ['device', 'botIds', 'revision', 'clientRequestId'], KEYS, {
-    required: ['device', 'botIds', 'revision']
-  }),
-  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
-    required: ['device', 'revision'],
-    version: 2,
-    since: { running: 2 }
-  }),
-  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['enabled', 'revision']
-  }),
+  // The people it knows, their devices and what each person may do there, without keys, addresses, routes, SSH records or
+  // invitations (`shared/people.ts`). Full reads it; a change is taken from the owner's own computers alone (`OWNER_ONLY`).
+  // Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'people.list': read('computer', [], KEYS),
+  'people.ends': read('computer', ['change'], KEYS, { required: ['change'] }),
+  'people.place': write('computer', ['device', 'whose', 'clientRequestId'], KEYS, { required: ['device', 'whose'] }),
+  'people.change': write('computer', ['person', 'name', 'level', 'projects', 'clientRequestId'], KEYS, { required: ['person'] }),
+  'people.remove': write('computer', ['device', 'clientRequestId'], KEYS, { required: ['device'] }),
+  // How that computer is connected to each of its devices, as its own Devices page draws it, without keys, addresses or
+  // SSH records (`shared/bridge/remoteDevices.ts`). Full reads it, as it does the people. Never an agent's either.
+  'devices.read': read('computer', [], KEYS, { version: 3 }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
   // there, never in its own store. The list answers only automations another computer may see: no bot's, and none
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
-  // send; the owner holds the job's ceiling to the limit it set for the calling computer.
+  // send.
   'automations.list': read('computer', [], AUTOMATION_INDEX, { via: 'domain' }),
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
@@ -1327,18 +1302,6 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
-
-/**
- * What a computer says when this device's terminals are off there. A window cannot read the reason of an
- * error that crossed the process boundary, only its text, so the terminal panel recognises this one to say
- * how to turn terminals on.
- */
-export const terminalOffMessage = (computer: string): string =>
-  `Terminals from this device are off on ${computer}.`
-export function parseTerminalOffMessage(message: string): { computer: string } | undefined {
-  const found = /Terminals from this device are off on (.+)\.\s*$/m.exec(message)
-  return found ? { computer: found[1] } : undefined
-}
 
 /** The most one numbered input call carries; the caller cuts a longer paste into calls of this size, in order. */
 export const ROUTED_PTY_INPUT_MAX_CHARS = 16 * 1024

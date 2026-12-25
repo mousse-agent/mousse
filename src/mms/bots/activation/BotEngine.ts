@@ -50,7 +50,6 @@ import { settingChanges, settingChangesById } from '../../../shared/bots/persona
 import { facePictureShowsLook, lookFields, normalizeBotLook, type BotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import { BotFacePictures } from '../facePicture'
 import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../profile'
-import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
@@ -130,9 +129,7 @@ import {
 import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 import { copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
-import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
-import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
+import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, openQuestionsBlock, questionStillOpenText, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_ANSWERED_ANOTHER_TEXT, QUESTION_HAS_ANSWER_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
@@ -660,15 +657,10 @@ export interface BotEngineHost {
   computerName?(): string
   /** The person's other computers (About lists them; those online with Full bot access can receive a transferred bot). */
   otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
-  /**
-   * Which devices reach each bot (`BotDeviceAccessStore`): a new bot's choice is saved here before the bot is published,
-   * and the bot's menu reads it (Make private). Absent: no bot is given a choice when it is made, and none is listed with one.
-   */
-  deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
-  /** Which bots take offered messages from bots of the owner's other computers (`BotOfferAccessStore`). Absent: none does. */
-  offerAccess?: Pick<BotOfferAccessStore, 'open'>
-  /** The owner's other devices, for New bot's Devices step (`BotReachPort.devices`); undefined while Bridge is off. */
-  devices?(): Promise<BotDeviceChoice[] | undefined>
+  /** Which bots are private (`BotPrivacyStore`). Absent: none is, and none can be made so. */
+  privacy?: Pick<BotPrivacyStore, 'private' | 'set' | 'dropBots'>
+  /** Which bots take offered messages from bots of the owner's other computers (`offers.json`). Absent: none does. */
+  offerAccess?: Pick<BotSwitchStore, 'open' | 'set'>
   /** Keeps what was not heard of a thread's replies read aloud, for its agent's next turn (`HeardReplies`). */
   noteHeard?(threadId: string, parts: HeardPart[]): void
   /** Takes a device's answer to what a bot's voice tool asked it (`VoiceAsks`); false when it was not asked that. */
@@ -1512,9 +1504,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.images ? { images: host.images } : {}),
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
-      ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
+      ...(host.privacy ? { privacy: host.privacy } : {}),
       ...(host.offerAccess ? { offerAccess: host.offerAccess } : {}),
-      ...(host.devices ? { devices: host.devices } : {}),
       ...(host.webPictures ? { webPictures: host.webPictures } : {}),
       ...(host.applets ? { applets: host.applets } : {})
     })
@@ -1523,7 +1514,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       profileHome: host.profileHome,
       store: host.store,
       definitions: host.definitions,
-      ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
+      ...(host.privacy ? { privacy: host.privacy } : {}),
       filesFolder: (botId) => this.filesFolder(botId),
       definitionOf: (botId) => this.definitionOf(botId),
       summaryOf: (botId) => this.service.get(botId).summary,
@@ -2011,7 +2002,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
     this.host.groupNotes?.purge(botId)
     this.host.schedules?.removeAll(botId)
-    try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
+    try { this.host.privacy?.dropBots((id) => id !== botId) } catch { /* best-effort */ }
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
       this.dropWebPictures(botId)
@@ -5036,12 +5027,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     let devices: BotProfileFacts['devices']
     try {
-      const access = this.host.deviceAccess?.get(botId).access ?? DEFAULT_BOT_DEVICE_ACCESS
+      const hidden = this.host.privacy?.private(botId) === true
       const others = this.host.otherComputers?.() ?? []
       devices = {
         here: this.host.computerName?.() || 'this computer',
-        access: access.mode,
-        reach: others.filter((other) => botDeviceAllowed(access, other.node)).map((other) => other.name)
+        reach: hidden ? [] : others.filter((other) => this.host.deviceLevel?.(other.node) === 'full').map((other) => other.name)
       }
     } catch {
       devices = undefined
@@ -9755,7 +9745,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         prompt: input.text,
         instanceId: input.spec.selection.instanceId,
         model: input.spec.selection.model,
-        bot: { botId: current.botId, rootActivationId: current.id, access: above ? above.access : owned?.limit ?? null, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
+        bot: { botId: current.botId, rootActivationId: current.id, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
         subagent: input.spec
       })
       this.changed({ botId: current.botId, activationId: current.id })
@@ -12696,7 +12686,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * `bots.botMessage.carry`: computer `node` carries a message to bot `botId` here from a bot of a third computer that
    * it reaches and that does not reach this one (`BotCarriedMessage`). The gate already checked that computer reaches
-   * this bot (its level and the bot's Devices); here, the bot's state and its switch, as for any message from another
+   * this bot (its level, and that the bot isn't private); here, the bot's state and its switch, as for any message from another
    * computer's bot, and for a `reply`, that it answers a message of this bot's that the same computer carried, within the
    * reply window and at most `MAX_REPLIES_PER_MESSAGE` times. Delivered as outside text, never the owner's words, with
    * the sender named by its name alone; the bot may answer it (a reply right to `<node>:<route>`), and the answer waits
@@ -13319,7 +13309,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The device a tagged thread message is held to when people on other computers (`nodes`) wrote the turn that tagged
-   * bot `botId`: each must reach the bot here (its bot level not Off, the bot's Devices include it, as
+   * bot `botId`: each must reach the bot here (its bot level not Off, the bot not private, as
    * `BotReachPort.turnLimit` reads them), checked before anything is kept. Throws `bots_off_there` or `bot_not_shared`,
    * and `bot_not_shared` too when that can't be read now.
    */
@@ -13443,7 +13433,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || !this.threadsActFor(row) || held === null) return undefined
     const own = held
     // A subagent's turn holds no more than its delegation inherited when it started (`BotDelegation`), whatever its work
-    // may do now: read-only stays read-only, and a device's limit stays the narrower one. A read that fails refuses.
+    // may do now: read-only stays read-only. A read that fails refuses.
     let inherited: BotDelegation | undefined
     if (threadId !== undefined) {
       try {
@@ -13453,8 +13443,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (inherited && (inherited.rootActivationId !== row.id || inherited.readOnly)) return undefined
     }
-    const limit = own && inherited?.access ? (isStricter(inherited.access, own) ? inherited.access : own) : own ?? inherited?.access ?? undefined
-    return limit ? { limit } : {}
+    return own ? { limit: own } : {}
   }
 
   /**
@@ -13643,8 +13632,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return Promise.race([call, timedOut])
   }
 
-  /** Which devices reach the bot changed (About's Devices, Make private): the bot's menu reads it again. */
-  reachChanged(botId: string): void {
+  /** The bot was made private, or isn't any more: its menu reads it again. */
+  privacyChanged(botId: string): void {
     this.changed({ botId })
   }
 
@@ -17574,7 +17563,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }).pick
   }
 
-  /** The bot the owner made last, of those still here: New bot's Devices start from its choice. */
+  /** The bot the owner made last, of those still here. */
   lastMade(): string | undefined {
     const bots = this.store.listRegistry().filter((entry) => !entry.deletedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     return bots.find((row) => {

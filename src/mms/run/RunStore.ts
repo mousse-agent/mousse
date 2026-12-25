@@ -84,8 +84,8 @@ export class RunStore {
   }
 
   /** Whether work of `starter` may begin here now (`PersonAccess.mayStart`). */
-  mayStart(starter: Starter, by: 'thread' | 'bot' = 'thread'): boolean {
-    return this.access.mayStart(starter, by)
+  mayStart(starter: Starter): boolean {
+    return this.access.mayStart(starter)
   }
 
   /** Whether two pieces of work are one person's, so one turn may take both. */

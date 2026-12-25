@@ -19,6 +19,7 @@ import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import type { BotChatMessage } from '../../../src/shared/bots/personal/chat'
 import { OFFERED_ROW_PREFIX, type BotOfferCard } from '../../../src/shared/bots/personal/offers'
 import { qualifyId } from '../../../src/shared/threadRef'
+import { give, own } from '../../access/people'
 import { Fabric, approveAll, codeOf, eventually, rowFor, type Computer } from './harness'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -90,7 +91,7 @@ describe('an offered message over a one-way pairing', () => {
     const invite = await mac.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stop = approveAll(mac)
     try {
-      macOnPc = ((await pc.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)) as { node: NodeId }).node
+      macOnPc = ((await pc.dispatch('netEngine.join', { ticket: invite.uri }, true)) as { node: NodeId }).node
     } finally {
       stop()
     }
@@ -110,7 +111,7 @@ describe('an offered message over a one-way pairing', () => {
     alpha = await make(pc, 'Alpha')
     beta = await make(pc, 'Beta')
     // Loki lets the PC reach it; Alpha stays this computer's alone (no other device reaches it).
-    mac.mms.botDeviceAccess.set(loki, { mode: 'chosen', nodes: [pcOnMac] })
+    mac.mms.botPrivacy.set(loki, false)
     q = qualifyId(macOnPc, loki)
     await vi.waitFor(() => expect(pc.mms.bridge.remoteBots.row(macOnPc, loki)?.offline).toBeUndefined(), { timeout: 60_000 })
   }, 300_000)
@@ -254,9 +255,9 @@ describe('an offered message over a one-way pairing', () => {
     }, 240_000)
 
     it.each([
-      ['private', 'Make private of Alpha', async () => { await pc.dispatch('bots.devices.offers', { botId: alpha, open: false }) }, async () => { await pc.dispatch('bots.devices.offers', { botId: alpha, open: true }) }],
-      ['blocked', 'blocking the Mac', async () => { await pc.dispatch('bridge.policy', { node: macOnPc, blocked: true }, true) }, async () => { await pc.dispatch('bridge.policy', { node: macOnPc, blocked: false }, true); await fabric.connect(pc, macOnPc) }],
-      ['removed', 'the Mac leaving the PC out of Loki\'s Devices', async () => { mac.mms.botDeviceAccess.set(loki, { mode: 'this_computer' }); mac.mms.personalBots!.reachChanged?.(loki) }, async () => { mac.mms.botDeviceAccess.set(loki, { mode: 'chosen', nodes: [pcOnMac] }); mac.mms.personalBots!.reachChanged?.(loki) }],
+      ['private', 'Make private of Alpha', async () => { await pc.dispatch('bots.offers.set', { botId: alpha, open: false }) }, async () => { await pc.dispatch('bots.offers.set', { botId: alpha, open: true }) }],
+      ['blocked', 'the Mac turned Off', async () => { give(pc, macOnPc, 'off') }, async () => { own(pc, macOnPc); await fabric.connect(pc, macOnPc) }],
+      ['removed', 'Loki made private on the Mac', async () => { mac.mms.botPrivacy.set(loki, true); mac.mms.personalBots!.privacyChanged(loki) }, async () => { mac.mms.botPrivacy.set(loki, false); mac.mms.personalBots!.privacyChanged(loki) }],
       ['offline', 'the PC\'s networking restarting', async () => { await fabric.restartEngine(pc) }, async () => { await fabric.connect(pc, macOnPc) }],
       ['offline', 'the Mac going away', async () => { await fabric.away(mac) }, async () => { await fabric.back(mac); await fabric.connect(pc, macOnPc) }]
     ] as const)('ends on %s (%s); what it left unsent is expired; nothing reopens it', async (reason, _what, endIt, undo) => {

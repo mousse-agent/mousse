@@ -41,7 +41,7 @@ describe('the ways a paired device may come in by', { timeout: 120_000 }, () => 
     const invite = await owner.dispatch('netEngine.invite', { way: 'tunnel' }, true)
     const stop = approveAll(owner)
     try {
-      await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      await caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
     } finally {
       stop()
     }

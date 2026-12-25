@@ -1,10 +1,9 @@
-import { isStricter, type PermissionMode } from '../permissionMode'
-import { AGENT_REACHES, type AgentReach, type BridgeNodePolicy } from './local'
+import type { PermissionMode } from '../permissionMode'
+import type { AgentReach, BridgeNodePolicy } from './local'
 
 /**
- * Three ways to set what another computer may do here at once, each a whole set of its per-device fields
- * (`bridge.policy`). Settings, Devices shows them as one control on each computer's row; fields that match none show
- * as Custom, and the single switches and Limits stay as they are. Blocked is left out: it keeps its own control.
+ * The sets of limits a device could have here, by name, for the code that still asks for one. Round 2 of
+ * `docs/plans/access-by-person.md` takes them away with the limits.
  */
 export type AccessPresetId = 'view' | 'work' | 'full'
 
@@ -84,20 +83,4 @@ export function accessPresetOf(
   if (policy.work === undefined || policy.agentReach === undefined) return undefined
   const found = ACCESS_PRESETS.find(({ fields }) => PRESET_KEYS.every((key) => policy[key] === fields[key]))
   return found?.id ?? 'custom'
-}
-
-export const isAccessPresetId = (value: unknown): value is AccessPresetId => ACCESS_PRESETS.some((preset) => preset.id === value)
-
-export const accessPreset = (id: AccessPresetId): AccessPreset =>
-  ACCESS_PRESETS.find((preset) => preset.id === id)!
-
-/** Whether a device that had `before` may do less with `now`. Its limits on work count only when it could work at all. */
-export function accessLowered(before: AccessPresetFields, now: AccessPresetFields): boolean {
-  if ((before.terminal && !now.terminal) || (before.editor && !now.editor)) return true
-  if (!before.work) return false
-  return (
-    !now.work ||
-    isStricter(now.maxPermissionMode, before.maxPermissionMode) ||
-    AGENT_REACHES.indexOf(now.agentReach) < AGENT_REACHES.indexOf(before.agentReach)
-  )
 }

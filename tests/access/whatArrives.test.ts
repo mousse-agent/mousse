@@ -10,11 +10,11 @@ import type { MousseMainService } from '../../src/mms/MousseMainService'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { botTag } from '../../src/shared/botLink'
 import type { NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 import { qualifyId } from '../../src/shared/threadRef'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
+import { give, own } from './people'
 
 type Told = { text: string; isError?: boolean }
 
@@ -59,7 +59,9 @@ describe('what arrives at a third computer', () => {
     await fabric.connect(laptop, pcOnLaptop)
     await fabric.connect(pc, sam)
     await fabric.connect(pc, macOnPc)
-    for (const [c, node] of [[pc, sam], [mac, pcOnMac], [laptop, pcOnLaptop]] as const) c.mms.net.runtime().policy.set(node, { ...accessPreset('full').fields, agentReach: 'all' } as never)
+    give(pc, sam, 'full')
+    own(mac, pcOnMac)
+    give(laptop, pcOnLaptop, 'full')
     for (const c of [pc, mac, laptop]) {
       await c.mms.start()
       c.mms.settings.set({ provider: PI })
@@ -69,15 +71,14 @@ describe('what arrives at a third computer', () => {
       const host = (c.mms.personalBots as unknown as { host: BotEngineHost }).host
       host.models = { resolve: async () => ({ selection: PI }), markLimited: () => {} } as never
     }
-    const make = async (c: Computer, name: string, reaches: NodeId) => {
+    const make = async (c: Computer, name: string) => {
       const { bot } = await c.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: `${name} helps.`, clientRequestId: `make-${name}` })
-      c.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [reaches] })
       c.mms.personalBots!.setFullTrust(bot.id, true)
       return bot.id
     }
-    alpha = await make(pc, 'Alpha', sam)
-    beta = await make(mac, 'Beta', pcOnMac)
-    loki = await make(laptop, 'Loki', pcOnLaptop)
+    alpha = await make(pc, 'Alpha')
+    beta = await make(mac, 'Beta')
+    loki = await make(laptop, 'Loki')
     macThread = mac.mms.threads.createThread('On the Mac').id
     await vi.waitFor(() => expect(pc.mms.personalBots!.tools.bots!.list(alpha, 'local').map((bot) => bot.name).sort()).toEqual(['Beta', 'Loki']), { timeout: 30_000 })
   }, 180_000)
@@ -136,7 +137,6 @@ describe('what arrives at a third computer', () => {
 
   it('whatever ends the bot’s turns does it as whoever asked, so nothing the owner’s turn has on the Mac is stopped as theirs', async () => {
     const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Gamma', description: 'Helps.', clientRequestId: 'make-Gamma' })
-    pc.mms.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [sam] })
     const stopped = vi.spyOn(pc.mms.orchestrator, 'stopThread')
     for (const [method, params] of [['bots.chat.clear', {}], ['bots.memory.wipe', { keep: 'saved' }], ['bots.reset', {}], ['bots.delete', {}]] as const) {
       const before = new Set(held.keys())

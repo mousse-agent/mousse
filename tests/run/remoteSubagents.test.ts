@@ -8,7 +8,7 @@ import { exitOver } from '../access/openExit'
 import { describe, expect, it, vi } from 'vitest'
 import { ROUTED_AGENT_KEY } from '../../src/shared/bridge/routed'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
-import { narrowPermissionMode, type PermissionMode } from '../../src/shared/permissionMode'
+import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
 import { type RemoteSubagents } from '../../src/mms/orchestrator/RemoteSubagents'
 import { useSubagentWorld, type Json } from './subagentWorld'
@@ -31,7 +31,6 @@ class FakeComputer implements RemoteComputersPort {
   /** Refuses the method with this code. */
   refuse: Record<string, string> = {}
   /** The most this computer lets the caller's device set. */
-  limit: PermissionMode = 'accept_edits'
   /** What its model picker offers (`providers.snapshots`). */
   snapshots: Json[] = []
   /** Whether it takes calls marked as an agent's; false is a computer from before the mark. */
@@ -76,9 +75,9 @@ class FakeComputer implements RemoteComputersPort {
     if (this.refuse[method]) throw new DomainRpcError(this.refuse[method], `Studio Mac refused ${method}.`)
     switch (method) {
       case 'threads.create':
-        return { thread: { id: `far-thread-${++this.threads}`, permissionMode: narrowPermissionMode(params.permissionMode as PermissionMode, this.limit) }, limit: this.limit }
+        return { thread: { id: `far-thread-${++this.threads}`, permissionMode: params.permissionMode } }
       case 'composer.options':
-        return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits', limit: this.limit } }
+        return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits' } }
       case 'threads.archive':
       case 'threads.setExpiry':
         return {}
@@ -133,58 +132,20 @@ describe('remote subagents (issue #469)', () => {
     return { ...w, mac, service, startOnMac }
   }
 
-  // Issue #1160: the mode there is the narrowest of the parent thread's mode, its run and the limit that computer set
-  // for this one, with no fixed cap. The task runs there as an ordinary agent turn.
-  const MODE_ROWS: Array<{ name: string; parent: PermissionMode; limit: PermissionMode; workspace?: 'shared'; mode: PermissionMode }> = [
-    { name: 'Full access when both sides allow it', parent: 'full', limit: 'full', mode: 'full' },
-    { name: 'the default device limit narrows a Full access parent', parent: 'full', limit: 'accept_edits', mode: 'accept_edits' },
-    { name: 'a lower device limit narrows it', parent: 'full', limit: 'ask', mode: 'ask' },
-    { name: 'a stricter parent narrows a Full access limit', parent: 'accept_edits', limit: 'full', mode: 'accept_edits' },
-    { name: 'a shared task not asked read-only', parent: 'full', limit: 'full', workspace: 'shared', mode: 'full' }
-  ]
-  it.each(MODE_ROWS)('the mode there: $name', async ({ parent: parentMode, limit, workspace, mode }) => {
+  // Issue #1160: the mode there is the parent thread's, with no fixed cap. The task runs there as an ordinary agent turn.
+  it.each([
+    { parent: 'full' }, { parent: 'accept_edits' }, { parent: 'full', workspace: 'shared' }
+  ] as Array<{ parent: PermissionMode; workspace?: 'shared' }>)('the mode there is the parent\'s: $parent $workspace', async ({ parent: mode, workspace }) => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
-    d.store.updateThreadMeta(parent.id, { permissionMode: parentMode })
-    mac.limit = limit
+    d.store.updateThreadMeta(parent.id, { permissionMode: mode })
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac tester', workspace ? { workspace, role: 'research' } : {})
     }
     await say('go')
     expect(out.started).toMatchObject({ title: 'Mac tester', computer: 'Studio Mac' })
-    // It asks for the parent's mode, and that computer makes the thread in the mode it allows.
-    expect(mac.calls.find((call) => call.method === 'threads.create')!.params.permissionMode).toBe(parentMode)
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params.permissionMode).toBe(mode)
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
-    // Only a mode that computer's limit made stricter is told, with whose limit it is and where it is changed.
-    if (mode === parentMode) {
-      expect(out.started).not.toHaveProperty('modeLimit')
-      expect(out.started.note).not.toContain('Settings → Devices')
-    } else {
-      expect(out.started).toMatchObject({ permissionMode: mode, modeLimit: { asked: parentMode, got: mode, by: 'Studio Mac', change: expect.stringContaining('Settings → Devices') } })
-      expect(out.started.note).toMatch(/not Full access: the most Studio Mac lets this computer use\. Tell the user.*on Studio Mac in Settings → Devices/)
-    }
-  })
-
-  it('a stricter mode shows on the subagent and once in the chat that started it, and again after the limit was raised and lowered', async () => {
-    const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
-    d.store.updateThreadMeta(parent.id, { permissionMode: 'full' })
-    let n = 0
-    const start = async () => {
-      const title = `Tester ${++n}`
-      steps[title] = async (tools) => { out[title] = await startOnMac(tools, title) }
-      await say(title)
-      return d.orch['threadStore']!.getThread(out[title].childThreadId)!.runsOn!
-    }
-    const told = () => d.orch.getMessages(parent.id).filter((message) => message.role === 'system' && message.kind === 'warning').map((message) => message.content)
-    expect((await start()).modeLimit).toEqual({ asked: 'full', mode: 'accept_edits' })
-    await start()
-    expect(told()).toEqual(['What this thread starts on Studio Mac runs in Auto-accept edits, not Full access: the most Studio Mac lets this computer use. You can change that on Studio Mac, in Settings → Devices.'])
-    mac.limit = 'full'
-    expect(await start()).not.toHaveProperty('modeLimit')
-    expect(told()).toHaveLength(1)
-    mac.limit = 'accept_edits'
-    await start()
-    expect(told()).toHaveLength(2)
   })
 
   it('work for one that is busy there is refused with what does reach it, and starts nothing in its thread here', async () => {

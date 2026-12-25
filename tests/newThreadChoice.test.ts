@@ -98,7 +98,7 @@ describe('new threads remember the choices last made in their project', () => {
     expect(gui.remembered()).toEqual({ permissionMode: 'full' })
 
     // Another computer (a routed call) creates threads on the profile defaults and its picks are not remembered.
-    const routed = { ...gui.ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u', maxPermissionMode: 'full' } } } as unknown as HandlerContext
+    const routed = { ...gui.ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u' } } } as unknown as HandlerContext
     const remote = (await dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: gui.project.id, rememberedChoices: true }) as { thread: Thread }).thread
     expect(remote.permissionMode).toBeUndefined()
     await dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: gui.project.id, permissionMode: 'ask', picked: ['permissionMode'] })
@@ -132,12 +132,10 @@ describe('the permission default saved in Project settings', () => {
 describe('a new thread made with the model and mode its creator names', () => {
   const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'claude-sonnet-5-5' }
 
-  it('refuses a model it cannot use, or a mode above the device limit, before any thread is made', async () => {
-    const { call, project, threads, ctx } = daemon({ usable: (model) => model.instanceId !== 'claude' })
+  it('refuses a model or a mode it cannot use before any thread is made', async () => {
+    const { call, project, threads } = daemon({ usable: (model) => model.instanceId !== 'claude' })
     await expect(call('threads.create', { name: 'New Chat', projectId: project.id, model: SONNET })).rejects.toThrow(/turned off/)
     await expect(call('threads.create', { name: 'New Chat', projectId: project.id, permissionMode: 'root' })).rejects.toThrow(/permissionMode/)
-    const routed = { ...ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u', maxPermissionMode: 'ask' } } } as unknown as HandlerContext
-    await expect(dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: project.id, permissionMode: 'full' })).rejects.toThrow(/at most/)
     expect(threads.size).toBe(0)
   })
 })

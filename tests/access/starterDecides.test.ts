@@ -5,7 +5,7 @@
  *
  * Inputs: who started it (Sam, the phone, a person at the PC), how a turn of theirs begins (a message, a subagent, a
  * goal, a schedule, a note, a wake-up, a wait for its turn over a restart), what its agent asks of the Mac (every way
- * out an agent has), and what each has going when Sam is blocked.
+ * out an agent has), and what each has going when Sam is Off.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
@@ -15,12 +15,12 @@ import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { Starter } from '../../src/shared/accessByPerson'
 import type { NodeId } from '../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 import { qualifyId } from '../../src/shared/threadRef'
 import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
+import { give, own } from './people'
 
 type Asked = Record<string, string>
 /** The end of the refusal, with the way on. */
@@ -86,9 +86,9 @@ describe('the starter decides', () => {
     await fabric.connect(laptop, pcOnLaptop)
     await fabric.connect(handset, pcOnHandset)
     await fabric.connect(pc, macOnPc)
-    for (const node of [sam, phone]) pc.mms.net.runtime().policy.set(node, accessPreset('full').fields)
-    mac.mms.net.runtime().policy.set(pcOnMac, { ...accessPreset('full').fields, agentReach: 'all' } as never)
-    phones(pc.mms)
+    give(pc, sam, 'full')
+    own(pc, phone)
+    own(mac, pcOnMac)
     await pc.mms.start()
     pc.mms.settings.set({ provider: PI })
     pc.mms.orchestrator.setHarness(harnessOf(() => pc.mms))
@@ -113,11 +113,6 @@ describe('the starter decides', () => {
     }, { timeout: 15_000 })
   }, 20_000)
 
-  /** The handset is a phone, as its app would say in its hello. */
-  const phones = (mms: MousseMainService) => {
-    const real = mms.netEngine.isPhone.bind(mms.netEngine)
-    vi.spyOn(mms.netEngine, 'isPhone').mockImplementation((node) => node === phone || real(node))
-  }
   const thread = (name: string) => {
     const { id } = pc.mms.threads.createThread(name)
     pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
@@ -278,7 +273,6 @@ describe('the starter decides', () => {
 
   it('no longer Full, Sam’s turns end too, with a bot’s schedules they made and what their turns left running', async () => {
     const { orchestrator, scheduled } = pc.mms
-    const level = (fields: Record<string, unknown>) => pc.dispatch('bridge.policy', { node: sam, ...fields }, true)
     const [theirs, mine, both] = ['Sam’s own', 'My own', 'Of both'].map(thread) as [string, string, string]
     const [ends, stays] = [await open(theirs, sam), await open(mine, 'local')]
     const ended = vi.fn(async () => 'stopped' as const)
@@ -294,24 +288,16 @@ describe('the starter decides', () => {
     const [samJob, myJob] = ([sam, 'local'] as const).map((starter) =>
       pc.mms.botSchedules!.add(bot.id, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look around.' }, 'owner', { starter }).jobId) as [string, string]
 
-    await level({ work: false })
+    give(pc, sam, 'read')
     held.get(ends)!()
     await vi.waitFor(() => expect(status(ends)).toBe('interrupted'), { timeout: 15_000 })
     expect(status(stays)).toBe('running')
     expect([samJob, myJob].map((id) => scheduled.getJob(id)?.enabled)).toEqual([false, true])
     expect(ended.mock.calls).toEqual([[theirs, 'sam’s']])
-
-    // Only the person at this computer lets one finish, when asked.
-    await level({ work: true })
-    const finishes = await open(theirs, sam)
-    const asked = await level({ work: false, running: 'ask' }).then(() => undefined, (error: { details: { runs: string } }) => error.details)
-    await level({ work: false, running: { then: 'finish', runs: asked!.runs } })
-    held.get(finishes)!()
-    await vi.waitFor(() => expect(status(finishes)).toBe('completed'), { timeout: 15_000 })
-    await level({ work: true })
+    give(pc, sam, 'full')
   }, 90_000)
 
-  it('blocked, what Sam has going ends, and nobody else’s does', async () => {
+  it('Off, what Sam has going ends, and nobody else’s does', async () => {
     const shared = thread('Shared by both')
     const theirs = await open(shared, sam)
     const kept = await open(thread('Mine'), 'local')
@@ -338,7 +324,7 @@ describe('the starter decides', () => {
       await from.dispatch('pty.create', { threadId: qualifyId(node, folder), agentId: `${PROJECT_SHELL_AGENT_ID}:tab-${node}` })
     const rules = vi.spyOn(orchestrator, 'clearApprovalRulesMadeBy')
 
-    await pc.dispatch('bridge.policy', { node: sam, blocked: true }, true)
+    give(pc, sam, 'off')
     // This agent notices a stop only when it answers.
     for (const runId of [theirs, lastRun(both[sam]!).runId]) held.get(runId)!()
     await vi.waitFor(() => expect(status(theirs)).toBe('interrupted'), { timeout: 15_000 })
@@ -361,7 +347,7 @@ describe('the starter decides', () => {
     // Nothing of Sam's starts any more, however it was left.
     const late = await send(thread('Too late'), 'Go.', sam)
     await vi.waitFor(() => expect(status(late.runId!)).toBe('cancelled'), { timeout: 15_000 })
-    await pc.dispatch('bridge.policy', { node: sam, blocked: false }, true)
+    give(pc, sam, 'full')
     for (const end of held.values()) end()
   }, 120_000)
 
@@ -379,7 +365,6 @@ describe('the starter decides', () => {
 
     const again = await MousseMainService.create({ homeDir: pc.home, repoRoot: pc.home, headless: true })
     again.netEngine.launcher = launcher
-    phones(again)
     await again.netEngine.enable()
     await again.netEngine.startHelper()
     await fabric.connect({ ...pc, mms: again }, macOnPc)

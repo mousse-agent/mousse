@@ -1,4 +1,5 @@
-import type { AccessPresetFields, AccessPresetId } from '../net/accessPresets'
+import type { PersonId } from '../accessByPerson'
+import type { AskedLevel } from '../people'
 import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
@@ -36,15 +37,12 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere.answer',
   'netEngine.loginStart',
-  // "Work on threads", the safety switch, while v1 networking is off (its Devices group has it otherwise)
-  'netEngine.workOnThreads',
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
   'netEngine.route.remove',
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
   'netEngine.ended.dismiss',
-  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -71,18 +69,17 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.allow',
   'netEngine.relay.disallow',
   'netEngine.relay.dismiss',
-  // What this computer may do on another one: ask its owner for a level, take that back, or lower it here. What
-  // another one may do here: answer what it asks for, or set it (letting it in first when it was only used)
+  // What this computer may do on another one: ask its owner for a level, or take that back. What another one may do
+  // here: answer what it asks for, or say whose it is (letting it in first when it was only used)
   'netEngine.access.ask',
   'netEngine.access.cancel',
-  'netEngine.access.lower',
   'netEngine.access.answer',
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
-  // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
+  // A phone on the Plus account waiting for Allow: Allow (and whose it is), Not now or Block; Allow… on a waiting
   // phone's row opens its card again
   'netEngine.account.answer',
   'netEngine.account.reopen',
@@ -345,7 +342,7 @@ export interface NetEngineDevice {
   /** Paired by hand and on the Mousse ID too: Remove ends the pairing made by hand, and the account's link stays. */
   onAccount?: true
   phoneInvitation?: string
-  /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
+  /** This computer's id for the pairing (what the picker uses). */
   node: string
   /** Stable identity of the device across pairing incarnations. */
   deviceId?: string
@@ -359,8 +356,6 @@ export interface NetEngineDevice {
   online: boolean
   /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
-  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
-  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -487,14 +482,15 @@ export interface NetEngineNeedsUpdate {
 }
 
 /**
- * Another computer asks this owner for `level` here (`netEngine.access.answer {node, request, yes, access?, running?}`):
- * one that does nothing here yet, or one that wants more. Its owner may give another level.
+ * Another computer asks this owner for `level` here: one that does nothing here yet, or one that wants more.
+ * `netEngine.access.answer {node, request, yes, whose}` says whose it is; for a person who has it already,
+ * `{node, request, yes, level?, projects?}` gives them that level, and without `level` the one asked for.
  */
 export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
-  level: AccessPresetId
+  level: AskedLevel
 }
 
 /**
@@ -597,8 +593,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
-  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
-  access?: AccessPresetFields
+  /** Whose it is here already, or was when it was last paired: an Allow that says nothing keeps that. */
+  person?: PersonId
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
@@ -1029,7 +1025,7 @@ export interface NetEngineJoinPreview {
   destinations: TicketDestination[]
   /**
    * This computer's routes of the kinds the link reaches the other computer by (a tailnet address for a link over
-   * Tailscale): with "Also let" the other computer reaches this one the same way, so pairback sends them unticked.
+   * Tailscale): when it may use this one, the other computer reaches this one the same way, so pairback sends them unticked.
    * Absent from an older service.
    */
   sameWay?: Array<{ route: string; label: string; cls: RouteClass }>
@@ -1113,8 +1109,6 @@ export interface NetEngineStatus {
    * {start}`; asked once per installation, while the switch is on.
    */
   loginStart?: 'ask'
-  /** Whether other computers may work on this computer's threads. */
-  workOnThreads: boolean
   /** This computer's own routes, while its helper runs. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare

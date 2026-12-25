@@ -65,6 +65,7 @@ function devicePair(views: LegacyBotBrowsers) {
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'e' })
   new EngineHost(link.inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     caller: () => ({ node, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
@@ -194,10 +195,8 @@ describe('the rows of the phone apps released before the native browser', () => 
     })
   })
 
-  it('refuses holds and input to a device at Use, and every row once the bot is out of its reach', async () => {
-    const use = computer({ level: 'use' })
-    expect((await refusal(call(use.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, 'phone', 'use'))).code).toBe('forbidden')
-    expect((await refusal(call(use.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] }, 'phone', 'use'))).code).toBe('forbidden')
+  it('refuses every row once the bot is out of its reach', async () => {
+    const use = computer()
     await call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone')
     use.access.reach = false
     expect((await refusal(call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone'))).code).toBe('stream_unknown')
@@ -284,7 +283,7 @@ describe('mousse.botview over the native browser', () => {
     c.access.level = 'off'
     c.changed()
     await vi.waitFor(() => expect(view.ended).toBeDefined())
-    expect(view.heard.at(-1)!.header).toEqual({ t: 'end', reason: 'forbidden' })
+    expect(view.heard.at(-1)!.header).toEqual({ t: 'end', reason: 'forbidden', why: 'off' })
   })
 })
 
@@ -699,7 +698,7 @@ describe('a hold and its input', () => {
     const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
     expect(viewOnly.browser.ask).toBeUndefined()
     expect(viewOnly.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'use'))).toMatchObject({ code: 'forbidden' })
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'off'))).toMatchObject({ code: 'forbidden' })
     c.access.level = 'full'
 
     // Resume without holding is refused with hold_ended.
@@ -823,6 +822,7 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     const rows: string[] = []
     const remote = new RemoteBrowsers({
       whose: 'bot',
+      computer: (at) => ({ node: at, name: 'Studio' }),
       open: () => link.outbound.open('mousse.botview'),
       call: async (_node, row, params) => {
         rows.push(row)
@@ -850,6 +850,16 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     c.host.pages[0]!.picture = 'second'
     expect(text((await next).frame!.data)).toBe('second')
     expect(w.rows).toEqual([])
+  })
+
+  it('says which computer ended the view and why, once it may no longer watch', async () => {
+    const c = computer()
+    const w = windows(c)
+    await w.view()
+    const next = w.view()
+    c.access.level = 'off'
+    c.changed()
+    await expect(next).rejects.toMatchObject({ code: 'computer_forbidden', details: { node: expect.stringMatching(/^nod_/), name: 'Studio', reason: 'off' } })
   })
 
   it('shows a device at Use the picture and its other tabs, with no control', async () => {

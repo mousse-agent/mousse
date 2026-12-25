@@ -339,6 +339,7 @@ export const PROTOCOL_METHODS = [
   'threads.setWorktreeEnabled',
   'threads.setExpiry',
   'threads.approvalRules',
+  'threads.senders',
   'threads.clearApprovalRules',
   'threads.approvalRequests',
   'thread.snapshot',
@@ -396,7 +397,6 @@ export const PROTOCOL_METHODS = [
   'workspace.restore',
   'workspace.discardPendingChanges',
   'editor.folder',
-  'editor.ask',
   'actions.list',
   'actions.sweepRetention',
   'actions.configureRetention',
@@ -486,14 +486,14 @@ export const PROTOCOL_METHODS = [
   // and report through `providers.operation` events.
   'providers.snapshots',
   'providers.events',
-  // Settings → Devices of another computer (`node`): routed there, never answered here.
+  // The people a computer knows and their devices (`shared/people.ts`): this one's, or with `node` another's.
+  'people.list',
+  'people.ends',
+  'people.place',
+  'people.change',
+  'people.remove',
+  // How another computer (`node`) is connected to its devices: routed there, never answered here.
   'devices.read',
-  'devices.let',
-  'devices.policy',
-  'devices.block',
-  'devices.bots',
-  'devices.remove',
-  'devices.workOnThreads',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',

@@ -1,7 +1,5 @@
 import type { NodeCapability } from '../../net/capabilities'
-import type { AccessClass } from '../../net/accessClasses'
 import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
-import type { BotDeviceLocalMethod } from './deviceAccess'
 import { BOT_ATTACHMENT_WIDTH_VERSION, BOT_LARGE_SEND_VERSION, BOT_SHOWN_FILE_VERSION } from './remoteFiles'
 import { BOT_KEYS, type MethodRefs } from '../../bridge/refDeclarations'
 
@@ -29,11 +27,6 @@ export interface BotMethodCallers {
 
 /** How this computer's own clients call a bot method (the daemon's `bots.*` handlers). */
 export interface BotMethodLocal {
-  /**
-   * The registration that serves it: `chat`, `registerPersonalBotMethods` (the profile's `BotChatService`); `devices`,
-   * `registerBotDeviceMethods` (About → Devices).
-   */
-  by: 'chat' | 'devices'
   /** The exact keys it takes, besides `profileId`. Any other key is `invalid_params`. */
   keys: readonly string[]
   /** The protocol capability it is offered under. */
@@ -85,10 +78,8 @@ export type BotMethodRow =
   /** A `local` row is never offered to another device. */
   | { level: 'local'; local: BotMethodLocal; remote?: never; refs: MethodRefs }
 
-type LocalBy<By extends BotMethodLocal['by']> = BotMethodLocal & { by: By }
-const chat = (keys: readonly string[], only?: BotMethodCallers): LocalBy<'chat'> => ({ by: 'chat', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, ...(only ? { only } : {}) })
-const THIS_COMPUTER: BotMethodCallers = { callers: 'this_computer', refusal: 'Change which devices reach a bot on its own computer.' }
-const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, only: THIS_COMPUTER })
+const chat = (keys: readonly string[], only?: BotMethodCallers): BotMethodLocal => ({ keys, capability: BOTS_PERSONAL_V2_CAPABILITY, ...(only ? { only } : {}) })
+const THIS_COMPUTER: BotMethodCallers = { callers: 'this_computer', refusal: 'Change this on the computer the bot lives on.' }
 const reads = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
@@ -122,12 +113,11 @@ const writes = (required: readonly string[], optional?: readonly string[], versi
  *
  * Use is for using a bot as it is set up: chat, answers to its questions and held actions (within its permissions),
  * Stop, reading its chat, memory and browser. Full is everything else another device may do: setting it up, granting
- * permissions (answering an ask is a grant), memory edits, delete, taking over its browser, its Devices, new bots.
+ * permissions (answering an ask is a grant), memory edits, delete, taking over its browser, making it private, new bots.
  * A row with a level but no `remote` is not offered to another device yet; its level is the one it gets when it is.
  *
  * The remote keys differ from the local ones where a device has no use for them: `staged` files instead of a message's
- * `attachments` (which name files on this computer). A new bot's `access` from another device always keeps that device,
- * as does `bots.devices.set`.
+ * `attachments` (which name files on this computer).
  */
 export const BOT_METHODS = {
   // ---------------------------------------------------------------- the Bot UI (`bots.personal.v2`)
@@ -135,10 +125,10 @@ export const BOT_METHODS = {
   'bots.create': {
     level: 'full',
     // `extensions`: New bot's Extensions step (installed extensions to connect), on this computer only.
-    local: chat(['look', 'name', 'description', 'clientRequestId', 'slots', 'image', 'access', 'sandbox', 'extensions']),
-    // 2: `reach` (`RemoteBotReach`). 3: the rows, the Images row and the Devices step of New bot "Lives on" (`slots`,
-    // `image`, `access`), each as the bot's computer offers them. 4: its Sandbox step (`sandbox`).
-    remote: writes(['look', 'description', 'clientRequestId'], ['name', 'reach', 'slots', 'image', 'access', 'sandbox'], 4), refs: BOT_KEYS
+    local: chat(['look', 'name', 'description', 'clientRequestId', 'slots', 'image', 'sandbox', 'extensions']),
+    // 3: the rows and the Images row of New bot "Lives on" (`slots`, `image`), each as the bot's computer offers them.
+    // 4: its Sandbox step (`sandbox`).
+    remote: writes(['look', 'description', 'clientRequestId'], ['name', 'slots', 'image', 'sandbox'], 4), refs: BOT_KEYS
   },
   'bots.get': { level: 'use', local: chat(['botId']), remote: reads(['botId']), refs: BY_BOT },
   // 2: `description`, the bot's instructions as About edits them.
@@ -367,40 +357,31 @@ export const BOT_METHODS = {
   // or that computer can't follow it back.
   'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from', 'webhookRooted']), fromBot: true }, refs: FROM_A_THREAD },
 
-  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
-  // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
-  'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']), refs: BY_BOT },
-  // 2: `offers: false`, Make private from that device: the bot takes no offered messages here either, closed first.
-  // 3: `listed`, the devices of the view the choice was made in: nothing of any other device changes.
-  'bots.devices.set': { level: 'full', local: devices(['botId', 'access', 'listed']), remote: writes(['botId', 'access'], ['offers', 'listed'], 3), refs: BY_BOT },
+  // ---------------------------------------------------------------- a private bot
+  // Seen on its own computer alone, so whoever makes it private from another one no longer finds it.
+  'bots.private.set': { level: 'full', local: chat(['botId', 'private'], THIS_COMPUTER), remote: writes(['botId', 'private']), refs: BY_BOT },
   // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
-  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']), refs: BY_BOT },
-  // One device's bots, as one list: set on this computer alone, never from another device.
-  'bots.forDevice.get': { level: 'local', local: devices(['node']), refs: BOT_KEYS },
-  'bots.forDevice.set': { level: 'local', local: devices(['node', 'botIds']), refs: BOT_KEYS }
+  'bots.offers.set': { level: 'local', local: chat(['botId', 'open'], THIS_COMPUTER), refs: BY_BOT }
 } as const satisfies Record<string, BotMethodRow>
 
 type Rows = typeof BOT_METHODS
 export type BotMethod = keyof Rows
 /** The methods another device may call here. */
 export type RemoteBotMethod = { [M in BotMethod]: Rows[M] extends { remote: BotMethodRemote } ? M : never }[BotMethod]
-/** The methods one local registration serves. */
-export type LocalBotMethod<By extends BotMethodLocal['by']> = { [M in BotMethod]: Rows[M] extends { local: { by: By } } ? M : never }[BotMethod]
+/** The methods this computer's own clients call. */
+export type LocalBotMethod = { [M in BotMethod]: Rows[M] extends { local: BotMethodLocal } ? M : never }[BotMethod]
 
-/** Each registration's rows are exactly the methods its published list names; a row missing or extra fails to compile. */
+/** The local rows are exactly the methods the published list names; a row missing or extra fails to compile. */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
-const LISTS_MATCH: [
-  Same<LocalBotMethod<'chat'>, BotsPersonalV2Method>,
-  Same<LocalBotMethod<'devices'>, BotDeviceLocalMethod>
-] = [true, true]
+const LISTS_MATCH: Same<LocalBotMethod, BotsPersonalV2Method> = true
 void LISTS_MATCH
 
 const NAMES = Object.keys(BOT_METHODS) as BotMethod[]
 const row = (name: BotMethod): BotMethodRow => BOT_METHODS[name]
 
-/** The methods `by` registers locally, in the table's order. */
-export function localBotMethods<By extends BotMethodLocal['by']>(by: By): LocalBotMethod<By>[] {
-  return NAMES.filter((name) => row(name).local?.by === by) as LocalBotMethod<By>[]
+/** The methods this computer's own clients call, in the table's order. */
+export function localBotMethods(): LocalBotMethod[] {
+  return NAMES.filter((name) => row(name).local) as LocalBotMethod[]
 }
 
 /** How this computer's clients call `name`. */
@@ -428,13 +409,6 @@ export function remoteBotLevel(name: RemoteBotMethod): 'use' | 'full' {
   const level = row(name).level
   if (level === 'local') throw new Error(`${name} is local`)
   return level
-}
-
-/** The bot rows of `METHOD_ACCESS`: each method another device may call, with the class of its level. */
-export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
-  return Object.fromEntries(
-    REMOTE_BOT_METHOD_NAMES.map((name) => [name, remoteBotLevel(name) === 'full' ? 'bots_full' : 'bots_use'])
-  ) as Record<RemoteBotMethod, AccessClass>
 }
 
 const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>(REMOTE_BOT_METHOD_NAMES)

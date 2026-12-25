@@ -97,8 +97,8 @@ describe('a message sent now from another device while the reply starts', () => 
     home = undefined
   })
 
-  /** A thread running in `mode`, and calls from a device this computer limits to `limit`. */
-  const world = (mode: PermissionMode = 'accept_edits', limit: PermissionMode = 'accept_edits') => {
+  /** A thread running in `mode`, and calls from another device. */
+  const world = (mode: PermissionMode = 'accept_edits') => {
     home = mkdtempSync(join(tmpdir(), 'mousse-steer-starting-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -113,7 +113,7 @@ describe('a message sent now from another device while the reply starts', () => 
     const ctx = {
       mms: { orchestrator: d.orch, threads: d.store, runEngine: d.engine, settings: { get: () => d.settings }, providerInstances: { overrideFor: (model: typeof MODEL) => model } },
       globalSequence: () => 0,
-      connection: { id: `bridge:${PHONE}`, binding: { profileId: 'p', epoch: 1 }, clientType: 'bridge', capabilities: new Set(), bridgeCaller: { node: PHONE, user: 'owner', maxPermissionMode: limit } }
+      connection: { id: `bridge:${PHONE}`, binding: { profileId: 'p', epoch: 1 }, clientType: 'bridge', capabilities: new Set(), bridgeCaller: { node: PHONE, user: 'owner' } }
     } as unknown as HandlerContext
     /** A call as a phone or another computer makes it here (`routed.<method>`). */
     const device = (method: string, params: Record<string, unknown>) => dispatchMethod(ctx, method, { threadId: thread.id, ...params }) as Promise<Record<string, unknown>>

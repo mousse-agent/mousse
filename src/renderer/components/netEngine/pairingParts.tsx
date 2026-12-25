@@ -79,27 +79,6 @@ export function useInviteKeeper(open: readonly { invitation: string }[] | undefi
   return useMemo(() => Object.assign(take, { ended: endedFor }), [take, endedFor])
 }
 
-/** "Also let <name> use this computer": off, this computer only uses the other one. */
-export function AlsoLet({
-  name,
-  checked,
-  disabled,
-  onChange
-}: {
-  name: string
-  checked: boolean
-  disabled?: boolean
-  onChange: (next: boolean) => void
-}) {
-  const labelId = useId()
-  return (
-    <div className="engine-switch-row" title="Without it, this computer only uses it.">
-      <span id={labelId}>Also let {name} use this computer</span>
-      <Switch checked={checked} disabled={disabled} labelledBy={labelId} onChange={onChange} />
-    </div>
-  )
-}
-
 /**
  * One row of a list to pick one from (a way, an access level, a profile): its name, the detail under it in muted
  * text, and an action at the end when one fixes it. The picked row has a background, nothing else.

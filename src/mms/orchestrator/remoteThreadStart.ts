@@ -1,7 +1,6 @@
 import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { deviceModeLimit, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
@@ -93,8 +92,6 @@ export interface RemoteThreadStarted {
   remoteThreadId: string
   /** The mode the thread got there; absent when an earlier step made it. */
   mode?: PermissionMode
-  /** Set when that computer's limit for this one made the mode stricter than the start asked for. */
-  modeLimit?: DeviceModeLimit
   /** `orchestrator.send`'s answer as it came: the caller reads `runId`, `queued` or a refusal from it. */
   sent?: unknown
 }
@@ -129,7 +126,7 @@ type VersionsPort = { versions?(node: string, signal?: AbortSignal): Promise<Rec
 export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteThreadStartIo): Promise<RemoteThreadStarted> {
   const keys = remoteStartKeys(start.key)
   let remoteThreadId = start.remoteThreadId
-  let made: Pick<RemoteThreadStarted, 'mode' | 'modeLimit'> = {}
+  let mode: PermissionMode | undefined
   if (!remoteThreadId) {
     const created = await io.call('threads.create', {
       name: start.name,
@@ -146,13 +143,10 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     if (typeof thread?.id !== 'string') throw new DomainRpcError('bad_reply', `${io.computerName} did not say which thread it created.`)
     if (!isPermissionMode(thread.permissionMode)) throw new DomainRpcError('bad_reply', `${io.computerName} did not say which permission mode the thread has.`)
     remoteThreadId = thread.id
-    const mode = thread.permissionMode
-    // Stricter because of that computer's limit for this one, not because the model there lacks the mode.
-    const modeLimit = isRecord(created) && created.limit === mode ? deviceModeLimit(start.permissionMode, mode) : undefined
-    made = { mode, ...(modeLimit ? { modeLimit } : {}) }
+    mode = thread.permissionMode
     io.created(remoteThreadId, mode)
   }
-  const started = { remoteThreadId, ...made }
+  const started = { remoteThreadId, ...(mode ? { mode } : {}) }
   if (!start.message) return started
   const sent = await io.call('orchestrator.send', {
     threadId: remoteThreadId,

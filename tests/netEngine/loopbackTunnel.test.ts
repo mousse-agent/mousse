@@ -59,9 +59,7 @@ const noEndpoint: EditorEndpointPort = {
 
 interface Rights {
   on: boolean
-  blocked: boolean
-  terminal: boolean
-  work: boolean
+  level: Level
 }
 
 function editor(rights: Rights, saysLoopback: () => boolean, rows: Array<{ method: string; outcome: string }>) {
@@ -71,11 +69,11 @@ function editor(rights: Rights, saysLoopback: () => boolean, rows: Array<{ metho
     has: () => true,
     countRead: () => {}
   }
-  const policy = { get: () => ({ blocked: rights.blocked, work: true, terminal: rights.terminal, editor: false }) }
+  const people = { personOf: (id: string) => ({ id, name: 'Kim', level: rights.level, projects: null }) }
   return new EngineEditor({
     rt: {
       audit,
-      access: new PersonAccess({ policy: policy as never, audit, workOnThreads: () => rights.work }),
+      access: new PersonAccess({ people, audit, sees: () => true } as never),
       keys: undefined
     } as never,
     directory: '',
@@ -94,9 +92,7 @@ function bed(options: { says?: boolean } = {}) {
   const { outbound, inbound } = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
   const rights = {
     on: true,
-    blocked: false,
-    terminal: true,
-    work: true
+    level: 'full' as Level
   }
   const audit: Array<{ method: string; outcome: string }> = []
   const owner = editor(rights, () => true, audit)
@@ -178,10 +174,9 @@ describe('a loopback tunnel between two engine ends', () => {
   })
 
   it.each([
-    ['the device may not open terminals there', (r: { terminal: boolean }) => (r.terminal = false), 'terminal_off'],
-    ['the owner turned "Work on threads" off', (r: { work: boolean }) => (r.work = false), 'setting_off'],
-    ['the device is blocked', (r: { blocked: boolean }) => (r.blocked = true), 'blocked'],
-    ['networking is off there', (r: { on: boolean }) => (r.on = false), 'net_off']
+    ['its person may only read there', (r: Rights) => (r.level = 'read'), 'capability'],
+    ['its person is Off there', (r: Rights) => (r.level = 'off'), 'blocked'],
+    ['networking is off there', (r: Rights) => (r.on = false), 'net_off']
   ] as const)('is refused when %s, and connects nothing', async (_what, change, reason) => {
     const server = await upperServer()
     const t = bed()
@@ -190,13 +185,13 @@ describe('a loopback tunnel between two engine ends', () => {
     expect(server.connections()).toBe(0)
   })
 
-  it('ends an open tunnel when the device loses the right to open terminals', async () => {
+  it('ends an open tunnel when its person is put below Full', async () => {
     const server = await upperServer()
     const t = bed()
     const tunnel = await t.viewer.loopback.open(t.link, { port: server.port })
-    t.rights.terminal = false
+    t.rights.level = 'read'
     t.owner.reconcile()
-    await expect(tunnel.closed).resolves.toBe('terminal_off')
+    await expect(tunnel.closed).resolves.toBe('access_lost')
     expect(t.owner.loopback.list()).toEqual([])
   })
 })
