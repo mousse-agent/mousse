@@ -92,8 +92,8 @@ type Creation = { name: string; displayName: string } & (
 /**
  * `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported.
  * `enrollment`: Plus has let new devices join this account's Groups, now or before. `joined`: Spaces the client listed
- * as this device's own. `owner`: a hash of the account they belong to. `clearing`: that account left, and the client
- * still has to drop its Groups.
+ * as this device's own. `applied`: Spaces this device asked to join by an invitation. `owner`: a hash of the account
+ * they belong to. `clearing`: that account left, and the client still has to drop its Groups.
  */
 type Journal = {
   v: 1
@@ -102,6 +102,7 @@ type Journal = {
   reportedGeneration?: number
   enrollment?: boolean
   joined?: string[]
+  applied?: string[]
   owner?: string
   clearing?: true
 }
@@ -164,6 +165,10 @@ const PLUS_CREATE_CODES: Record<string, string> = {
   unlinked: 'unauthorized',
   conflict: 'id_conflict'
 }
+/** What a Group is called while this device never read its name. The client makes one up from the Space's id. */
+export const UNREAD_GROUP_NAME = 'Group from another device'
+/** A window that comes back has a server that did not answer asked again only after this long. */
+const JOIN_AGAIN_MS = 60_000
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
 /** How long one create waits for Plus to prepare the Group before it answers `pending`. */
@@ -269,15 +274,110 @@ export class ManagedHosted {
     } catch {
       /* what is not saved is noted at a later list */
     }
-    return groups.filter((group) => {
+    const shown = groups.filter((group) => {
       const space = (group.discovered ? group.spaceId : this.spaces.get(group.groupId)) ?? ''
       if (!group.discovered || journal?.enrollment || journal?.joined?.includes(space)) {
         this.hidden.delete(space)
+        if (group.discovered && journal && !journal.joined?.includes(space)) this.unjoined.set(space, group.groupId)
+        else if (!group.unreachable) this.unjoined.delete(space)
         return true
       }
       this.hidden.add(space)
       return false
     })
+    // After the caller has noted which of these are only discovered.
+    if (this.unjoined.size) queueMicrotask(() => void this.joinListed())
+    return shown.map((group) => (this.unnamed(group) ? { ...group, name: UNREAD_GROUP_NAME } : group))
+  }
+
+  /** Whether the client made this name up from the id of the Space. */
+  private unnamed({ groupId, name, discovered, unreachable, spaceId }: GroupSummary): boolean {
+    if (!discovered && !unreachable) return false
+    const space = spaceId ?? this.spaces.get(groupId)
+    return space ? name === `Group ${space.slice(0, 6)}` : /^Group [0-9a-f]{6}$/u.test(name)
+  }
+
+  /** The listed Groups this device has not joined, by Space, with the id the client lists each under. */
+  private readonly unjoined = new Map<string, string>()
+  /** The Spaces Plus listed for this sign-in. Only these are joined: a list can still hold those of an earlier one. */
+  private active = new Set<string>()
+  /** The Spaces left here that Plus may still list for a moment. */
+  private readonly departed = new Set<string>()
+  /** The Spaces tried since Plus last listed them, and when a server did not answer: none is tried after that. */
+  private readonly tried = new Set<string>()
+  private unansweredAt?: number
+  private joins = false
+  private joinWords = 0
+
+  /** The Spaces this device has, or asked for, with a key of its own. Another key could take the place of that one. */
+  private keyed(): Set<string> | undefined {
+    try {
+      const { creations, applied = [] } = this.load()
+      return new Set([...applied, ...Object.values(creations).flatMap((c) => ('spaceId' in c ? c.spaceId : []))])
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Joins the listed Groups of this account's other devices, so that they show their names and channels unopened. Plus
+   * does not know the names: only the Group's server tells them, to a device it let in. This is the read that opening
+   * the Group does, and marks nothing as read. The client answers one request after another, so they go one by one, and
+   * a server that does not answer ends the turn. Each is tried once for each time Plus listed the Groups, never by time.
+   */
+  private async joinListed(): Promise<void> {
+    if (this.joins) return
+    this.joins = true
+    const gen = this.currentGen()
+    const current = () => !this.disposed && this.currentGen() === gen && this.transport.linked()
+    let joined = false
+    try {
+      while (current() && this.unansweredAt === undefined) {
+        const keyed = this.keyed()
+        const next = [...this.unjoined].find(
+          ([space]) => keyed && !keyed.has(space) && this.active.has(space) && !this.departed.has(space) && !this.tried.has(space)
+        )
+        if (!next) break
+        const [space, groupId] = next
+        const words = this.joinWords
+        this.tried.add(space)
+        try {
+          await this.child.call('groups.info', { groupId })
+          this.unjoined.delete(space)
+          joined = true
+        } catch (error) {
+          if (!current()) break
+          if ((error as { code?: unknown })?.code === 'access_denied') continue
+          // The others go first the next time.
+          if (this.unjoined.delete(space)) this.unjoined.set(space, groupId)
+          this.tried.add(space)
+          if (words === this.joinWords) this.unansweredAt = Date.now()
+        }
+      }
+    } finally {
+      this.joins = false
+    }
+    if (this.disposed) return
+    // Another account signed in meanwhile: what was listed for it waited for this.
+    if (this.currentGen() !== gen) return void this.joinListed()
+    if (joined) this.child.relist()
+  }
+
+  /** Something changed that can make a join work that did not. */
+  private joinAgain() {
+    this.joinWords++
+    this.unansweredAt = undefined
+    this.tried.clear()
+    void this.joinListed()
+  }
+
+  /** What was listed belongs to the sign-in that ended. */
+  private forgetListed() {
+    this.active.clear()
+    this.unjoined.clear()
+    this.tried.clear()
+    this.departed.clear()
+    this.unansweredAt = undefined
   }
 
   /**
@@ -291,7 +391,10 @@ export class ManagedHosted {
     this.told = new Set(complete ? active : [...known, ...active])
     for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
+    this.active = new Set(complete ? active : [...this.active, ...active])
+    if (complete) for (const space of this.departed) if (!this.active.has(space)) this.departed.delete(space)
     if (fresh.length || pruned) this.child.relist()
+    this.joinAgain()
   }
 
   /** Reads the list without a window; the windows read theirs again only when it shows a Group that was hidden. */
@@ -336,8 +439,9 @@ export class ManagedHosted {
     this.spaces.clear()
     this.hidden.clear()
     this.told = undefined
+    this.forgetListed()
     try {
-      const { enrollment: _enrollment, joined: _joined, ...kept } = this.load()
+      const { enrollment: _enrollment, joined: _joined, applied: _applied, ...kept } = this.load()
       this.write({ ...kept, clearing: true })
     } catch {
       /* `clearing` holds in this process, and `owner` tells the next one */
@@ -620,6 +724,7 @@ export class ManagedHosted {
    */
   requestSync(): void {
     if (this.disposed || !this.transport.linked()) return
+    if (this.unansweredAt !== undefined && Date.now() - this.unansweredAt >= JOIN_AGAIN_MS) this.joinAgain()
     if (this.live) return void this.catchUp()
     void this.sync().then(() => this.recheck())
   }
@@ -640,8 +745,11 @@ export class ManagedHosted {
     const space = this.spaces.get(groupId) ?? (made && 'spaceId' in made ? made.spaceId : undefined)
     if (!space) return
     this.spaces.delete(groupId)
+    this.departed.add(space)
     try {
-      if (journal.joined?.includes(space)) this.write({ ...journal, joined: journal.joined.filter((each) => each !== space) })
+      const without = (spaces?: string[]) => spaces?.filter((each) => each !== space)
+      if (journal.joined?.includes(space) || journal.applied?.includes(space))
+        this.write({ ...journal, joined: without(journal.joined), applied: without(journal.applied) })
     } catch {
       /* it still left */
     }
@@ -671,6 +779,7 @@ export class ManagedHosted {
     this.heardSeq = this.listedSeq = this.syncLast = undefined
     this.owed = true
     this.made.clear()
+    this.forgetListed()
     for (const wake of [...this.waiting]) wake()
     if (!linked) {
       this.account = undefined
@@ -986,6 +1095,7 @@ export class ManagedHosted {
     if (!spaceId || !devicePublicKey || (purpose !== 'open' && purpose !== 'join'))
       throw new SpacesTransportError('invalid')
     if (purpose === 'join' && (!joinOpId || !inviteId)) throw new SpacesTransportError('invalid')
+    if (purpose === 'join') this.noteApplied(spaceId)
     let pass: Pass
     try {
       pass = await this.resolve(spaceId, devicePublicKey, purpose, undefined, purpose === 'join' ? inviteId : undefined)
@@ -1014,6 +1124,12 @@ export class ManagedHosted {
       this.assertLinkGen(gen)
       await supply()
     }
+  }
+
+  /** Saved before the request goes out: it can be approved after a restart, and Plus then lists the Group. */
+  private noteApplied(space: string) {
+    const journal = this.load()
+    if (!journal.applied?.includes(space)) this.write({ ...journal, applied: [...(journal.applied ?? []), space] })
   }
 
   /** Fetches Plus's keys and pushes them when their generation is new. True when the child got new keys. */
