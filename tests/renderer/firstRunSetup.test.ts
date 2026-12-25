@@ -461,6 +461,8 @@ describe('Set up Mousse', () => {
     expect(instances.add).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'managed' } })
     expect(instances.remove).not.toHaveBeenCalled()
     expect(instances.signIn).toHaveBeenCalledWith('codex:codex')
+    // The kept one no longer offers Install, which would add a third.
+    expect([...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent).filter((name) => name?.startsWith('Codex'))).toEqual(['Codex 2'])
   })
 
   it('recovers from a failed account check without leaving setup', async () => {
@@ -822,22 +824,31 @@ describe('Connect an AI on a profile with no agents added', () => {
     expect(document.querySelector('.onb-lead')?.textContent).toContain('You’re connected')
   })
 
-  it('Sign in adds an account of its own and opens its sign-in', async () => {
+  it.each([
+    ['opens its sign-in', async () => {}, ['claude:1']],
+    ['leaves another one that shows by then', () => inRow('Codex', 'Sign in'), ['codex:1']],
+    ['opens none once setup is closed', () => click('Finish later'), []]
+  ])('Sign in adds an account of its own, checks it and %s', async (_what, meanwhile, opened) => {
     answers.claude = 'signed_out'
     const instances = await show()
     const signedOut = { auth: { state: 'signed_out', canSignIn: true } } as const
+    let checked!: () => void
     instances.add = vi.fn(async ({ driver }) => added(driver, driver === 'codex' ? 'Codex' : 'Claude Code', signedOut)) as never
-    instances.recheck = vi.fn(async () => added('claude', 'Claude Code', signedOut))
+    instances.recheck = vi.fn(() => new Promise<InstanceSnapshot>((done) => { checked = () => done(added('claude', 'Claude Code', signedOut)) }))
     instances.install = vi.fn(async () => ({ operationId: 'op-install', instanceId: 'codex:1', kind: 'install' as const }))
     instances.signIn = vi.fn(async (instanceId: string) => ({ operationId: `op-${instanceId}`, instanceId, kind: 'sign_in' as const }))
     await inRow('Claude Code', 'Sign in')
     expect(instances.add).toHaveBeenLastCalledWith({ driver: 'claude', config: { displayName: 'Claude Code', home: 'private' } })
     expect(instances.install).not.toHaveBeenCalled()
-    expect(instances.signIn).toHaveBeenLastCalledWith('claude:1')
-    await inRow('Codex', 'Sign in')
-    expect(instances.add).toHaveBeenLastCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
-    expect(instances.install).toHaveBeenCalledWith('codex:1')
-    expect(instances.signIn).toHaveBeenLastCalledWith('codex:1')
+    await meanwhile()
+    await act(async () => checked())
+    await settle()
+    expect(vi.mocked(instances.signIn).mock.calls.map(([id]) => id)).toEqual(opened)
+    // Mousse's own Codex: its sign-in does not wait for the download.
+    if (opened[0] === 'codex:1') {
+      expect(instances.add).toHaveBeenLastCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+      expect(instances.install).toHaveBeenCalledWith('codex:1')
+    }
   })
 
   it('Install adds the agent, installs it, then opens its sign-in', async () => {

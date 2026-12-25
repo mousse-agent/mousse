@@ -130,8 +130,12 @@ function Onboarding() {
    * Installs an agent that is not on this computer, then opens its sign-in, unless another sign-in shows by then or
    * another agent is connected.
    */
-  const connecting = useRef({ busy: false })
-  connecting.current.busy = Boolean(signIn || anyReady)
+  const connecting = useRef({ busy: false, signIn: false })
+  connecting.current = { busy: Boolean(signIn || anyReady), signIn: Boolean(signIn) }
+  /** After a wait: only while setup is open and no other sign-in shows, which would go on unseen. The row keeps Sign in. */
+  const signInNext = async (instance: InstanceSnapshot): Promise<void> => {
+    if (useOnboarding.getState().open && !connecting.current.signIn) await startSignIn(instance)
+  }
   const install = async (instance: InstanceSnapshot): Promise<void> => {
     const { instances } = window.mousse.providers
     if (needsOwnCopy(instance)) {
@@ -142,14 +146,14 @@ function Onboarding() {
         await instances.remove(instance.instanceId)
         removeSnapshot(instance.instanceId)
       }
-      return startSignIn(added)
+      return signInNext(added)
     }
     const outcome = await operationOutcome(await instances.install(instance.instanceId))
     if (outcome.phase === 'failed') throw new Error(outcome.error.message)
     if (outcome.phase !== 'completed') return
     const checked = await instances.recheck(instance.instanceId)
     applySnapshot(checked)
-    if (signsInHere(checked) && useOnboarding.getState().open && !connecting.current.busy) await startSignIn(checked)
+    if (signsInHere(checked) && !connecting.current.busy) await signInNext(checked)
   }
   /** Adds an agent with no entry yet: on the sign-in this computer has, or as an account of its own, which signs in next. */
   const connect = async (driver: HarnessDriverKind, how: 'computer' | 'own'): Promise<void> => {
@@ -159,13 +163,13 @@ function Onboarding() {
       applySnapshot(await instances.add({ driver, config: { displayName: label, ...(setups ? { setup: 'existing' as const } : multiInstance ? { home: 'default' as const } : {}) } }))
       return
     }
-    if (setups) return startSignIn(await addManaged(driver, label))
+    if (setups) return signInNext(await addManaged(driver, label))
     const added = await instances.add({ driver, config: { displayName: label, ...(multiInstance ? { home: 'private' as const } : {}) } })
     applySnapshot(added)
     const checked = await instances.recheck(added.instanceId)
     applySnapshot(checked)
     if (isMissing(checked) && checked.install.canInstall) return install(checked)
-    if (signsInHere(checked)) await startSignIn(checked)
+    if (signsInHere(checked)) await signInNext(checked)
   }
   const [experience, setExperience] = useState<Experience>()
   const steps = setupSteps(experience, phone)
@@ -427,7 +431,9 @@ function ConnectSection({ providers, guided, onSignIn, onInstall, onConnect }: {
   useEffect(() => {
     void window.mousse.providers.catalog.addOptions().then(setApiOptions).catch(() => {})
   }, [])
-  const agents = useMemo(() => sortInstances((snapshots ?? []).filter((entry) => !isApiInstance(entry))), [snapshots])
+  // A kept Codex entry that finds no Codex gives way to the one installed beside it, or its Install would add another.
+  const agents = useMemo(() => sortInstances((snapshots ?? []).filter((entry) => !isApiInstance(entry) &&
+    !(needsOwnCopy(entry) && snapshots?.some((other) => other.driver === entry.driver && !needsOwnCopy(other))))), [snapshots])
   // Model APIs show once one is connected (Add key below); the catalog's are not listed one by one.
   const apis = useMemo(() => (snapshots ?? []).filter((entry) => isApiInstance(entry) && ready(entry)), [snapshots])
   const named = ['OpenAI', 'Anthropic', 'Google', 'OpenRouter']
