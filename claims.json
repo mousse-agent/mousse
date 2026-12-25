@@ -249,6 +249,19 @@
       "expiresAt": "2026-12-25T21:08:10.988Z"
     },
     {
+      "task": "voice-learning",
+      "session": "pc-edd4ed-078bc5",
+      "machine": "pc-edd4ed",
+      "branch": "voice-learning",
+      "paths": [
+        "src/mms/voiceLearning",
+        "src/mms/bridge/remote/speech.ts",
+        "src/renderer/components/settings/LabsSettings.tsx"
+      ],
+      "claimedAt": "2026-12-25T19:08:35.492Z",
+      "expiresAt": "2026-12-25T21:08:35.492Z"
+    },
+    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
