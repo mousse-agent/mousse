@@ -48,7 +48,7 @@ vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
 }))
 vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine, synthesizeWithLocalModel: mocks.synthesizeWithLocalModel }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, ...mocks.preferences }),
+  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, vocabulary: [], ...mocks.preferences }),
   voiceFor: () => 'warm-voice',
   takeSettingsSpeed: (settings: MousseSettings) => { Object.assign(mocks.preferences, settings.speech) }
 }))
@@ -440,6 +440,21 @@ it.each([
     await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
     expect(abortAudio).not.toHaveBeenCalled()
   }
+})
+
+it.each([
+  { from: 'a model on this computer', selection: { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' } },
+  { from: 'an online model', selection: { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' } }
+])('sends a turn with the names the person listed ($from)', async ({ selection }) => {
+  mocks.selection = selection
+  mocks.preferences = { vocabulary: [{ term: 'Tailscale', soundsLike: [] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue('Connect through Tailskill, um, first.')
+  mocks.transcribeRecording.mockResolvedValue('Connect through Tailskill, um, first.')
+  await start()
+  frames(12, 0.9)
+  frames(25, 0)
+  // Only the name changes: a voice turn keeps the words as they were said.
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Connect through Tailscale, um, first.', expect.anything()))
 })
 
 it('voices the first cues ahead only with a voice on this computer, and stops the moment a reply needs the voice', async () => {
