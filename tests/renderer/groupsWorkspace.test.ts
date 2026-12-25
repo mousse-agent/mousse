@@ -5586,6 +5586,91 @@ it('adds and removes Groups of another device without touching the open Group, i
   expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
 })
 
+it('shows the names of Groups of another device by itself, while the person writes in another Group', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  await typeMessage('Not sent yet')
+  const text = document.body.querySelector('textarea')!
+  text.focus()
+  text.setSelectionRange(4, 8)
+  const before = useGroupsStore.getState()
+  const opened = client.open.mock.calls.length
+  const real = api['groups.list'].bind(api)
+  const [atlasRow] = (await real({})).groups
+  const unread = { spaceId: 'e'.repeat(32), name: 'Group from another device', discovered: true as const, owned: true, epoch: 0, channels: [] }
+  const joined = (groupId: string, name: string) => ({ ...atlasRow, groupId, name, channels: atlasRow.channels.map((c) => ({ ...c, channelId: groupId + c.channelId })) })
+  let extra: unknown[] = [{ ...unread, groupId: 'found-1' }, { ...unread, groupId: 'found-2' }]
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({ groups: [...(await real(input)).groups, ...(extra as never[])] }))
+  const rows = () => [...host.querySelectorAll('.groups-tree .chat-list-name')].map((row) => row.textContent)
+  const others = () => rows().filter((name) => name !== atlasRow.name && !before.groups.some((g) => g.name === name))
+  await client.relist()
+  await settle()
+  expect(others()).toEqual(['Group from another device', 'Group from another device'])
+  // MMS read the first name; the server of the other did not answer.
+  extra = [joined('joined-1', 'Bororo'), { groupId: 'joined-2', name: 'Group from another device', unreachable: 'unavailable', channels: [] }]
+  await client.relist()
+  await settle()
+  expect(others()).toEqual(['Bororo', 'Group from another device'])
+  extra = [joined('joined-1', 'Bororo'), joined('joined-2', 'Cinder')]
+  await client.relist()
+  await settle()
+  expect(others()).toEqual(['Bororo', 'Cinder'])
+  // Nobody opened one, and what the person does was left alone.
+  expect(client.open.mock.calls.slice(opened).filter(([input]) => input.groupId.startsWith('joined'))).toEqual([])
+  expect(useGroupsStore.getState().view).toBe(before.view)
+  expect(document.activeElement).toBe(text)
+  expect([text.value, text.selectionStart, text.selectionEnd]).toEqual(['Not sent yet', 4, 8])
+})
+
+it('keeps one row for a Group whose server first did not answer and then refused this device', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const real = api['groups.list'].bind(api)
+  const name = 'Group from another device'
+  // The client lists it by its key while it can't be reached, and by its Space once it is refused.
+  let row: unknown = { groupId: 'by-key', name, unreachable: 'unavailable', channels: [] }
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({ groups: [...(await real(input)).groups, row as never] }))
+  const shown = () => useGroupsStore.getState().groups.filter((g) => g.name === name).map((g) => g.groupId)
+  await client.relist()
+  await settle()
+  expect(shown()).toEqual(['by-key'])
+  row = { groupId: 'by-space', spaceId: 'e'.repeat(32), name, discovered: true, owned: false, epoch: 0, channels: [] }
+  await client.relist()
+  await settle()
+  expect(shown()).toEqual(['by-space'])
+})
+
+it('does not bring back a Group whose access ended while an older list was on its way', async () => {
+  const client = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const real = api['groups.list'].bind(api)
+  const [atlasRow] = (await real({})).groups
+  const off = { groupId: 'far', name: 'Far', unreachable: 'unavailable', channels: [] }
+  const read = { ...atlasRow, groupId: 'far', name: 'Far', channels: atlasRow.channels.map((c) => ({ ...c, channelId: 'far' + c.channelId })) }
+  let row: unknown = off
+  let held: Promise<void> | undefined
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => {
+    const { groups } = await real(input)
+    const answer = { groups: [...groups, row as never] }
+    await held
+    return answer
+  })
+  await client.relist()
+  await settle()
+  row = read
+  let release!: () => void
+  held = new Promise((resolve) => (release = resolve))
+  await client.relist()
+  const refused = { ...off, unreachable: 'access_denied' } as never
+  await act(async () => useGroupsStore.setState((s) => ({ groups: s.groups.map((g) => (g.groupId === 'far' ? refused : g)) })))
+  await act(async () => release())
+  await settle()
+  expect(useGroupsStore.getState().groups.find((g) => g.groupId === 'far')).toBe(refused)
+})
+
 // MMS says once that the list changed, so the window has to get there by itself.
 it.each([
   'is still connecting, with an older list',

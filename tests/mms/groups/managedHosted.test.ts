@@ -10,7 +10,7 @@ import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
 import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
-import { childOrigin, ManagedHosted, readIssuers } from '../../../src/mms/groups/hosted/ManagedHosted'
+import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
 const OP = '1'.repeat(32)
@@ -1793,19 +1793,19 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     // Plus lets devices enroll: the Group is offered again.
     enrollment = 1
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     await run.stop()
     // That holds across a restart while Plus can't be reached.
     reachable = false
     run = start()
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     // Enrollment turned off again: this device may have joined it meanwhile, and a joined Group the node refuses for a
     // moment looks the same, so it stays listed.
     reachable = true
     enrollment = undefined
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     await run.stop()
   })
 
@@ -1870,7 +1870,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await told()).toBe(0)
       during = undefined
       expect(await told()).toBe(1)
-      expect(await names()).toEqual(['Group aaaaaa', 'Group bbbbbb'])
+      expect(await names()).toEqual([UNREAD_GROUP_NAME, UNREAD_GROUP_NAME])
       expect(await told()).toBe(0)
       // Deleted there, and made again.
       listed = [own]
@@ -2463,11 +2463,11 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await run.names()).toEqual(['Plans'])
       // From now on it stays, whatever Plus says about enrollment, and after a restart.
       refused = true
-      expect(await run.names()).toEqual(['Group 222222'])
+      expect(await run.names()).toEqual([UNREAD_GROUP_NAME])
       run.managed.dispose()
       await run.groups.close()
       run = start()
-      expect(await run.names()).toEqual(['Group 222222'])
+      expect(await run.names()).toEqual([UNREAD_GROUP_NAME])
       run.managed.dispose()
       await run.groups.close()
     } finally {

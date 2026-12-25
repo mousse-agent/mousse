@@ -18,6 +18,14 @@ this adapter.
   passes on a number (`plus.groups`). MMS lists the Groups once for each new number (`ManagedHosted.heardFromPlus`), and
   has the windows read theirs when one was added or removed. The number also moves while a computer is away, so it lists
   once when it is back, and not at all when nothing changed.
+- Plus does not know a Group's name: only the Group's server tells it, to a device it let in. So once Plus listed a Group
+  for this sign-in, MMS joins it with this device in the background (`ManagedHosted.joinListed`), with the same
+  `groups.info` that opening it does. It marks nothing as read. The device then shows under **Your devices** in that Group.
+- They are joined one after another, each once for each word from Plus. After a server that does not answer,
+  the others wait until Plus says something or a window comes back a minute later. A Group made here, asked for by an
+  invitation, or just left is never joined this way: another key could take the place of its own.
+- Until its name is read, or when this device is refused, a Group is called "Group from another device". The name the
+  client makes up from the Space's id never leaves MMS.
 - Nothing asks on a timer. A list that failed is owed until Plus says something, the stream connects again, or a window
   opens or comes back to the front.
 - Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back. A

@@ -1608,6 +1608,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // A read under way has a list from before: this one comes after it.
       if (!port || get().refreshing) return false
       const token = read
+      const before = new Set(get().groups)
       // The newest one counts: an older list that comes back after it would take away what it added.
       const turn = ++relists
       const rows: GroupSummary[] = []
@@ -1628,11 +1629,22 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         // Nothing the person asked for, so nothing is said: what is listed stays.
         return false
       }
-      const listed = new Set(rows.map((g) => g.groupId))
+      const listed = new Map(rows.map((g) => [g.groupId, g]))
       const { groups, target } = get()
-      const kept = groups.filter((g) => !g.discovered || listed.has(g.groupId) || g.groupId === target?.groupId)
+      // One that could not be read shows what it is now, unless its row changed while this list was on its way.
+      const kept = groups
+        .filter((g) => {
+          // Nothing of it was read here: the client lists it under another id once its server refused this device.
+          const bare = g.discovered || (g.unreachable && !g.channels.length && before.has(g))
+          return !bare || listed.has(g.groupId) || g.groupId === target?.groupId
+        })
+        .map((g) => {
+          const now = listed.get(g.groupId)
+          const readable = now && !now.unreachable && !now.discovered
+          return readable && g.unreachable && before.has(g) && g.groupId !== target?.groupId ? now : g
+        })
       const added = rows.filter((g) => !groups.some((known) => known.groupId === g.groupId))
-      if (added.length || kept.length < groups.length) set({ groups: [...kept, ...added] })
+      if (added.length || kept.length < groups.length || kept.some((g, i) => g !== groups[i])) set({ groups: [...kept, ...added] })
       return true
     },
     toggle(id) {
