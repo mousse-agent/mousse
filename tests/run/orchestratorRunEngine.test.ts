@@ -469,11 +469,11 @@ describe('OrchestratorService over the Run Engine', () => {
       enqueue(input)
       throw new Error('the steer effect could not be committed')
     })
-    await expect(orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, undefined, { starter: 'local' })).rejects.toThrow('the steer effect could not be committed')
+    await expect(orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, { starter: 'local' })).rejects.toThrow('the steer effect could not be committed')
     expect(effectStatuses(engine, thread.id, 'turn.steer', sent.runId)).toEqual([])
     expect(orch.listQueue(thread.id)).toEqual([])
 
-    const steer = await orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, undefined, { starter: 'local' })
+    const steer = await orch.steerRun(sent.runId, 'late words', 'steer-1', thread.id, undefined, undefined, { starter: 'local' })
     expect(steer).toMatchObject({ status: 'accepted', runId: sent.runId, replayed: false })
     await waitFor(
       () => effectStatuses(engine, thread.id, 'turn.steer', sent.runId).at(-1) === 'succeeded',

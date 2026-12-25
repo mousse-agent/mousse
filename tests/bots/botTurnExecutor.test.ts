@@ -246,7 +246,7 @@ describe('ordinary sends to bot threads', () => {
     expect(() => orch.enqueueForThread('bot-thread', { content: 'later', mode: 'agent' }, { starter: 'local' })).toThrow(expect.objectContaining(readOnly))
     expect(() => orch.steerActiveTurn('nudge', 'bot-thread', 'local')).toThrow(expect.objectContaining(readOnly))
     const effect = await queuedBotRun('bot-steer')
-    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1', undefined, undefined, undefined, undefined, { starter: 'local' })).rejects.toMatchObject(readOnly)
+    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1', undefined, undefined, undefined, { starter: 'local' })).rejects.toMatchObject(readOnly)
     expect(runTurn).not.toHaveBeenCalled()
   })
 
