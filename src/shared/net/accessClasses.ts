@@ -315,6 +315,8 @@ const METHODS: Readonly<Record<string, AccessClass>> = {
     'threads.pin': 'work',
     'threads.archive': 'work',
     'threads.dismissArchiveKept': 'work',
+    'threads.parentMessage': 'work',
+    'threads.settleParentMessage': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',

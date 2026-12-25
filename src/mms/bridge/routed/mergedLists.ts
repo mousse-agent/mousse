@@ -1,7 +1,7 @@
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import type { LiveBatch } from '../../../shared/bridge/live'
-import { applyLists, type ListsMarks, type ListsProject, type ListsState, type ListsThread } from '../../../shared/bridge/liveLists'
+import { applyLists, type ListsMarks, type ListsProject, type ListsState, type ListsThread, type WaitingMessage } from '../../../shared/bridge/liveLists'
 import type { LiveReader } from '../../../shared/bridge/liveReader'
 import { NetError, type NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
@@ -176,6 +176,8 @@ export interface MergedListsOptions {
    * it is not known to be on this Mousse ID: it is asked again, as the pairing may only just be learning that.
    */
   groupsMoved?(node: NodeId): boolean
+  /** The messages `node` keeps for threads of this computer now (`ListsState.waiting`): each time they change, and whole after it was not live. */
+  waiting?(node: NodeId, messages: readonly WaitingMessage[]): void
 }
 
 /** The shape the whole lists of a computer are checked against before any row is made from them. */
@@ -191,7 +193,8 @@ function listsState(value: unknown): ListsState | undefined {
     bots: [],
     models: text(value.models),
     devices: text(value.devices),
-    groups: text(value.groups)
+    groups: text(value.groups),
+    waiting: Array.isArray(value.waiting) ? value.waiting : []
   }
 }
 
@@ -504,6 +507,7 @@ export class MergedLists implements RemoteListsPort {
     if (c.saveTimer) clearTimeout(c.saveTimer)
     c.saveTimer = undefined
     c.reader?.close()
+    this.safely(() => this.options.waiting?.(c.node, []))
     return this.botLaunchers(c, c.threads.keys(), launchers)
   }
 
@@ -688,6 +692,7 @@ export class MergedLists implements RemoteListsPort {
     if (how !== 'copy') {
       c.groupsSaid = next.groups
       this.hearGroups(c)
+      if (how === 'caught_up' || next.waiting !== before?.waiting) this.safely(() => this.options.waiting?.(c.node, next.waiting ?? []))
     }
 
     // The rows that changed: an unchanged one is the same object as before (`applyLists`).
