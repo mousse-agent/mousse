@@ -24,9 +24,10 @@ const windowDeps: PhoneSpeechDeps = {
     store.syncProfile(useAppStore.getState().profileId)
     return useDictationStore.getState().selection
   },
+  // A model chosen on this computer runs on it, as one picked in its Settings does: no other computer runs speech for it then.
   setDictationSelection: (selection) => {
     useDictationStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('dictation')
+    useSpeechPreferences.getState().setDictationNode(null)
   },
   dictationWasChosen: () => dictationWasChosen(useAppStore.getState().profileId),
   readAloudSelection: () => {
@@ -36,7 +37,7 @@ const windowDeps: PhoneSpeechDeps = {
   },
   setReadAloudSelection: (selection) => {
     useReadAloudStore.getState().setSelection(selection)
-    useSpeechPreferences.getState().forgetGone('readAloud')
+    useSpeechPreferences.getState().setReadAloudNode(null)
   },
   preferences: currentSpeechPreferences,
   voiceFor,
