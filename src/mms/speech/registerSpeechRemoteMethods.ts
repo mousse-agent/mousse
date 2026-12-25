@@ -179,13 +179,16 @@ export function validateSpeechRemoteParams(
       throw new DomainRpcError('invalid_params', 'Name the computers to look for')
     return params
   }
-  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId'])
+  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId', 'asksFirst'])
   if (typeof params.node !== 'string' || !params.node.trim() || params.node.length > 128)
     throw new DomainRpcError('invalid_params', 'Choose a computer')
   if (typeof params.method !== 'string' || !ALLOWED_SPEECH_METHODS.has(params.method))
     throw new DomainRpcError('invalid_params', 'Not a supported remote speech method')
   if (params.requestId !== undefined && (typeof params.requestId !== 'string' || !REQUEST_ID.test(params.requestId)))
     throw new DomainRpcError('invalid_params', 'Invalid speech request id')
+  // Says nothing here: a window sends it so that a service from before `warmKeepsListening` refuses the call.
+  if (params.asksFirst !== undefined && params.asksFirst !== true)
+    throw new DomainRpcError('invalid_params', 'Invalid speech request')
   let validatedParams: Record<string, unknown>
   try {
     validatedParams = validatePhoneSpeechParams(params.method, params.params ?? {})

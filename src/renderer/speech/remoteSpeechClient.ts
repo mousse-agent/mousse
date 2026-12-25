@@ -94,7 +94,10 @@ export async function remoteSpeechCall<T>(
       node,
       method,
       params,
-      requestId
+      requestId,
+      // This window may run with a service from before the update, which would send the warm-up without asking that
+      // computer whether its dictation goes on. It refuses a field it does not know, and nothing goes out.
+      ...(method === PHONE_SPEECH_METHODS.warm && params.kind === 'dictation' ? { asksFirst: true } : {})
     })
   } finally {
     options.signal?.removeEventListener('abort', onAbort)
