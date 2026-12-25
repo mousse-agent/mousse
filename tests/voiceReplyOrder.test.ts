@@ -49,7 +49,7 @@ vi.mock('../src/renderer/readAloud/localEngine', () => ({
   disposeLocalEngine() {},
   speakWithLocalStream: (_model: string, pieces: AsyncIterable<{ text: string }>, options: unknown) => mocks.voice(pieces, options)
 }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ gone: {}, speed: 1 }), voiceFor: () => undefined }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ gone: {}, speed: 1, vocabulary: [] }), voiceFor: () => undefined }))
 
 /** The voice takes this long before its first sound, and this long for a character. */
 const VOICE_MS = 300
