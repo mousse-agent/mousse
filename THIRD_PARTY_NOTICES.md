@@ -235,3 +235,33 @@ The packages carry `sharp` 0.34.5 and its prebuilt parts for the platform they a
 | `@img/colour` 1.1.0 | MIT | Heather Arthur, Josh Junon and others (its `LICENSE.md`) |
 
 The full Apache License 2.0 text is in `node_modules/sharp/LICENSE`. The libraries libvips is built with, and the licence each is used under, are listed in the `README.md` of `@img/sharp-<platform>` (Windows) or `@img/sharp-libvips-<platform>` (elsewhere), with the full texts in that package's `THIRD-PARTY-NOTICES.md` where it has one. The GNU Lesser General Public License 3.0 is at https://www.gnu.org/licenses/lgpl-3.0.html, and the source of libvips at https://github.com/libvips/libvips (version 8.17.3).
+
+## Emojibase (emoji names)
+
+Made from `emojibase-data` 18.0.0 (MIT) by `scripts/generate-emoji.mjs`:
+
+- `src/renderer/assets/emoji.json`: the emoji, their GitHub shortcodes and English names, and the words people look for them by.
+
+```
+MIT License
+
+Copyright (c) 2017-2019 Miles Johnson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

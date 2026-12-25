@@ -1,3 +1,4 @@
+import { describeStatus, type InstanceSnapshot } from '../../shared/harness/status'
 import type { NetEngineWay } from '../../shared/netEngine/local'
 import { useAppStore } from '../stores/appStore'
 import type { SettingsSectionId } from './settingsSearch'
@@ -115,6 +116,14 @@ export function openAddProvider(options?: { andReturn?: boolean }): void {
   pendingAddProvider = { andReturn: options?.andReturn === true }
   openSettingsSection('providers')
   window.dispatchEvent(new CustomEvent('mousse:settings-add-provider'))
+}
+
+/** Where an AI is connected from a place that has none: an agent that only needs its sign-in, else Add provider. */
+export function openConnectAi(snapshots: readonly InstanceSnapshot[] | undefined): void {
+  // Shown with its sign-in, rather than offered as another account.
+  const signedOut = snapshots?.find((entry) => entry.enabled.effective && entry.install.state === 'installed' && describeStatus(entry).nextStep?.action === 'sign_in')
+  if (signedOut) openProvider(signedOut.instanceId)
+  else openAddProvider({ andReturn: true })
 }
 
 /** Add provider as it was asked for before Providers was shown, consumed once. */

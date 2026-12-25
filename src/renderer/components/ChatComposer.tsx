@@ -28,6 +28,7 @@ import {
   filterComposerCommandSuggestions,
   filterSkillSuggestions,
   findInlineSkillToken,
+  findEmojiQueryAtCaret,
   findMentionQueryAtCaret,
   findSlashQueryAtCaret,
   findThreadTagQueryAtCaret,
@@ -44,6 +45,7 @@ import {
   type ComposerSkill,
   type FileMentionItem
 } from '../../shared/composerCommands'
+import { ComposerEmojiStrip } from './ComposerEmojiStrip'
 import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
@@ -105,6 +107,7 @@ import { threadLink } from '../../shared/threadLink'
 import { parseRef } from '../../shared/ref'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { linkedThreadIdHere, threadComputerState, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
+import { matchEmoji, useEmoji, type EmojiMatch } from '../lib/emojiSearch'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -185,6 +188,7 @@ const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
 const NO_THREADS: never[] = []
 const NO_PROJECTS: never[] = []
 const NO_TAG_ROWS: ThreadTagRow[] = []
+const NO_EMOJI: EmojiMatch[] = []
 
 const HAS_TEXT = /\S/
 
@@ -732,7 +736,7 @@ export function ChatComposer({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0)
   // Caret of the text box, or -1 while a range is selected (a range is never a mention).
   // Moving the caret across ordinary text does not trigger a React re-render; state updates only
-  // when entering, moving within, or leaving an `@mention` or mid-message `/skill` query.
+  // when entering, moving within, or leaving an `@mention`, a `:name` or mid-message `/skill` query.
   const caretRef = useRef(0)
   const mentionCaretRef = useRef(0)
   const [caret, setCaretState] = useState(0)
@@ -748,6 +752,7 @@ export function ChatComposer({
       findMentionQueryAtCaret(value, at) !== null ||
       (plainMentionQueryRef.current?.(value, at) ?? null) !== null ||
       findSlashQueryAtCaret(value, at) !== null ||
+      findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
       (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
@@ -1000,7 +1005,16 @@ export function ChatComposer({
   const showSuggestions = !disabled && !suggestionsDismissed && suggestions.length > 0
   const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker && !showTagPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
   const showOwnSuggestions = !disabled && !suggestionsDismissed && ownSuggestions.length > 0
-  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+
+  // `:name` at the caret: the emoji it matches, in a strip above it. With no match Enter sends the text as typed.
+  const emojiQuery = disabled || readOnly || showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+    ? null
+    : findEmojiQueryAtCaret(input, caret)
+  const emojiEntries = useEmoji(emojiQuery !== null)
+  const emojiQueryText = emojiQuery?.query
+  const emojiMatches = useMemo(() => (emojiQueryText === undefined ? NO_EMOJI : matchEmoji(emojiEntries, emojiQueryText)), [emojiEntries, emojiQueryText])
+  const showEmojiPicker = !suggestionsDismissed && emojiMatches.length > 0
+  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions || showEmojiPicker
   const pickerItemCount = showMentionPicker
     ? mentionItems.length
     : showTagPicker
@@ -1009,7 +1023,9 @@ export function ChatComposer({
       ? skillSuggestions.length
       : showOwnSuggestions
         ? ownSuggestions.length
-        : suggestions.length
+        : showEmojiPicker
+          ? emojiMatches.length
+          : suggestions.length
   // Pasted pictures still being read from the clipboard or made smaller: Send waits for them, so each stays with its
   // message. A paste the composer outlives (a thread switched away) never attaches.
   const [pendingPastes, setPendingPastes] = useState(0)
@@ -1794,6 +1810,15 @@ export function ChatComposer({
     setSelectedSuggestion(0)
   }
 
+  // Picks an emoji of the strip: it goes in place of the `:name`, as one edit undo takes back.
+  const pickEmoji = (match: EmojiMatch | undefined) => {
+    if (!match || !emojiQuery || composingRef.current) return
+    const end = emojiQuery.index + 1 + emojiQuery.query.length
+    replaceDraft(input, input.slice(0, emojiQuery.index) + match.emoji + input.slice(end), emojiQuery.index + match.emoji.length)
+    setSuggestionsDismissed(true)
+    setSelectedSuggestion(0)
+  }
+
   // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
   // as an unknown command.
   const pickSlashSkill = (skill: ComposerSkill) => {
@@ -2024,9 +2049,9 @@ export function ChatComposer({
     }
     if (isImeComposing(keyInfo)) return
 
-    // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
-    // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
-    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    // One keyboard map for every picker: arrows, pages and Home/End move (Left and Right alone in the emoji strip), Enter
+    // and Tab pick, Escape closes. With no `@` rows Enter falls through and sends the text as typed.
+    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : showEmojiPicker ? 'emoji' : null
     // Right opens a model's accounts in the `@` list, Left closes them again.
     if (picker === 'mention' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const item = mentionItems[selectedSuggestion]
@@ -2048,7 +2073,7 @@ export function ChatComposer({
       }
     }
     if (picker) {
-      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
+      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills', row: picker === 'emoji' })
       if (action) {
         e.preventDefault()
         if (action.type === 'move') {
@@ -2067,6 +2092,8 @@ export function ChatComposer({
           } else if (picker === 'own') {
             // Tab only fills in; Enter also runs a finished command.
             pickOwnSuggestion(ownSuggestions[selectedSuggestion], e.key !== 'Tab')
+          } else if (picker === 'emoji') {
+            pickEmoji(emojiMatches[selectedSuggestion])
           } else {
             const item = suggestions[selectedSuggestion]
             if (item?.kind === 'skill') {
@@ -2277,6 +2304,25 @@ export function ChatComposer({
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       if (text === range.startContainer) return Math.min(offset + range.startOffset, inputValueRef.current.length)
       offset += text.textContent?.length ?? 0
+    }
+    return null
+  }
+
+  // Where the character at `offset` is drawn, read from the backdrop too.
+  const backdropRectAt = (offset: number): DOMRect | null => {
+    const backdrop = backdropRef.current
+    if (!backdrop) return null
+    let before = 0
+    const walker = document.createTreeWalker(backdrop, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const length = text.textContent?.length ?? 0
+      if (offset < before + length) {
+        const range = document.createRange()
+        range.setStart(text, offset - before)
+        range.setEnd(text, offset - before + 1)
+        return range.getBoundingClientRect()
+      }
+      before += length
     }
     return null
   }
@@ -2660,6 +2706,16 @@ export function ChatComposer({
           onHover={setSelectedSuggestion}
           onPick={(index) => pickOwnSuggestion(ownSuggestions[index])}
           registerRow={registerSuggestionRow}
+        />
+      )}
+
+      {showEmojiPicker && emojiQuery && (
+        <ComposerEmojiStrip
+          emoji={emojiMatches}
+          selected={selectedSuggestion}
+          anchor={() => backdropRectAt(emojiQuery.index)}
+          onHover={setSelectedSuggestion}
+          onPick={(index) => pickEmoji(emojiMatches[index])}
         />
       )}
 
