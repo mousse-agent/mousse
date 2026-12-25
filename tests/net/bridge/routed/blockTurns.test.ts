@@ -24,13 +24,14 @@ describe('the turns a device causes', () => {
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
     // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
     t.may('full')
-    vi.spyOn(t.owner.net.runtime().access, 'revokePerson').mockResolvedValueOnce()
+    const closed = vi.spyOn(t.owner.net.runtime().access, 'revokePerson').mockResolvedValue()
     t.owner.net
       .runtime()
       .db.database.prepare("UPDATE net_person SET level='off' WHERE id=?")
       .run(peopleOf(t.owner).personOf(t.callerNode).id)
     peopleOf(t.owner).reread()
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
+    closed.mockRestore()
     await t.owner.bridge.endBelowFull()
     // A thread the device left nothing in is not opened to find that out.
     expect(t.owner.orchestrator.hasSession(other.id)).toBe(false)

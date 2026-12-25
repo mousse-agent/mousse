@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
 import type { PlannedSettleNotice } from '../../../../src/mms/orchestrator/settleNotices'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
@@ -179,7 +179,9 @@ describe('work an agent sends a thread that is writing a reply on another comput
     await ranNext(w, sent, 'ask')
   }, 60_000)
 
-  it('never joins a reply the person there started: work runs as a turn of its own, a note is refused', async () => {
+  it('never joins a reply somebody else started there: work runs as a turn of its own, a note is refused', async () => {
+    t.may('full')
+    onTestFinished(() => ownDevice(peopleOf(t.owner), t.callerNode))
     const w = await working({ startedThere: true })
     const sent = await w.send({ content: 'do more' })
     expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'other_starter' })
