@@ -221,6 +221,7 @@ describe('a message rewritten while it is written', () => {
     { what: 'its first sentence was said and goes', before: `${LOG} It all pas`, after: 'Something else happened.', heard: [LOG] },
     { what: 'its first paragraph was said, and only the break after it changes', before: `${LOG}\n\nIt all passed.`, after: `${LOG} It failed.`, heard: [LOG, 'It failed.'] },
     { what: 'the last word said goes on as another', before: OPENING, after: 'I looked at the log and it is about the state of the carton.', heard: ['I looked at the log and it is about the state of the cart'] },
+    { what: 'two words said become one', before: 'The files are now here.\n\nGo on', after: 'The files are nowhere. Stop looking.', heard: ['The files are now here.'] },
     { what: 'it is in another language', before: 'Yes.', after: 'Цена $5 сегодня.', heard: ['Цена $5 сегодня.'] },
     { what: 'its first paragraph was said and goes', before: `${LOG}\n\nIt all passed.`, after: 'Something else.\n\nIt failed.', heard: [LOG] }
   ])('$what: only what it says now is said, once', async ({ before, after, heard }) => {
@@ -248,6 +249,16 @@ describe('a message rewritten while it is written', () => {
       session = new VoiceSession({ target: createThreadVoiceTarget(useAppStore, 'thread', send), settings: { processingCues: false } as never, onChange: () => {} })
       await session.start()
     }
+  })
+
+  it('of what became code after its first paragraph, says only that it is there', async () => {
+    await ask()
+    show(writes('a1', `${LOG}\n\nIt all pas`))
+    await wait(500)
+    show(writes('a1', `${LOG}\n\n    print(123)`))
+    ends('t1')
+    await wait(20_000)
+    expect(spoken).toEqual([LOG, "There's a code snippet in chat for your reference."])
   })
 
   it.each([

@@ -197,18 +197,23 @@ function safeStreamingSlice(markdown: string): string {
   return cut < markdown.length ? markdown.slice(0, cut) : markdown
 }
 
-/** Where `text` goes on after the words of `said`, whatever white space is between them; -1 when it begins otherwise. */
+/**
+ * Where `text` goes on after the words of `said`, however much white space is between them; -1 when it begins otherwise.
+ * An indent after a line break stays, as it can make what follows code.
+ */
 function endOfSaid(text: string, said: string): number {
-  if (!said.trim()) return 0
+  const words = said.split(/\s+/).filter(Boolean)
+  if (!words.length) return 0
   let at = 0
-  for (const word of said.split(/\s+/).filter(Boolean)) {
-    while (/\s/.test(text[at] ?? '')) at += 1
-    if (!text.startsWith(word, at)) return -1
-    at += word.length
+  for (const [index, word] of words.entries()) {
+    const gap = text.slice(at).search(/\S|$/)
+    if ((index > 0 && gap === 0) || !text.startsWith(word, at + gap)) return -1
+    at += gap + word.length
   }
   // The last word may go on as another one ("cart", "carton"; "3", "3.5"): it must end where it did.
   const rest = text.slice(at)
-  return /^(?:$|\s|[^\p{L}\p{N}\s]+(?:\s|$))/u.test(rest) ? at + rest.search(/\S|$/) : -1
+  if (!/^(?:$|\s|[^\p{L}\p{N}\s]+(?:\s|$))/u.test(rest)) return -1
+  return at + /^(?:(?:[ \t]*\r?\n)+|[ \t]*)/.exec(rest)![0].length
 }
 
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
