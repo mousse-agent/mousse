@@ -106,7 +106,7 @@ afterEach(() => {
 async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode?: PermissionMode; reply?: PermissionMode } = {}) {
   const project = t.caller.projects.openProject(repo)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: mode } as never)
-  const run = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `join-launcher-${seq}`, source: 'gui' })
+  const run = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `join-launcher-${seq}`, source: 'gui' })
   if (run.status !== 'accepted') throw new Error('launcher run not accepted')
   t.caller.runEngine.markStarting(run.runId)
   t.caller.runEngine.markRunning(run.runId)

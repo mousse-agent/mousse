@@ -21,6 +21,7 @@ import type {
   WorkflowRunManifest,
   WorkflowRunState
 } from '../../../shared/workflows'
+import { readStarter } from '../../../shared/accessByPerson'
 import type { ArtifactReference, ExecutionWorkspaceRevision } from '../../../shared/execution/types'
 
 export interface RunLease {
@@ -208,7 +209,8 @@ export class WorkflowRunStore {
   }
 
   readManifest(runId: string): WorkflowRunManifest {
-    return JSON.parse(readFileSync(join(this.runDir(runId), 'manifest.json'), 'utf8')) as WorkflowRunManifest
+    const manifest = JSON.parse(readFileSync(join(this.runDir(runId), 'manifest.json'), 'utf8')) as WorkflowRunManifest
+    return { ...manifest, starter: readStarter(manifest.starter) }
   }
 
   writeManifest(manifest: WorkflowRunManifest, token: string): void {

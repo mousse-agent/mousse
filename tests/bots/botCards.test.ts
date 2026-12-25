@@ -152,7 +152,7 @@ describe('reminder rows: whose they are, Cancel and Undo, their own budget', () 
 
   it('a list shows only the bot\'s own: not an automation the owner made in Automations, nor a reminder the owner snoozed', async () => {
     await f.bots.service.addSchedule(botId, { kind: 'interval', minutes: 60 }, 'Check the plants')
-    f.store.insertReminder({ id: 'rem_snoozed', botId, dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: 'Tea', work: null, replyTo: null, createdAt: f.store.now(), snoozedFrom: 'rem_first', ownerSet: true })
+    f.store.insertReminder({ starter: 'local', id: 'rem_snoozed', botId, dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: 'Tea', work: null, replyTo: null, createdAt: f.store.now(), snoozedFrom: 'rem_first', ownerSet: true })
     const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
     const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string }
     expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()

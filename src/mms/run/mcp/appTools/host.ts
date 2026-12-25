@@ -1,3 +1,4 @@
+import type { Starter } from '../../../../shared/accessByPerson'
 import type { Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
@@ -433,18 +434,19 @@ export interface AgentScheduleHost {
    * device's limit, saved on the job it creates so each run is held to that device then too.
    */
   limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
-  create(input: CreateScheduledJobInput): ScheduledJob
-  update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
+  create(input: CreateScheduledJobInput & { starter: Starter }): ScheduledJob
+  /** `starter`: who the change is from; the job is theirs from then on. */
+  update(id: string, patch: Partial<ScheduledJob> & { starter: Starter }): ScheduledJob | null
   pause(id: string, reason?: string): ScheduledJob | null
   /** Resumes a paused job, as Resume on the Automations page does. */
-  resume(id: string): ScheduledJob | null
+  resume(id: string, starter: Starter): ScheduledJob | null
   /**
    * Deletes the job as Automations' Delete does (`MmsProfileServices.deleteScheduledJob`, the one deletion path): the job
    * and its run history go; a run already started or queued in its thread still runs there. False when it was gone.
    */
   remove(id: string): boolean
-  /** Makes the job due now, as Run now does; a job with a run in flight or waiting is returned as it is. */
-  trigger(id: string): ScheduledJob | null
+  /** Makes the job due now, as Run now does, for `starter`; a job with a run in flight or waiting is returned as it is. */
+  trigger(id: string, starter: Starter): ScheduledJob | null
   /** The scheduler ticks now instead of at the next minute, so a job that was just made due starts within seconds. */
   wake(): void
 }

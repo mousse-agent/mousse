@@ -13,7 +13,7 @@ describe('Delegations (SPEC §14.1)', () => {
   const seeded = () => {
     f = delegationFixture()
     const delegations = new Delegations(f.store, f.engine.inbox)
-    const child = f.store.createRun({ threadId: 'child', source: 'delegation' })
+    const child = f.store.createRun({ starter: 'local', threadId: 'child', source: 'delegation' })
     delegations.createLineage({ threadId: 'child', parentThreadId: 'parent', parentRunId: 'run-p', relationship: 'subagent' })
     const delegation = delegations.create({
       parentRunId: 'run-p',
@@ -45,7 +45,7 @@ describe('Delegations (SPEC §14.1)', () => {
       f = delegationFixture()
       const delegations = new Delegations(f.store, f.engine.inbox)
       const create = (childThreadId: string, accessLevel?: 'lineage' | 'read' | 'manage' | null) => {
-        const child = f!.store.createRun({ threadId: childThreadId, source: 'delegation' })
+        const child = f!.store.createRun({ starter: 'local', threadId: childThreadId, source: 'delegation' })
         delegations.createLineage({ threadId: childThreadId, parentThreadId: 'parent', parentRunId: 'run-p', relationship: 'subagent' })
         return delegations.create({ parentRunId: 'run-p', parentThreadId: 'parent', childThreadId, childRunId: child.runId, prompt: 'x', wake: 'always', ...(accessLevel !== undefined ? { accessLevel } : {}) })
       }
@@ -64,7 +64,7 @@ describe('Delegations (SPEC §14.1)', () => {
     it('a value outside the three levels is never stored, and one read back from a damaged row is null', () => {
       f = delegationFixture()
       const delegations = new Delegations(f.store, f.engine.inbox)
-      const child = f.store.createRun({ threadId: 'child', source: 'delegation' })
+      const child = f.store.createRun({ starter: 'local', threadId: 'child', source: 'delegation' })
       delegations.createLineage({ threadId: 'child', parentThreadId: 'parent', parentRunId: 'run-p', relationship: 'subagent' })
       expect(() => delegations.create({ parentRunId: 'run-p', parentThreadId: 'parent', childThreadId: 'child', childRunId: child.runId, prompt: 'x', wake: 'always', accessLevel: 'root' as never })).toThrow()
       const ok = delegations.create({ parentRunId: 'run-p', parentThreadId: 'parent', childThreadId: 'child', childRunId: child.runId, prompt: 'x', wake: 'always', accessLevel: 'read' })
@@ -123,7 +123,7 @@ describe('Delegations (SPEC §14.1)', () => {
 
   it('publication gate: runs that are not delegated children publish nothing', () => {
     f = delegationFixture()
-    const plain = f.store.createRun({ threadId: 'plain', source: 'gui' })
+    const plain = f.store.createRun({ starter: 'local', threadId: 'plain', source: 'gui' })
     f.engine.markStarting(plain.runId)
     expect(f.engine.markTerminal(plain.runId, 'completed', undefined, { resultText: 'x' }).status).toBe('completed')
     expect(f.store.db.statement('SELECT COUNT(*) AS n FROM inbox').get()!.n).toBe(0)
@@ -132,7 +132,7 @@ describe('Delegations (SPEC §14.1)', () => {
   it('publishes once: a second run on the child thread does not republish the first delegation', () => {
     const { f, delegations, child, delegation } = seeded()
     f.finish(child.runId, 'first')
-    const second = f.store.createRun({ threadId: 'child', source: 'delegation' })
+    const second = f.store.createRun({ starter: 'local', threadId: 'child', source: 'delegation' })
     f.finish(second.runId, 'second')
     expect(delegations.get(delegation.delegationId)!.result!.text).toBe('first')
     expect(f.engine.inbox.listForThread('parent')).toHaveLength(1)

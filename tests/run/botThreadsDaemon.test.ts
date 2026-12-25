@@ -478,7 +478,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test')
     writeFileSync(join(repo, 'README'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base')
     const project = w.d.projects.openProject(repo)
-    const started = await w.d.engine.dispatch({ kind: 'send', threadId: w.chat.id, clientRequestId: 'bot-chat', source: 'gui' })
+    const started = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: w.chat.id, clientRequestId: 'bot-chat', source: 'gui' })
     if (started.status !== 'accepted') throw new Error('the bot chat run was refused')
     w.d.engine.markStarting(started.runId)
     w.d.engine.markRunning(started.runId)

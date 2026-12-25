@@ -786,7 +786,7 @@ describe('CodexAdapter', () => {
         },
         continuationDue: () => undefined
       })
-      const sent = await engine.dispatch({ kind: 'send', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
+      const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)

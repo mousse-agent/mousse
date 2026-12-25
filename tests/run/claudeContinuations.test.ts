@@ -213,7 +213,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
     const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
     // The steer is the continuation's, not the run that ended before it.
-    const steered = s.d.orch.steerThreadOrEnqueue(s.childThread, 'use pnpm')
+    const steered = s.d.orch.steerThreadOrEnqueue(s.childThread, 'use pnpm', { starter: 'local' })
     expect(steered).toMatchObject({ steered: true })
     expect(s.d.orch.listQueue(s.childThread).find((item) => item.id === steered.item!.id)).toMatchObject({ intent: 'steer', steerRunId: continuation.runId })
     releaseLane()
@@ -234,7 +234,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     const [older] = s.d.engine.listRuns(s.childThread)
     await s.d.worker.stop()
     // A continuation run whose turn.start effect is claimed (running) but whose run is still queued: it is inside the turn.
-    const queued = s.d.engine.store.createRun({ threadId: s.childThread, source: 'provider-continuation', clientRequestId: 'continuation:claimed' })
+    const queued = s.d.engine.store.createRun({ starter: 'local', threadId: s.childThread, source: 'provider-continuation', clientRequestId: 'continuation:claimed' })
     s.d.engine.outbox.enqueue({ threadId: s.childThread, runId: queued.runId, kind: 'turn.start', payload: { kind: 'continuation', threadId: s.childThread, runId: queued.runId, continuationId: 'none', note: 'x' } })
     const claimed = s.d.engine.outbox.claimNext(s.d.engine.leaseOwner, new Date().toISOString())
     expect(claimed?.runId).toBe(queued.runId)
@@ -257,7 +257,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       return response
     }) as never)
     const releaseStarts = holdTurnStarts(s.d.engine, s.childThread)
-    const sent = await s.d.engine.dispatch({ kind: 'send', threadId: s.childThread, clientRequestId: 'admitted-2', source: 'gui' })
+    const sent = await s.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: s.childThread, clientRequestId: 'admitted-2', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send refused')
     session.turnAdmitted = true
     session.admissionRunId = sent.runId
@@ -330,6 +330,29 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(await reported('build-4')).toMatchObject({ carriesOn: [again], webhookRooted: true })
   }, 30_000)
 
+  it('a turn Claude starts for a task nobody listed is only somebody\'s where every run of the thread is', async () => {
+    const s = await scene()
+    const LAPTOP = `nod_${'8'.repeat(26)}`
+    const runs = () => s.d.engine.listRuns(s.childThread)
+    const whose = async (taskId: string) => {
+      const known = new Set(runs().map((run) => run.runId))
+      s.cli.last.emit(notification(taskId), textDelta('reading'), resultFrame({ text: `${taskId} is read.`, origin: 'task-notification' }))
+      const turn = () => runs().find((run) => !known.has(run.runId))
+      await waitFor(() => turn()?.status === 'completed', `the turn for ${taskId}`)
+      return turn()!.starter
+    }
+    const list = (...ids: string[]) => s.d.orch.setProviderBackgroundTasks(s.childThread, ids.map((id) => ({ id, kind: 'command' as const, description: id })))
+    const first = s.d.engine.getRun(s.builder.childRunId as string)!.starter
+    list()
+    expect(await whose('never-listed'), 'one starter in the thread').toBe(first)
+    await s.d.orch.send('Typed there', false, { threadId: s.childThread, clientRequestId: 'typed-there', source: 'gui', starter: LAPTOP as never })
+    expect(await whose('never-listed-2'), 'the latest run is the laptop\'s, an earlier one is not').toBe('unknown')
+    // Listed with no turn running and none at work: which run started it is a guess too, also once it reports.
+    list('late')
+    expect(await whose('late')).toBe('unknown')
+    expect(await whose('build-1'), 'one whose run is known').toBe(first)
+  }, 30_000)
+
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
     const s = await scene({ mcp: true })
     ;(s.d.orch as any).continuationCallWaitMs = 80
@@ -368,7 +391,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     }) as never)
     s.cli.reply = (message, process) => process.answer(String(message.uuid), 'queued answer')
     const session = s.d.orch.getOrCreateSession(s.childThread)
-    orch.enqueueForThread(s.childThread, { content: 'queued message', mode: 'agent' }, { source: 'gui' })
+    orch.enqueueForThread(s.childThread, { content: 'queued message', mode: 'agent' }, { starter: 'local', source: 'gui' })
     orch.scheduleQueueDrain(session)
     await waitFor(() => session.turnAdmitted, 'the drain to reserve the admission')
     // A helper's wake is reported while the drain waits for its run record: its effect enters the lane first.
@@ -398,7 +421,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     const gate = new Promise<void>((resolve) => { release = resolve })
     vi.spyOn(orch, 'ensureQueueItemRun').mockImplementation((async (item: unknown) => { await gate; return real(item) }) as never)
     const session = s.d.orch.getOrCreateSession(s.childThread)
-    orch.enqueueForThread(s.childThread, { content: 'queued message', mode: 'agent' }, { source: 'gui' })
+    orch.enqueueForThread(s.childThread, { content: 'queued message', mode: 'agent' }, { starter: 'local', source: 'gui' })
     orch.scheduleQueueDrain(session)
     await waitFor(() => session.turnAdmitted, 'the drain to reserve the admission')
     s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
@@ -425,7 +448,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     s.cli.last.emit(notification('build-1'), textDelta('reading the report'))
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
     // Some other turn.start is pending on the thread (that alone must not make the admission passable).
-    const other = await s.d.engine.dispatch({ kind: 'send', threadId: s.childThread, clientRequestId: 'unrelated-1', source: 'gui' })
+    const other = await s.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: s.childThread, clientRequestId: 'unrelated-1', source: 'gui' })
     if (other.status !== 'accepted') throw new Error('send refused')
     s.d.engine.outbox.enqueue({ threadId: s.childThread, runId: other.runId, kind: 'turn.start', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: other.runId, threadId: s.childThread, input: { content: 'x', mode: 'agent' } } })
     await new Promise((resolve) => setTimeout(resolve, 400))

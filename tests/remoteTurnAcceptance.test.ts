@@ -73,10 +73,14 @@ describe('remote turn input acceptance', () => {
     const thread = store.createThread('Workflow')
     stubWorkflowChat(thread.id)
     const accepted = vi.fn()
+    const prepare = vi.spyOn((orch as any).workflowChat, 'prepare')
+    const node = `nod_${'7'.repeat(26)}`
     const result = await orch.runRemoteTurn(thread.id, '/review', store, {
+      sentFrom: { node },
       onUserInputAccepted: accepted
     })
     expect(result.error).toBeUndefined()
+    expect(prepare.mock.calls[0]!.slice(2, 4), 'the workflow is that computer\'s').toEqual(['remote', node])
     expect(result.transcriptWritten).toBe(true)
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['/review'])
     expect(accepted).toHaveBeenCalledTimes(1)

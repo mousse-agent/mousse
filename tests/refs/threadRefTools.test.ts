@@ -53,7 +53,7 @@ describe('a copied reference in an agent tool', () => {
     const services = mms as unknown as { orchestrator: { mcpToolHost(): AppToolHost }; runEngine: Parameters<typeof appToolRegistry>[0] }
     const caller = mms.threads.createThread('Caller', undefined, undefined, { started: true })
     const target = mms.threads.createThread('CEO 2-page PDF', undefined, undefined, { started: true })
-    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: caller.id, clientRequestId: 'caller-send', source: 'gui' })
+    const sent = await services.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: caller.id, clientRequestId: 'caller-send', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('caller run not accepted')
     services.runEngine.markStarting(sent.runId)
     services.runEngine.markRunning(sent.runId)

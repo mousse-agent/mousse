@@ -250,7 +250,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
         request: {
           profileId: this.profileId, threadId: thread?.id ?? executionThreadId(executionKey!), projectId,
           requestId: params.requestId, actor: { kind: 'workflow', definitionId: definition.definitionId, definitionRevision: definition.semanticHash },
-          source: admission.source, definitionId: definition.definitionId,
+          source: admission.source, starter: admission.starter, definitionId: definition.definitionId,
           ...(params.draft ? { expectedDraftSemanticHash: definition.semanticHash } : { revisionId: definition.semanticHash }),
           input: structuredClone(params.input), installationPolicy,
           ...(permissionMode ? { permissionMode } : {}),

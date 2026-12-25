@@ -781,5 +781,14 @@ CREATE TABLE moved_commands(
   PRIMARY KEY(thread_id, call_id)
 ) STRICT;
 `
+  },
+  {
+    // Who started a run, and the work an inbox row is about (`Starter`): `local`, the node of the computer it came from,
+    // or `unknown`. Rows from before it don't say. `restoreTextPayloads` takes both columns out again.
+    version: 43,
+    sql: `
+ALTER TABLE runs ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE inbox ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+`
   }
 ]

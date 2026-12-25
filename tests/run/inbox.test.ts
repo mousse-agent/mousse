@@ -11,7 +11,7 @@ describe('Inbox (SPEC §14.1)', () => {
 
   it('moves pending → delivered → acknowledged and never back from acknowledged', () => {
     f = delegationFixture()
-    const row = f.engine.inbox.append({ threadId: 't', kind: 'reconcile_notice', payload: { text: 'one' } })
+    const row = f.engine.inbox.append({ starter: 'local', threadId: 't', kind: 'reconcile_notice', payload: { text: 'one' } })
     expect(f.engine.inbox.markDelivered([row.inboxId]).map((next) => next.status)).toEqual(['delivered'])
     expect(f.engine.inbox.listPending('t')).toEqual([])
     expect(f.engine.inbox.markDelivered([row.inboxId])).toEqual([])
@@ -50,7 +50,7 @@ describe('Inbox (SPEC §14.1)', () => {
     it('releaseRunDeliveries gives back the rows a run delivered, uncounted, and only those', async () => {
       f = delegationFixture()
       const { wakeRunId, row } = await wakeOfFinishedChild(f)
-      const other = f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'unrelated' } })
+      const other = f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'unrelated' } })
       f.engine.inbox.markDelivered([other.inboxId], 'queue:somebody-else')
       expect(f.engine.inbox.get(row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `effect:${wakeRunId}:turn.start:1` })
 
@@ -65,7 +65,7 @@ describe('Inbox (SPEC §14.1)', () => {
     it('releaseRunDeliveries leaves a steer the model has not read alone', async () => {
       f = delegationFixture()
       const run = await f.runningRun('parent')
-      const row = f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'steer' } })
+      const row = f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'steer' } })
       const steer = f.outbox.enqueue({ threadId: 'parent', runId: run.runId, kind: 'turn.steer', payload: {} })
       f.engine.inbox.markDelivered([row.inboxId], steer.effectId)
 
@@ -107,10 +107,10 @@ describe('Inbox (SPEC §14.1)', () => {
   it.each(['pr_update', 'unrecognized_kind'])('keeps stored %s rows out of reads, wake scheduling and retry', (kind) => {
     f = delegationFixture()
     const { inbox, outbox, store } = f.engine
-    const run = store.createRun({ threadId: 'busy', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 'busy', source: 'gui' })
     const effect = outbox.enqueue({ threadId: 'busy', runId: run.runId, kind: 'turn.steer', payload: {} })
     outbox.cancel(effect.effectId, f.now(), 'missed')
-    const queuedWake = store.createRun({ threadId: 'idle', source: 'wake' })
+    const queuedWake = store.createRun({ starter: 'local', threadId: 'idle', source: 'wake' })
     const wakeEffect = outbox.enqueue({
       threadId: 'idle', runId: queuedWake.runId, kind: 'turn.start',
       payload: { kind: 'wake', threadId: 'idle', runId: queuedWake.runId, inboxIds: ['old-wake'] }
@@ -127,7 +127,7 @@ describe('Inbox (SPEC §14.1)', () => {
     } finally {
       store.db.database.exec('PRAGMA ignore_check_constraints = OFF')
     }
-    const current = inbox.append({ threadId: 'busy', kind: 'reconcile_notice', payload: { text: 'current' } })
+    const current = inbox.append({ starter: 'local', threadId: 'busy', kind: 'reconcile_notice', payload: { text: 'current' } })
     expect(inbox.getMany(['old-pending', current.inboxId, 'old-delivered'])).toEqual([current])
     expect(inbox.listForThread('busy')).toEqual([current])
     expect(inbox.listThreadsWithPending()).toEqual(['busy'])

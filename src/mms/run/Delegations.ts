@@ -304,6 +304,7 @@ export class Delegations {
       }
       this.inbox.append({
         threadId: delegation.parentThreadId,
+        starter: this.store.starterOf(delegation.childRunId),
         runId: delegation.parentRunId,
         kind: 'child_result',
         payload

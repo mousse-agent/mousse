@@ -82,7 +82,7 @@ describe('a bot answers for the threads it started', () => {
     let sends = 0
     /** A run working in `threadId`, started by a person (`gui`) or not (`internal`), in `mode`. */
     const runIn = async (threadId: string, source: 'gui' | 'internal' = 'internal', mode: PermissionMode = 'ask') => {
-      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: `send-${++sends}`, source })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `send-${++sends}`, source })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       d.engine.markStarting(sent.runId)
       const run = d.engine.markRunning(sent.runId)

@@ -12,6 +12,7 @@ import {
 } from 'fs'
 import { basename, dirname, join } from 'path'
 import { v4 as uuidv4 } from 'uuid'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import type {
   CreateScheduledJobInput,
   JobSchedule,
@@ -284,6 +285,18 @@ function resumeFields(job: ScheduledJob): Partial<ScheduledJob> {
   }
 }
 
+/** `pressedBy` with who pressed Run now or Resend for the occurrence `occurrenceKey`; what no longer waits is dropped. */
+function pressed(job: ScheduledJob, occurrenceKey: string, starter: Starter): ScheduledJob['pressedBy'] {
+  const waiting = [job.nextRunAt, job.pendingTrigger && webhookOccurrenceKey(job.pendingTrigger.occurrenceId)]
+  return [...(job.pressedBy ?? []).filter((entry) => entry.occurrenceKey !== occurrenceKey && waiting.includes(entry.occurrenceKey)), { occurrenceKey, starter }]
+}
+
+/** Who started this occurrence: the one who pressed Run now or Resend for it, else whose job it is (its clock, a request). */
+export function starterOfOccurrence(job: ScheduledJob, occurrenceKey: string): Starter {
+  const by = job.pressedBy?.find((entry) => entry.occurrenceKey === occurrenceKey)
+  return by ? readStarter(by.starter) : job.starter
+}
+
 function labelAgentRuns(job: ScheduledJob): ScheduledJob['runHistory'] {
   if (!job.createdBy) return job.runHistory
   return job.runHistory?.map((record) => (record.agentCreated ? record : { ...record, agentCreated: true as const }))
@@ -305,6 +318,7 @@ function extractRuntime(job: ScheduledJob): ScheduledJobRuntime {
     runClaim: job.runClaim,
     pendingOccurrence: job.pendingOccurrence,
     pendingTrigger: job.pendingTrigger,
+    pressedBy: job.pressedBy,
     pendingEvent: job.pendingEvent,
     lastEventRunAt: job.lastEventRunAt,
     eventLog: job.eventLog,
@@ -323,6 +337,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
 
   return {
     ...definition,
+    starter: readStarter(definition.starter),
     state: runtime?.state ?? (definition.enabled ? 'scheduled' : 'paused'),
     // Preserve explicit null (e.g. interrupted one-shot) — do not recompute.
     nextRunAt:
@@ -341,6 +356,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
     runClaim: runtime?.runClaim,
     pendingOccurrence: runtime?.pendingOccurrence,
     pendingTrigger: runtime?.pendingTrigger,
+    pressedBy: runtime?.pressedBy,
     pendingEvent: runtime?.pendingEvent,
     lastEventRunAt: runtime?.lastEventRunAt,
     eventLog: runtime?.eventLog,
@@ -500,7 +516,7 @@ export class ScheduledJobStore {
   /**
    * Adds a job or returns the existing job with the supplied id. A supplied `nextRunAt` sets its first run.
    */
-  createJob(input: CreateScheduledJobInput, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
+  createJob(input: CreateScheduledJobInput & { starter: Starter }, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
     const now = new Date().toISOString()
     // A draft is stored, never enabled and never due: Turn on gives it its first next run.
     const nextRunAt = input.draft ? null : options.nextRunAt !== undefined ? options.nextRunAt : computeNextRun(input.schedule)
@@ -526,6 +542,7 @@ export class ScheduledJobStore {
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,
+      starter: readStarter(input.starter),
       ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
@@ -553,7 +570,8 @@ export class ScheduledJobStore {
 
   /**
    * Edits a job. `options.permissions` works out the job's mode and ceiling from the job as it is stored now, under
-   * the lock, so two edits at once cannot write back a ceiling the other had just lowered.
+   * the lock, so two edits at once cannot write back a ceiling the other had just lowered. An edit somebody makes
+   * carries their `starter`: the job is theirs from then on.
    */
   updateJob(id: string, patch: Partial<ScheduledJob>, options?: { permissions?: (current: ScheduledJob) => JobPermissionEdit }): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
@@ -760,7 +778,7 @@ export class ScheduledJobStore {
    * its log. No signature is checked (the person asked, over the owner's protocol), and the request rules that protect
    * the URL do not apply; the job's own state does: one delivery at a time, never while paused or running.
    */
-  resendWebhook(jobId: string, occurrenceId: string, now = Date.now()): { occurrenceId: string } {
+  resendWebhook(jobId: string, occurrenceId: string, starter: Starter, now = Date.now()): { occurrenceId: string } {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === jobId)
@@ -777,6 +795,7 @@ export class ScheduledJobStore {
       const next = uuidv4()
       writeTriggerPayload(this.homeDir, { occurrenceId: next, jobId: job.id, receivedAt: nowIso, bodyBytes: stored.bodyBytes, body: stored.body })
       job.pendingTrigger = { occurrenceId: next, receivedAt: nowIso }
+      job.pressedBy = pressed(job, webhookOccurrenceKey(next), starter)
       try {
         this.saveRuntimeDurably(jobs)
       } catch (error) {
@@ -960,12 +979,13 @@ export class ScheduledJobStore {
     })
   }
 
-  resumeJob(id: string): ScheduledJob | null {
+  /** `starter`: whoever resumes it, whose job it is then; the job's own when it resumes by itself. */
+  resumeJob(id: string, starter: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (job.draft) throw new Error(DRAFT_REFUSAL)
-      return this.updateJob(id, resumeFields(job))
+      return this.updateJob(id, { ...resumeFields(job), starter })
     })
   }
 
@@ -973,12 +993,12 @@ export class ScheduledJobStore {
    * Gives a job `days` more from now. A job that ended because its
    * time ran out starts running again on its schedule; a finished one-time job stays finished.
    */
-  extendJob(id: string, days = 7): ScheduledJob | null {
+  extendJob(id: string, starter: Starter, days = 7): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      return this.updateJob(id, { expiresAt })
+      return this.updateJob(id, { expiresAt, starter })
     })
   }
 
@@ -986,7 +1006,7 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
+  keepJob(id: string, starter: Starter, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
@@ -994,25 +1014,29 @@ export class ScheduledJobStore {
       // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
       // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
       if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
-      return this.updateJob(id, { expiresAt: undefined })
+      return this.updateJob(id, { expiresAt: undefined, starter })
     })
   }
 
   /**
    * Makes a job due now. A job that is running, or whose occurrence is admitted and not finished, is
-   * returned as it is: the occurrence in flight is neither restarted nor queued behind itself.
+   * returned as it is: the occurrence in flight is neither restarted nor queued behind itself. The occurrence is
+   * `starter`'s, who pressed Run now; a paused job is resumed by it, so that job is theirs too.
    */
-  triggerJob(id: string): ScheduledJob | null {
+  triggerJob(id: string, starter: Starter): ScheduledJob | null {
     const current = this.getJob(id)
     if (current?.state === 'running' || current?.runClaim || current?.pendingOccurrence) return current
     if (current?.draft) throw new Error(DRAFT_REFUSAL)
+    const nextRunAt = new Date().toISOString()
     return this.updateJob(id, {
+      ...(current ? { pressedBy: pressed(current, nextRunAt, starter) } : {}),
+      ...(current && (!current.enabled || current.state === 'paused') ? { starter } : {}),
       enabled: true,
       state: 'scheduled',
       pausedAt: undefined,
       pausedReason: undefined,
       resumeAt: undefined,
-      nextRunAt: new Date().toISOString()
+      nextRunAt
     })
   }
 
@@ -1225,9 +1249,10 @@ export class ScheduledJobStore {
     if (waiting) {
       if (!webhook) {
         // A manual job has no timer: it runs when it is triggered again.
-        job.nextRunAt = job.schedule.kind === 'manual'
-          ? null
-          : result.retryAt && Date.parse(result.retryAt) > Date.parse(nowIso) ? result.retryAt : computeNextRun(job.schedule, nowIso)
+        const again = job.schedule.kind !== 'manual' && result.retryAt && Date.parse(result.retryAt) > Date.parse(nowIso) ? result.retryAt : undefined
+        // The same work, later: still the one's who pressed Run now.
+        if (again) job.pressedBy = job.pressedBy?.map((entry) => entry.occurrenceKey === occurrenceKey ? { ...entry, occurrenceKey: again } : entry)
+        job.nextRunAt = job.schedule.kind === 'manual' ? null : again ?? computeNextRun(job.schedule, nowIso)
       }
       if (job.state !== 'paused') job.state = 'scheduled'
       return

@@ -1,3 +1,4 @@
+import { readStarter } from '../../../shared/accessByPerson'
 import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
 import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
@@ -605,7 +606,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
+          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', starter: readStarter(caller?.node), sentFrom: caller })
           return {
             ok: true,
             item: queueRow(s.orchestrator.queueAsShown(threadId, [item])[0]!),
@@ -883,7 +884,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
     if (!this.remoteThread(threadId) || !text.trim()) return false
     try {
-      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', starter: options.caller, sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
       return result.steered || result.queued
     } catch (error) {
       console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })

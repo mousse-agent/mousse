@@ -1,5 +1,6 @@
 import { userAction } from '../../git/gitPolicy'
 import { createHash } from 'node:crypto'
+import { readStarter } from '../../../shared/accessByPerson'
 import { realpath } from 'node:fs/promises'
 import {
   NetError,
@@ -285,6 +286,7 @@ export class DispatchService {
           worktreePath: record.worktree.path,
           prompt: request.prompt,
           executionId: execution,
+          starter: readStarter(record.caller),
           limits: {
             ...request.limits,
             maxElapsedMs: Math.max(

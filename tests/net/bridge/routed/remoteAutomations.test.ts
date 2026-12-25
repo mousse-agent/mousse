@@ -64,6 +64,60 @@ describe('one owning computer per automation', () => {
     expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: unreadable.id })).toBe('ask')
   }, 60_000)
 
+  it('is whoever\'s computer last made, reworded or resumed it; pausing it or turning it off leaves whose it is', async () => {
+    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Whose') })
+    const id = job.id.split(':')[1]
+    const whose = () => t.owner.scheduled.getJob(id)!.starter
+    const here = (method: string, params: unknown) => dispatchMethod(
+      { mms: t.owner, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => t.owner.protocolSequence() } as never, method, params)
+    expect(whose()).toBe(t.callerNode)
+    for (const [method, params, owner] of [
+      ['scheduled.pause', { id }, t.callerNode],
+      ['scheduled.resume', { id }, 'local']
+    ] as const) {
+      await here(method, params)
+      expect(whose(), `${method} here`).toBe(owner)
+    }
+    await t.dispatch('scheduled.update', { id: job.id, patch: { prompt: 'Something else' } })
+    expect(whose(), 'reworded there').toBe(t.callerNode)
+    await here('scheduled.update', { id, patch: { enabled: false } })
+    expect(whose(), 'turned off here').toBe(t.callerNode)
+    await here('scheduled.update', { id, patch: { prompt: 'Back again' } })
+    expect(whose(), 'reworded here').toBe('local')
+  }, 60_000)
+
+  it('a Run now or Resend from another computer is its; what the clock or a request sets off is still whose the schedule is', async () => {
+    const ran = vi.spyOn(t.owner.orchestrator, 'runIsolatedScheduledJob').mockResolvedValue({ status: 'ok', text: 'done' } as never)
+    try {
+      const { id, occurrenceId } = deliveredRequest('Theirs to press', { starter: 'local' })
+      const job = t.qualified(id)
+      const whose = async (start: () => unknown) => {
+        const before = ran.mock.calls.length
+        await start()
+        await t.owner.scheduled.tickNow()
+        await vi.waitFor(() => expect(t.owner.scheduled.getJob(id)).toMatchObject({ state: 'scheduled' }))
+        await vi.waitFor(() => expect(ran.mock.calls.length).toBe(before + 1))
+        return ran.mock.calls.at(-1)![1].starter
+      }
+      const byClock = () => t.owner.scheduled.updateJob(id, { nextRunAt: new Date().toISOString() })
+      expect(await whose(() => t.dispatch('scheduled.run', { id: job })), 'Run now').toBe(t.callerNode)
+      expect(await whose(byClock), 'the clock, after it').toBe('local')
+      expect(await whose(() => t.dispatch('automations.request.resend', { jobId: job, occurrenceId })), 'Resend').toBe(t.callerNode)
+      expect(t.owner.scheduled.getJob(id)!.starter, 'the schedule').toBe('local')
+      const renamedHere = async () => {
+        await t.dispatch('scheduled.run', { id: job })
+        await dispatchMethod({ mms: t.owner, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => 0 } as never, 'scheduled.update', { id, patch: { name: 'Renamed' } })
+      }
+      expect(await whose(renamedHere), 'Run now, then renamed here before it starts').toBe(t.callerNode)
+      // Run now on a paused one also resumes it, as Resume does: the schedule is theirs too.
+      t.owner.scheduled.pauseJob(id)
+      expect(await whose(() => t.dispatch('scheduled.run', { id: job })), 'Run now while paused').toBe(t.callerNode)
+      expect(await whose(byClock), 'the clock, once resumed').toBe(t.callerNode)
+    } finally {
+      ran.mockRestore()
+    }
+  }, 60_000)
+
   it('never lets another computer give an automation a schedule that runs above its limit', async () => {
     const cron = { kind: 'cron', expr: '* * * * *' }
     // The owner's own window: no device limit applies to a person there.
