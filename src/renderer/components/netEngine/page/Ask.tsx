@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { PeopleView } from '../../../../shared/people'
 import { isMe, LEVEL_WORDS, levelWords, personOf } from '../../../lib/people'
+import { errorCodeOf } from '../../../lib/threadSetup'
 import { errorText } from '../../devices/useDaemonCall'
 import { Checkbox } from '../../ui/Tick'
 import { showToast } from '../../ui/Toast'
@@ -58,8 +59,14 @@ export function AskBox({
     setBusy(true)
     setError('')
     try {
-      for (const { method, params } of answerCalls(ask, yes, computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint))))
-        await window.mousse.platformRequest.request(method, params)
+      let raised = false
+      for (const { method, params } of answerCalls(ask, yes, computers.map(({ endpoint }) => endpoint).filter((endpoint) => !left.has(endpoint)))) {
+        await window.mousse.platformRequest.request(method, params).catch((cause) => {
+          // The new level alone gave what was asked, which ended the request.
+          if (!raised || errorCodeOf(cause) !== 'bad_request') throw cause
+        })
+        raised = method === 'people.change'
+      }
       const { identity } = ask
       showToast({
         key: 'devices-change',

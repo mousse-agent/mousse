@@ -18,6 +18,7 @@ await vi.hoisted(async () => {
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { RemoteDevicesSection } = await import('../../src/renderer/components/netEngine/RemoteDevicesSection')
+const { dismissToastByKey, isToastShown } = await import('../../src/renderer/components/ui/Toast')
 
 describe('people, from the page to the other computer', () => {
   const fabric = new Fabric()
@@ -85,8 +86,11 @@ describe('people, from the page to the other computer', () => {
     await laptop.dispatch('netEngine.access.ask', { node: rowFor(laptop, studio)!.localId, level: 'full' }, true)
     await until(() => expect(text()).toContain('Ravi asks for Full'))
     await click(choice('Full'))
+    dismissToastByKey('devices-change')
     await click(button('Allow'))
     await until(async () => expect((await there()).access?.level).toBe('full'))
+    // The new level settles the request by itself: that is a yes like any other, and it is said.
+    await until(() => expect(isToastShown('devices-change')).toBe(true))
 
     // Nothing of theirs runs, so Off is saved as soon as it is chosen.
     await click(ravi())
