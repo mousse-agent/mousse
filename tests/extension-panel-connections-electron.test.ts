@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { CONTROL_NAMES } from './fixtures/pageCalls'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /** One run of a real extension panel (tests/fixtures/extension-panel-connections) with declared hosts, that then tries every other way out. */
 interface Evidence {
@@ -30,7 +31,7 @@ beforeAll(async () => {
     await build({ ...common, entryPoints: [resolve('src/preload/extensionPanelGuest.ts')], outfile: join(directory, 'extensionPanelGuest.cjs'), format: 'cjs' })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_PANEL_CONNECTIONS_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })

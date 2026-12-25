@@ -1,16 +1,17 @@
 /**
  * Settings → Devices of another of the user's computers: what that computer shows of its own Devices page to this one
- * (`devices.read`), and the four changes it takes from it (`devices.policy`, `devices.block`, `devices.remove`,
- * `devices.workOnThreads`). The computer that is read decides everything here, from its own policy row for the caller
+ * (`devices.read`), and the changes it takes from it (`devices.let`, `devices.policy`, `devices.block`,
+ * `devices.remove`, `devices.workOnThreads`). The computer that is read decides everything here, from its own policy row for the caller
  * (`devicesAccess`); this computer only shows what it answered.
  */
-import { accessPresetOf } from '../net/accessPresets'
+import { accessPresetOf, type AccessPresetFields } from '../net/accessPresets'
 import type { AgentReach, BridgeNodePolicy } from '../net/local'
 import type { PermissionMode } from '../permissionMode'
 
 /** The routed rows: one read and one durable write per owner operation. */
 export const REMOTE_DEVICES_METHODS = [
   'devices.read',
+  'devices.let',
   'devices.policy',
   'devices.block',
   'devices.remove',
@@ -123,6 +124,8 @@ export const workOnThreadsRevision = (on: boolean): string => shortRevision(['wo
 
 /** A write the target is about to apply, as `cutsCaller` reads it. */
 export type RemoteDevicesOperation =
+  /** Lets in a device that computer only used until now, at `access`. */
+  | { kind: 'let'; device: string; access: AccessPresetFields }
   | { kind: 'policy'; device: string; change: RemoteDevicePolicyChange }
   | { kind: 'block'; device: string; blocked: boolean }
   | { kind: 'remove'; device: string }
@@ -135,6 +138,9 @@ export type RemoteDevicesOperation =
  */
 export function cutsCaller(operation: RemoteDevicesOperation, caller: string, callerPolicy: BridgeNodePolicy): boolean {
   switch (operation.kind) {
+    // The caller is let in already, and this is only for a device that is not.
+    case 'let':
+      return false
     case 'workOnThreads':
       return !operation.enabled
     case 'remove':
