@@ -7,6 +7,7 @@ import type { HarnessCaps } from '../../../shared/harness/types'
 import { decodeInstanceConfig, type DriverRuntime, type DriverSettingsFile, type HarnessDriver } from '../../harness/driver'
 import { createHarnessGateway, type Harness, type HarnessGatewayOptions } from '../../harness/gateway'
 import { UserQuestionService } from '../../orchestrator/UserQuestionService'
+import { ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID } from '../../../shared/providerInstances'
 import { ProviderInstanceService } from '../../harness/instanceMap'
 import type { ProviderAdapter } from '../../harness/adapter'
 import type { McpTurnBinding } from '../mcp/appTools/registry'
@@ -66,7 +67,7 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
  */
 export function withBuiltInAgents(instances = new ProviderInstanceService()): ProviderInstanceService {
   const present = instances.list()
-  for (const driver of ['antigravity', 'claude', 'codex'] as const)
+  for (const driver of [ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID] as const)
     if (!present[driver] && !instances.isRemoved(driver)) instances.setEntry(driver, { driver, enabled: true })
   return instances
 }
