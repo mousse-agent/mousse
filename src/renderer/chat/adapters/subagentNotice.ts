@@ -180,7 +180,7 @@ export function noticeItemThread(item: SubagentNoticeItem): string | undefined {
 }
 
 // `relay`: Mousse's own quiet note, such as what became of a held message.
-const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', bot: 'Bot', relay: 'Mousse' } as const
+const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', launched: 'Thread', bot: 'Bot', relay: 'Mousse' } as const
 
 /** A note's row: who sent it ("Subagent “Reviewer”"). */
 export function noteNoticeName(item: Pick<SubagentNoticeItem, 'title' | 'note'>): string {

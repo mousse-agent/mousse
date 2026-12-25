@@ -16,7 +16,8 @@
  * - a review's answer that waits for the person's next message goes with whichever message reaches the agent first: C
  *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next. A steer
  *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it;
- * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript.
+ * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript;
+ * - a message said in voice chat is stored as said, whichever way it reaches the agent, and a typed one never is.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -153,7 +154,7 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     const thread = d.store.createThread('Steer', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
-    const send = (text: string) => d.orch.send(text, false, { starter: 'local', threadId: thread.id, clientRequestId: `send-${++sends}` })
+    const send = (text: string, spoken?: true) => d.orch.send(spoken ? { content: text, spoken } : text, false, { starter: 'local', threadId: thread.id, clientRequestId: `send-${++sends}` })
     const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const userRows = (): ChatMessage[] => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden)
@@ -270,6 +271,23 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.idle('queue drained')
     expect(w.userRows().map((message) => message.content)).toEqual(['first', 'C', 'A', 'B'])
     expect(JSON.stringify(w.d.orch.getOrCreateSession(w.thread.id).messages)).not.toContain('Never voiced.')
+  })
+
+  it('keeps which messages were said in voice chat, for one that starts a turn, one that waits and one that is steered', async () => {
+    const w = world()
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first', true)
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    await w.send('typed, waits')
+    await w.send('said, waits', true)
+    const steered = await w.send('said, steered', true)
+    w.d.orch.promoteQueueItem(w.thread.id, steered.queueItem!.id)
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    const said = Object.fromEntries(w.userRows().map((message) => [message.content, message.spoken === true]))
+    expect(said).toEqual({ first: true, 'said, steered': true, 'typed, waits': false, 'said, waits': true })
   })
 
   it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {
