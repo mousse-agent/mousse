@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - Groups from your other devices now show their real names and channels by themselves. Before, each was called something like "Group a1b2c3" until you opened it.
 - A Group no longer says your bot is offline while it answers there. A bot that runs on someone else's computer shows no status, because Mousse cannot see it.
 - Changing a Group, or adding your bot to it, no longer interrupts what you are typing there.

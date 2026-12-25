@@ -213,10 +213,40 @@ export function findThreadTagQueryAtCaret(text: string, caret: number): MentionQ
   if (!MENTION_BEFORE_OK.test(before)) return null
   const query = text.slice(index + 1, end)
   if (THREAD_TAG_LITERAL.test(query)) return null
-  const head = text.slice(0, index)
-  if ((head.split('```').length - 1) % 2 === 1) return null
+  return endsInCode(text.slice(0, index)) ? null : { index, query }
+}
+
+/** Whether text put after `head` would be code: in an unclosed ``` fence, or in inline code on the same line. */
+function endsInCode(head: string): boolean {
+  if ((head.split('```').length - 1) % 2 === 1) return true
   const line = head.slice(head.lastIndexOf('\n') + 1)
-  if ((line.split('`').length - 1) % 2 === 1) return null
+  return (line.split('`').length - 1) % 2 === 1
+}
+
+// ---------------------------------------------------------------------------
+// `:` for emoji
+// ---------------------------------------------------------------------------
+
+const EMOJI_QUERY_CHAR = /[a-z0-9_+-]/i
+/** An emoji's name has a letter in it, so a port or a time (`:3000`, `:30`) is not one; these three are. */
+const EMOJI_NAME = /[a-z]|^(?:\+1|-1|100)$/i
+/** What may sit before the `:`: what may before an `@`, or an emoji, as one is often typed right after another. */
+const EMOJI_BEFORE_OK = /(?:^|[\s([{'"\uFE0F]|\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator})$/u
+
+/**
+ * The `:name` the caret is at the end of, or null: the emoji being typed. `file.ts:name`, `https://`, `std::vector`,
+ * `10:30` and anything in code are ordinary text.
+ */
+export function findEmojiQueryAtCaret(text: string, caret: number): MentionQuery | null {
+  if (!Number.isInteger(caret) || caret < 0) return null
+  const end = Math.min(caret, text.length)
+  let start = end
+  while (start > 0 && EMOJI_QUERY_CHAR.test(text[start - 1])) start--
+  if (start === 0 || text[start - 1] !== ':') return null
+  const index = start - 1
+  const query = text.slice(start, end)
+  const head = text.slice(0, index)
+  if (!EMOJI_NAME.test(query) || !EMOJI_BEFORE_OK.test(head.slice(-2)) || endsInCode(head)) return null
   return { index, query }
 }
 
@@ -381,7 +411,7 @@ export function mentionItemReference(
   }
 }
 
-export type PickerNavigationKey = 'ArrowDown' | 'ArrowUp' | 'PageDown' | 'PageUp' | 'Home' | 'End'
+export type PickerNavigationKey = 'ArrowDown' | 'ArrowUp' | 'ArrowRight' | 'ArrowLeft' | 'PageDown' | 'PageUp' | 'Home' | 'End'
 
 const PICKER_PAGE = 8
 
@@ -390,8 +420,10 @@ export function moveSelection(current: number, key: string, count: number): numb
   if (count <= 0) return 0
   const last = count - 1
   switch (key) {
-    case 'ArrowDown': return (current + 1) % count
-    case 'ArrowUp': return (current - 1 + count) % count
+    case 'ArrowDown':
+    case 'ArrowRight': return (current + 1) % count
+    case 'ArrowUp':
+    case 'ArrowLeft': return (current - 1 + count) % count
     case 'PageDown': return Math.min(last, current + PICKER_PAGE)
     case 'PageUp': return Math.max(0, current - PICKER_PAGE)
     case 'Home': return 0
@@ -413,6 +445,8 @@ export type PickerKeyAction =
   | { type: 'swallow' }
 
 const NAVIGATION_KEYS = new Set<string>(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
+/** In a picker drawn as one row; the other keys still move the caret. */
+const ROW_NAVIGATION_KEYS = new Set<string>(['ArrowRight', 'ArrowLeft'])
 
 /**
  * What an open picker does with a key, or null to let the text box have it. Nothing happens
@@ -429,12 +463,12 @@ export function pickerKeyAction(
     isComposing?: boolean
     keyCode?: number
   },
-  options: { count: number; swallowWhenEmpty?: boolean }
+  options: { count: number; swallowWhenEmpty?: boolean; row?: boolean }
 ): PickerKeyAction | null {
   if (isImeComposing(event)) return null
   const modified = Boolean(event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
   if (event.key === 'Escape') return modified ? null : { type: 'dismiss' }
-  const isNavigation = NAVIGATION_KEYS.has(event.key)
+  const isNavigation = (options.row ? ROW_NAVIGATION_KEYS : NAVIGATION_KEYS).has(event.key)
   const isEnter = event.key === 'Enter' && !event.shiftKey
   const isTab = event.key === 'Tab' && !modified
   if (!isNavigation && !isEnter && !isTab) return null

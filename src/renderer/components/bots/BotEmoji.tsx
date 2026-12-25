@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { EVERYDAY_EMOJI } from '../../lib/emojiSearch'
 import { Smile } from '../../lib/icons'
-
-/** The emoji a bot's composer offers: the everyday ones of a messaging app, no search and no skin tones. */
-export const BOT_EMOJI = [
-  '😀', '😂', '🙂', '😉', '😍', '🥰', '😎', '🤔',
-  '😅', '😬', '🙃', '😴', '😮', '😢', '😡', '🤯',
-  '👍', '👎', '👌', '🙏', '👏', '🙌', '💪', '👋',
-  '❤️', '🔥', '✅', '❌', '⭐', '🎉', '💡', '⚠️',
-  '☕', '🍕', '🌧️', '☀️', '📌', '📎', '🗓️', '⏰'
-] as const
 
 /** The text with `emoji` put in at the caret (or over the selection), and where the caret goes after it. */
 export function insertAt(text: string, emoji: string, start: number, end: number): { text: string; caret: number } {
@@ -43,10 +35,10 @@ export function moveFocus(event: ReactKeyboardEvent<HTMLElement>, columns: numbe
   items[next]!.focus()
 }
 
-/** The grid of everyday emoji (`BOT_EMOJI`): the composer's, and a reaction's "+". `chosen` is marked as picked. */
+/** The grid of everyday emoji (`EVERYDAY_EMOJI`): the composer's, and a reaction's "+". `chosen` is marked as picked. */
 export function EmojiGrid({ label, chosen, onPick, className }: { label: string; chosen?: string; onPick(emoji: string): void; className?: string }) {
   return <div className={`bot-emoji-grid${className ? ` ${className}` : ''}`} role="menu" aria-label={label} onKeyDown={(event) => moveFocus(event, 8)}>
-    {BOT_EMOJI.map((emoji) => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === chosen} aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
+    {EVERYDAY_EMOJI.map((emoji) => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === chosen} aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
   </div>
 }
 
