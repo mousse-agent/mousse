@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
+- On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
 - Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.
 - Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
