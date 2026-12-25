@@ -85,8 +85,8 @@ export interface EngineHostPort {
   botFile?(caller: EngineCaller, request: { botId: string; path: string }): Promise<BotFileRead>
   /** Request artifacts: the only streams a caller writes into (its own input artifacts) or reads a blob of. */
   artifacts: {
-    /** The method the request artifact `stream` belongs to. */
-    methodOf(stream: StreamId): string | undefined
+    /** The method the caller's request artifact `stream` belongs to; another's is as one that is not there. */
+    methodOf(stream: StreamId, caller: EngineCaller): string | undefined
     acceptBlob(
       stream: StreamId,
       blob: BlobId,
@@ -122,8 +122,8 @@ export interface EngineHostPort {
     request: { stage: string; offset: number; bytes: number },
     events: { held(received: number): void; failed(error: unknown): void }
   ): StagedWrite
-  /** The method that opened the send `stage` belongs to. */
-  stagedBy?(stage: string): string
+  /** The method that opened the caller's send `stage` belongs to; another's is as one that is not there. */
+  stagedBy?(stage: string, caller: EngineCaller): string
   /**
    * The joiner asks for the other direction (§5.1 step 5): this computer records its addresses and connects back.
    * Resolves once its own `hello` there was answered; the reply is `pairback.done`.
@@ -188,8 +188,8 @@ export interface StagedWrite {
 }
 
 /** A name, or how the first message says it. `null`: a call, whose dispatcher asks the gate with the method's name. */
-type Opening = string | null | ((header: EngineMessage['header'], port: EngineHostPort) => string)
-const ofArtifact: Opening = (h, port) => port.artifacts.methodOf(h.stream as StreamId) ?? ''
+type Opening = string | null | ((header: EngineMessage['header'], port: EngineHostPort, caller: EngineCaller) => string)
+const ofArtifact: Opening = (h, port, caller) => port.artifacts.methodOf(h.stream as StreamId, caller) ?? ''
 const ofView: Opening = (h) => VIEW_NAMES[readSubject(h).kind]
 const CALLS = { call: null, cancel: null, 'result.get': null }
 /**
@@ -207,7 +207,7 @@ export const OPENINGS: Readonly<Partial<Record<EngineStream['label'], Readonly<R
   'mousse.put': {
     append: ofArtifact,
     'blob.put': ofArtifact,
-    'stage.put': (h, port) => port.stagedBy?.(String(h.stage)) ?? 'routed.send.open'
+    'stage.put': (h, port, caller) => port.stagedBy?.(String(h.stage), caller) ?? 'routed.send.open'
   }
 }
 
@@ -449,7 +449,7 @@ export class EngineHost {
     const openings = OPENINGS[label]
     if (!openings || !Object.hasOwn(openings, header.t)) throw new NetError('bad_request')
     const opening = openings[header.t]!
-    if (opening !== null) this.port.gate(caller, typeof opening === 'string' ? opening : opening(header, this.port))
+    if (opening !== null) this.port.gate(caller, typeof opening === 'string' ? opening : opening(header, this.port, caller))
   }
 
   /** A live view, on the label of its kind: a bot's on the bot one, every other on the thread one. */

@@ -129,9 +129,10 @@ export class BridgeArtifacts implements StreamAuthority {
     })
   }
 
-  /** The method the artifact `stream` belongs to: the name the gate knows it by. */
-  methodOf(stream: StreamId): string | undefined {
-    return this.options.store.getStream(stream)?.artifact?.method
+  /** The method `peer`'s artifact `stream` belongs to, the name the gate knows it by; undefined for any other stream. */
+  methodOf(stream: StreamId, peer: RpcCaller): string | undefined {
+    const binding = this.options.store.getStream(stream)?.artifact
+    return binding?.caller === peer.node ? binding.method : undefined
   }
   canRead(stream: StreamId, peer: RpcCaller): boolean {
     const descriptor = this.options.store.getStream(stream)
@@ -488,7 +489,8 @@ export class BridgeArtifacts implements StreamAuthority {
     )
       throw new NetError('forbidden')
     const method = this.options.rpc.authorizedMethod(binding.method, peer)
-    if (method.capability !== binding.capability) throw new NetError('forbidden')
+    // A read keeps no result; an artifact of one is from a build that did.
+    if (!method.mutating || method.capability !== binding.capability) throw new NetError('forbidden')
     return method
   }
   private ensure(id: RpcId, method: RpcMethod, peer: RpcCaller): StreamDescriptor {

@@ -25,9 +25,9 @@ export interface AutomationsDomain {
   keep(jobId: string, starter: Starter, limit?: PermissionMode): ScheduledJob | null
   /**
    * Resend: runs a request automation again with the payload one of its deliveries stored. `limit` is the device limit
-   * of another computer that asked (its routed call); the run may not be wider than it.
+   * of another computer that asked (its routed call); the run may not be wider than it, and it is `starter`'s.
    */
-  resend(jobId: string, occurrenceId: string, limit?: PermissionMode): { occurrenceId: string }
+  resend(jobId: string, occurrenceId: string, starter: Starter, limit?: PermissionMode): { occurrenceId: string }
   /** Saved keys: their names in the profile's secret store (never values), and storing one typed into a masked field. */
   keys: { list(): string[]; set(name: string, value: string): void }
   /** Drafts: Turn on (the person's creation), Discard, a blank one to set up by hand, and an answered question. */
@@ -114,7 +114,7 @@ export function registerAutomationMethods(
       // Another computer asks the owner to resend (`automations.request.resend` is routed); the stored body stays here.
       const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string, limit)
+        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string, starterOfCaller(context.connection), limit)
       } catch (error) {
         if (error instanceof DomainRpcError) throw error
         throw new DomainRpcError('resend_refused', error instanceof Error ? error.message : String(error))

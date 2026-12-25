@@ -590,7 +590,8 @@ export class DeliveryController implements TurnDeliveryPort {
     if (!unread.length) return undefined
     const person = unread.some((row) => this.isPerson(row.item))
     // While an offer is on its way nothing can be interrupted for it: the click would be refused as stale.
-    const interruptible = person && this.options.caps.interrupt && !this.inflight
+    const cuts = person && this.options.caps.interrupt
+    const interruptible = cuts && !this.inflight
     let reason: SteerWaitReason
     if (this.options.asking()) reason = { kind: 'approval', interruptible: false }
     else if (this.compacting) reason = { kind: 'compaction', interruptible: false }
@@ -616,7 +617,8 @@ export class DeliveryController implements TurnDeliveryPort {
       this.waitKey = key
       this.waitRev++
     }
-    return { runId: this.options.runId, waitRev: this.waitRev, messageIds, reason, since }
+    const offered = cuts && this.inflight && (reason.kind === 'tool' || reason.kind === 'turn_end')
+    return { runId: this.options.runId, waitRev: this.waitRev, messageIds, reason, ...(offered ? { offered: true as const } : {}), since }
   }
 
   private publishState(state: SteerWaitState | undefined): void {

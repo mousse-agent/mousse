@@ -2872,7 +2872,7 @@ export class NetEngineService implements EngineDirectoryPort {
         heldReply: (caller, id) => bridge().heldReply(caller, id),
         botFile: (caller, request) => bridge().botFile(caller, request),
         artifacts: {
-          methodOf: (stream) => bridge().artifacts.methodOf(stream),
+          methodOf: (...args) => bridge().artifacts.methodOf(...args),
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
           blobCommitted: (...args) => bridge().artifacts.blobCommitted(...args),
           append: (...args) => bridge().artifacts.append(...args),
@@ -2880,7 +2880,7 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         name: () => this.selfName(),
         stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
-        stagedBy: (stage) => bridge().stagedBy(stage),
+        stagedBy: (stage, caller) => bridge().stagedBy(stage, caller),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
@@ -3477,18 +3477,14 @@ export class NetEngineService implements EngineDirectoryPort {
    * call, so a change applies at once and nothing of the connection is touched. A block alone also ends what this
    * computer runs for the device now. It saves the block alone: while it stands the level is the narrowest
    * (`levelNow`), and its end gives back every setting as it was. `check` runs right before the save and throws to
-   * refuse it. `fromComputer`: another computer asked for the change, not this one's own window or command line. `also`:
-   * the device's other pairings, which take the change in the same write.
+   * refuse it. `also`: the device's other pairings, which take the change in the same write.
    */
-  async setPolicy(node: NodeId, change: NodePolicyChange, { check, fromComputer, also = [] }: { check?: () => void; fromComputer?: boolean; also?: readonly NodeId[] } = {}): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(node: NodeId, change: NodePolicyChange, { check, also = [] }: { check?: () => void; also?: readonly NodeId[] } = {}): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
     const { policy, db } = started.rt
     const nodes = [node, ...also]
     for (const each of nodes) {
-      const row = started.peers.serving(each)
-      if (!row) throw new NetError('bad_request', 'Unknown device.')
-      // Only the local Devices window may grant privileges to an automatically linked computer.
-      if (fromComputer && row.computerBinding) throw new NetError('forbidden')
+      if (!started.peers.serving(each)) throw new NetError('bad_request', 'Unknown device.')
       this.refuseCutOff(each)
     }
     check?.()

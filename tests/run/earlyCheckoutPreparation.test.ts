@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager
 import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { clearUnindexedCheckoutFiles } from '../../src/mms/workspace/checkoutProcess'
 import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
+import { ThreadJournal } from '../../src/mms/data/ThreadJournal'
 import * as folderMove from '../../src/mms/lifecycle/renameFolder'
 import * as verifiedDelete from '../../src/mms/lifecycle/verifiedDelete'
 import * as workspaceResolver from '../../src/mms/workspace/WorkspaceResolver'
@@ -314,6 +315,42 @@ describe('the first turn in a new worktree', () => {
       .rejects.toMatchObject({ code: 'file_folder_changed' })
     expect(readFileSync(join(prepared.worktreePath, request.path), 'utf8')).toBe('keep')
     expect(readFileSync(join(w.repo, request.path), 'utf8')).toBe('before claim')
+  }, 90_000)
+
+  it('shows the worktree’s files while a turn records its end, refuses while the worktree cannot be used, and shows the project’s only when it was emptied', async () => {
+    const w = world()
+    const draft = w.thread()
+    await w.focus(draft.id)
+    await settledPreparation(draft.directory)
+    await w.send(draft.id)
+    await waitFor(() => w.pi.turns.length === 1 && !new ThreadJournal(draft.directory).unsettled().length && leaseFree(draft.directory), 'the turn to end', 50_000)
+    const { worktreePath } = draft.manager.load()!
+    const shown = () => w.call('files.root', { threadId: draft.id }).then((value) => (value as { root: string }).root, (error: { code: string }) => error.code)
+    expect(await shown()).toBe(worktreePath)
+
+    // As at the end of every turn: the record is written under the thread's lease.
+    const journal = new ThreadJournal(draft.directory)
+    const lease = tryAcquireExecutionLease(draft.directory, { source: 'test' })!
+    journal.append({ operationId: 'end', operationType: 'action-checkpoint', state: 'prepared' })
+    expect(await shown()).toBe(worktreePath)
+    // A crash there leaves it, with nobody finishing it.
+    releaseExecutionLeaseHandle(lease)
+    expect(await shown()).toBe('workspace_not_ready')
+    journal.append({ operationId: 'end', operationType: 'action-checkpoint', state: 'completed' })
+    expect(await shown()).toBe(worktreePath)
+
+    // Git cannot read the worktree for a moment.
+    const head = w.git(worktreePath, 'rev-parse', '--path-format=absolute', '--git-path', 'HEAD')
+    renameSync(head, head + '.away')
+    expect(await shown()).toBe('workspace_not_ready')
+    renameSync(head + '.away', head)
+    expect(await shown()).toBe(worktreePath)
+
+    // Emptied by someone else, it is stood in for. Removed, it is brought back.
+    rmSync(join(worktreePath, '.git'))
+    expect(await shown()).toBe(w.repo)
+    rmSync(worktreePath, { recursive: true })
+    expect(await shown()).toBe(worktreePath)
   }, 90_000)
 
   it.each([

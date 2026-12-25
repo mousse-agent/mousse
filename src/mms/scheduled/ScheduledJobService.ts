@@ -20,7 +20,8 @@ import {
   recordTickerHeartbeat,
   readTickerHeartbeat,
   type ScheduledRunDetails,
-  type SchedulerDowntime
+  type SchedulerDowntime,
+  starterOfOccurrence
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
 import { savedDevice } from '../../shared/bots/personal/definition'
@@ -243,7 +244,7 @@ export class ScheduledJobService extends EventEmitter {
     for (const job of this.store.listJobs()) {
       if (!job.bot || job.enabled || job.pausedReason !== LASTING_BOT_SKIPS.bots_unavailable) continue
       try {
-        if (this.store.resumeJob(job.id)) resumed = true
+        if (this.store.resumeJob(job.id, job.starter)) resumed = true
       } catch (error) {
         console.warn('a bot schedule paused while bots were unavailable could not resume', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }
@@ -381,11 +382,11 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   /** Resend: runs the job again with the payload an earlier delivery stored; it starts within seconds. */
-  resendWebhook(id: string, occurrenceId: string): { occurrenceId: string } {
+  resendWebhook(id: string, occurrenceId: string, starter: Starter): { occurrenceId: string } {
     this.lifecycle.assertAccepting()
     let result: { occurrenceId: string }
     try {
-      result = this.store.resendWebhook(id, occurrenceId)
+      result = this.store.resendWebhook(id, occurrenceId, starter)
     } catch (error) {
       throw error instanceof Error ? new ScheduledWebhookError(error.message) : error
     }
@@ -591,9 +592,9 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  triggerJob(id: string): ScheduledJob | null {
+  triggerJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.store.triggerJob(id)
+    const job = this.store.triggerJob(id, starter)
     if (job) this.emitUpdated()
     return job
   }
@@ -977,7 +978,7 @@ export class ScheduledJobService extends EventEmitter {
         const missedReason = `Missed ${new Date(occurrenceAt).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(occurrenceAt)} (computer off)`
         const rendered = this.promptFor(job, claim)
         outcome = expired ? { kind: 'skipped', reason: missedReason } : rendered.error !== undefined ? { kind: 'skipped', reason: rendered.error } : this.botRunner
-          ? this.botRunner.runOccurrence({ jobId: job.id, starter: job.starter, botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
+          ? this.botRunner.runOccurrence({ jobId: job.id, starter: starterOfOccurrence(job, claim.occurrenceKey), botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
           : { kind: 'skipped', reason: 'bots_unavailable' }
       }
     } catch (error) {
@@ -1070,7 +1071,7 @@ export class ScheduledJobService extends EventEmitter {
         workspace: job.workspace,
         permissionMode: job.permissionMode,
         permissionCeiling: this.heldCeiling(job),
-        starter: job.starter,
+        starter: starterOfOccurrence(job, occurrenceKey),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,
         onWorkflowPrepared: (invocationId) => {

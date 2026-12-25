@@ -163,7 +163,7 @@ describe('the starter decides', () => {
     ['a schedule', async (starter) => {
       const threadId = thread('Schedule')
       const job = pc.mms.scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'manual' }, threadId, starter })
-      pc.mms.scheduled.triggerJob(job.id)
+      pc.mms.scheduled.triggerJob(job.id, starter)
       await (pc.mms.scheduled as unknown as { tick(): Promise<void> }).tick()
       return threadId
     }],

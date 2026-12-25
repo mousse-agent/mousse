@@ -765,7 +765,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         if (!job.enabled || job.state === 'paused') job = resume(job, who)
         const refusal = runNowRefusal(job)
         if (refusal) return { text: refusal, isError: true }
-        const started = schedules.trigger(job.id)
+        const started = schedules.trigger(job.id, starterOf(who))
         if (!started) throw new Error(`Job ${job.id} no longer exists.`)
         // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
         schedules.wake()

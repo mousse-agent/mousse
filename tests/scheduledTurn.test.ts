@@ -108,7 +108,7 @@ describe('scheduled jobs run as turns', () => {
 
   /** Starts a manual job on the next tick. */
   const runNow = (w: World, job: ScheduledJob) => {
-    w.jobs.triggerJob(job.id)
+    w.jobs.triggerJob(job.id, 'local')
     return w.tick()
   }
 
@@ -381,7 +381,7 @@ describe('scheduled jobs run as turns', () => {
       expect(w.engine.getRun(runId)?.status).toBe('queued')
       expect(w.jobs.getJob(job.id)).toMatchObject({ state: 'scheduled', nextRunAt: PAST })
       for (let index = 0; index < 2; index += 1) await w.tick()
-      w.jobs.triggerJob(job.id)
+      w.jobs.triggerJob(job.id, 'local')
       await w.tick()
       expect(w.engine.queue.list(thread.id)).toHaveLength(1)
       expect(w.engine.listRuns(thread.id)).toHaveLength(1)
@@ -879,7 +879,7 @@ describe('scheduled jobs run as turns', () => {
           update: (id, patch) => w.jobs.updateJob(id, patch),
           pause: (id, reason) => w.jobs.pauseJob(id, reason),
           resume: (id, starter) => w.jobs.resumeJob(id, starter),
-          trigger: (id) => w.jobs.triggerJob(id),
+          trigger: (id, starter) => w.jobs.triggerJob(id, starter),
           wake: () => undefined
         } as never)
         return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.limits({ threadId, runId })

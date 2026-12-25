@@ -291,8 +291,8 @@ export interface BotToolHost {
      * ; each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
      * can't message their bot.
      */
-    /** `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
+    /** `starter`: whose the bot's turn is; absent: the thread's turn now. `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[]; starter?: Starter; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
     /**
      * `message` with `tagged` to bot `botId` of another of the owner's computers (`node`), from thread `threadId` here
      * (`bots.threadMessage.send` there). Throws, with a typed code (`OtherComputerBotRefusal`), when it did not go:

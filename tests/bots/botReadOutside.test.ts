@@ -322,7 +322,7 @@ describe('a password lookup', () => {
     const result = await start(f, running().id)
     await denied(result)
     await finish(f, result.payload)
-    await f.bots.skipQuestion(t.botId, questionIds[0]!)
+    await f.bots.skipQuestion(t.botId, questionIds[0]!, 'local')
     await flush()
     expect(running().idempotencyKey).toBe(`question:${questionIds[0]}:default`)
     await denied(await start(f, running().id))
@@ -639,7 +639,7 @@ describe('what counts as reading something from outside', () => {
     } else if (when === 'left a question whose default Resume retries') {
       const { questionIds = [] } = f.bots.tools.questions!.ask(t.botId, turn.payload.activationId, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: true }, follow: { kind: 'default', default: 'A', afterMs: 1_800_000 } }])
       await t.settles(turn, 'I asked.')
-      await f.bots.skipQuestion(t.botId, questionIds[0]!)
+      await f.bots.skipQuestion(t.botId, questionIds[0]!, 'local')
       await flush()
       const limited = await t.answers()
       await finish(f, limited.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } })

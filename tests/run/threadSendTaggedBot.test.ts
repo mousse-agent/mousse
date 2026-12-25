@@ -8,8 +8,8 @@
  * checks it; a remote device's turn that names none sends nothing. The deliveries themselves are in
  * tests/bots/botJobs.test.ts and tests/bots/botMessagesElsewhere.test.ts.
  */
-import type { Starter } from '../../src/shared/accessByPerson'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Starter } from '../../src/shared/accessByPerson'
 import type { ChatMessage, Thread } from '../../src/shared/types'
 import type { BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost } from './appToolsFixture'
@@ -37,7 +37,7 @@ describe('thread_send to one of the owner\'s bots', () => {
    * and, in inline code, Quoted; an earlier turn tagged Old. job: a thread bot b1 started, the person's turn tags nobody.
    * relay: a turn another agent's message started, which tags Alpha. sched: a scheduled turn whose prompt tags Alpha.
    */
-  const world = async ({ oldTagSource = 'gui', deskStarter = 'local' }: { oldTagSource?: string; deskStarter?: Starter } = {}) => {
+  const world = async (oldTagSource = 'gui', starters: { old?: Starter; desk?: Starter; oldTag?: string } = {}) => {
     fx = delegationFixture()
     const f = fx
     const run = async (threadId: string, source: string, origin: string, starter: Starter = 'local') => {
@@ -48,10 +48,10 @@ describe('thread_send to one of the owner\'s bots', () => {
       f.store.setAttemptBinding(running.activeAttemptId!, { policy: { origin } } as never)
       return running.runId
     }
-    const oldRun = await run('desk', oldTagSource, 'interactive')
+    const oldRun = await run('desk', oldTagSource, 'interactive', starters.old)
     f.finish(oldRun)
     const runs = {
-      desk: await run('desk', 'gui', 'interactive', deskStarter),
+      desk: await run('desk', 'gui', 'interactive', starters.desk),
       job: await run('job', 'gui', 'interactive'),
       relay: await run('relay', 'mcp', 'interactive'),
       sched: await run('sched', 'schedule', 'scheduled'),
@@ -60,7 +60,7 @@ describe('thread_send to one of the owner\'s bots', () => {
     const tags = '[@Alpha](mousse://bot/b-alpha)'
     const messages: Record<string, ChatMessage[]> = {
       desk: [
-        said(oldRun, 'Earlier: [@Old](mousse://bot/b-old)'),
+        said(oldRun, `Earlier: [@Old](mousse://bot/b-old) ${starters.oldTag ?? ''}`.trim()),
         said(runs.desk, [
           `Ask ${tags}, [@Beacon](mousse://bot/${SELF}:b-beacon) and [@Comet](mousse://bot/${LAPTOP}:far), not \`[@Quoted](mousse://bot/b-quoted)\`,`,
           'nor \\[@Escaped\\](mousse://bot/b-escaped):',
@@ -110,7 +110,7 @@ describe('thread_send to one of the owner\'s bots', () => {
     const sent = JSON.parse((await call('thread_send', 'desk', { thread: address, content: 'Please review PR 12.', clientRequestId: 'k1' })).text)
     expect(sent).toMatchObject({ to: 'bot', bot, replayed: false })
     expect(message).toHaveBeenCalledTimes(1)
-    expect(message).toHaveBeenCalledWith(botId, 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true })
+    expect(message).toHaveBeenCalledWith(botId, 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, starter: 'local' })
   })
 
   it.each([
@@ -163,11 +163,25 @@ describe('thread_send to one of the owner\'s bots', () => {
     expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Hello.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })
   })
 
+  it.each([
+    { tag: 'local', now: 'local', expected: 'local' },
+    { tag: LAPTOP, now: LAPTOP, expected: LAPTOP },
+    { tag: LAPTOP, now: 'local', expected: 'unknown' },
+    { tag: 'local', now: LAPTOP, expected: 'unknown' }
+  ] as Array<{ tag: Starter; now: Starter; expected: Starter }>)('a tag written by $tag, used in a turn of $now, asks the bot as $expected', async ({ tag, now, expected }) => {
+    const { call, message } = await world('gui', { old: tag, desk: now, oldTag: '[@Other](mousse://bot/b-other)' })
+    await call('thread_send', 'desk', { thread: 'bot:b-other', content: 'Please look.' })
+    expect(message.mock.calls[0]![2]).toMatchObject({ starter: expected })
+    // One tagged in this turn is this turn's alone.
+    await call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Please look.' })
+    expect(message.mock.calls[1]![2]).toMatchObject({ starter: now })
+  })
+
   describe('a turn a person on another computer wrote', () => {
     it('names that computer to the bot here, which refuses it when it may not reach the bot, before anything is kept', async () => {
-      const { call, message } = await world({ deskStarter: STUDIO })
+      const { call, message } = await world('gui', { desk: STUDIO })
       await call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Please review PR 12.', clientRequestId: 'k1' })
-      expect(message).toHaveBeenCalledWith('b-alpha', 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, from: [STUDIO] })
+      expect(message).toHaveBeenCalledWith('b-alpha', 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'thread_send:desk:k1', tagged: true, starter: STUDIO, from: [STUDIO] })
       for (const code of ['bot_not_shared', 'bots_off_there'] as const) {
         message.mockRejectedValueOnce(Object.assign(new Error("Alpha isn't shared with the computer this turn's message came from."), { code }))
         expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: `Again (${code}).` }))).toMatchObject({ details: { reason: code, bot: 'b-alpha' }, refused: expect.objectContaining({ code: 'scope_denied' }) })
@@ -175,7 +189,7 @@ describe('thread_send to one of the owner\'s bots', () => {
     })
 
     it('a turn nobody can tell who started sends nothing', async () => {
-      const { call, message } = await world({ deskStarter: 'unknown' })
+      const { call, message } = await world('gui', { desk: 'unknown' })
       expect(await denied(call('thread_send', 'desk', { thread: 'bot:b-alpha', content: 'Hello.' }))).toMatchObject({ details: { reason: 'bot_not_shared' }, refused: expect.objectContaining({ code: 'scope_denied' }) })
       expect(message).not.toHaveBeenCalled()
     })

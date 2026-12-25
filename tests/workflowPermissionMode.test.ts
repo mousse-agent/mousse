@@ -89,7 +89,7 @@ async function fixture() {
     (await rpc.request<{ job: ScheduledJob }>('scheduled.create', { input: { name: 'Workflow job', schedule: { kind: 'interval', minutes: 60 }, ...input } })).job
   /** The workflow run a job's occurrence started, once the occurrence was recorded. */
   const runOf = async (jobId: string) => {
-    services.scheduled.triggerJob(jobId)
+    services.scheduled.triggerJob(jobId, 'local')
     services.scheduled.start()
     await vi.waitFor(() => { expect(services.scheduled.getJob(jobId)?.runHistory?.length).toBeGreaterThan(0) }, { timeout: 10_000 })
     services.scheduled.stop()

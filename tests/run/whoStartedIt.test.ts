@@ -3,24 +3,31 @@
  * (docs/plans/access-by-person.md, "Who started it").
  *
  * Inputs: who started it (each of the three), what makes the run (the seven places in the run engine and the
- * orchestrator that write one, and the queue, a goal, a schedule, a note and a bot's wake-up that lead to one), and
- * whether Mousse restarted between accepting the work and running it.
+ * orchestrator that write one, and the queue, a goal, a schedule, a note, a workflow and a bot's wake-up that lead to
+ * one), and whether Mousse restarted between accepting the work and running it.
  *
  * `RESTARTS` is the list to extend: each row accepts work for a starter, restarts, and answers with the runs that came
  * of it, so a rule about what a starter may do can be asserted on the same rows.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { MousseMainService } from '../../src/mms/MousseMainService'
+import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { RunRecord } from '../../src/mms/run/types'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import { writeTriggerPayload } from '../../src/mms/scheduled/webhookFiles'
 import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
-import { botFixture, createBot, finish, start, type BotFixture } from '../bots/botFixture'
+import { WORKFLOW_RUN_CAPABILITY } from '../../src/shared/workflowRunPlatform'
+import { providerResponse } from '../fixtures/agent-platform/agent-runtime-policy/helpers'
+import { installExactDefinitionRuntime } from '../fixtures/agent-platform/exactDefinitionRuntime'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -33,6 +40,7 @@ const STARTERS: Starter[] = ['local', PHONE, 'unknown']
 const undo: Array<() => unknown> = []
 afterEach(async () => {
   for (const step of undo.splice(0).reverse()) await step()
+  vi.restoreAllMocks()
 })
 
 /** The run database and engine alone; `restart` opens them again as the next daemon does after a crash. */
@@ -128,6 +136,86 @@ async function botWorld(starter: Starter) {
     return f.runs.getRun(f.store.dispatch(row.id, 1)!.runId!)!
   }
   return { f, botId, activation, payload, runOf }
+}
+
+type Profile = Awaited<ReturnType<MousseMainService['getProfileServices']>>
+
+/**
+ * A workflow that starts another, which asks for a word and then runs an agent; the first runs one after it. `begin`
+ * starts it. Mousse restarts before the word is given, so both agents run after it.
+ */
+async function workflowRuns(begin: (profile: Profile, workflow: { slug: string; definitionId: string; threadId: string }) => Promise<unknown>, waits = true, resumedBy?: Starter): Promise<RunRecord[]> {
+  const home = mkdtempSync(join(tmpdir(), 'mousse-who-started-'))
+  const previous = process.env.MOUSSE_HOME
+  vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+  let main!: MousseMainService
+  const boot = async (): Promise<Profile> => {
+    main = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, ownerKind: 'daemon' })
+    await main.start()
+    const profile = await main.getProfileServices(main.getInstallationHost()!.manager.list()[0]!.id)
+    const auth = profile.providerAuth
+    const provider = auth.models.getProviders().find((entry) => auth.models.getModels(entry.id).length > 0)!
+    vi.spyOn(auth, 'has').mockReturnValue(true)
+    vi.spyOn(auth.credentials, 'listProviderIds').mockReturnValue([provider.id])
+    installExactDefinitionRuntime({ orchestrator: profile.orchestrator, providerId: provider.id, profileHome: profile.getProfileHomeDir(),
+      next: async () => providerResponse([{ type: 'text', text: 'done' }], 'stop') })
+    profile.settings.set({ provider: { instanceId: `pi:${provider.id}`, llmProvider: provider.id, model: auth.models.getModels(provider.id)[0]!.id } })
+    main.afterReady()
+    return profile
+  }
+  undo.push(async () => {
+    await main.stop()
+    if (previous === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  })
+  let profile = await boot()
+  const publish = (slug: string, steps: Array<Record<string, unknown> & { id: string }>, capabilities: string[]) => {
+    const registry = profile.platform.workflowDefinitions
+    const path = ['start', ...steps.map((step) => step.id), 'end']
+    const saved = registry.saveDraft({ bundle: { assets: [], manifest: {
+      schemaVersion: 1, id: randomUUID(), name: slug, slug, entryNodeId: 'start', inputSchema: { type: 'object' }, outputSchema: {}, permissions: { capabilities },
+      nodes: [{ id: 'start', type: 'start', version: 1, config: {} }, ...steps.map((step) => ({ version: 1, ...step })), { id: 'end', type: 'end', version: 1, config: {} }],
+      edges: path.slice(1).map((to, index) => ({ from: path[index]!, port: index === 0 ? 'next' : 'success', to }))
+    } } as never })
+    return registry.publish({ definitionId: saved.definitionId, expectedDraftSemanticHash: saved.semanticHash, expectedHeadRevisionId: null })
+  }
+  const agent = { id: 'work', type: 'instruction', config: { text: 'Do it.' } }
+  const inner = publish('inner', [{ id: 'ask', type: 'ask-user', config: { prompt: 'Which one?', answerSchema: { type: 'string' } } }, agent], ['model.invoke', 'human.input'])
+  const outer = publish('outer', [{ id: 'inner', type: 'subworkflow', config: { workflow: { id: inner.definitionId, revision: inner.head!.revisionId } } }, agent], ['model.invoke', 'human.input'])
+  await begin(profile, { slug: 'outer', definitionId: outer.definitionId, threadId: profile.threads.createThread('Workflow').id })
+  const owner = { profileId: profile.profileId, deferExecution: true }
+  const runtime = () => profile.platform.workflowRuns.runtime
+  /** The step that asks, once the workflows are there; what they want to do before it, or after, is allowed. */
+  const go = <T>(done: (runs: Awaited<ReturnType<ReturnType<typeof runtime>['get']>>[]) => T | undefined) => vi.waitFor(async () => {
+    const runs = await Promise.all((await runtime().list(owner)).map((run) => runtime().get(run.runId, owner)))
+    for (const { manifest, pendingWaits } of runs) {
+      expect(manifest.terminalError).toBeUndefined()
+      for (const wait of pendingWaits ?? []) if (wait.approvalId && !wait.childRunId) await runtime().approve(manifest.runId, owner, { approvalId: wait.approvalId, approved: true, actorId: 'me' }).catch(() => undefined)
+    }
+    const found = done(runs)
+    expect(found).toBeTruthy()
+    return found!
+  }, { timeout: 10_000 })
+  const asking = () => go((runs) => runs.find((run) => run.manifest.parentRunId && run.manifest.state === 'waiting-input'))
+  if (waits) await asking()
+  if (resumedBy) {
+    // The first is paused and resumed as a window here, or another computer, asks for it; the one it started waits meanwhile.
+    const connection = { id: 'c1', binding: { profileId: profile.profileId, epoch: 1 }, capabilities: new Set([WORKFLOW_RUN_CAPABILITY]), ...(resumedBy === 'local' ? { clientType: 'gui' } : { clientType: 'bridge', ...(resumedBy === 'unknown' ? {} : { bridgeCaller: { node: resumedBy } }) }) }
+    const call = (method: string, runId: string) => main.domains.dispatch({ mms: profile, connection, globalSequence: () => 0 } as never, method, { profileId: profile.profileId, runId })
+    const { runId } = (await runtime().list(owner)).find((run) => !run.parentRunId)!
+    expect(await call('workflowRuns.pause', runId)).toMatchObject({ state: 'interrupted' })
+    await call('workflowRuns.resume', runId)
+    expect((await runtime().list(owner)).map((run) => run.starter)).toEqual([resumedBy, resumedBy])
+  }
+  await main.stop()
+  profile = await boot()
+  const ask = await asking()
+  await runtime().answer(ask.manifest.runId, owner, { instanceKey: ask.pendingWaits![0]!.instanceKey, data: 'this one' })
+  await go((runs) => runs.length === 2 && runs.every((run) => run.manifest.state === 'succeeded'))
+  const runs = profile.threads.listAllThreads().flatMap((thread) => profile.runEngine.listRuns(thread.id)).filter((run) => run.source === 'definition')
+  expect(runs, 'the agent of each workflow ran').toHaveLength(2)
+  return runs
 }
 
 const note = (senderRunId: string) => ({ kind: 'agent_note' as const, senderThreadId: 'sender', senderRunId, senderTitle: null, senderAccess: 'agent' as const, from: 'sibling' as const, text: 'Look.', attention: 'needed' as const })
@@ -236,7 +324,36 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     await w.restart()
     const after = scheduler(w)
     after.service.start()
-    after.jobs.triggerJob(job.id)
+    // Its time has come; nobody pressed Run now.
+    after.jobs.updateJob(job.id, { nextRunAt: new Date().toISOString() })
+    await after.tick()
+    return w.ended(threadId)
+  }],
+  ['Run now, on somebody else\'s schedule', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const before = scheduler(w)
+    const job = before.jobs.createJob({ name: 'Report', prompt: 'Write it', schedule: { kind: 'manual' }, threadId, starter: LAPTOP })
+    before.jobs.triggerJob(job.id, starter)
+    await w.restart()
+    const after = scheduler(w)
+    after.service.start()
+    await after.tick()
+    const runs = await w.ended(threadId)
+    expect(after.jobs.getJob(job.id)!.starter, 'the schedule is still whose it was').toBe(LAPTOP)
+    return runs
+  }],
+  ['Resend, on somebody else\'s schedule', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const before = scheduler(w)
+    const job = before.jobs.createJob({ name: 'Hook', prompt: 'Handle it', schedule: { kind: 'manual' }, threadId, starter: LAPTOP, webhook: true } as never)
+    before.jobs.updateJob(job.id, { trigger: { webhook: { enabledAt: new Date().toISOString() } } } as never)
+    writeTriggerPayload(w.home, { occurrenceId: 'first', jobId: job.id, receivedAt: new Date().toISOString(), bodyBytes: 2, body: '{}' })
+    before.jobs.resendWebhook(job.id, 'first', starter)
+    await w.restart()
+    const after = scheduler(w)
+    after.service.start()
     await after.tick()
     return w.ended(threadId)
   }],
@@ -270,7 +387,19 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     const { inserted } = await w.f.tickSchedules(new Date(w.f.clock.now + 61 * 60_000))
     expect(w.f.store.activation(inserted[0]!)!.trigger).toMatchObject({ kind: 'schedule', scheduleId })
     return [w.f.runs.getRun(w.f.store.dispatch(inserted[0]!, 1)!.runId!)!]
-  }]
+  }],
+  ['a workflow, and the workflow it starts', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
+    profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter }))],
+  ['a paused workflow somebody else resumes, and the one it had started', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
+    profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter: LAPTOP }), true, starter)],
+  ['a waiting message that starts a workflow', (starter) => workflowRuns(async ({ platform, orchestrator }, { slug, threadId }) => {
+    vi.spyOn(orchestrator as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
+    const command = await platform.workflowChat.prepare(threadId, { content: `/${slug}`, requestId: randomUUID() }, 'gui', starter)
+    const sent = await orchestrator.send(command, false, { threadId, starter, source: 'gui', forceQueue: true, awaitMode: 'ack' })
+    expect(sent.queued, 'it waits when Mousse goes down').toBe(true)
+  }, false)],
+  ['a schedule that starts a workflow', (starter) => workflowRuns(({ orchestrator }, { slug, threadId }) =>
+    orchestrator.runIsolatedScheduledJob(`/${slug}`, { jobId: 'job', occurrenceAt: new Date().toISOString(), threadId, starter }))]
 ]
 
 describe('a run says who started it', () => {
@@ -302,7 +431,7 @@ const LEFT: Array<[work: string, leave: (w: ReturnType<typeof daemonWorld>, thre
     return async (after) => {
       const again = scheduler(after)
       again.service.start()
-      again.jobs.triggerJob(job.id)
+      again.jobs.triggerJob(job.id, starter)
       await again.tick()
     }
   }]
@@ -357,6 +486,18 @@ describe('work with several causes', () => {
     ['nothing', [], 'unknown']
   ] as Array<[string, Starter[], Starter]>)('from %s', (_from, starters, expected) => {
     expect(commonStarter(starters)).toBe(expected)
+  })
+
+  it.each([
+    ['a tag and a turn of two starters', { starter: 'unknown' }, 'unknown'],
+    ['a tag and a turn of one', { starter: PHONE }, PHONE],
+    ['a thread on another computer', { device: { limit: 'full', node: LAPTOP } }, LAPTOP],
+    ['a thread there that a third computer also wrote in', { device: { limit: 'full', node: LAPTOP, checkedWriters: [PHONE] } }, 'unknown']
+  ] as Array<[string, object, Starter]>)('the bot turn for a message of %s', async (_from, said, expected) => {
+    const { f, botId } = await botWorld('local')
+    await f.bots.threadMessage(botId, 'thread-1', { message: 'Which branch?', title: 'Fix it', requestKey: 'k1', tagged: true, ...said })
+    await flush()
+    expect(f.store.activationByKey('threadmsg:thread-1:k1')!.trigger.starter).toBe(expected)
   })
 
   it('one wake takes the notes of one starter, and the others wait for a turn of theirs', () => {

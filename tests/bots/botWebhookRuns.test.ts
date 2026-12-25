@@ -128,7 +128,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     const { activationId } = turn.payload
     const { questionIds = [] } = f.bots.tools.questions!.ask(pip, activationId, [DEFAULT_A])
     await finish(f, turn.payload, 'completed', { text: 'I asked.' })
-    await f.bots.skipQuestion(pip, questionIds[0]!)
+    await f.bots.skipQuestion(pip, questionIds[0]!, 'local')
     await flush()
     return ran(await start(f, activationId, 2))
   }],
@@ -172,7 +172,7 @@ const WAYS: Array<[way: string, take: (turn: Turn) => Promise<Ran>, otherwise?: 
     const told = await tellsRex(turn)
     const { questionIds = [] } = f.bots.tools.questions!.ask(rex, told.payload.activationId, [DEFAULT_A])
     await finish(f, told.payload, 'completed', { text: 'I asked.' })
-    await f.bots.skipQuestion(rex, questionIds[0]!)
+    await f.bots.skipQuestion(rex, questionIds[0]!, 'local')
     const limited = await chatTurn(rex, 'question:')
     await finish(f, limited.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } })
     f.limited.clear()

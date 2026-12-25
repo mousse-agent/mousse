@@ -115,7 +115,7 @@ describe('bot schedules in the shared scheduler', () => {
     f.scheduler.pauseJob(entry().jobId)
     expect(entry().paused).toBe(true)
     expect((await f.tickSchedules(new Date(T0 + 30 * MIN))).inserted).toEqual([])
-    f.scheduler.resumeJob(entry().jobId)
+    f.scheduler.resumeJob(entry().jobId, 'local')
     expect(entry()).toMatchObject({ paused: false })
   })
 
@@ -194,13 +194,13 @@ describe('a bot automation\'s request URL and one-time run, held until the bot c
     await f.bots.reconcileOnStartup()
     const runAt = f.clock.now + 60 * MIN
     const added = ownerAdds({ kind: 'once', runAt: iso(runAt) }, 'Tidy the site.')
-    f.scheduler.triggerJob(added.jobId)
+    f.scheduler.triggerJob(added.jobId, 'local')
     const [early] = (await f.tickSchedules(new Date(Date.now() + 1000))).inserted
     expect(early).toBeDefined()
     await runDispatch(f, early!, 1, { text: 'Tidied.' })
     expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null })
     f.scheduler.pauseJob(added.jobId)
-    f.scheduler.resumeJob(added.jobId)
+    f.scheduler.resumeJob(added.jobId, 'local')
     expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null, enabled: true })
     expect((await f.tickSchedules(new Date(runAt + MIN))).inserted).toEqual([])
   })

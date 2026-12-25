@@ -10,7 +10,7 @@ import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
 import { UserMessage } from '../chat/components/agent-elements/user-message'
 import { HELD_FOR_CHANGED_HISTORY_LABEL, HELD_FOR_CHANGED_HISTORY_TITLE, isAgentItem, QueuedAgentMessages, queueByPerson, queueOrderWith } from './QueuedAgentMessages'
 import { isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { canEditQueued, isOnItsWay, queuedContentWithText, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
+import { canEditQueued, editedQueuedContent, isOnItsWay, queuedWords, splitQueuedContent, unansweredSendOf } from '../lib/queuedContent'
 import { formatBinding } from '../../shared/commands'
 import { useAppStore } from '../stores/appStore'
 import { formatMessageTime } from '../chat/components/agent-elements/utils/message-time'
@@ -86,8 +86,8 @@ function moveId(ids: string[], id: string, to: number): string[] {
 /** A queued message drawn as the prompt it will be, so it reads the same once it is sent. */
 const QueuedBubble = memo(function QueuedBubble({ item }: { item: QueuedMessage }) {
   const message = useMemo(
-    () => mousseToUIMessages([{ id: `queued:${item.id}`, role: 'user', content: item.content, timestamp: item.enqueuedAt, images: item.images }])[0],
-    [item.id, item.content, item.enqueuedAt, item.images]
+    () => mousseToUIMessages([{ id: `queued:${item.id}`, role: 'user', content: item.content, timestamp: item.enqueuedAt, images: item.images, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}) }])[0],
+    [item.id, item.content, item.enqueuedAt, item.images, item.origin]
   )
   return message ? <UserMessage message={message} /> : null
 })
@@ -394,8 +394,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
     queue.startEdit(item, width ? Math.ceil(width) + 8 : null)
   }
   const saveEdit = (item: QueuedMessage, base: string, text: string) => {
-    // An agent's message is edited as its words: the person's saved text is their own, with no header.
-    const content = queuedContentWithText(queuedWords(item.content, item.origin), text)
+    const content = editedQueuedContent(item, text)
     if (content === item.content) { queue.closeEdit(); return }
     // Saved only if the message still has the text this edit started from; otherwise the line says it changed.
     // A save closes the edit; anything else keeps it open with the draft.
@@ -475,6 +474,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
               if ((event.target as HTMLElement).closest('.queued-agent-message')) return
               event.preventDefault()
               event.stopPropagation()
+              // A held chord sends one message, not each one the focus moves on to.
+              if (event.repeat) return
               // The chord pressed again a moment after a steer lands on the next message (focus moved there): it sends
               // nothing, as the second click of a double click does not.
               if (steerKeyRecently()) return

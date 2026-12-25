@@ -20,7 +20,7 @@ import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
 import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
-import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
+import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { listSpares, removeSpare, turnSpares } from '../worktree/spareWorktree'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
@@ -789,7 +789,7 @@ async function prepareChatInput(ctx: HandlerContext, threadId: string, input: Or
   if (!bridge || !ctx.connection) return buildSendInput(input.content, input.mode, input.images)
   // A workflow typed on a thread runs under that thread's mode (#338).
   const prepared = await bridge.prepare(threadId, { ...input, requestId: asOptionalString(raw.requestId, 64) }, isPerson(ctx.connection) ? 'gui' : 'cli',
-    ctx.mms.orchestrator.workflowPermissionMode(threadId))
+    starterOfCaller(ctx.connection), ctx.mms.orchestrator.workflowPermissionMode(threadId))
   if (prepared.workflowInvocationId) {
     // A workflow's steps run under the workflow's own policy, not under the permission mode of a turn, so a
     // device's limit cannot bind them. Until workflows have a permission mode, a /workflow command typed on
@@ -1081,7 +1081,7 @@ async function fileCall<T>(ctx: HandlerContext, run: () => Promise<T>): Promise<
 
 /**
  * The folder the Files panel shows for a thread or project of this computer's own window:
- * - a thread's ready worktree, which wins over the primary checkout;
+ * - a thread's ready worktree, which wins over the primary checkout (one that cannot be used now is refused);
  * - else the project folder (the named project, or the thread's own);
  * - else the home folder, for an existing thread without a project and for a window with nothing selected.
  * A thread or project that is named but unknown is refused (`thread_not_found`, `project_not_found`).
@@ -1095,17 +1095,24 @@ async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknow
   if (projectId && !ctx.mms.projects.getProject(projectId)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId })
   const threadProject = threadId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
   if (threadId && threadProject) {
-    const manager = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(threadId))
+    const directory = ctx.mms.threads.getThreadDir(threadId)
+    const manager = new ThreadWorkspaceManager(directory)
     const stored = manager.load()
     if (stored?.prepared) return threadProject
     // A worktree in a worktree folder the person chose is never stood in for by the project folder: while its drive is
     // not connected the panel says so, and a save can never land in the person's own checkout instead.
     const chosen = stored && !isProjectFolderWorkspace(stored) && chosenFolderHolding(stored.worktreePath)
     if (chosen) await assertWorktreeFolderConnected(stored!.worktreePath)
-    const verified = stored ? await manager.verify(stored) : undefined
+    // The end of every turn records its files under the thread's lease: the worktree is there meanwhile.
+    const inFlight = liveCheckpointTest(directory)
+    const verified = stored ? await manager.verify(stored, { inFlight }) : undefined
     // A ready workspace's folder, as `executionContext` names it; without a record there is none to use.
     if (verified?.lifecycle === 'ready') return manager.workingFolder(threadProject, verified)
-    if (chosen) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
+    // A worktree that is still there but cannot be used now is refused, never stood in for by the project folder. Only
+    // one that was removed or emptied by someone else is, as for a turn (`WorkspaceResolver`).
+    const unusable = verified && verified.lifecycle !== 'provisioning' && !isProjectFolderWorkspace(verified) &&
+      (await manager.ownOperationUnfinished(verified, inFlight) || !('problem' in await worktreeRegistrationOf(verified.worktreePath)))
+    if (chosen || unusable) throw new DomainRpcError('workspace_not_ready', `Task workspace is ${verified?.lifecycle ?? 'missing'}; recovery is required.`)
   }
   if (projectId) return ctx.mms.projects.getProject(projectId)!.path
   return threadProject ?? homedir()
@@ -3590,8 +3597,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
-          claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
+          queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listVisibleQueue(items))) : [],
+          claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(items).filter((item) => !item.internal))),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
         }
@@ -3610,7 +3617,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
-        claimed: withImageBudget(listClaimedQueue(session.queue).filter((item) => !item.internal)),
+        claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(session.queue).filter((item) => !item.internal))),
         connectionFailed: session.failedConnectionRequest !== null || rt.connectionFailed,
         ...(position ?? {})
       }
@@ -4349,7 +4356,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         { source, clientRequestId: asOptionalString(p.requestId, 64), ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.edit': {
       const p = isObject(params) ? params : {}
@@ -4364,7 +4371,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.reorder': {
       const p = isObject(params) ? params : {}
@@ -4392,7 +4399,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
         throw new DomainRpcError('queue_item_not_found', 'Queued message was not found or is no longer removable.')
       }
-      return { outcome: 'removed', removed: withImageBudget([removed])[0] }
+      return { outcome: 'removed', removed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [removed]))[0] }
     }
     case 'queue.promoteToSteer': {
       const p = isObject(params) ? params : {}
@@ -5114,7 +5121,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const refusal = current ? runNowRefusal(current) : undefined
       if (refusal) throw jobRefused(refusal)
       refuseAboveDeviceLimit(ctx, current)
-      const job = ctx.mms.scheduled.triggerJob(id)
+      const job = ctx.mms.scheduled.triggerJob(id, starterOfCaller(ctx.connection))
       // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
       if (job) ctx.mms.scheduled.wake()
       return { job, jobs: ctx.mms.scheduled.listJobs() }

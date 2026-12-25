@@ -189,16 +189,21 @@ function isTerminalReadError(error: unknown, signal?: AbortSignal): boolean {
   return error instanceof Error && error.name === 'AbortError'
 }
 
+/** `reassemblePages`, for a routed reply. */
+export async function reassemblePagedReply(...args: Parameters<typeof reassemblePages>): Promise<RoutedReply> {
+  return routedReplyOf(await reassemblePages(...args))
+}
+
 /**
- * Puts a paged reply back together: fetches every page with `fetchPage` (up to `concurrency` in
- * flight, preserving order), checks the length and the hash, and returns the reply the owner held.
- * A failure is thrown, never a partial reply.
+ * Puts a paged answer back together: fetches every page with `fetchPage` (up to `concurrency` in
+ * flight, preserving order), checks the length and the hash, and returns the value the owner held.
+ * A failure is thrown, never a partial value.
  */
-export async function reassemblePagedReply(
+export async function reassemblePages(
   paged: RoutedPaged,
   fetchPage: (id: string, index: number, signal?: AbortSignal) => Promise<RoutedPage>,
   options?: Pick<PagedReplyOptions, 'concurrency' | 'signal'>
-): Promise<RoutedReply> {
+): Promise<unknown> {
   const parts: Buffer[] = new Array(paged.pages)
   const limit = Math.max(1, Math.min(paged.pages || 1, Math.floor(options?.concurrency ?? DEFAULT_PAGE_CONCURRENCY)))
   const parentSignal = options?.signal
@@ -207,7 +212,7 @@ export async function reassemblePagedReply(
   let received = 0
   let failed = false
 
-  return new Promise<RoutedReply>((resolve, reject) => {
+  return new Promise<unknown>((resolve, reject) => {
     const onParentAbort = (): void => failWith(new NetError('cancelled'))
     const cleanup = (): void => {
       parentSignal?.removeEventListener('abort', onParentAbort)
@@ -255,7 +260,7 @@ export async function reassemblePagedReply(
       cleanup()
       try {
         if (received !== paged.bytes) throw new NetError('bad_request', 'A paged reply is too short.')
-        resolve(wholePagedReply(paged, Buffer.concat(parts)))
+        resolve(wholePaged(paged, Buffer.concat(parts)))
       } catch (error) {
         reject(error)
       }
@@ -263,18 +268,19 @@ export async function reassemblePagedReply(
   })
 }
 
-/** The reply a paged reply's bytes hold, read whole (`ReplyPages.whole`) or put together from its pages: checked against its length and hash. */
-export function wholePagedReply(paged: RoutedPaged, whole: Uint8Array): RoutedReply {
+/** The value a paged answer's bytes hold, read whole (`ReplyPages.whole`) or put together from its pages: checked against its length and hash. */
+function wholePaged(paged: RoutedPaged, whole: Uint8Array): unknown {
   if (whole.byteLength !== paged.bytes) throw new NetError('bad_request', 'A paged reply has the wrong length.')
   const bytes = Buffer.from(whole.buffer, whole.byteOffset, whole.byteLength)
   if (createHash('sha256').update(bytes).digest('hex') !== paged.sha256)
     throw new NetError('bad_request', 'A paged reply does not match its hash.')
-  let reply: unknown
   try {
-    reply = JSON.parse(bytes.toString('utf8'))
+    return JSON.parse(bytes.toString('utf8'))
   } catch {
     throw new NetError('bad_request', 'A paged reply is not a reply.')
   }
+}
+function routedReplyOf(reply: unknown): RoutedReply {
   if (!isRoutedReply(reply)) throw new NetError('bad_request', 'A paged reply is not a reply.')
   return reply
 }
@@ -299,7 +305,7 @@ export async function readPagedReply(
       if (isTerminalReadError(error, options?.signal)) throw error
       options?.onWholeFallback?.(error)
     }
-    if (bytes) return wholePagedReply(paged, bytes)
+    if (bytes) return routedReplyOf(wholePaged(paged, bytes))
   }
   return reassemblePagedReply(paged, fetchPage, options)
 }

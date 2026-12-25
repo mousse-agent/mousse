@@ -1236,9 +1236,9 @@ export class BotChatService {
    * The owner's Skip on a question in the needs-you slot (`BotEngine.skipQuestion`): it closes, and what asked carries on
    * without the answer. No message is written: the question's bubble says "Skipped".
    */
-  async skipQuestion(input: { botId: string; questionId: string }): Promise<{ question?: BotChatMessage }> {
+  async skipQuestion(input: { botId: string; questionId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
-    await this.engine.skipQuestion(input.botId, input.questionId)
+    await this.engine.skipQuestion(input.botId, input.questionId, starterOfOwner(input.from))
     return this.bubbleOf(input.questionId)
   }
 
@@ -1268,7 +1268,7 @@ export class BotChatService {
     // A question the bot's work waits on: the tap answers the work, which goes on with it; no chat turn starts. Once the
     // work ended (it went on with its default), a late tap is an ordinary reply to the chat (below).
     if (question.lane === 'run') {
-      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId }, [], question, choice.label)
+      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId, from: input.from }, [], question, choice.label)
       if (message && message !== 'chat') return { message, ...this.bubbleOf(question.id) }
       if (!message) {
         const withdrawn = this.store.question(question.id)?.status === 'withdrawn'
@@ -1310,7 +1310,7 @@ export class BotChatService {
    * `input.replyTo`: the bubble the owner replied on, already checked to be this bot's message of this question (the
    * question's own bubble or a nudge of it), kept as their message's quote; a tap quotes the question's bubble.
    */
-  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
+  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string; from: BotOwnerTurn | undefined }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
     if (this.workAnswerMode(question) === 'chat') return 'chat'
     const closed = new Error('question no longer open')
     const toChat = new Error('work ended')
@@ -1334,8 +1334,8 @@ export class BotChatService {
           questionId: current.id
         })
         const answered = mode === 'answer'
-          ? this.engine.answerWorkInTx(current.id, choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id)
-          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id)
+          ? this.engine.answerWorkInTx(current.id, choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id, starterOfOwner(input.from))
+          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id, starterOfOwner(input.from))
         if (!answered) throw closed
         // The owner wrote: the chat turn running now stops its calls known to only read, as for any of their messages.
         this.engine.ownerWroteInTx(input.botId, undefined)
@@ -1431,7 +1431,7 @@ export class BotChatService {
     let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       workSaved = await copyFiles()
-      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id }, workSaved, workQuestion)
+      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id, from: input.from }, workSaved, workQuestion)
       if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
       // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
       if (answered !== 'chat') workSaved = undefined

@@ -1897,6 +1897,25 @@ it("a call held by a turn held to one device and answered from another starts th
   expect(result!.trigger).toMatchObject({ owner: { limit: 'ask', node: 'n_laptop' } })
 })
 
+it.each([['work', 'send'], ['work', 'not_now'], ['chat', 'send']] as const)('what goes on after a %s card is answered with %s is whoever answered it, not whoever\'s turn proposed it', async (lane, answer) => {
+  const LAPTOP = `nod_${'8'.repeat(26)}`
+  for (const [proposed, answered] of [['local', LAPTOP], [LAPTOP, 'local']] as const) {
+    const t = await setup(true)
+    if (lane === 'work') await t.call()
+    const held = lane === 'chat' ? await chatHold(t) : undefined
+    const action = held?.action ?? f.bots.actions.forWork(t.workId)!
+    f.store.setStarter(action.activation_id, proposed)
+    await finish(f, (held?.talk ?? t.work).payload)
+    await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer, ...(answered === 'local' ? {} : { from: { limit: 'full', node: answered } }) })
+    await flush()
+    const next = lane === 'chat' ? resultTurns(t.botId)[0]!.id : t.workId
+    const dispatch = f.store.dispatches(next).filter((entry) => entry.kind === 'start' || entry.kind === 'continue').at(-1)!
+    if (lane === 'work') expect(dispatch.n).toBeGreaterThan(1)
+    expect(f.runs.getRun(dispatch.runId!)!.starter).toBe(answered)
+    f.close()
+  }
+})
+
 it('a chat card that runs past its 60-second timer settles uncertain, and its result still reaches the chat once', async () => {
   const t = await setup(true)
   f.host.chatCallLimits = { actionMs: 100 }
