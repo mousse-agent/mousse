@@ -132,7 +132,7 @@ describe('the messages that wait for a thread on another device', () => {
     const readers = [asked, other].map((node) => watchSource(new ListsSource(p.services, { messages }), node))
     const held = readers.map((reader) => reader.full() as ListsState)
     expect(held[0]!.threads).toEqual([])
-    expect(held.map((state) => state.waiting)).toEqual([[kept[0]], []])
+    expect(held.map((state) => state.waiting)).toEqual([[kept[0]], undefined])
     kept.shift()
     for (const tell of told) tell(asked)
     expect(applyLists(held[0]!, readers[0]!.changes).waiting).toEqual([])

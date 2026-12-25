@@ -135,6 +135,7 @@ export class ListsSource implements LiveSource {
   full(reader: NodeId): ListsState {
     // What changed a moment ago is in the state too, and is known as sent: its removal is told like any other.
     this.flush()
+    const waiting = this.waitingFor(reader)
     return {
       projects: this.projects.value,
       threads: [...this.rows.values()].map((row) => (row.namesBot ? this.forReader(row.thread, reader) : row.thread)),
@@ -142,7 +143,7 @@ export class ListsSource implements LiveSource {
       ...(this.models ? { models: this.models } : {}),
       ...(this.devices ? { devices: this.devices } : {}),
       ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {}),
-      ...(this.revisions.messages ? { waiting: this.waitingFor(reader) } : {})
+      ...(waiting.length ? { waiting } : {})
     }
   }
 
@@ -481,7 +482,7 @@ export class ListsSource implements LiveSource {
 
   private waitingFor(reader: NodeId): WaitingMessage[] {
     const see = otherComputersSee(this.services.threads)
-    return this.revisions.messages!.waiting(reader).filter((message) => see(message.threadId))
+    return (this.revisions.messages?.waiting(reader) ?? []).filter((message) => see(message.threadId))
   }
 
   private lookAtRevisions(): void {
