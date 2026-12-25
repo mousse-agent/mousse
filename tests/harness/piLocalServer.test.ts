@@ -220,6 +220,12 @@ describe('a local model server in the real Pi child', () => {
         expect(counters.requests).toBe(2)
       }, 90_000)
 
+      it('gives back what the refused request reserved, so a run with a token limit still has room for the second', async () => {
+        const { run, caps } = await vllm()
+        expect(await run(chinese, { budget: new TurnBudget({ maxOutputTokens: 36_000 }, new RunCounters()) })).toMatchObject({ text: 'hello' })
+        expect(caps()).toEqual([32768, 8192])
+      }, 90_000)
+
       it('gets no second request from a run that may make one', async () => {
         const { run, caps } = await vllm()
         await expect(run(chinese, { budget: new TurnBudget({ maxTurns: 1 }, new RunCounters()) })).rejects.toMatchObject({ code: 'budget_exhausted' })
@@ -236,6 +242,17 @@ describe('a local model server in the real Pi child', () => {
         const { run, caps } = await kobold(65536, (body, request, res) => script([{ text: tokens + body.max_tokens > 65536 ? 'forgotten' : 'hello', promptTokens: tokens }])(request, res))
         expect(await run(prompt)).toMatchObject({ text: 'hello' })
         expect(caps()[0]).toBeGreaterThanOrEqual(8192)
+      }, 90_000)
+
+      it('is asked for what the whole request leaves, its instructions and tools included', async () => {
+        let whole = 0
+        const { run, caps } = await kobold(65536, (body, request, res) => {
+          whole = JSON.stringify(body.messages).length + JSON.stringify(body.tools).length
+          script([{ text: 'hello' }])(request, res)
+        })
+        await run('a1'.repeat(18_000))
+        expect(caps()[0]).toBeGreaterThan(8192)
+        expect(caps()[0]! + whole).toBeLessThanOrEqual(65536)
       }, 90_000)
 
       it('is asked for the full room again once it has counted a long chat', async () => {
