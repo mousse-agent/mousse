@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Type a colon and a word in the message box, like :like or :fire, and a small row of matching emoji opens above it. Arrow keys choose, Enter puts it in.
 - The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
 - A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
 - Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
