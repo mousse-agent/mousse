@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
 - Voice chat now says the last sentence of a message as soon as the message is finished. Before, it could wait up to a second first.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
+- The first reply after Mousse restarts comes sooner in long chats, and the rest of the app no longer freezes for seconds while it starts.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
 - A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in to your Mousse ID again, it can do what it could before.
