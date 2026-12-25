@@ -368,6 +368,8 @@ export interface ScheduledJob {
   trigger?: { webhook?: ScheduledJobWebhookTrigger; threadEvent?: ScheduledThreadEventTrigger }
   /** A verified delivery that the next tick starts (one at a time). */
   pendingTrigger?: ScheduledJobPendingTrigger
+  /** Who pressed Run now or Resend for an occurrence that waits or runs: it is theirs, not whose job it is. */
+  pressedBy?: Array<{ occurrenceKey: string; starter: Starter }>
   /** Pull request events waiting for their run (a thread-event job). */
   pendingEvent?: ScheduledPendingEvent
   /** When a pull request event last started a run: the rate limit counts from it. */

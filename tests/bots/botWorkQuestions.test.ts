@@ -33,6 +33,7 @@ import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_WORK_ASKED_TEXT } from '../../
 import { capturedRows } from '../../src/mms/bots/memory/capture'
 import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
 import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import type { NodeId } from '../../src/shared/net/ids'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -198,6 +199,57 @@ describe('work that asks', () => {
     // Closed: neither a tap nor another Skip answers it again.
     await expect(tap(questionId, 'Flat B')).rejects.toMatchObject({ code: 'question_answered' })
     await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_answered' })
+  })
+
+  describe('goes on as whoever answered it', () => {
+    const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+    const PHONE = `nod_${'7'.repeat(26)}` as NodeId
+    const from = (node: NodeId) => ({ limit: 'full' as const, node })
+    const whose = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
+    const answers: Array<[string, (asked: Awaited<ReturnType<typeof workThatAsks>>, node: NodeId) => Promise<unknown>]> = [
+      ['a tap', ({ questionId }, node) => f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: `tap-${node}`, from: from(node) })],
+      ['a reply in their words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
+      ['Skip', ({ questionId }, node) => f.bots.service.skipQuestion({ botId, questionId, from: from(node) })]
+    ]
+
+    it.each(answers)('%s from another computer, also while its turn is still ending and over a restart', async (_how, answer) => {
+      for (const early of [false, true]) {
+        const asked = await workThatAsks('Flat hunt', `w-${early}`)
+        expect(whose(asked.workId)).toBe('local')
+        if (!early) await endTurn(asked.work)
+        await answer(asked, early ? PHONE : LAPTOP)
+        await restart()
+        if (early) await endTurn(asked.work)
+        await flush()
+        expect(mainDispatches(asked.workId)).toHaveLength(2)
+        expect(whose(asked.workId)).toBe(early ? PHONE : LAPTOP)
+        await finish(f, (await start(f, asked.workId, mainDispatches(asked.workId).at(-1)!.n)).payload, 'completed', { text: 'Booked.' })
+      }
+    })
+
+    it('the chat passing on what they wrote there', async () => {
+      const { workId, work, questionId } = await workThatAsks()
+      await endTurn(work)
+      await f.bots.service.chatSend({ botId, text: 'Go with the second flat', clientRequestId: 'relay', from: from(LAPTOP) })
+      const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+      await start(f, turn.id)
+      expect(f.bots.relayAnswer(botId, turn.id, questionId, 'Flat B')).toMatchObject({ ok: true })
+      await flush()
+      expect(whose(workId)).toBe(LAPTOP)
+    })
+
+    it.each([[LAPTOP, LAPTOP, LAPTOP], [LAPTOP, PHONE, 'unknown']] as const)('two questions, answered by %s and %s: %s', async (first, second, expected) => {
+      const { workId } = await handOff('Flat hunt', 'w1')
+      const work = await start(f, workId)
+      const { questionId } = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { ...FLATS, wait: false })).text) as { questionId: string }
+      const other = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { question: 'Which day?', choices: ['Friday', 'Saturday'] })).text) as { questionId: string }
+      await endTurn(work)
+      await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: 'one', from: from(first) })
+      await f.bots.service.answerQuestion({ botId, questionId: other.questionId, choice: 'Friday', clientRequestId: 'two', from: from(second) })
+      await flush()
+      expect(mainDispatches(workId)).toHaveLength(2)
+      expect(whose(workId)).toBe(expected)
+    })
   })
 
   it('answering one piece of work’s question carries on only that one', async () => {

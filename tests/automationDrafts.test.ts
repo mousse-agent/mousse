@@ -113,7 +113,7 @@ describe('automation drafts', () => {
     await settle()
     expect(prompts).toEqual([])
     expect(runNowRefusal(service.getJob(draftId)!)).toMatch(/is a draft/)
-    expect(() => service.triggerJob(draftId)).toThrow(/draft/)
+    expect(() => service.triggerJob(draftId, 'local')).toThrow(/draft/)
     expect(() => service.resumeJob(draftId, 'local')).toThrow(/draft/)
     expect(() => service.updateJob(draftId, { enabled: true })).toThrow(/draft/)
     expect(service.getJob(draftId)!.enabled).toBe(false)

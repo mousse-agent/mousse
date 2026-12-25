@@ -330,6 +330,29 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(await reported('build-4')).toMatchObject({ carriesOn: [again], webhookRooted: true })
   }, 30_000)
 
+  it('a turn Claude starts for a task nobody listed is only somebody\'s where every run of the thread is', async () => {
+    const s = await scene()
+    const LAPTOP = `nod_${'8'.repeat(26)}`
+    const runs = () => s.d.engine.listRuns(s.childThread)
+    const whose = async (taskId: string) => {
+      const known = new Set(runs().map((run) => run.runId))
+      s.cli.last.emit(notification(taskId), textDelta('reading'), resultFrame({ text: `${taskId} is read.`, origin: 'task-notification' }))
+      const turn = () => runs().find((run) => !known.has(run.runId))
+      await waitFor(() => turn()?.status === 'completed', `the turn for ${taskId}`)
+      return turn()!.starter
+    }
+    const list = (...ids: string[]) => s.d.orch.setProviderBackgroundTasks(s.childThread, ids.map((id) => ({ id, kind: 'command' as const, description: id })))
+    const first = s.d.engine.getRun(s.builder.childRunId as string)!.starter
+    list()
+    expect(await whose('never-listed'), 'one starter in the thread').toBe(first)
+    await s.d.orch.send('Typed there', false, { threadId: s.childThread, clientRequestId: 'typed-there', source: 'gui', starter: LAPTOP as never })
+    expect(await whose('never-listed-2'), 'the latest run is the laptop\'s, an earlier one is not').toBe('unknown')
+    // Listed with no turn running and none at work: which run started it is a guess too, also once it reports.
+    list('late')
+    expect(await whose('late')).toBe('unknown')
+    expect(await whose('build-1'), 'one whose run is known').toBe(first)
+  }, 30_000)
+
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
     const s = await scene({ mcp: true })
     ;(s.d.orch as any).continuationCallWaitMs = 80

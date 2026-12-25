@@ -86,6 +86,33 @@ describe('one owning computer per automation', () => {
     expect(whose(), 'reworded here').toBe('local')
   }, 60_000)
 
+  it('a Run now or Resend from another computer is its; what the clock or a request sets off is still whose the schedule is', async () => {
+    const ran = vi.spyOn(t.owner.orchestrator, 'runIsolatedScheduledJob').mockResolvedValue({ status: 'ok', text: 'done' } as never)
+    try {
+      const { id, occurrenceId } = deliveredRequest('Theirs to press', { starter: 'local' })
+      const job = t.qualified(id)
+      const whose = async (start: () => unknown) => {
+        const before = ran.mock.calls.length
+        await start()
+        await t.owner.scheduled.tickNow()
+        await vi.waitFor(() => expect(t.owner.scheduled.getJob(id)).toMatchObject({ state: 'scheduled' }))
+        await vi.waitFor(() => expect(ran.mock.calls.length).toBe(before + 1))
+        return ran.mock.calls.at(-1)![1].starter
+      }
+      const byClock = () => t.owner.scheduled.updateJob(id, { nextRunAt: new Date().toISOString() })
+      expect(await whose(() => t.dispatch('scheduled.run', { id: job })), 'Run now').toBe(t.callerNode)
+      expect(await whose(byClock), 'the clock, after it').toBe('local')
+      expect(await whose(() => t.dispatch('automations.request.resend', { jobId: job, occurrenceId })), 'Resend').toBe(t.callerNode)
+      expect(t.owner.scheduled.getJob(id)!.starter, 'the schedule').toBe('local')
+      // Run now on a paused one also resumes it, as Resume does: the schedule is theirs too.
+      t.owner.scheduled.pauseJob(id)
+      expect(await whose(() => t.dispatch('scheduled.run', { id: job })), 'Run now while paused').toBe(t.callerNode)
+      expect(await whose(byClock), 'the clock, once resumed').toBe(t.callerNode)
+    } finally {
+      ran.mockRestore()
+    }
+  }, 60_000)
+
   it('never lets another computer give an automation a schedule that runs above its limit', async () => {
     const cron = { kind: 'cron', expr: '* * * * *' }
     // The owner's own window: no device limit applies to a person there.

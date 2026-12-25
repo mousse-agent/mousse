@@ -194,7 +194,7 @@ describe('a bot automation\'s request URL and one-time run, held until the bot c
     await f.bots.reconcileOnStartup()
     const runAt = f.clock.now + 60 * MIN
     const added = ownerAdds({ kind: 'once', runAt: iso(runAt) }, 'Tidy the site.')
-    f.scheduler.triggerJob(added.jobId)
+    f.scheduler.triggerJob(added.jobId, 'local')
     const [early] = (await f.tickSchedules(new Date(Date.now() + 1000))).inserted
     expect(early).toBeDefined()
     await runDispatch(f, early!, 1, { text: 'Tidied.' })

@@ -1,3 +1,4 @@
+import { commonStarter } from '../../../../shared/accessByPerson'
 import { runLineageIds } from '../../runWait'
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { modelFacingReplyText } from '../../../../shared/applets'
@@ -1738,7 +1739,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     if (!deps?.host.jobs?.message) return notAvailable('thread_send to a bot')
     try {
-      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, ...(writers.length ? { from: writers } : {}) })
+      // A tag somebody else wrote, used in this turn: both are behind the bot's turn.
+      const starter = commonStarter([tagged.runId, ctx.turn.runId ?? engine.getActiveRun(ctx.caller.threadId)?.runId].filter((id) => id !== undefined).map((id) => engine.store.starterOf(id)))
+      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, starter, ...(writers.length ? { from: writers } : {}) })
       return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it may reply in this thread.${notifyNote}` })
     } catch (error) {
       // As message_parent says it: a paused or deleted bot, or one past its flood guard (`data.conflict` names which).

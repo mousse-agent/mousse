@@ -5113,7 +5113,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const refusal = current ? runNowRefusal(current) : undefined
       if (refusal) throw jobRefused(refusal)
       refuseAboveDeviceLimit(ctx, current)
-      const job = ctx.mms.scheduled.triggerJob(id)
+      const job = ctx.mms.scheduled.triggerJob(id, starterOfCaller(ctx.connection))
       // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
       if (job) ctx.mms.scheduled.wake()
       return { job, jobs: ctx.mms.scheduled.listJobs() }

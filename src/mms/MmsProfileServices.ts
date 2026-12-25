@@ -1786,7 +1786,7 @@ export class MmsProfileServices {
       pause: (id, reason) => this.scheduled.pauseJob(id, reason),
       resume: (id, starter) => this.scheduled.resumeJob(id, starter),
       remove: (id) => this.deleteScheduledJob(id),
-      trigger: (id) => this.scheduled.triggerJob(id),
+      trigger: (id, starter) => this.scheduled.triggerJob(id, starter),
       wake: () => this.scheduled.wake()
     })
     // Automation drafts (v4): the Automation manager's and granted bots' `automation_*` tools, and the page's Turn on.

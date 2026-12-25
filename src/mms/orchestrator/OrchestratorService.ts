@@ -3182,7 +3182,7 @@ export class OrchestratorService extends EventEmitter {
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
   /** By thread, the runs each of those tasks comes from (`runsBehindContinuation`), kept once it is no longer listed: it may still report. */
-  private readonly providerTaskRuns = new Map<string, Map<string, string[]>>()
+  private readonly providerTaskRuns = new Map<string, Map<string, { runs: string[]; known: boolean }>>()
   /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
   private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
@@ -4374,8 +4374,8 @@ export class OrchestratorService extends EventEmitter {
     if (started.length) {
       // With no turn running, one of the tasks at work started it.
       const active = this.runEngine.getActiveRun(threadId)?.runId
-      const from = active ? [active] : this.runsBehindContinuation(threadId, [])
-      const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, string[]>()
+      const from = active ? { runs: [active], known: true } : this.runsBehindContinuation(threadId, [])
+      const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, { runs: string[]; known: boolean }>()
       for (const task of started) runs.set(task.id, from)
       this.providerTaskRuns.set(threadId, runs)
     }
@@ -4638,15 +4638,17 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The runs a provider's own turn goes on from: those of the tasks `taskIds` it reports on, then of the ones still
-   * listed, which may report into it. The thread's latest stands in for a task that was never listed.
+   * listed, which may report into it. The thread's latest stands in for a task that was never listed, and is then only a
+   * guess (`known` false).
    */
-  private runsBehindContinuation(threadId: string, taskIds: readonly string[]): string[] {
+  private runsBehindContinuation(threadId: string, taskIds: readonly string[]): { runs: string[]; known: boolean } {
     const runs = this.providerTaskRuns.get(threadId)
     const listed = this.providerBackgroundTasks.get(threadId)?.map((task) => task.id) ?? []
     const last = this.runEngine.store.latestRun(threadId)
     const latest = last ? [last.runId] : []
-    const behind = new Set([...taskIds, ...listed].flatMap((id) => runs?.get(id) ?? latest))
-    return behind.size ? [...behind] : latest
+    const tasks = [...taskIds, ...listed].map((id) => runs?.get(id) ?? { runs: latest, known: false })
+    const behind = new Set(tasks.flatMap((task) => task.runs))
+    return { runs: behind.size ? [...behind] : latest, known: tasks.length > 0 && tasks.every((task) => task.known) }
   }
 
   /**
@@ -4692,8 +4694,10 @@ export class OrchestratorService extends EventEmitter {
     timer = setTimeout(expire, this.continuationCallWaitMs)
     timer.unref?.()
     this.pendingContinuations.set(info.id, { threadId, reserved, done, settle: (runId) => { clearTimeout(timer); settle({ runId }) } })
-    const noticeRuns = this.runsBehindContinuation(threadId, info.taskIds)
-    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation', starter: commonStarter(noticeRuns.map((id) => engine.store.starterOf(id))), noticeRuns })
+    const { runs: noticeRuns, known } = this.runsBehindContinuation(threadId, info.taskIds)
+    // Where a task's run is only a guess, any run of the thread may have started it: as after a restart (`RunEngine`).
+    const starters = known ? noticeRuns.map((id) => engine.store.starterOf(id)) : engine.store.listRuns(threadId).map((run) => run.starter)
+    void engine.dispatch({ kind: 'send', threadId, clientRequestId: `continuation:${info.id}`, source: 'provider-continuation', starter: commonStarter(starters), noticeRuns })
       .then((result) => {
         if (result.status !== 'accepted') throw new Error(result.reason)
         recordedRunId = result.runId

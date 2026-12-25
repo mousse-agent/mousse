@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
-import { ScheduledJobStore, type ScheduledRunProbe, type ScheduledRunView } from '../src/mms/scheduled/ScheduledJobStore'
+import type { Starter } from '../src/shared/accessByPerson'
+import { ScheduledJobStore, starterOfOccurrence, type ScheduledRunProbe, type ScheduledRunView } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService, type ScheduledJobRunner } from '../src/mms/scheduled/ScheduledJobService'
 import type { ScheduledJob } from '../src/shared/types'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
@@ -561,10 +562,10 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
 
   it('keeps a manual job scheduled when its claim is interrupted', () => {
     const job = store.createJob({ name: 'Manual', prompt: 'p', schedule: { kind: 'manual' } })
-    store.triggerJob(job.id)
+    store.triggerJob(job.id, 'local')
     const [due] = store.claimDueJobs()
     expect(store.interruptRun(job.id, due.runClaim!.token, 'stopped')).toMatchObject({ state: 'scheduled', nextRunAt: null, lastStatus: 'interrupted' })
-    store.triggerJob(job.id)
+    store.triggerJob(job.id, 'local')
     store.updateJob(job.id, { state: 'running', runClaim: { ...due.runClaim!, pid: 2_147_000_091, processInstanceId: 'gone' } })
     store.reconcileStaleRunningJobs()
     expect(store.getJob(job.id)).toMatchObject({ state: 'scheduled', nextRunAt: null, lastStatus: 'interrupted' })
@@ -648,8 +649,42 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     store.markOccurrenceAdmitted(job.id, token, 'run-1')
     const held = store.markQueuedOccurrence(job.id, token, 'item-1')!
     const before = JSON.stringify(held)
-    expect(JSON.stringify(store.triggerJob(job.id))).toBe(before)
+    expect(JSON.stringify(store.triggerJob(job.id, 'local'))).toBe(before)
     expect(JSON.stringify(store.getJob(job.id))).toBe(before)
+  })
+
+  it('keeps who pressed Run now with that occurrence alone, however often it is put back, until somebody edits the job', () => {
+    const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
+    const job = store.createJob({ name: 'Mine', prompt: 'work', schedule: { kind: 'interval', minutes: 10 }, starter: 'local' })
+    const claim = (now = new Date()) => store.claimDueJobs(new Date(now.getTime() + 1))[0]!
+    const whose = (due: ScheduledJob) => starterOfOccurrence(due, due.runClaim!.occurrenceKey)
+    store.triggerJob(job.id, LAPTOP)
+    let due = claim()
+    expect(whose(due)).toBe(LAPTOP)
+    // Its thread is busy, then the bots are not ready: the same occurrence waits, still the laptop's.
+    store.deferBusyClaim(job.id, due.runClaim!.token, 'busy')
+    due = claim()
+    expect(whose(due), 'after a wait for its thread').toBe(LAPTOP)
+    store.releaseClaim(job.id, due.runClaim!.token)
+    due = claim()
+    expect(whose(due), 'after it was put back').toBe(LAPTOP)
+    // It meets a usage limit and runs again at the reset: the same work, later.
+    const retryAt = new Date(Date.now() + 60_000).toISOString()
+    store.completeOccurrence(job.id, due.runClaim!.occurrenceKey, { status: 'waiting', error: 'limit', retryAt })
+    store.markOccurrenceAdmitted(job.id, due.runClaim!.token, 'run-1')
+    store.markClaimThread(job.id, due.runClaim!.token, 'thread-1')
+    store.markQueuedOccurrence(job.id, due.runClaim!.token)
+    due = claim(new Date(retryAt))
+    expect(whose(due), 'at the usage limit\'s reset').toBe(LAPTOP)
+    // The one after comes from the clock.
+    store.markJobRun(job.id, true, 'done', undefined, false, due.runClaim!.token)
+    due = claim(new Date(store.getJob(job.id)!.nextRunAt!))
+    expect(whose(due), 'the clock\'s next').toBe('local')
+    store.releaseClaim(job.id, due.runClaim!.token)
+    // Pressed there, then reworded here before it starts: what runs is what was written here.
+    store.triggerJob(job.id, LAPTOP)
+    store.updateJob(job.id, { prompt: 'other words', starter: 'local' })
+    expect(whose(claim()), 'edited while it waits').toBe('local')
   })
 
   it('claims at most `limit` due jobs and skips the jobs it is told it is running', () => {
@@ -804,7 +839,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     const token = store.getJob(job.id)!.runClaim!.token
 
     store.pauseJob(job.id)
-    store.triggerJob(job.id)
+    store.triggerJob(job.id, 'local')
     expect(store.getJob(job.id)).toMatchObject({ state: 'running', enabled: false })
     await (service as any).tick()
     peer.start()

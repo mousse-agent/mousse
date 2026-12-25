@@ -21,6 +21,7 @@ import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import type { RunRecord } from '../../src/mms/run/types'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import { writeTriggerPayload } from '../../src/mms/scheduled/webhookFiles'
 import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
 import { providerResponse } from '../fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from '../fixtures/agent-platform/exactDefinitionRuntime'
@@ -310,7 +311,36 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
     await w.restart()
     const after = scheduler(w)
     after.service.start()
-    after.jobs.triggerJob(job.id)
+    // Its time has come; nobody pressed Run now.
+    after.jobs.updateJob(job.id, { nextRunAt: new Date().toISOString() })
+    await after.tick()
+    return w.ended(threadId)
+  }],
+  ['Run now, on somebody else\'s schedule', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const before = scheduler(w)
+    const job = before.jobs.createJob({ name: 'Report', prompt: 'Write it', schedule: { kind: 'manual' }, threadId, starter: LAPTOP })
+    before.jobs.triggerJob(job.id, starter)
+    await w.restart()
+    const after = scheduler(w)
+    after.service.start()
+    await after.tick()
+    const runs = await w.ended(threadId)
+    expect(after.jobs.getJob(job.id)!.starter, 'the schedule is still whose it was').toBe(LAPTOP)
+    return runs
+  }],
+  ['Resend, on somebody else\'s schedule', async (starter) => {
+    const w = daemonWorld()
+    const threadId = w.thread()
+    const before = scheduler(w)
+    const job = before.jobs.createJob({ name: 'Hook', prompt: 'Handle it', schedule: { kind: 'manual' }, threadId, starter: LAPTOP, webhook: true } as never)
+    before.jobs.updateJob(job.id, { trigger: { webhook: { enabledAt: new Date().toISOString() } } } as never)
+    writeTriggerPayload(w.home, { occurrenceId: 'first', jobId: job.id, receivedAt: new Date().toISOString(), bodyBytes: 2, body: '{}' })
+    before.jobs.resendWebhook(job.id, 'first', starter)
+    await w.restart()
+    const after = scheduler(w)
+    after.service.start()
     await after.tick()
     return w.ended(threadId)
   }],

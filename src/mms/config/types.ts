@@ -110,6 +110,7 @@ export interface ScheduledJobRuntime {
   runClaim?: ScheduledJob['runClaim']
   pendingOccurrence?: ScheduledJob['pendingOccurrence']
   pendingTrigger?: ScheduledJob['pendingTrigger']
+  pressedBy?: ScheduledJob['pressedBy']
   pendingEvent?: ScheduledJob['pendingEvent']
   lastEventRunAt?: ScheduledJob['lastEventRunAt']
   eventLog?: ScheduledJob['eventLog']

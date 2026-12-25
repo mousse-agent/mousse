@@ -33,7 +33,7 @@ import { OwnerReplies } from '../ownerReplies'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
 import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
-import { readStarter, type Starter } from '../../../shared/accessByPerson'
+import { commonStarter, readStarter, type Starter } from '../../../shared/accessByPerson'
 import { requestJournalRows } from '../memory/requestFrames'
 import { mirrorUsage, startTurnMeter, type ReportedUsage, type UsageMirror } from './turnUsage'
 import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochVerdict } from '../memory/contextBudget'
@@ -1103,9 +1103,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }))
       this.chat.republish(id)
     },
-    ownerAnswered: row => {
+    ownerAnswered: (row, actionId, from) => {
       // A chat turn's card outlived its turn: nothing waits on the answer but the result turn.
       if (row.lane === 'chat') return
+      this.workAnsweredInTx(row.id, actionId, starterOfOwner(from))
       this.resetWorkWaitChain(row.id)
     },
     held: () => { this.watchMcp(); this.armDue() },
@@ -13218,7 +13219,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages in the last hour since the owner last wrote. `webhookRooted`: what
    * the thread's own computer, another one (`device`), says of that thread's turn (`webhookWord`).
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; webhookRooted?: true; device?: BotOwnerTurn & { checkedWriters?: readonly string[] }; from?: readonly string[]; starter?: Starter; maxChars?: number }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', `${input.tagged ? 'That bot is gone' : 'The bot that started this thread was deleted'}, so nothing was sent. Ask the user with question_ask if you need an answer.`)
     let name = 'The bot'
@@ -13257,7 +13258,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
         ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
-        starter: input.device ? readStarter(input.device.node) : this.threadStarter(this.host.runs()?.getActiveRun(threadId)?.runId, job),
+        starter: input.device ? commonStarter([input.device.node, ...(input.device.checkedWriters ?? [])].map(readStarter)) : input.starter ?? this.threadStarter(this.host.runs()?.getActiveRun(threadId)?.runId, job),
         ...(input.device ? (input.webhookRooted ? { webhookRooted: true as const } : {}) : this.threadWebhookMark(threadId, this.store.latestJobOn(botId, threadId))), fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
@@ -14232,6 +14233,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { limit: narrowPermissionMode(tapped.limit, now ?? held.limit), ...(tapped.node ? { node: tapped.node } : {}) }
   }
 
+  /** Who a held call's result turn is for: whoever answered its card (`answered_from_json`; absent: this computer). */
+  private resultStarter(origin: BotActivationRow, action: ActionRow): Starter {
+    // Sent on a rule of its schedule, nobody answered.
+    if (action.card_json === null) return origin.trigger.starter
+    if (!action.answered_from_json) return 'local'
+    try {
+      return readStarter((JSON.parse(action.answered_from_json) as { node?: unknown }).node)
+    } catch {
+      return 'unknown'
+    }
+  }
+
   private actionResultInTx(action: ActionRow): void {
     const origin = this.store.activation(action.activation_id)
     if (!origin) return
@@ -14250,7 +14263,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A turn that acts only through a handoff (`handedOnlyAsk`) gives its result turn reading only: that turn's key no
     // longer names the handoff, so it could not be held to that one ask, and owner-wide rights are never its.
     const readOnly = threadsActOf(origin) ? undefined : 'not_owner' as const
-    const trigger: BotActivationTrigger = { starter: origin.trigger.starter, kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}), ...this.webhookMark(origin.id) }
+    const trigger: BotActivationTrigger = { starter: this.resultStarter(origin, action), kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}), ...this.webhookMark(origin.id) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
       id: newActivationId(), botId: action.bot_id, revision: published.revision!, grantDigest: grant.digest, trigger,
@@ -14855,9 +14868,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The owner answers a question work waits on (a tap, a reply on its bubble, or the chat passing on what they wrote
    * there, `by: 'chat'`), inside the caller's transaction: the question is answered, and work that waits on it goes on
    * once a run slot is free (`question_answered`). Work still ending the turn that asked takes the answer when it does
-   * (`advance`). False when the question is no longer open (answered on another device, or withdrawn).
+   * (`advance`). It goes on for `starter`, who answered. False when the question is no longer open (answered on another
+   * device, or withdrawn).
    */
-  answerWorkInTx(questionId: string, answer: BotQuestionAnswer, messageId: string | null): boolean {
+  answerWorkInTx(questionId: string, answer: BotQuestionAnswer, messageId: string | null, starter: Starter): boolean {
     const question = this.store.question(questionId)
     if (!question || question.lane !== 'run') return false
     // Its default not yet carried on with (the work waits for a run slot): the owner's answer takes its place.
@@ -14866,8 +14880,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.store.answerQuestion(questionId, answer, messageId, [question.status])) return false
     if (answer.by !== 'default') this.resetWorkWaitChain(question.activationId)
     // Work that waits goes on once every question it asked is answered: with all their answers at once.
-    if (!this.deliverToRunningWorkInTx(questionId, messageId ?? undefined) && !this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
+    if (this.deliverToRunningWorkInTx(questionId, messageId ?? undefined)) return true
+    this.workAnsweredInTx(question.activationId, questionId, starter)
+    if (!this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
     return true
+  }
+
+  /**
+   * Somebody answered what work waits on (its question, its held call `answered`): it goes on as theirs, and as nobody's
+   * known when it also goes on with an answer another gave, which it has not had yet.
+   */
+  private workAnsweredInTx(workId: string, answered: string, starter: Starter): void {
+    const work = this.store.activation(workId)
+    if (!work) return
+    const others = this.store.unreadWorkQuestions(workId).some((question) => question.id !== answered && question.status === 'answered')
+      || this.store.unreadWorkActions(workId).some((action) => action.id !== answered && action.card_json !== null && action.answered_at !== null)
+    this.store.setStarter(workId, others ? commonStarter([work.trigger.starter, starter]) : readStarter(starter))
   }
 
   /**
@@ -14892,15 +14920,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The owner answers late a work question the bot already went on with its default for, while the work still runs or
    * waits: their row belongs to the work, the answer is kept with the default (`late`), and the work gets it as a note
-   * (its steer), so it can change course. Inside the caller's transaction; false when it can't (not defaulted, read, or
-   * answered late already).
+   * (its steer), so it can change course; work that waits goes on for `starter`, who answered. Inside the caller's
+   * transaction; false when it can't (not defaulted, read, or answered late already).
    */
-  lateWorkAnswerInTx(questionId: string, late: { choice?: string; text?: string; tapped?: true }, messageId: string): boolean {
+  lateWorkAnswerInTx(questionId: string, late: { choice?: string; text?: string; tapped?: true }, messageId: string, starter: Starter): boolean {
     const question = this.store.question(questionId)
     if (!question || question.lane !== 'run' || question.status !== 'defaulted' || question.readAt === null || question.answer?.late) return false
     if (!this.store.lateAnswer(questionId, late, messageId)) return false
     this.resetWorkWaitChain(question.activationId)
     this.store.addWorkNote(question.activationId, question.botId, lateWorkNote(late.choice ?? late.text ?? ''), messageId)
+    if (this.store.activation(question.activationId)?.status !== 'running') this.workAnsweredInTx(question.activationId, questionId, starter)
     return true
   }
 
@@ -14945,7 +14974,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const from = chat ? this.plainAnswerMessageOf(activationId, newest, text) : newest
     if (!from) return { ok: false, text: QUESTION_ANSWERED_ANOTHER_TEXT }
     const answered = this.recorded(row, () => {
-      const done = chat ? this.store.answerQuestion(questionId, { text, by: 'chat' }, from) : this.answerWorkInTx(questionId, { text, by: 'chat' }, from)
+      const done = chat ? this.store.answerQuestion(questionId, { text, by: 'chat' }, from) : this.answerWorkInTx(questionId, { text, by: 'chat' }, from, row.trigger.starter)
       if (done && !chat && !this.ownerBegan(row.id)) this.store.markReadOutside(work.id)
       if (done && receipt) this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, receipt, questionId)
       return done
@@ -17004,7 +17033,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * line. The default waits while a chat turn the owner's own message started is queued or running: that
    * turn may pass on their answer (`question_answer`). One applied after its time says when it was due.
    */
-  private async goWithDefault(question: BotQuestionRow, follow: BotQuestionFollow, now: Date, skipped = false): Promise<boolean> {
+  private async goWithDefault(question: BotQuestionRow, follow: BotQuestionFollow, now: Date, skippedBy?: Starter): Promise<boolean> {
+    const skipped = skippedBy !== undefined
     const choice = follow.default
     if (!choice || (!question.nextAt && !skipped)) {
       this.store.setQuestionNext(question.id, null)
@@ -17020,7 +17050,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (question.lane === 'run') {
       const applied = this.store.db.transaction(() => {
         if (!this.store.defaultQuestion(question.id, answer)) return false
-        if (!this.deliverToRunningWorkInTx(question.id) && !this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
+        if (this.deliverToRunningWorkInTx(question.id)) return true
+        if (skippedBy) this.workAnsweredInTx(question.activationId, question.id, skippedBy)
+        if (!this.store.workQuestionOpen(question.activationId)) this.store.wakeWork(question.activationId)
         return true
       })
       if (applied) this.afterWorkAnswer(question.id)
@@ -17033,7 +17065,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.defaultQuestion(question.id, answer)) return false
       // Not the owner's turn: keyed `question:`, so it can't change their models or memory; it may act on their threads,
       // carrying on what the question was about (`threadsActOf`), held to the device the turn that asked was held to.
-      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId), { starter: this.starterOfId(question.activationId), ...this.webhookMark(question.activationId) })
+      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId), { starter: skippedBy ?? this.starterOfId(question.activationId), ...this.webhookMark(question.activationId) })
       // The line quotes the question: kept with the answer, so forgetting the bubble finds that copy.
       if (!refused) this.store.markDefaultSent(question.id, activationId, line)
       return true
@@ -17051,10 +17083,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * carries on without the answer. With a default the bot named, it goes with that now, as when its time runs out
    * (`goWithDefault`). Without one, the question is answered as skipped (no words, no message): work that waits on it
    * goes on, told it was skipped (`skippedWorkLine`); a chat question just closes, as the chat's turn already ended, and
-   * a thread's question the bot showed closes here only (the thread still has it). Throws `question_closed` or
-   * `question_answered` when it is no longer open.
+   * a thread's question the bot showed closes here only (the thread still has it). What goes on is `starter`'s, who tapped.
+   * Throws `question_closed` or `question_answered` when it is no longer open.
    */
-  async skipQuestion(botId: string, questionId: string): Promise<void> {
+  async skipQuestion(botId: string, questionId: string, starter: Starter): Promise<void> {
     const question = this.store.question(questionId)
     if (!question || question.botId !== botId || !question.messageId) throw new BotEngineError('question_not_found', 'This bot has no such question.')
     if (question.status !== 'open') {
@@ -17062,12 +17094,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
     }
     if (question.follow?.kind === 'default' && question.follow.default) {
-      if (!(await this.goWithDefault(question, question.follow, new Date(this.now()), true))) throw new BotEngineError('question_answered', 'This was already answered.')
+      if (!(await this.goWithDefault(question, question.follow, new Date(this.now()), starter))) throw new BotEngineError('question_answered', 'This was already answered.')
       return
     }
     const skipped: BotQuestionAnswer = { by: 'owner', skipped: true }
     if (question.lane === 'run') {
-      if (!this.store.db.transaction(() => this.answerWorkInTx(question.id, skipped, null))) throw new BotEngineError('question_answered', 'This was already answered.')
+      if (!this.store.db.transaction(() => this.answerWorkInTx(question.id, skipped, null, starter))) throw new BotEngineError('question_answered', 'This was already answered.')
       this.afterWorkAnswer(question.id)
       return
     }

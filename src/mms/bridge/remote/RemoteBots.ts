@@ -1822,7 +1822,7 @@ export function remoteBotMethods(options: {
     method(
       'bots.questions.skip',
       async (p, port, context) => {
-        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string })
+        const { question } = await port.skipQuestion({ botId: botId(p), questionId: p.questionId as string, from: { limit: limitOf(context), node: context.caller.node } })
         return question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
