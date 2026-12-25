@@ -3656,7 +3656,9 @@ export class OrchestratorService extends EventEmitter {
     const ids = [...new Set(holds.flatMap((hold) => [hold.senderThreadId, hold.targetThreadId]))]
     // A sender on another computer has no thread here: its title as it came, and the computer's name (issue #2045).
     const remote = new Map(holds.flatMap((hold) => {
-      const sender = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
+      const node = hold.kind === 'note' ? parseQualifiedId(hold.senderThreadId)?.node : undefined
+      const sender = node ? { title: (hold.payload as AgentNotePayload).senderTitle, computer: this.computerCalled(node) }
+        : hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
       return sender ? [[hold.senderThreadId, `${sender.title || 'An agent'} (on ${sender.computer})`] as const] : []
     }))
     return { chainId: chain.chainId, holdId: holds[0].holdId, used: chain.used, held: holds.length, between: ids.map((id) => ({ threadId: id, title: remote.get(id) ?? this.titleOf(id) ?? null })) }

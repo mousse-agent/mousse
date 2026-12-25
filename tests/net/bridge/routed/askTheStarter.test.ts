@@ -389,6 +389,11 @@ describe('two threads there that write in turns', () => {
     })
     // The Mac keeps what waits for the person here, to hear how they answered.
     await soon(() => expect(waiting()).toHaveLength(holds.length))
+    // The person sees it on the thread, with who asks and where.
+    const name = (t.caller.orchestrator as unknown as { computerCalled(node: string): string }).computerCalled(t.node)
+    const card = () => t.caller.orchestrator.getTurnState(pc.thread.id).chainHold
+    await soon(() => expect(card()).toMatchObject({ holdId: holds[0]!.holdId, held: holds.length }))
+    expect(card()!.between.map((thread) => thread.title)).toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`^Asker \\d+ \\(on ${name}\\)$`)), pc.thread.name]))
     await t.caller.orchestrator.answerChainHold(pc.thread.id, holds[0]!.chainId, 'continue', { holdId: holds[0]!.holdId })
     await soon(() => expect(textsOf(t.caller, pc.thread.id).sort()).toEqual(['Note 0', 'Note 1', 'Note 2', 'Note 3']))
     expect(new Set(notesOf(t.caller, pc.thread.id).map((row) => row.starter))).toEqual(new Set(['local']))
