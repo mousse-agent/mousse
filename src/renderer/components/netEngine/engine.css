@@ -402,3 +402,8 @@
 .engine-allow-block {
   margin-right: auto;
 }
+
+/* Above first-run setup (999), which covers the whole window. */
+.modal-overlay.pair-link-overlay {
+  z-index: 1000;
+}

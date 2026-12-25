@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
+- A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
 - Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
 - With no AI connected, New bot now has a "Connect an AI" button that brings you back to what you typed.
 - Groups from your other devices now show their real names and channels by themselves. Before, each was called something like "Group a1b2c3" until you opened it.
