@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isPersonName, PERSON_NAME_MAX, type PeopleChange, type PersonRow } from '../../../../shared/people'
+import { isPersonName, PERSON_NAME_MAX, type PeopleChange, type PeopleView, type PersonRow } from '../../../../shared/people'
 import { askPeople, isMe, LEVEL_WORDS, useEnds } from '../../../lib/people'
 import { Pencil, Trash2 } from '../../../lib/icons'
 import { errorText } from '../../devices/useDaemonCall'
@@ -10,7 +10,19 @@ import { deliberate, IconButton } from './parts'
 import { levelAnswer, LevelQuestion, type LevelDraft } from './Whose'
 
 const given = ({ level, projects }: PersonRow): LevelDraft => ({ level, ...(level === 'read' ? { projects } : {}) })
-const sameScope = (a: LevelDraft['projects'], b: LevelDraft['projects']) => a === b || (!!a && !!b && a.length === b.length && a.every((id) => b.includes(id)))
+const sameScope = (a: LevelDraft['projects'], b: LevelDraft['projects']) => (a ?? null) === (b ?? null) || (!!a && !!b && a.length === b.length && a.every((id) => b.includes(id)))
+/** Whether both let somebody do the same. */
+export const sameAnswer = (a: LevelDraft, b: LevelDraft): boolean => a.level === b.level && (a.level !== 'read' || sameScope(a.projects, b.projects))
+
+/** Undo takes back its own change only: `take` runs while things are `still` as that change left them. */
+export const undo = (name: string, at: { node?: string }, still: (now: PeopleView) => boolean, take: () => Promise<unknown>, reload: () => void) => ({
+  label: 'Undo',
+  run: () =>
+    void askPeople('people.list', at)
+      .then((now) => (still(now) ? take() : showToast({ key: 'devices-change', message: `${name} was changed since.` })))
+      .catch(() => undefined)
+      .then(reload)
+})
 
 /** What opens under a person's row: what they may do there, their name, what they did, and removing them. */
 export function PersonPanel({ person }: { person: PersonRow }) {
@@ -24,14 +36,14 @@ export function PersonPanel({ person }: { person: PersonRow }) {
   const now = given(person)
   const shown = draft ?? now
   const answer = levelAnswer(shown)
-  const changed = !!draft && !(draft.level === now.level && (draft.level !== 'read' || sameScope(draft.projects, now.projects)))
+  const changed = !!draft && !sameAnswer(draft, now)
   const change: Extract<PeopleChange, { person: string }> | undefined = removing ? { person: person.id, level: 'off' } : changed && answer ? { person: person.id, ...answer } : undefined
   const ends = useEnds(change, node)
   // Off, with nothing it would end: there is nothing to say first.
   const plain = !removing && change?.level === 'off' && ends === ''
   const at = node ? { node } : {}
 
-  const run = async (work: () => Promise<unknown>, message: string, undo?: PeopleChange) => {
+  const run = async (work: () => Promise<unknown>, message: string, back?: PeopleChange, still?: (now: PersonRow) => boolean) => {
     setBusy(true)
     setError('')
     try {
@@ -41,7 +53,17 @@ export function PersonPanel({ person }: { person: PersonRow }) {
       showToast({
         key: 'devices-change',
         message,
-        ...(undo ? { action: { label: 'Undo', run: () => void askPeople('people.change', { ...at, ...undo }).then(reload, () => undefined) } } : {})
+        ...(back && still
+          ? {
+              action: undo(
+                person.name,
+                at,
+                (now) => now.people.some((one) => one.id === person.id && still(one)),
+                () => askPeople('people.change', { ...at, ...back }),
+                reload
+              )
+            }
+          : {})
       })
     } catch (cause) {
       setError(errorText(cause))
@@ -52,12 +74,13 @@ export function PersonPanel({ person }: { person: PersonRow }) {
     }
   }
   const save = () => {
-    if (!change) return
-    void run(() => askPeople('people.change', { ...at, ...change }), `${person.name}: ${LEVEL_WORDS[change.level!]}`, {
-      person: person.id,
-      level: person.level,
-      ...(person.level === 'read' ? { projects: person.projects } : {})
-    })
+    if (!change || !answer) return
+    void run(
+      () => askPeople('people.change', { ...at, ...change }),
+      `${person.name}: ${LEVEL_WORDS[answer.level]}`,
+      { person: person.id, ...now },
+      (one) => sameAnswer(one, answer)
+    )
   }
   const remove = () =>
     void run(async () => {
@@ -82,7 +105,7 @@ export function PersonPanel({ person }: { person: PersonRow }) {
                 name={person.name}
                 onName={(name) => {
                   setNaming(false)
-                  if (name) void run(() => askPeople('people.change', { ...at, person: person.id, name }), `${person.name} is ${name} now`, { person: person.id, name: person.name })
+                  if (name) void run(() => askPeople('people.change', { ...at, person: person.id, name }), `${person.name} is ${name} now`, { person: person.id, name: person.name }, (one) => one.name === name)
                 }}
               />
             ) : (

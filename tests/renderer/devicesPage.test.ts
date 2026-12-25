@@ -4,10 +4,11 @@
  * device is said to be when it is let in, what a person may do, what Remove takes, turning off the last way, and pairing
  * by a link or a code. How the page looks is checked in the app. The daemon is stubbed at `platformRequest`.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AccessAsk, AccessHere, AccessThere, DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
+import type { PersonRow } from '../../src/shared/people'
 import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { useUpdateStore } from '../../src/renderer/stores/updateStore'
@@ -16,6 +17,7 @@ import { button, click, daemon, device, flush, LINK, mount, part, person, soon, 
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AskHost } = await import('../../src/renderer/components/netEngine/AskHost')
+const { dismissToast, ToastHost } = await import('../../src/renderer/components/ui/Toast')
 const { BugReportDialogHost } = await import('../../src/renderer/components/bugReports/BugReportDialog')
 
 afterEach(unmount)
@@ -266,6 +268,56 @@ describe('a person', () => {
     expect(d.called('people.change')).toEqual([])
     await click(radio('Off'))
     expect(d.called('people.change')).toEqual([{ person: 'p1', level: 'off' }])
+  })
+
+  // Another window changes them between a change here and its Undo.
+  const undoing = async (after: PersonRow, meanwhile: Partial<PersonRow>, change: (land: () => void) => Promise<void>) => {
+    const others = [person('p1', 'Ravi', ['n2', 'n3'], { level: 'full' }), person('p2', 'Asha', [], { level: 'read' })]
+    const d = daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Laptop' }), device({ node: 'n3', name: 'Tower' })] }, {}, { others })
+    await mount(createElement(Fragment, null, createElement(EngineDevicesSection), createElement(ToastHost)))
+    const now = (one: PersonRow) =>
+      void others.splice(0, others.length, ...others.map((other) => (other.id === one.id ? one : { ...other, devices: other.devices.filter(({ device }) => !one.devices.some((mine) => mine.device === device)) })))
+    await change(() => now(after))
+    const asked = d.called('people.change').length + d.called('people.place').length
+    now({ ...after, ...meanwhile })
+    await click(button('Undo'))
+    const said = text().includes('was changed since.')
+    act(() => dismissToast())
+    return { said, sent: [...d.called('people.change'), ...d.called('people.place')].slice(asked) }
+  }
+  const lower = async (land: () => void) => {
+    await click(row('Ravi'))
+    await click(radio('Read-only'))
+    await click(tick('All projects'))
+    land()
+    await click(button('Save'))
+  }
+  const rename = async (land: () => void) => {
+    await click(row('Ravi'))
+    await click(button('Rename Ravi'))
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="New name for Ravi"]')
+    await type(field, 'Sam')
+    land()
+    await act(async () => void field!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await flush()
+  }
+  const give = async (land: () => void) => {
+    await click(pill('Laptop'))
+    await click(document.querySelector<HTMLElement>('button[title="Say whose Laptop is"]'))
+    await whose({ name: 'Asha' }, part('Whose is Laptop?'))
+    land()
+    await click(button('Save'))
+  }
+  const ravi = (fields: Partial<PersonRow>) => person('p1', 'Ravi', ['n2', 'n3'], { level: 'full', ...fields })
+  it.each<[string, (land: () => void) => Promise<void>, PersonRow, Partial<PersonRow>, unknown]>([
+    ['a level', lower, ravi({ level: 'read' }), { level: 'off' }, { person: 'p1', level: 'full' }],
+    ['a level, by the projects', lower, ravi({ level: 'read' }), { projects: ['app'] }, { person: 'p1', level: 'full' }],
+    ['a name', rename, ravi({ name: 'Sam' }), { name: 'Samir' }, { person: 'p1', name: 'Ravi' }],
+    ['whose a device is', give, person('p2', 'Asha', ['n2']), { level: 'off' }, { device: 'n2', whose: 'p1' }]
+  ])('Undo of %s takes back that change only: nothing once somebody else changed them', async (_what, change, after, meanwhile, back) => {
+    expect(await undoing(after, {}, change)).toEqual({ said: false, sent: [back] })
+    unmount()
+    expect(await undoing(after, meanwhile, change)).toEqual({ said: true, sent: [] })
   })
 
   it('goes with every device, after it was asked', async () => {
