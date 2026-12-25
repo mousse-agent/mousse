@@ -231,6 +231,36 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.orch.getTurnState(w.thread.id).phase).not.toBe('streaming')
   })
 
+  it('a prepared thread is loaded without a turn and stays for five minutes after the last call, past the cap on idle threads', async () => {
+    const w = world()
+    await w.send('first')
+    await w.settled('first turn')
+    w.sweepIdle()
+    expect(w.loaded()).toBe(false)
+    const residency = w.d.orch.residency
+    residency.maxIdleLoaded = 0
+    w.d.orch.prepareThread(w.thread.id)
+    await waitFor(() => w.loaded(), 'prepared')
+    w.advance(4 * MINUTE)
+    expect(residency.sweepNow()).toEqual([])
+    // The last reply was played: the time starts again.
+    w.d.orch.prepareThread(w.thread.id)
+    await w.d.orch.ensureSessionLoaded(w.thread.id)
+    w.advance(5 * MINUTE - 1)
+    expect(residency.sweepNow()).toEqual([])
+    w.advance(1)
+    expect(residency.sweepNow()).toEqual([w.thread.id])
+    // Nothing was sent, and a thread that is gone is not made.
+    expect(w.adapter.prompts).toEqual(['first'])
+    expect(w.onDisk()).toEqual(['user:first', 'assistant:reply to first'])
+    w.d.orch.prepareThread('no-such-thread')
+    expect(w.d.orch.hasSession('no-such-thread')).toBe(false)
+    // Nor is an archived one loaded.
+    w.d.store.setThreadArchived(w.thread.id, true)
+    w.d.orch.prepareThread(w.thread.id)
+    expect(residency.isHeld(w.thread.id)).toBe(false)
+  })
+
   it('one sweep releases a bounded number of threads, and the next ones the rest', () => {
     const loaded = new Set(Array.from({ length: MAX_RELEASES_PER_SWEEP * 2 + 1 }, (_, i) => `thread-${i}`))
     let clock = 0

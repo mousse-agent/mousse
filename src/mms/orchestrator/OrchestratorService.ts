@@ -167,7 +167,7 @@ import { stableStringify } from '../run/json'
 import { toolArgsDigest } from '../run/tools/argsDigest'
 import { closeStaleActivity, cutOffActivityOf, formatRestartNote, isOpenActivityRow, RESTART_INTERRUPTED_TEXT, RESTART_UNSENT_TEXT } from '../run/restartNote'
 import { continuingLine, RESTART_SOURCE } from '../run/restartContinuation'
-import { ThreadResidency } from './ThreadResidency'
+import { PREPARED_HOLD_MS, ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
 import type { ContinuationInfo, MovedCommandEvent, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
 import { readCommandOutput, type CommandEnd } from '../harness/commandOutput'
@@ -10249,6 +10249,24 @@ export class OrchestratorService extends EventEmitter {
     } catch {
       // Nothing to warm: the turn resolves its selection again and says what is wrong.
     }
+  }
+
+  /**
+   * Someone is about to talk to the thread (voice chat opened on it, or its last reply was just played): what a turn's
+   * setup would read or start is made ready now, and stays for `PREPARED_HOLD_MS`; each call starts that time again. It
+   * sends no message and calls no model, returns at once and never fails: a turn that comes first, or finds something
+   * not ready, does it itself as before. `instanceId`: the agent a bot's chat runs on, which its thread does not say.
+   */
+  prepareThread(threadId: string, instanceId?: string): void {
+    const thread = this.threadStore?.getThread(threadId)
+    if (!thread || thread.archivedAt || this.lifecycle.stopping) return
+    this.residency.hold(threadId, PREPARED_HOLD_MS)
+    const directory = this.resolveThreadDir(threadId)
+    if (directory) void new ThreadJournal(directory, { readOnly: true }).readAhead()
+    if (instanceId) this.harness.warm(instanceId, threadId)
+    void this.ensureSessionLoaded(threadId).then((session) => {
+      if (!instanceId) this.warmTurnProvider(session, '')
+    }).catch(() => undefined)
   }
 
   /** The instance serving the thread's selected model, disabled ones included (work already running). */
