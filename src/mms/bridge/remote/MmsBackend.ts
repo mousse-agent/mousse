@@ -18,6 +18,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
 import { isPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import type { ModelOverride } from '../../../shared/providerInstances'
 import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
@@ -231,7 +232,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   }
   /**
    * `threads.create` for an agent on another of the user's computers (a routed call marked as an agent's, `remoteAgent.ts`):
-   * the thread records the agent that started it and is held to `permissionMode` from the start. Only the owner's routed
+   * the thread records the agent that started it and has `permissionMode` from the start. Only the owner's routed
    * API calls it; a phone's call never carries the mark (`dto.ts` takes exact keys, and `executeFor` refuses it).
    */
   async createThreadForAgent(
@@ -382,14 +383,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // A read-only subagent works in the project's own folder, never a worktree of its own.
     if (started?.readOnly) create.worktreeEnabled = false
     const project = typeof create.projectId === 'string' ? this.services.projects.getProject(create.projectId) : undefined
-    if (caller && !started && project?.threadDefaults) {
-      create.rememberedChoices = true
-      const mode = project.threadDefaults.permissionMode
-      if (create.permissionMode === undefined && isPermissionMode(mode)) {
-        create.permissionMode = mode
-      }
-    }
-    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
+    if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
+    const defaultMode = create.permissionMode === undefined ? project?.threadDefaults?.permissionMode : undefined
+    const newThreadMode = started?.permissionMode ?? (isPermissionMode(defaultMode) ? defaultMode : undefined)
+    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}), ...(newThreadMode ? { newThreadMode } : {}) }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
     // A thread an agent of the device started holds who started it and its mode from this same write on. It starts in the
@@ -402,7 +399,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       result.thread.id,
       {
         startedFrom: { node: caller.node, ...(typeof startedFromProjectId === 'string' ? { projectId: startedFromProjectId } : {}), ...(agent ? { agent } : {}) },
-        ...(started ? { permissionMode: started.permissionMode } : {}),
         // A read-only subagent of another computer's agent: held to the read-only tools in its project's folder, as a
         // read-only subagent here is in its parent's (`OrchestratorService.restoreDelegatedWorkspace`). With no project
         // there is no folder to hold it in, and its turn is refused (`read_only_needs_folder`) rather than run with every tool.
@@ -652,7 +648,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     await s.providerAuth.init()
     const settings = s.settings.get()
     const project = threadId ? s.threads.getThread(threadId)?.projectId : projectId
-    const projectPath = project ? s.projects.getProject(project)?.path : undefined
+    const projectRow = project ? s.projects.getProject(project) : undefined
+    const projectPath = projectRow?.path
     // Read together: skills are optional and must not hold back the models or the permission rules.
     let timer: ReturnType<typeof setTimeout> | undefined
     const skillsLate = new Promise<undefined>((resolve) => {
@@ -677,8 +674,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       providers: providers ?? [],
       defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
-      // What a turn written from here runs in, in a thread that has no mode of its own.
-      permission: { defaultMode: normalizePermissionMode(settings.permissions?.defaultMode) },
+      // What a new thread written from here starts with: this computer's default mode, or for a new chat in a project the
+      // project's own when it has one.
+      permission: { defaultMode: normalizePermissionMode((threadId ? undefined : projectRow?.threadDefaults?.permissionMode) ?? settings.permissions?.defaultMode) },
       ...(skills ? { skills } : {}),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({
         name: command.name,

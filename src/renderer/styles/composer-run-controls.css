@@ -306,11 +306,6 @@
   opacity: 1;
 }
 
-/* A mode the thread's computer is still applying: the picked mode, dimmed until that computer answers. */
-.composer-icon-btn.composer-permission-chip[aria-busy='true'] {
-  opacity: 0.5;
-}
-
 .composer-permission-chip:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
@@ -341,7 +336,7 @@
   transition: background 0.12s;
 }
 
-.composer-permission-mode:hover:not(.is-disabled) {
+.composer-permission-mode:hover {
   background: var(--ui-hover);
 }
 
@@ -359,11 +354,6 @@
   outline: none;
   box-shadow: var(--ui-specular);
   background-image: var(--ui-focus-layer);
-}
-
-.composer-permission-mode.is-disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 /* The icon sits on the name's line. */
@@ -397,6 +387,14 @@
   flex: 0 0 14px;
   justify-content: center;
   margin-top: 2px;
+}
+
+.composer-permission-stays {
+  margin: 0;
+  padding: 6px var(--ui-menu-row-x) 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
 }
 
 /* The run menu (Settings' reasoning picker): the shared menu material with even padding.

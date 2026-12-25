@@ -7,11 +7,12 @@ import type { RpcContext } from '../../src/mms/net/contracts'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { registerSpeechHostMethods } from '../../src/mms/speech/registerSpeechHostMethods'
+import { validateSpeechRemoteParams } from '../../src/mms/speech/registerSpeechRemoteMethods'
 import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
 import { useComputersStore } from '../../src/renderer/lib/computers'
-import { fetchRemoteSpeechOptions, remoteSpeechCall, sendRecording, speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { fetchRemoteSpeechOptions, remoteSpeechCall, sendRecording, speakOnRemoteComputer, warmRemoteDictation } from '../../src/renderer/speech/remoteSpeechClient'
 import { useSpeechCatalogue, useVoiceChoice, voicesThere, type Catalogue, type VoiceChoice } from '../../src/renderer/speechModels/speechCatalogue'
 import { DEFAULT_SPEECH_PREFERENCES, parseSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel, type SpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../../src/renderer/speechRelay/phoneSpeechJobs'
@@ -250,6 +251,41 @@ describe('a computer from before requests named a model', () => {
     expect(await remoteSpeechCall(STUDIO, 'speech.speak', { text: 'Hello.', speed: 1.5 })).toMatchObject({ ok: true })
     expect(await remoteSpeechCall(STUDIO, 'speech.warm', { kind: 'readAloud' })).toEqual({ ok: true })
     expect(there.ran).toEqual(['kokoro-82m af_heart', 'warm kokoro-82m'])
+  })
+})
+
+describe('getting the dictation model of another computer ready', () => {
+  it('goes only through a service that asks that computer first: it carries a field an older service refuses', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request: async (_method: string, call: Record<string, unknown>) => (calls.push(call), { ok: true }) } }
+    warmRemoteDictation(STUDIO)
+    await remoteSpeechCall(STUDIO, 'speech.warm', { kind: 'readAloud' })
+    await remoteSpeechCall(STUDIO, 'speech.options', { kind: 'dictation' })
+    expect(calls.map((call) => [call.method, call.asksFirst])).toEqual([['speech.warm', true], ['speech.warm', undefined], ['speech.options', undefined]])
+    // What the window sends is what this service takes; one from before knows no such field.
+    expect(() => validateSpeechRemoteParams('speech.remote.call', calls[0])).not.toThrow()
+    expect(() => validateSpeechRemoteParams('speech.remote.call', { ...calls[0], another: true })).toThrow()
+  })
+
+  it('is called off when another computer is chosen before it went out, and by nothing else', async () => {
+    const calls: Array<{ method: string; requestId: string }> = []
+    let answer: (value: unknown) => void = () => undefined
+    ;(window as unknown as { mousse: unknown }).mousse = {
+      platformRequest: {
+        request: (method: string, { requestId }: { requestId: string }) => {
+          calls.push({ method, requestId })
+          return method === 'speech.remote.call' ? new Promise((resolve) => (answer = resolve)) : Promise.resolve({ ok: true })
+        }
+      }
+    }
+    const change = (patch: Partial<SpeechPreferences>) => useSpeechPreferences.setState(({ preferences }) => ({ preferences: { ...preferences, ...patch } }))
+    change({ dictationNode: STUDIO })
+    warmRemoteDictation(STUDIO)
+    change({ speed: 2 })
+    expect(calls.map(({ method }) => method)).toEqual(['speech.remote.call'])
+    change({ dictationNode: 'node_mac' })
+    expect(calls).toEqual([calls[0], { method: 'speech.remote.cancel', requestId: calls[0]!.requestId }])
+    answer({ ok: false, code: 'failed', error: 'cancelled' })
   })
 })
 

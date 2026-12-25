@@ -7,6 +7,7 @@ import {
   SPEECH_REMOTE_PROGRESS_EVENT,
   SPEECH_WHERE_MAX,
   type PhoneSpeechMethod,
+  type PhoneSpeechOptions,
   type SavedSpeechComputer,
   type SpeechComputerNow,
   type SpeechRemoteMethod
@@ -20,6 +21,7 @@ import {
 } from '../bridge/routed/computerErrors'
 import type { BridgeClient, PeerDirectory } from '../bridge/peers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
+import { refusal } from './SpeechRelay'
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{4,64}$/
 const ALLOWED_SPEECH_METHODS = new Set<string>(Object.values(PHONE_SPEECH_METHODS))
@@ -143,6 +145,12 @@ function speechError(error: unknown, computer: ComputerRef, method: PhoneSpeechM
   return words ? new DomainRpcError(said.code, words, said.details) : said
 }
 
+/** Whether a computer's options say a dictation warm-up leaves a running dictation alone. */
+function warmKeepsListening(answer: unknown): boolean {
+  const offer = answer as Partial<PhoneSpeechOptions> | null
+  return offer?.ok === true && offer.kind === 'dictation' && offer.warmKeepsListening === true
+}
+
 interface ActiveCall {
   controller: AbortController
   client: BridgeClient
@@ -171,13 +179,16 @@ export function validateSpeechRemoteParams(
       throw new DomainRpcError('invalid_params', 'Name the computers to look for')
     return params
   }
-  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId'])
+  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId', 'asksFirst'])
   if (typeof params.node !== 'string' || !params.node.trim() || params.node.length > 128)
     throw new DomainRpcError('invalid_params', 'Choose a computer')
   if (typeof params.method !== 'string' || !ALLOWED_SPEECH_METHODS.has(params.method))
     throw new DomainRpcError('invalid_params', 'Not a supported remote speech method')
   if (params.requestId !== undefined && (typeof params.requestId !== 'string' || !REQUEST_ID.test(params.requestId)))
     throw new DomainRpcError('invalid_params', 'Invalid speech request id')
+  // Says nothing here: a window sends it so that a service from before `warmKeepsListening` refuses the call.
+  if (params.asksFirst !== undefined && params.asksFirst !== true)
+    throw new DomainRpcError('invalid_params', 'Invalid speech request')
   let validatedParams: Record<string, unknown>
   try {
     validatedParams = validatePhoneSpeechParams(params.method, params.params ?? {})
@@ -285,6 +296,18 @@ export function registerSpeechRemoteMethods(
             : null
 
         try {
+          if (speechMethod === PHONE_SPEECH_METHODS.warm && speechParams.kind === 'dictation') {
+            // An older Mousse stops a dictation that runs there with another model. The answer counts only for the
+            // connection it came on, since a computer that comes back may be older: from here to the call nothing waits.
+            const { connection: askedOn } = client
+            const offer = await client.rpc(PHONE_SPEECH_METHODS.options, { kind: 'dictation' }, {
+              id: newId('rpc'),
+              deadlineMs: deadlineFor(PHONE_SPEECH_METHODS.options),
+              signal
+            })
+            if (!warmKeepsListening(offer) || signal.aborted || client.state() !== 'open' || client.connection !== askedOn)
+              return refusal('unavailable', `${computer.name} did not say that its dictation goes on while a model loads.`)
+          }
           const answer = await client.rpc(speechMethod, speechParams, {
             id: rpcId,
             ...(capability.mutating ? { idem: randomUUID() } : {}),

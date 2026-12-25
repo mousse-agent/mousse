@@ -77,7 +77,7 @@ describe('a bot answers for the threads it started', () => {
     const paused = new Set<string>()
     d.orch.setBotSupervision((botId) => (names[botId] && !paused.has(botId) ? { name: names[botId]! } : undefined))
     const job = d.store.createThread('Fix login', project.id, undefined, { createdByThreadId: chats.b1.id, startedByBot: { botId: 'b1', name: 'alpha' } })
-    d.orch.setThreadPermissionMode(job.id, 'full')
+    d.store.updateThreadMeta(job.id, { permissionMode: 'full' })
     const child = d.store.createThread('Child', project.id, undefined, { lineage: { parentThreadId: job.id, rootThreadId: job.id, relationship: 'subagent' } })
     let sends = 0
     /** A run working in `threadId`, started by a person (`gui`) or not (`internal`), in `mode`. */
@@ -111,7 +111,7 @@ describe('a bot answers for the threads it started', () => {
     expect(w.d.engine.approvals.get(asked.requestId)).toMatchObject({ status: 'answered', answeredBy: { kind: 'agent' } })
     expect(w.rows(w.job.id).some((row) => row.role === 'system' && /^Approved by alpha \(the bot that started this thread\)/.test(String(row.content)))).toBe(true)
     // Once the owner narrows the thread to Auto-accept edits, a command is above it; an edit is not.
-    w.d.orch.setThreadPermissionMode(w.job.id, 'accept_edits')
+    w.d.store.updateThreadMeta(w.job.id, { permissionMode: 'accept_edits' })
     const command = w.ask(w.job.id, tag('command'))
     expect(w.answer('b1', w.job.id, command.requestId, { permission: 'allow' })).toEqual({ ok: false, reason: 'mode_forbids' })
     const edit = w.ask(w.job.id, tag('edit'))

@@ -3,7 +3,7 @@ import type { BotThreadRole } from '../../shared/bots/personal/authority'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../shared/harness/tools'
 import type { Enforceability, HarnessCaps, HarnessError, RunPolicy, TurnOrigin } from '../../shared/harness/types'
 import { stableStringify } from '../run/json'
-import { supportedPermissionModes, type PermissionMode } from '../../shared/permissionMode'
+import { missingPermissionMode, supportedPermissionModes, type PermissionMode } from '../../shared/permissionMode'
 
 /**
  * Capability readers for the keys the gateway adds to the run engine's eight (SPEC §13.2: every
@@ -33,14 +33,6 @@ export function toolControlLevel(caps: Partial<Pick<HarnessCaps, 'toolControl'>>
  */
 export function botControlLevel(caps: Partial<Pick<HarnessCaps, 'botControl'>>): HarnessCaps['botControl'] {
   return caps.botControl ?? 'none'
-}
-
-/**
- * Whether the agent has an auto mode of its own that a thread set to Auto runs in. Caps without the key
- * read as `false`: the thread then runs as Auto-accept edits.
- */
-export function autoPermissionModeAvailable(caps: Partial<Pick<HarnessCaps, 'autoPermissionMode'>>): boolean {
-  return caps.autoPermissionMode === true
 }
 
 /** Whether turn and cost budgets hold on the instance. Caps without the key read as `unsupported`. */
@@ -255,7 +247,10 @@ export function mapNeutralTools(
   return unmapped.length ? { ok: false, unmapped } : { ok: true, names }
 }
 
-/** The typed refusal of a turn whose permission mode the instance cannot enforce. */
+/**
+ * The one refusal of a permission mode the model's agent doesn't have: making a thread, forking it, changing its model,
+ * and a turn. `supportedModes` says which modes it has.
+ */
 export function permissionModeRefusal(message: string, supported: readonly PermissionMode[], instanceId?: string): HarnessError & { code: 'permission_mode_unenforceable' } {
   return { code: 'permission_mode_unenforceable', message, supportedModes: [...supported], ...(instanceId ? { instanceId } : {}) }
 }
@@ -272,7 +267,5 @@ export function checkPermissionMode(caps: Partial<Pick<HarnessCaps, 'toolControl
   if (mode === undefined) return { ok: true }
   const supported = supportedPermissionModes(caps)
   if (supported.includes(mode)) return { ok: true }
-  if (mode === 'auto' && toolControlLevel(caps) !== 'uncontrolled' && !autoPermissionModeAvailable(caps))
-    return { ok: false, error: permissionModeRefusal(`${agent} has no auto mode any more, so this turn cannot go on in Auto. Send the message again: a new turn runs as Auto-accept edits.`, supported, instanceId) }
-  return { ok: false, error: permissionModeRefusal(`${agent} approves tools itself; set this thread to Full access or pick another agent.`, supported, instanceId) }
+  return { ok: false, error: permissionModeRefusal(missingPermissionMode(agent, mode, supported), supported, instanceId) }
 }

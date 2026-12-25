@@ -13,7 +13,7 @@ import type { LlmProviderOption } from '../../src/shared/settings'
 import type { Project, ScheduledJob } from '../../src/shared/types'
 import type { Thread } from '../../src/shared/types'
 import { openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
-import { heldPermissionMode, newDraft, validateDraft, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
+import { holdsMode, newDraft, threadModeOf, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
 
 const openThread = vi.hoisted(() => vi.fn(async (_threadId: string) => undefined))
 vi.mock('../../src/renderer/lib/openThread', () => ({ openThread }))
@@ -54,14 +54,13 @@ function job(patch: Partial<ScheduledJob> = {}): ScheduledJob {
 }
 
 describe('job draft', () => {
-  it('holds May to the mode the person holds, and checks only a mode being chosen now', () => {
+  it('holds a mode only for a job that opens a thread for each run, and names its thread\'s for the others', () => {
     const asking = { ...catalog, threads: [{ id: 't2', name: 'Strict', projectId: 'p1', permissionMode: 'ask' }] as unknown as ScheduledCatalog['threads'] }
-    expect(heldPermissionMode(newDraft(), catalog)).toEqual({ mode: 'accept_edits', exact: true })
-    expect(heldPermissionMode({ ...newDraft(), projectId: 'p1', threadId: 't2' }, asking)).toEqual({ mode: 'ask', exact: true })
-    expect(heldPermissionMode({ ...newDraft(), projectId: 'p1', workspaceKind: 'worktree', worktreePath: '/wt' }, catalog)).toEqual({ mode: 'ask', exact: false })
-    const draft = { ...newDraft(), prompt: 'x', permissionMode: 'full' as const }
-    expect(validateDraft(draft, { hasWebhook: false, requireName: false }).permission).toBeUndefined()
-    expect(validateDraft(draft, { hasWebhook: false, requireName: false, held: 'ask' }).permission).toMatch(/Full access is wider than Ask before acting/)
+    expect(holdsMode(newDraft())).toBe(true)
+    const inThread = { ...newDraft(), projectId: 'p1', threadId: 't2' }
+    expect([holdsMode(inThread), threadModeOf(inThread, asking)]).toEqual([false, 'ask'])
+    const inWorktree = { ...newDraft(), projectId: 'p1', workspaceKind: 'worktree' as const, worktreePath: '/wt' }
+    expect([holdsMode(inWorktree), threadModeOf(inWorktree, catalog)]).toEqual([false, undefined])
   })
 })
 

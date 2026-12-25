@@ -98,11 +98,6 @@ export interface ApprovalContext {
    * offered or made.
    */
   permissionMode?: PermissionMode
-  /**
-   * The mode a rule is checked against: the run's mode, or the thread's own when that is stricter now (a change
-   * applies to the next turn, but a rule pauses at once). Defaults to the run's mode, else the strictest.
-   */
-  currentMode?: PermissionMode
   /** The run's approvals policy: a standing rule only answers where the run asks (`ask`). */
   approvals: RunPolicy['approvals']
   /** A person started the turn (`startedByPerson`): the only kind of turn a standing rule may answer or be offered in. */
@@ -422,7 +417,7 @@ export class UserQuestionService extends EventEmitter {
       const eligible = Boolean(context?.runId && fingerprint && !approval.reason && !approval.helper && context.approvals === 'ask' && context.startedByPerson && context.permissionMode)
       if (eligible && context && fingerprint) {
         try {
-          const rule = binding.store.matchRule(threadId, approval.permissionKey, fingerprint, context.currentMode ?? context.permissionMode ?? 'ask')
+          const rule = binding.store.matchRule(threadId, approval.permissionKey, fingerprint, context.permissionMode ?? 'ask')
           const allow = approval.options.find((option) => option.decision === 'allow' && option.scope !== 'always')
           const first = questions[0]
           if (rule && allow && first) {

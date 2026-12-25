@@ -101,7 +101,7 @@ async function running(mms: MousseMainService, threadId: string, starter: 'local
 /** A thread on the PC with a running turn, and what its agent does. */
 async function starterThread() {
   const project = t.caller.projects.openProject(repo)
-  const thread = t.caller.threads.createThread(`Starter ${++seq}`, project.id, project.path, { permissionMode: 'auto' } as never)
+  const thread = t.caller.threads.createThread(`Starter ${++seq}`, project.id, project.path, { permissionMode: 'accept_edits' } as never)
   const runId = await running(t.caller, thread.id)
   const agent = agentOf(t.caller, thread.id, runId)
   /** A thread it starts on the Mac, that thread's first turn, which goes on until `end`, and the turn's agent. */
@@ -118,6 +118,9 @@ async function starterThread() {
   }
   return { thread, runId, ...agent, launch }
 }
+
+/** The two computers are two people's here: one person's devices ask for each other. */
+const twoPeople = () => vi.spyOn(t.owner.runEngine.store, 'sameStarter').mockImplementation((a, b) => a === b)
 
 const notesOf = (mms: MousseMainService, threadId: string) =>
   mms.runEngine.inbox.listForThread(threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
@@ -178,6 +181,7 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('is gone in a turn a person there started, and back in the next one from the PC', async () => {
+    twoPeople()
     const pc = await starterThread()
     const mac = await pc.launch()
     const listed = (runId: string) => {
@@ -200,6 +204,7 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('is not there for either of them when a person there wrote the thread\'s first turn', async () => {
+    twoPeople()
     const pc = await starterThread()
     const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
     expect(made.refused).toBeUndefined()
@@ -213,6 +218,7 @@ describe('a thread asks the thread on another computer that started it', () => {
   }, 60_000)
 
   it('nor when the PC\'s first turn was cancelled before it ran', async () => {
+    twoPeople()
     const pc = await starterThread()
     const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
     expect(made.refused).toBeUndefined()

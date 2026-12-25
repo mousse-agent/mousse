@@ -1105,8 +1105,8 @@
     "security": "f1257d2ae9d126db"
   },
   "thread.fork": {
-    "version": 5,
-    "digest": "6ae0cda4e4539ab2",
+    "version": 6,
+    "digest": "1f73b8863c46a436",
     "security": "1752fa5bd745efcc"
   },
   "thread.handedFile": {
@@ -1185,8 +1185,8 @@
     "security": "926c4af141d1208d"
   },
   "threads.create": {
-    "version": 9,
-    "digest": "e527686effbf1f0f",
+    "version": 10,
+    "digest": "e4bec510a09625f7",
     "security": "38223490f704a80a"
   },
   "threads.delete": {
@@ -1278,11 +1278,6 @@
     "version": 1,
     "digest": "02002d946d9ae691",
     "security": "ceacd93869361a7a"
-  },
-  "threads.setPermissionMode": {
-    "version": 5,
-    "digest": "d0b8e6466145d37f",
-    "security": "926c4af141d1208d"
   },
   "threads.settleParentMessage": {
     "version": 1,
