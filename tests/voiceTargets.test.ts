@@ -496,6 +496,22 @@ describe('a bot: one turn, one answer', () => {
   })
 })
 
+it('words that waited go as they are written when they go, and those that did not go as given', async () => {
+  vi.stubGlobal('window', { mousse: { queue: { onUpdated: () => () => {} } } })
+  useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [] })
+  const send = vi.fn<VoiceTarget['send']>(async () => {})
+  const target = createThreadVoiceTarget(useAppStore, 'thread', send)
+  const waits = Promise.withResolvers<void>()
+  let name = 'Mousse'
+  const write = () => `Open ${name}`
+  const sent = target.send(write(), { requestId: 'a', after: waits.promise, write })
+  name = 'moose'
+  waits.resolve()
+  await sent
+  await target.send('Open Mousse', { requestId: 'b', write })
+  expect(send.mock.calls.map(([text]) => text)).toEqual(['Open moose', 'Open Mousse'])
+})
+
 describe('words refused after they held an answer back', () => {
   it.each([
     { late: 'before its turn ends', steps: ['row', 'end', 'refuse'], ends: ['t1', 't1'] },

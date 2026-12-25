@@ -828,7 +828,7 @@ export class VoiceSession {
       const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
         // Only now, so that "wait" and "okay" are known as they were said, and with the names as they are listed at this moment.
-        await this.target.send(writeVoiceNames(words), { spoken: true, requestId: id, ...(after ? { after } : {}) })
+        await this.target.send(writeVoiceNames(words), { spoken: true, requestId: id, ...(after ? { after, write: () => writeVoiceNames(words) } : {}) })
         this.turn.apply({ type: 'saved', id })
         for (const reply of this.untilSent) {
           reply.suppressed = true

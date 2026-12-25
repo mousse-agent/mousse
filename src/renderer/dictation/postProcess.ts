@@ -186,20 +186,21 @@ function distinctCasing(term: string): boolean {
  * its listed casing ("posthog" → "PostHog"), on whole words only, case-insensitively. Words of a
  * phrase may be split by spaces or hyphens. Longer phrases win. Punctuation around a match stays.
  * One pass over the words, so any list size works. `learned` terms come after `vocabulary` and replace their "sounds
- * like" spellings only.
+ * like" spellings only; `used` gets the place in `learned` of each one written.
  */
 export function applyVocabularyReplacements(
   text: string,
   vocabulary: readonly DictationVocabularyTerm[],
-  learned: readonly DictationVocabularyTerm[] = []
+  learned: readonly DictationVocabularyTerm[] = [],
+  used?: (index: number) => void
 ): string {
-  const byPhrase = new Map<string, string>()
+  const byPhrase = new Map<string, { term: string; learned?: number }>()
   let longest = 0
-  const add = (phrase: string, term: string): void => {
+  const add = (phrase: string, term: string, learned?: number): void => {
     const words = wordsOf(phrase).map((word) => word.key)
     if (words.length === 0) return
     const key = words.join(' ')
-    if (!byPhrase.has(key)) byPhrase.set(key, term)
+    if (!byPhrase.has(key)) byPhrase.set(key, { term, learned })
     longest = Math.max(longest, words.length)
   }
   for (const { term, soundsLike } of vocabulary) {
@@ -207,7 +208,7 @@ export function applyVocabularyReplacements(
     for (const phrase of soundsLike) add(phrase, term)
     if (distinctCasing(term)) add(term, term)
   }
-  for (const { term, soundsLike } of learned) for (const phrase of soundsLike) add(phrase, term)
+  learned.forEach(({ term, soundsLike }, index) => { for (const phrase of soundsLike) add(phrase, term, index) })
   if (byPhrase.size === 0 || !text) return text
   const words = wordsOf(text)
   let out = ''
@@ -227,7 +228,9 @@ export function applyVocabularyReplacements(
     }
     const first = words[index]
     const last = words[index + matched - 1]
-    out += text.slice(copied, first.start) + byPhrase.get(words.slice(index, index + matched).map((word) => word.key).join(' '))
+    const found = byPhrase.get(words.slice(index, index + matched).map((word) => word.key).join(' '))!
+    if (found.learned !== undefined) used?.(found.learned)
+    out += text.slice(copied, first.start) + found.term
     copied = last.end
     index += matched
   }

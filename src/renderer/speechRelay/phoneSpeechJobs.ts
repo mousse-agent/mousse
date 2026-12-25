@@ -6,6 +6,7 @@ import {
   type DictationSelection,
   type LocalSttModelId
 } from '../../shared/dictation'
+import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
@@ -18,7 +19,9 @@ import {
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
+  SPEECH_HOST_MAX_MESSAGE_BYTES,
   SPEECH_SPEEDS,
+  type LearnedWriting,
   type NamedSpeechModel,
   type PhoneSpeechAudioPart,
   type PhoneSpeechChoice,
@@ -74,6 +77,12 @@ export interface PhoneSpeechDeps {
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   /** `names`: the owner speaks, whose own vocabulary is used. */
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
+  /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given; `used` gets those written. */
+  voiceNames?: {
+    learned(): readonly DictationVocabularyTerm[]
+    text(text: string, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): string
+    words(words: LiveWords, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): LiveWords
+  }
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
     modelId: LocalTtsModelId,
@@ -137,9 +146,9 @@ const cancelled = (): PhoneSpeechRefusal => refuse('failed', 'The request was ca
 /**
  * Sends progress one message at a time without holding the job up: while a send is out, newer
  * messages replace each other and only the latest goes next. For messages that each say where
- * things stand, like the text so far or a download state.
+ * things stand, like the text so far or a download state. `as` shapes one as it goes, not while it waits.
  */
-function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
+function latestOnly(io: PhoneSpeechIo, as: (data: unknown) => unknown = (data) => data): (data: unknown) => void {
   let sending = false
   let next: { data: unknown } | null = null
   const pump = async (): Promise<void> => {
@@ -148,7 +157,7 @@ function latestOnly(io: PhoneSpeechIo): (data: unknown) => void {
       while (next) {
         const { data } = next
         next = null
-        if (io.signal.aborted || !(await io.progress(data))) return
+        if (io.signal.aborted || !(await io.progress(as(data)))) return
       }
     } finally {
       sending = false
@@ -219,7 +228,7 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false, warmKeepsListening: true as const }),
+      : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
@@ -417,13 +426,28 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
   return refuse('no_model', notReadyText(manifest?.label ?? named.modelId))
 }
 
+/**
+ * What `write` makes with the learned names, and beside it, where they changed it, the names in it and the same without
+ * them. Without them alone when both do not fit in one message.
+ */
+function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>) => T): T & { learned?: LearnedWriting } {
+  const used = new Set<DictationVocabularyTerm>()
+  const written = write(names, used)
+  const without = write([])
+  if (JSON.stringify(written) === JSON.stringify(without)) return written
+  const both = { ...written, learned: { names: [...used], without: without as Record<string, string> } }
+  return new TextEncoder().encode(JSON.stringify(both)).length > SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 ? without : both
+}
+
 /** Turns the other device's recording into text while it still sends it, here or on the computer chosen under "Run on". */
 async function listen(
   io: PhoneSpeechIo,
-  start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>
+  start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>,
+  /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
+  names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
-  const notify = latestOnly(io)
-  const listening = await start((words) => { if (words) notify({ type: 'words', ...words } satisfies PhoneSpeechWords) })
+  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned, used) => names.words(words as LiveWords, learned, used)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
+  const listening = await start((words) => { if (words) notify(words) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
   try {
@@ -434,8 +458,9 @@ async function listen(
       next += answer.pieces.length
       end = answer.end
     }
-    const text = await listening.finish()
-    return io.signal.aborted ? cancelled() : { ok: true, text: text.trim() }
+    const heard = await listening.finish()
+    if (io.signal.aborted) return cancelled()
+    return { ok: true, ...(names ? withLearned(names.learned(), (learned, used) => ({ text: names.text(heard, learned, used).trim() })) : { text: heard.trim() }) }
   } catch (error) {
     stop()
     throw error
@@ -450,7 +475,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true))
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true), job.params.voice === true ? deps.voiceNames : undefined)
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
@@ -670,7 +695,7 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         break
       case 'listen': {
         const about = { mimeType: String(job.params.mimeType), ...(named ? { model: named.model } : {}) }
-        return await listen(io, (onWords) => route.listen(node, about, onWords))
+        return await listen(io, (onWords) => route.listen(node, about, onWords), job.params.voice === true ? deps.voiceNames : undefined)
       }
       case 'warm':
         if (kind === 'dictation') {
@@ -707,7 +732,8 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
       const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
-      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false }
+      // Voice chat's names are written here, whichever computer listens.
+      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined }
     }
     return answer
   } catch (error) {

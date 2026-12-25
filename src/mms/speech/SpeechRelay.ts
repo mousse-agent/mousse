@@ -70,6 +70,7 @@ interface Recording {
   end: boolean
   /** See `SpeechSubmitOptions`, of the call that started the work. */
   stillMay?: () => boolean
+  as?: (data: unknown) => unknown
   /** The window's work; absent until the words are asked for. */
   job?: { answer: Promise<unknown>; stop(): void }
   /** The job ended, or the recording was let go: nothing reads it any more. */
@@ -97,6 +98,8 @@ export interface SpeechSubmitOptions {
   from?: SpeechJobCaller
   /** A recording: whether the device may still have what the window makes of it. Asked before all it is sent. */
   stillMay?(): boolean
+  /** A recording: what the device gets of something the window made of it, asked as it is sent and as it is sent again. */
+  as?(data: unknown): unknown
 }
 
 const EMPTY_WAIT: SpeechWaitResult = { jobs: [], cancelled: [] }
@@ -286,9 +289,10 @@ export class SpeechRelay {
     const listener = (recording.listener = { progress: options.progress, left, leave })
     if (!recording.job) {
       recording.stillMay = options.stillMay
+      recording.as = options.as
       recording.job = this.hear(recording, params, options.from)
     }
-    if (recording.words) void Promise.resolve(listener.progress(recording.words)).catch(() => undefined)
+    if (recording.words) void Promise.resolve(listener.progress(this.sent(recording, recording.words))).catch(() => undefined)
     this.touch(recording)
     const cancel = (): void => {
       if (recording.listener === listener) this.dropUpload(recording)
@@ -296,7 +300,7 @@ export class SpeechRelay {
     options.signal.addEventListener('abort', cancel, { once: true })
     try {
       const answer = await Promise.race([recording.job.answer, left])
-      return this.lost(recording) ? refusal('failed', NOT_ITS_ANY_MORE) : answer
+      return this.lost(recording) ? refusal('failed', NOT_ITS_ANY_MORE) : answer && this.sent(recording, answer)
     } finally {
       options.signal.removeEventListener('abort', cancel)
     }
@@ -387,6 +391,10 @@ export class SpeechRelay {
     return true
   }
 
+  private sent(recording: Recording, data: unknown): unknown {
+    return recording.as ? recording.as(data) : data
+  }
+
   private dropUpload(recording: Recording): void {
     if (this.recordings.get(recording.key) !== recording) return
     this.recordings.delete(recording.key)
@@ -422,7 +430,7 @@ export class SpeechRelay {
         this.touch(recording)
         // A device whose link broke asks again; the window works on meanwhile.
         const { listener } = recording
-        if (listener) await Promise.race([listener.progress(data), listener.left]).catch(() => undefined)
+        if (listener) await Promise.race([listener.progress(this.sent(recording, data)), listener.left]).catch(() => undefined)
       },
       ...(from ? { from } : {})
     }, recording)

@@ -1,3 +1,4 @@
+import type { DictationVocabularyTerm } from './dictationVocabulary'
 import type { LocalModelState } from './localModels'
 
 /** Supported read aloud playback speeds (25% steps up to 300%), shared by desktop settings and remote configuration. */
@@ -223,6 +224,11 @@ export interface PhoneSpeechOptions {
   /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
   takesModel?: true
   /**
+   * Dictation only: `speech.listen` takes `voice: true` for a recording of voice chat, which is written with the names voice
+   * chat knows here (`voiceNames.ts`). Dictation never sends it, and nothing sends it to a computer without this.
+   */
+  takesVoice?: true
+  /**
    * Dictation only: `speech.warm` never stops a transcription that is running here with another model. A phone sends no
    * dictation warm-up to a computer without this.
    */
@@ -243,6 +249,15 @@ export interface PhoneSpeechOptions {
 export interface PhoneSpeechDownloadProgress {
   type: 'status'
   state: LocalModelState
+}
+
+/**
+ * Beside voice chat's words or text, from the window to its background service only: the learned names in them, and
+ * the same without any. The service takes it off, and sends the second when one of the names was taken away meanwhile.
+ */
+export interface LearnedWriting {
+  names: readonly DictationVocabularyTerm[]
+  without: Record<string, string>
 }
 
 /**

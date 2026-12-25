@@ -196,6 +196,9 @@ describe('phone speech methods', () => {
     ok('speech.listen', { upload, mimeType: 'audio/webm;codecs=opus' })
     ok('speech.listen', { upload, mimeType: 'audio/ogg; codecs=opus' })
     ok('speech.listen', { upload, mimeType: 'audio/pcm;rate=16000', model: { source: 'local', modelId: 'moonshine-base' } })
+    ok('speech.listen', { upload, mimeType: 'audio/webm', voice: true })
+    bad('speech.listen', { upload, mimeType: 'audio/webm', voice: 'af_heart' })
+    bad('speech.listen', { upload, mimeType: 'audio/webm', voice: false })
     bad('speech.listen', { upload, mimeType: 'audio/pcm;rate=48000' })
     bad('speech.listen', { upload, mimeType: 'video/webm' })
     ok('speech.speak', { text: 'Hello there' })
@@ -326,6 +329,25 @@ describe('phone speech methods', () => {
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
   })
 
+  it("says a recording is voice chat only for the owner's own devices, so nobody else's words get the owner's learned names", async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    const guest = { node: newId('node') as NodeId, user: phone.user }
+    const taken = async (caller: typeof phone, isOwners?: (node: string) => boolean) => {
+      const listen = phoneSpeechMethods(relay, undefined, isOwners).find((row) => row.method === 'speech.listen')!
+      const waiting = nextJobs(relay)
+      const answer = listen.handle({ upload: `rec_${caller.node.slice(-12)}${isOwners ? 1 : 2}`, mimeType: 'audio/webm', voice: true }, context({ caller }))
+      const { jobs } = await waiting
+      const job = relay.take('window-a', jobs[0].id)
+      relay.finish('window-a', jobs[0].id, { ok: true, text: '' })
+      await answer
+      return job?.params
+    }
+    const owners = (node: string) => node === phone.node
+    expect(await taken(phone, owners)).toEqual({ mimeType: 'audio/webm', voice: true })
+    expect(await taken(guest, owners)).toEqual({ mimeType: 'audio/webm' })
+    expect(await taken(phone)).toEqual({ mimeType: 'audio/webm' })
+  })
+
   it("sends nothing more of the owner's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
     for (const moment of ['words', 'text', 'again', 'again, still theirs'] as const) {
       const relay = new SpeechRelay(new ManualClock())
@@ -355,6 +377,39 @@ describe('phone speech methods', () => {
       expect(last, moment).toMatchObject({ ok: false, code: 'failed' })
       expect(JSON.stringify(last), moment).not.toContain('Xorblatt')
       expect(sent, moment).toEqual([words])
+      relay.shutdown()
+    }
+  })
+
+  it('gives a phone that comes back words and a text without a learned name that was taken away meanwhile', async () => {
+    const names = [{ term: 'Mousse', soundsLike: ['moose'] }]
+    const words = { type: 'words', settled: '', open: 'Ask Mousse', learned: { names, without: { settled: '', open: 'Ask moose' } } }
+    const text = { ok: true, text: 'Ask Mousse now', learned: { names, without: { text: 'Ask moose now' } } }
+    for (const kept of [true, false]) {
+      const relay = new SpeechRelay(new ManualClock())
+      let learned: typeof names = names
+      const listen = phoneSpeechMethods(relay, undefined, () => true, () => learned).find((row) => row.method === 'speech.listen')!
+      const sent: unknown[] = []
+      // The first link breaks before anything arrives.
+      const ask = (progress: (data: unknown) => void) => listen.handle({ upload: 'rec_learned12', mimeType: 'audio/webm', voice: true }, context({ progress }))
+      const waiting = nextJobs(relay)
+      const first = ask(async () => { throw new Error('link broke') })
+      const { jobs } = await waiting
+      relay.take('window-a', jobs[0].id)
+      await relay.progress('window-a', jobs[0].id, words)
+      // Another word learned meanwhile changes nothing.
+      learned = [...(kept ? names : []), { term: 'Sprocket', soundsLike: ['sprock it'] }]
+      const open = kept ? 'Ask Mousse' : 'Ask moose'
+      const second = ask((data) => void sent.push(data))
+      expect(await first).toMatchObject({ ok: false })
+      // The window has not heard of the change yet.
+      await relay.progress('window-a', jobs[0].id, words)
+      relay.finish('window-a', jobs[0].id, text)
+      const said = { ok: true, text: `${open} now` }
+      expect(await second).toEqual(said)
+      expect(sent).toEqual([{ type: 'words', settled: '', open }, { type: 'words', settled: '', open }])
+      expect(await ask(() => undefined)).toEqual(said)
+      if (kept) { learned = []; expect(await ask(() => undefined)).toEqual({ ok: true, text: 'Ask moose now' }) }
       relay.shutdown()
     }
   })

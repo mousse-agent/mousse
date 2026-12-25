@@ -10,6 +10,8 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { remoteSpeechCall, sendRecording } from '../speech/remoteSpeechClient'
 import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { learnedNames } from '../voice/learnedNames'
+import { writeVoiceNames, writeVoiceWords } from '../voice/voiceNames'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
 import { listenDictation } from './listenDictation'
@@ -66,6 +68,7 @@ const windowDeps: PhoneSpeechDeps = {
     currentSpeechPreferences()
     return listenDictation(...args)
   },
+  voiceNames: { learned: learnedNames, text: writeVoiceNames, words: writeVoiceWords },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
   warmLocal: (kind, modelId, voice) =>
@@ -93,5 +96,7 @@ export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   useEffect(() => keepSpeechComputers(), [profileId])
+  // Known before the first voice turn, here or from a phone.
+  useEffect(() => { learnedNames() }, [])
   return null
 }
