@@ -1,4 +1,5 @@
 import { stableStringify } from './json'
+import { PARENT_MESSAGE_EVENT } from './ParentMessages'
 import type { RunStore } from './RunStore'
 import { eventsPass, rowsPass, runForgetPasses, type Blank, type ForgetRun } from './forgetInBatches'
 
@@ -9,6 +10,7 @@ import { eventsPass, rowsPass, runForgetPasses, type Blank, type ForgetRun } fro
  * - `inbox`: the thread's own notices, the results it published to a parent as a task's child (`child_result`), and
  *   what its parent or root was told it lacks (`child_lacks`);
  * - `context_transfers`: forks and merge-backs from or to it;
+ * - what it asked the thread on another computer that started it (`ParentMessages`);
  * - the events that repeat each of them (`delegation.status`, `inbox.status`, `transfer.status`).
  * It goes in small batches with a turn for the rest of the service between them (`runForgetPasses`). Again is harmless;
  * resolves to how many rows changed.
@@ -51,7 +53,8 @@ export async function forgetThreadText(store: RunStore, threadId: string, run: F
     rowsPass(db, 'inbox', 'inbox_id', 'payload', plan.inboxIds, blank),
     ...[...plan.inboxThreads].map((thread) => eventsPass(db, thread, 'inbox.status', 'payload', blank, { matches: among('inboxId', plan.inboxIds), unreadable: unreadable(thread) })),
     rowsPass(db, 'context_transfers', 'transfer_id', 'payload', plan.transferIds, blank),
-    ...[...plan.transferThreads].map((thread) => eventsPass(db, thread, 'transfer.status', 'payload', blank, { matches: among('transferId', plan.transferIds), unreadable: unreadable(thread) }))
+    ...[...plan.transferThreads].map((thread) => eventsPass(db, thread, 'transfer.status', 'payload', blank, { matches: among('transferId', plan.transferIds), unreadable: unreadable(thread) })),
+    eventsPass(db, threadId, PARENT_MESSAGE_EVENT, 'text', blank, { unreadable: 'blank' })
   ], run)
 }
 

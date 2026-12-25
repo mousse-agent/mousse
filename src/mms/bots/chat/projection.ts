@@ -147,6 +147,8 @@ export interface PostInput {
   transcriptMessageId?: string
   /** The message this one answers. */
   replyTo?: string
+  /** The owner said it in voice chat. */
+  spoken?: true
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
   questionId?: string
   /**
@@ -426,6 +428,7 @@ export class BotChatProjection {
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
         replyTo: input.replyTo ?? null,
+        ...(input.spoken ? { spoken: true as const } : {}),
         ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       })

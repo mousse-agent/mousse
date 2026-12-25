@@ -69,6 +69,7 @@ function harness(
     launchedBotOf?: MergedListsOptions['launchedBotOf']
     botRowsChanged?: MergedListsOptions['botRowsChanged']
     groupsMoved?: MergedListsOptions['groupsMoved']
+    waiting?: MergedListsOptions['waiting']
   } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'merged-lists-')))
@@ -137,7 +138,8 @@ function harness(
       ...(options.botOf ? { botOf: options.botOf } : {}),
       ...(options.launchedBotOf ? { launchedBotOf: options.launchedBotOf } : {}),
       ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {}),
-      ...(options.groupsMoved ? { groupsMoved: options.groupsMoved } : {})
+      ...(options.groupsMoved ? { groupsMoved: options.groupsMoved } : {}),
+      ...(options.waiting ? { waiting: options.waiting } : {})
     } satisfies MergedListsOptions)
   let lists = make()
   cleanups.push(() => lists.close())
@@ -438,6 +440,24 @@ describe('Groups changed on another computer', () => {
     h.lists.reconcile()
     await h.turn()
     expect(groupsMoved).not.toHaveBeenCalled()
+  })
+})
+
+describe('messages that wait on another computer', () => {
+  it('are heard for a thread past the rows it lists, again whole after it was away, and no more once it is forgotten', async () => {
+    const waiting = vi.fn()
+    const h = harness({ waiting })
+    const lists = { ...snapshot(Array.from({ length: 5_001 }, (_, n) => ({ id: `t${n}`, updatedAt: iso(1) }))), waiting: [{ threadId: 't5000', messageId: 'm1' }] }
+    await h.feed(lists)
+    expect(h.lists.threads().some((thread) => thread.id === h.q('t5000'))).toBe(false)
+    expect(waiting.mock.calls).toEqual([[h.node, lists.waiting]])
+    await h.offline()
+    await h.back()
+    h.view()!.full(lists)
+    expect(waiting.mock.calls).toEqual([[h.node, lists.waiting], [h.node, lists.waiting]])
+    h.roster.list = []
+    h.lists.reconcile()
+    expect(waiting).toHaveBeenLastCalledWith(h.node, [])
   })
 })
 
