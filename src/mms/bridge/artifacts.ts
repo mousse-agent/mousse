@@ -96,7 +96,6 @@ export class BridgeArtifacts implements StreamAuthority {
     )
     options.rpc.register({
       method: 'bridge.artifacts.open',
-      family: 'bridge',
       capability: 'read',
       mutating: true,
       validate: (params) => {
@@ -130,6 +129,10 @@ export class BridgeArtifacts implements StreamAuthority {
     })
   }
 
+  /** The method the artifact `stream` belongs to: the name the gate knows it by. */
+  methodOf(stream: StreamId): string | undefined {
+    return this.options.store.getStream(stream)?.artifact?.method
+  }
   canRead(stream: StreamId, peer: RpcCaller): boolean {
     const descriptor = this.options.store.getStream(stream)
     if (descriptor?.kind !== 'node.artifact') return false

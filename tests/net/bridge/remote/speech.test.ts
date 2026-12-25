@@ -102,7 +102,7 @@ describe('phone speech methods', () => {
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
     // Several a second while someone speaks: neither these calls nor what was said is written to disk.
     for (const method of ['speech.listen', 'speech.upload'] as const)
-      expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: false, ephemeral: true })
+      expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: false })
     expect(
       phoneSpeechMethods(new SpeechRelay(new ManualClock()))
         .map((row) => row.method)

@@ -1,10 +1,9 @@
 /**
  * Who may update this computer from another one (#476), or change its Settings → Devices from there: Full control and
- * not blocked, on either network. The rule sits in `checkNodePolicy`, which v1 sessions and engine pairings both run on
- * every call.
+ * not blocked, on either network. The rule sits in the gate, which both networks ask on every call.
  */
 import { expect, it } from 'vitest'
-import { checkNodePolicy } from '../../src/mms/net/checkNodePolicy'
+import { PersonAccess } from '../../src/mms/access/PersonAccess'
 import type { NodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { NetError, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
@@ -18,6 +17,8 @@ const DEVICES_WRITES = REMOTE_DEVICES_METHODS.filter((method) => method !== 'dev
 const node = 'node_test' as NodeId
 const base = { node, blocked: false, ...accessPreset('full').fields } as unknown as NodePolicy
 
+const accessWith = (policy: NodePolicy) => new PersonAccess({ policy: { get: () => policy }, audit: { refused: () => undefined }, workOnThreads: () => true })
+
 const rows: Array<[string, Partial<NodePolicy>, string | undefined]> = [
   ['Full control', {}, undefined],
   ['Full control, blocked', { blocked: true }, 'blocked'],
@@ -29,9 +30,9 @@ const rows: Array<[string, Partial<NodePolicy>, string | undefined]> = [
 
 it.each(rows)('%s', (_label, patch, refused) => {
   const policy = { ...base, ...patch } as NodePolicy
-  const store = { isBlocked: () => policy.blocked, get: () => policy }
+  const access = accessWith(policy)
   for (const method of [...UPDATE_NET_METHODS, ...DEVICES_WRITES]) {
-    const call = () => checkNodePolicy({ method }, node, store, { workOnThreads: true })
+    const call = () => access.check(node, method, 'net')
     if (!refused) expect(call, method).not.toThrow()
     else {
       const error = (() => {
@@ -50,6 +51,5 @@ it.each(rows)('%s', (_label, patch, refused) => {
 
 it('lets any device it serves read its Devices page, View and chat included', () => {
   const policy = { ...base, ...accessPreset('view').fields } as NodePolicy
-  const store = { isBlocked: () => false, get: () => policy }
-  expect(() => checkNodePolicy({ method: routedNetMethod('devices.read'), family: 'routed' }, node, store, { workOnThreads: true })).not.toThrow()
+  expect(() => accessWith(policy).check(node, routedNetMethod('devices.read'), 'net')).not.toThrow()
 })
