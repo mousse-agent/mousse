@@ -1045,11 +1045,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       chat?.answered()
       resetRetry()
       const { channelError: prevChannelError, panel, busy, view: before } = get()
-      // An editor still has the choices made from the details before these.
+      // An editor still has the choices made from the details before these. An invitation needs none of them, only the
+      // permission and the member who asked for it: making one is itself a change of the Group.
       const outdated =
-        editor(panel) &&
-        !!before &&
-        before.group.revision !== view.group.revision
+        panel === 'invite'
+          ? !canInvite(view.group) || (!!before && before.group.myMemberId !== view.group.myMemberId)
+          : editor(panel) && !!before && before.group.revision !== view.group.revision
       set({
         target,
         view,
