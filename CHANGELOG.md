@@ -43,6 +43,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Starting voice chat again within five minutes no longer waits for the voice to load.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Starting voice chat on another device no longer cuts off words being written down on this computer with another speech model.
+- Dictating with the speech model of another computer no longer cuts off words being written down there when that computer has an older Mousse.
 - A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
 - When you press Resume or Hand back on a browser of another computer and the connection drops just then, the agent now goes on by itself. Before, it could wait for two minutes.
 - Take control on a browser of another computer always takes the tab you see, even when the agent has just moved to another one.
