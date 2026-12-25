@@ -199,9 +199,9 @@ it("a held action's card shows the screenshot its work attached for it (files_at
   expect(report.attachments ?? []).toEqual([])
 })
 
-// Actors: a second device, changed schema/configuration/grant/device ceiling, restart.
+// Actors: a second device, changed schema/configuration/grant, restart.
 // Orders: answer before/after turn end, double Send, Send versus Not now, approved/running crash.
-it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a stale %s without making a call', async (change) => {
+it.each(['digest', 'schema', 'configuration'] as const)('refuses a stale %s without making a call', async (change) => {
   const t = await setup(true)
   await t.call()
   await finish(f, t.work.payload)
@@ -210,11 +210,6 @@ it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a sta
   if (change === 'digest') answer.digest = 'old-digest'
   if (change === 'schema') t.descriptor.inputSchema = { type: 'object', required: ['extra'] } as never
   if (change === 'configuration') t.server.configDigest = 'changed'
-  if (change === 'device') {
-    const chat = f.store.activation(t.chatId)!
-    if (chat.trigger.kind !== 'manual') throw new Error('expected a chat turn')
-    f.store.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...chat.trigger, owner: { ...chat.trigger.owner, limit: 'ask' } }), t.chatId)
-  }
   await expect(f.bots.actions.answer(answer)).rejects.toThrow('changed since')
   expect(t.calls).toEqual([])
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('open')
@@ -707,11 +702,11 @@ it('S5 reconciliation never settles a call started in this process during refres
   await sending
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('done')
 })
-it.each(['ask', 'accept_edits', 'auto', 'full'] as const)('S6 explicit Send is permitted from a device limited to %s', async limit => {
+it('S6 explicit Send is permitted from another device', async () => {
   const t = await setup(true)
   await t.call()
   const a = f.bots.actions.forWork(t.workId)!
-  const method = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => limit }).find(m => m.method === 'bots.actions.answer')!
+  const method = remoteBotMethods({ bots: () => f.bots.service }).find(m => m.method === 'bots.actions.answer')!
   const context = { caller: { node: 'phone', user: 'owner' } } as never
   const call = (answer: string) => {
     const params = method.validate!({ botId: t.botId, actionId: a.id, digest: a.args_digest, answer })
@@ -1842,10 +1837,10 @@ it.each([true, false])('C6 call-time hint true reads directly; hint false holds,
  * outlives that turn, runs once when Sent (after newer messages and a restart too) under a 60-second timer, and its
  * result reaches the chat once as a turn of its own (`action_result`) held to the rules of the turn that held it.
  */
-async function chatHold(t: Awaited<ReturnType<typeof setup>>, from: { key?: string; owner?: { limit: 'ask' | 'accept_edits' | 'auto' | 'full' }; pi?: boolean } = {}) {
+async function chatHold(t: Awaited<ReturnType<typeof setup>>, from: { key?: string; pi?: boolean } = {}) {
   await finish(f, t.work.payload)
   let row
-  if (from.key) row = f.store.activation((await f.bots.enqueueChat(t.botId, from.key, 'Send it now.', undefined, from.owner)).id)!
+  if (from.key) row = f.store.activation((await f.bots.enqueueChat(t.botId, from.key, 'Send it now.')).id)!
   else {
     await f.bots.service.chatSend({ botId: t.botId, text: 'Send it from here.', clientRequestId: 'chat-hold' })
     row = f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
@@ -1888,15 +1883,6 @@ it('Send runs a chat card once, after newer messages and a restart, and its resu
   expect(t.calls).toHaveLength(1)
 })
 
-it("a call held by a turn held to one device and answered from another starts the result turn at the lower limit of the two", async () => {
-  const t = await setup(true)
-  const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
-  await finish(f, talk.payload)
-  await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer: 'send', from: { limit: 'full', node: 'n_laptop' } })
-  const [result] = resultTurns(t.botId)
-  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask', node: 'n_laptop' } })
-})
-
 it.each([['work', 'send'], ['work', 'not_now'], ['chat', 'send']] as const)('what goes on after a %s card is answered with %s is whoever answered it, not whoever\'s turn proposed it', async (lane, answer) => {
   const LAPTOP = `nod_${'8'.repeat(26)}`
   for (const [proposed, answered] of [['local', LAPTOP], [LAPTOP, 'local']] as const) {
@@ -1906,7 +1892,7 @@ it.each([['work', 'send'], ['work', 'not_now'], ['chat', 'send']] as const)('wha
     const action = held?.action ?? f.bots.actions.forWork(t.workId)!
     f.store.setStarter(action.activation_id, proposed)
     await finish(f, (held?.talk ?? t.work).payload)
-    await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer, ...(answered === 'local' ? {} : { from: { limit: 'full', node: answered } }) })
+    await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer, ...(answered === 'local' ? {} : { from: { node: answered } }) })
     await flush()
     const next = lane === 'chat' ? resultTurns(t.botId)[0]!.id : t.workId
     const dispatch = f.store.dispatches(next).filter((entry) => entry.kind === 'start' || entry.kind === 'continue').at(-1)!

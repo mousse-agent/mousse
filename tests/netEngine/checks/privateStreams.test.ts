@@ -1,7 +1,7 @@
 /**
  * Owner check `phase1a.private-streams`: one owner paired with two callers. The first caller follows a thread and a
- * terminal, has a durable answer sent as an artifact and a staged value on the owner. The second caller, which the owner
- * lets view threads and not use terminals, asks for the terminal, the artifact's blob and the staged value of the first,
+ * terminal, has a durable answer sent as an artifact and a staged value on the owner. The second caller, which has Full
+ * there as well, asks for the artifact's blob and the staged value of the first,
  * and for a thread the owner keeps to itself. Every request is refused, before and after the first caller is removed.
  *
  * `scripts/net-engine-check.mjs phase1a.private-streams` runs it and prints the marker. With `--route relay`
@@ -40,7 +40,6 @@ describe('phase1a.private-streams', () => {
     fabric.shells(owner)
     await fabric.connect(first, ownerOnFirst)
     await fabric.connect(second, ownerOnSecond)
-    await owner.dispatch('bridge.policy', { node: firstOnOwner, terminal: true }, true)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
@@ -95,9 +94,8 @@ describe('phase1a.private-streams', () => {
 
   async function nothingServed(): Promise<void> {
     const client = () => second.mms.netEngine.client(ownerOnSecond)
-    await ownerRefused('foreign_read', ['terminal_off'], () => readView(client(), terminal()))
     for (const { stream, blob } of opened.blobs)
-      await ownerRefused('foreign_read', ['forbidden', 'policy_denied'], () => client().getBlob(stream, blob))
+      await ownerRefused('foreign_read', ['forbidden'], () => client().getBlob(stream, blob))
     const error = await refused('foreign_write', () => client().putStaged(opened.stage, 0, opened.bytes))
     expect(error).toMatchObject({ code: 'conflict', details: { reason: 'stage_not_found' } })
   }

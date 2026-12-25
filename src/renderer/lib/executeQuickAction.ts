@@ -13,7 +13,7 @@ import { newThreadPickFor } from './newThreadPicks'
 import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
 import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
 import { computerComposerOptions, readComputerModels } from './computerModels'
-import { remotePermissionView } from './remoteComputers'
+import { remotePermissionMode } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { NodeId } from '../../shared/net'
 
@@ -71,19 +71,17 @@ export class SetupRefusedError extends Error {
  * What the first message of a new chat on another computer runs on, as the composer's Send does: that computer makes
  * the thread with neither the model nor the permission mode picked for the chat, so they are set there, each only on
  * the revision this send last read (`threads.applySettings`), and the send is bound to the result. Without a pick, the
- * mode is the one shown, that computer's default within what it lets this device have. A refusal sends nothing
+ * mode is the one shown, that computer's default. A refusal sends nothing
  * (`SetupRefusedError`); null when the chat was left meanwhile.
  */
 async function remoteExpectation(basis: Thread, workspace: ComposerWorkspace, stillVisible: () => boolean): Promise<SendExpectation | null> {
   const node = basis.node as NodeId
-  // A mode above what that computer lets this device use is set, and shown, as that limit.
   const permission = (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission
   if (!stillVisible()) return null
-  const mode = workspace.permissionMode ? remotePermissionView({ threadMode: workspace.permissionMode, permission }).mode : undefined
-  const thread = await withSetup(basis, { model: workspace.model, permissionMode: mode }, stillVisible)
+  const thread = await withSetup(basis, { model: workspace.model, permissionMode: workspace.permissionMode }, stillVisible)
   if (!thread) return null
   return {
-    permissionMode: remotePermissionView({ threadMode: thread.permissionMode, permission }).mode,
+    permissionMode: remotePermissionMode({ threadMode: thread.permissionMode, permission }),
     ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
     settingsRevision: thread.settingsRevision!
   }

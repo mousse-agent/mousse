@@ -770,6 +770,11 @@ export interface RpcContext {
   /** The inbound carrier the calling session arrived on (`relay`, `lan`…), when known. */
   carrier?: string
   signal: AbortSignal
+  /**
+   * Ends once nothing sent on this call can reach the caller any more: it cancelled, or its link broke. `signal` stays,
+   * so a handler whose result is asked for again goes on. Only for one whose progress is all it has to give.
+   */
+  left?: AbortSignal
   deadlineAt: number
   /**
    * Sends interim data to the caller. A handler that streams should await the result, so it
@@ -796,6 +801,11 @@ export interface RpcMethod {
    * outside the durable ledger: no request alias, no execution record and no stored result, so a retry reads anew.
    */
   mutating: boolean
+  /**
+   * A call without a key is taken too, and recorded under its own id: a resent call runs again. Only for a change that
+   * does no harm twice, whose callers in use send no key.
+   */
+  keyOptional?: boolean
   /**
    * A numbered change that runs outside the ledger (terminal input). It is `mutating` but keeps no request,
    * alias or result on disk and needs no idempotency key: the call carries a number, and the handler applies

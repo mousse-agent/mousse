@@ -66,6 +66,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Archive private threads after', section: 'general', anchor: 'general-private-expiry', keywords: ['private', 'expire', 'expiry', 'auto archive', 'auto delete', 'timer', 'incognito', 'chats'] },
   { title: 'All threads on my other devices', section: 'general', anchor: 'general-remote-notifications', keywords: ['notifications', 'remote', 'computers'] },
   { title: 'Notify for bot threads', section: 'general', anchor: 'general-bot-thread-notifications', keywords: ['notifications', 'bots', 'hidden', 'sidebar'] },
+  { title: 'Group messages', section: 'general', anchor: 'general-group-notifications', keywords: ['notifications', 'groups', 'channels', 'alerts', 'mute'] },
   { title: 'Updates', section: 'general', anchor: 'general-updates', keywords: ['version', 'check for updates', 'about', 'upgrade'] },
   { title: 'Changelog', section: 'general', anchor: 'general-changelog', keywords: ["what's new", 'release notes', 'changes', 'versions', 'history'] },
   { title: 'Error reports', section: 'general', anchor: 'general-error-reports', keywords: ['bug report', 'report an error', 'feedback'] },
@@ -150,7 +151,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
 
   { title: 'Name of this computer', section: 'this-computer', anchor: 'devices-this-name', keywords: ['rename', 'nickname', 'computer name', 'device name'] },
   { title: 'Networking', section: 'this-computer', anchor: 'devices-networking', keywords: ['network', 'turn on', 'turn off', 'offline'] },
-  { title: 'Let my other devices work here', section: 'this-computer', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
   { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-plus', keywords: ['mousse plus', 'plus', 'free', 'plan', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },

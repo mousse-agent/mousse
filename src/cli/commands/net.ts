@@ -19,8 +19,6 @@ import { NODE_CAPABILITIES, type NodeCapability } from '../../shared/net/capabil
 import { NET_ERRORS, isNetErrorCode, type NetErrorCode } from '../../shared/net/errors'
 import { isId } from '../../shared/net/ids'
 import { isJoinVia } from '../../shared/net/via'
-import { isAgentReach } from '../../shared/net/local'
-import { isPermissionMode } from '../../shared/permissionMode'
 import { NET_HELP, BRIDGE_HELP } from '../help'
 
 type NetMethod =
@@ -46,21 +44,15 @@ type NetMethod =
   | 'bridge.nicknames'
   | 'bridge.setCaps'
   | 'bridge.setKind'
-  | 'bridge.policy'
   | 'bridge.connect'
   | 'bridge.disconnect'
   | 'bridge.allow'
   | 'net.link.make'
   | 'net.link.paste'
-  | 'bridge.workOnThreads'
   | 'bridge.editorServer'
 /** CLI subcommands that are one daemon method with fixed arguments. */
 const BRIDGE_ALIASES: Record<string, NetMethod> = {
-  threads: 'bridge.workOnThreads',
   'editor-server': 'bridge.editorServer',
-  block: 'bridge.policy',
-  unblock: 'bridge.policy',
-  limits: 'bridge.policy',
   caps: 'bridge.setCaps',
   kind: 'bridge.setKind',
   link: 'net.link.make',
@@ -236,14 +228,11 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     'bridge.nicknames': [],
     'bridge.setCaps': ['caps'],
     'bridge.setKind': [],
-    'bridge.policy':
-      args.subcommand === 'limits' ? ['max-mode', 'terminal', 'editor', 'agent-reach', 'work'] : [],
     'bridge.connect': [],
     'bridge.disconnect': [],
     'bridge.allow': [],
     'net.link.make': ['name', 'protect'],
     'net.link.paste': ['name', 'start-over', 'protect', 'link-file'],
-    'bridge.workOnThreads': [],
     'bridge.editorServer': []
   }
   const permitted = options[method]
@@ -279,13 +268,11 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
               method === 'bridge.connect' ||
               method === 'bridge.disconnect' ||
               method === 'bridge.allow' ||
-              method === 'bridge.setCaps' ||
-              method === 'bridge.policy'
+              method === 'bridge.setCaps'
             ? 1
             : method === 'bridge.join' ||
                 method === 'bridge.nickname' ||
                 method === 'net.link.paste' ||
-                method === 'bridge.workOnThreads' ||
                 method === 'bridge.editorServer'
               ? undefined
               : 0
@@ -446,12 +433,6 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     params.node = node
     params.name = clear ? null : name(nickname)
   }
-  if (method === 'bridge.workOnThreads') {
-    const [setting, extra] = args.positional
-    if (extra !== undefined || (setting !== undefined && setting !== 'on' && setting !== 'off'))
-      invalid('bridge threads takes on or off, or nothing to show the setting.')
-    if (setting !== undefined) params.enabled = setting === 'on'
-  }
   if (method === 'bridge.editorServer') {
     const [setting, extra] = args.positional
     if (
@@ -461,7 +442,7 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       invalid('bridge editor-server takes system or mousse, or nothing to show the setting.')
     if (setting !== undefined) params.system = setting === 'system'
   }
-  if (method === 'bridge.setCaps' || method === 'bridge.setKind' || method === 'bridge.policy') {
+  if (method === 'bridge.setCaps' || method === 'bridge.setKind') {
     const node = args.positional[0]
     if (!isId('node', node)) invalid('A valid nod_ node identifier from bridge nodes is required.')
     params.node = node
@@ -470,7 +451,7 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       if (kind !== 'computer' && kind !== 'phone')
         invalid('bridge kind requires computer or phone.')
       params.kind = kind
-    } else if (method === 'bridge.setCaps') {
+    } else {
       const raw = stringFlag(args, 'caps')
       if (raw === undefined) invalid('bridge caps requires --caps read,chat,write,...')
       const caps = raw.split(',')
@@ -480,44 +461,6 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       )
         invalid('--caps requires distinct capabilities: read, chat, write, terminal, settings.')
       params.caps = caps
-    } else if (args.subcommand === 'block') params.blocked = true
-    else if (args.subcommand === 'unblock') params.blocked = false
-    else {
-      const mode = stringFlag(args, 'max-mode'),
-        terminal = stringFlag(args, 'terminal'),
-        editor = stringFlag(args, 'editor'),
-        reach = stringFlag(args, 'agent-reach'),
-        work = stringFlag(args, 'work')
-      if (
-        mode === undefined &&
-        terminal === undefined &&
-        editor === undefined &&
-        reach === undefined &&
-        work === undefined
-      )
-        invalid(
-          'bridge limits requires --max-mode ask|accept_edits|auto|full, --terminal on|off, --editor on|off, --agent-reach none|launched|all and/or --work on|off.'
-        )
-      if (mode !== undefined) {
-        if (!isPermissionMode(mode)) invalid('--max-mode requires ask, accept_edits, auto or full.')
-        params.maxPermissionMode = mode
-      }
-      if (terminal !== undefined) {
-        if (terminal !== 'on' && terminal !== 'off') invalid('--terminal requires on or off.')
-        params.terminal = terminal === 'on'
-      }
-      if (editor !== undefined) {
-        if (editor !== 'on' && editor !== 'off') invalid('--editor requires on or off.')
-        params.editor = editor === 'on'
-      }
-      if (reach !== undefined) {
-        if (!isAgentReach(reach)) invalid('--agent-reach requires none, launched or all.')
-        params.agentReach = reach
-      }
-      if (work !== undefined) {
-        if (work !== 'on' && work !== 'off') invalid('--work requires on or off.')
-        params.work = work === 'on'
-      }
     }
   }
   return {

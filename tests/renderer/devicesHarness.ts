@@ -7,16 +7,16 @@ import { createRoot, type Root } from 'react-dom/client'
 import { expect } from 'vitest'
 import type { DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
-import type { BridgeNodePolicy } from '../../src/shared/net/local'
+import type { PeopleView, PersonEnds, PersonRow } from '../../src/shared/people'
 import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-/** Both computers may work on threads on the other; nothing runs on a phone, so nothing is said of that way. */
+/** Both computers have Full on the other; nothing runs on a phone, so nothing is said of that way. */
 export const accessOf = (fields: Pick<Partial<NetEngineDevice>, 'deviceKind'> = {}): DeviceAccess => ({
-  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } } }),
-  here: { level: 'work', change: 'now' }
+  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'full', isMe: true, raise: [], ask: { state: 'none' } } }),
+  here: { level: 'full', change: 'now' }
 })
 
 export const device = (fields: Partial<NetEngineDevice> & { node: string }): NetEngineDevice => ({
@@ -28,13 +28,46 @@ export const device = (fields: Partial<NetEngineDevice> & { node: string }): Net
   ...fields
 })
 
-export const POLICY: BridgeNodePolicy = { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, work: true, agentReach: 'launched', bots: 'use' }
+/** Somebody else, with the ids of their devices. */
+export const person = (id: string, name: string, devices: string[], fields: Partial<PersonRow> = {}): PersonRow => ({
+  id,
+  name,
+  level: 'read',
+  projects: null,
+  ...fields,
+  devices: devices.map((device) => ({ device, name: device, kind: 'computer', direction: 'both', online: true }))
+})
+
+/** What the page is told about people. A device in nobody's list is mine. */
+interface Placed {
+  others?: PersonRow[]
+  unplaced?: Array<{ device: string; level: PersonRow['level'] }>
+  tickable?: PeopleView['tickable']
+  ends?: Partial<PersonEnds>
+}
 
 type Params = Record<string, unknown> | undefined
 
-export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<string, (params: any) => unknown> = {}) {
+export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<string, (params: any) => unknown> = {}, placed: Placed = {}) {
   const state: { status: NetEngineStatus } = {
-    status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true, ...initial }
+    status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], ...initial }
+  }
+  const people = (): PeopleView => {
+    const { others = [], unplaced = [], tickable = [] } = placed
+    // One row for a device, however many pairings there are with it.
+    const once = state.status.devices.filter((item, at, all) => !item.deviceId || all.findIndex((other) => other.deviceId === item.deviceId) === at)
+    const rows = once.map((item) => ({ device: item.node, name: item.name, kind: item.deviceKind ?? ('computer' as const), direction: item.direction ?? ('both' as const), online: item.online }))
+    const found = (id: string) => rows.find((row) => row.device === id)
+    const taken = new Set([...others.flatMap((other) => other.devices.map(({ device }) => device)), ...unplaced.map(({ device }) => device)])
+    return {
+      people: [
+        { id: 'me', name: 'Me', level: 'full', projects: null, devices: rows.filter(({ device }) => !taken.has(device)) },
+        ...others.map((other) => ({ ...other, devices: other.devices.map((item) => found(item.device) ?? item) }))
+      ],
+      unplaced: unplaced.map(({ device, level }) => ({ ...(found(device) ?? { device, name: device, kind: 'computer', direction: 'both', online: false }), level })),
+      tickable,
+      mayChange: true
+    }
   }
   const calls: Array<[string, Params]> = []
   const changed = new Set<(change: { profileId?: string }) => void>()
@@ -54,8 +87,7 @@ export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<s
             kind: item.deviceKind ?? 'computer',
             state: item.online ? 'open' : 'closed',
             source: 'engine',
-            routes: [],
-            policy: { ...POLICY }
+            routes: []
           }))
         }
       case 'netEngine.routes.available':
@@ -64,6 +96,13 @@ export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<s
         return params?.kind === 'direct'
           ? { invitation: 'inv-code', way: params.way, address: '192.168.1.20:47100', addresses: [], code: 'K7QM-2XPA-9RTE', attemptsLeft: 5, expiresAt: soon() }
           : { invitation: 'inv-link', uri: LINK, expiresAt: soon() }
+      case 'people.ends':
+        return { turns: 0, messages: 0, goals: 0, schedules: 0, terminals: 0, ...placed.ends }
+      case 'people.list':
+      case 'people.place':
+      case 'people.change':
+      case 'people.remove':
+        return people()
       case 'net.status':
         return { enabled: false }
       case 'bridge.activity':
@@ -166,3 +205,21 @@ export const choose = async (label: string, option: string, within: ParentNode =
   await click(within.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`))
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim().startsWith(option)))
 }
+
+/** The choice `label` in a row of choice. */
+export const choice = (label: string, within: ParentNode = document) =>
+  [...within.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item) === label)
+
+/** Answers "Whose is it?" within `within`. Somebody new takes a name and a level; `Read-only` is for all projects. */
+export const whose = async (answer: 'Mine' | { name: string; level?: 'Off' | 'Read-only' | 'Full' }, within: ParentNode | null = document) => {
+  if (answer === 'Mine') return click(choice('Mine', within!))
+  await click(choice('Someone else’s', within!))
+  await type(within!.querySelector<HTMLInputElement>('input[aria-label="Their name"]'), answer.name)
+  if (!answer.level) return
+  await click(choice(answer.level, within!))
+  if (answer.level === 'Read-only') await click(tick('All projects', within!))
+}
+
+/** The box beside `label`. */
+export const tick = (label: string, within: ParentNode = document) =>
+  [...within.querySelectorAll('label')].find((item) => text(item) === label)?.querySelector<HTMLInputElement>('input[type="checkbox"]')

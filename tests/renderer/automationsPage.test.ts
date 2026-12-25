@@ -193,6 +193,15 @@ describe('Edit details, from the inbox', () => {
     expect(mousse.scheduled.update).toHaveBeenCalledWith('j1', { keys: ['GITHUB_TOKEN', 'NPM_TOKEN'] })
   })
 
+  it('a paused automation says why, in the list and in its details', async () => {
+    const pausedReason = 'Sam no longer has Full here'
+    await mount([item({ key: 'job:j1', paused: true, pausedReason }), item({ key: 'job:j2', paused: true })], [job({ enabled: false, state: 'paused', pausedReason })])
+    await act(async () => { useInboxStore.setState({ pane: 'manage' }) })
+    expect($$('[data-testid="inbox-manage-next"]').map((cell) => cell.textContent)).toEqual([`Paused: ${pausedReason}`, 'Paused'])
+    await openForm('job:j1')
+    expect($('[data-testid="automation-next"]')?.textContent).toBe(`Paused: ${pausedReason}`)
+  })
+
   const whoPicker = () => $<HTMLButtonElement>('[data-testid="automation-who"] .settings-model-btn')!
   const save = () => click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Save'))
 

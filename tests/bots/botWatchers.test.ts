@@ -433,6 +433,7 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
     ['by the owner (Stop in the chat)', () => (id: string) => void f.bots.stopWork(botId, id, 'local')],
     ['by the owner from this computer’s window (bots.work.stop)', () => (id: string) => void windowStop(botId, id)],
     ['by the owner from another device (`/stop` on a bot of another computer)', () => (id: string) => void remoteStop(botId, id)],
+    ['with what else waits for whoever asked for it (`revokePerson`)', () => () => f.bots.cancelRemindersOf((starter) => starter === 'local')],
     ['by pausing the bot', () => () => f.bots.pauseBot(botId)]
   ])('%s', async (_name, how) => {
     const { watcherId, pidFile } = await watch('sleep')

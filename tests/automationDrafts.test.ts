@@ -178,7 +178,7 @@ describe('automation drafts', () => {
     drafts.nextWho({}, { kind: 'bot', botId: 'bot_1' })
     const { draftId } = drafts.save(PR_CHECK, {})
     const job = drafts.turnOn(draftId, 'local')
-    const editor = { botId: 'bot_1', device: { limit: 'ask' as const, node: 'phone' }, ownerBegan: true }
+    const editor = { botId: 'bot_1', ownerBegan: true }
     const other = { botId: 'bot_2', ownerBegan: true }
     const id = job.id
     expect(drafts.list(editor.botId)).toContainEqual(expect.objectContaining({ id }))
@@ -189,7 +189,7 @@ describe('automation drafts', () => {
     expect(drafts.pause({ id, until: new Date(Date.now() + 60_000).toISOString() }, editor)).toMatchObject({ paused: true, resumeAt: expect.any(String) })
     expect(() => drafts.update({ id, enabled: true }, other)).toThrow(/own/)
     expect(drafts.update({ id, enabled: true }, editor)).toMatchObject({ enabled: true, paused: false })
-    expect(service.getJob(id)).toMatchObject({ resumeAt: undefined, bot: { device: editor.device } })
+    expect(service.getJob(id)).toMatchObject({ resumeAt: undefined })
   })
 
   it('a bot\'s schedule keeps whether the owner is behind who turned it on and who last worded it', () => {

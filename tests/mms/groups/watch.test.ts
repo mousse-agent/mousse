@@ -827,7 +827,7 @@ describe('a client whose watches resume', () => {
     await answer(child, '2', { revision: '8', channels: [{ channelId: ids[0], head: '5' }, { channelId: ids[1], head: '1' }] })
     expect(events).toEqual([
       { groupId, channelId: ids[0], reason: 'message', head: '5' },
-      { groupId, channelId: ids[1], reason: 'message', head: '1' },
+      { groupId, channelId: ids[1], reason: 'message', head: '1', begins: true },
       { groupId, reason: 'revision', revision: '8', channelsAdded: [ids[1]] }
     ])
     says(child, '2', { channelId: ids[1], reason: 'message', head: '2' })

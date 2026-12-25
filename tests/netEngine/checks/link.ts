@@ -22,6 +22,7 @@ import { connect, createServer, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Spawned } from '../../net/bridge/routed/terminalFixture'
+import { own } from '../../access/people'
 import { approveAll, codeOf, deviceState, eventually, inviteWay, type Computer, type Fabric } from './harness'
 
 export type Role = 'host' | 'caller'
@@ -339,8 +340,8 @@ export function hostSide(
       ((await get(name).engine.request('grants.list')).grants as Array<{ identity: string }>).map(
         (grant) => grant.identity
       ),
-    allowTerminal: ({ name, endpoint }: { name: string; endpoint: string }) =>
-      get(name).dispatch('bridge.policy', { node: node(name, endpoint), terminal: true }, true),
+    own: ({ name, endpoint }: { name: string; endpoint: string }) =>
+      own(get(name), node(name, endpoint)),
     restartHelper: ({ name }: { name: string }) => fabric.restartHelper(get(name)),
     shells: ({ name }: { name: string }) => shells.get(name)?.length ?? 0,
     /** A new project folder on the host. */

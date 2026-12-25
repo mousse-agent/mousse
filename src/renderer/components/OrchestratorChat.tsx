@@ -117,7 +117,7 @@ import { composerCreatesThread, prepareComposerThread } from '../lib/createCompo
 import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionMode, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer, useComputersStore } from '../lib/computers'
 import { useBotsStore } from '../stores/botsStore'
 import { threadTaggableBots } from '../lib/composerBotChips'
@@ -943,9 +943,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Deterministic agent-elements adapter: sorted transcript -> UIMessage[]
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
-  // A turn that a person on another of the user's computers sent says which one (the sender is kept on the run).
-  const userTurns = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && message.turnId ? 1 : 0), 0), [messages])
-  const turnSenders = useTurnSenders(activeThreadId, Boolean(activeThread?.sentFrom && !activeThread.node), userTurns)
+  // A message sent on another device says whose it is, or which of mine.
+  const userMessages = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && (message.turnId || message.steered) ? 1 : 0), 0), [messages])
+  // One that waits says it too, by whoever edited it last.
+  const waiting = [...queue.items, ...queue.steers]
+  const turnSenders = useTurnSenders(
+    activeThreadId, activeThread?.node, Boolean(activeThread?.sentFrom) || waiting.some((item) => item.sentFrom),
+    [userMessages, ...waiting.map((item) => `${item.id} ${item.starter}`)].join()
+  )
   // Permission requests show inline in the turn that asked them, with the answer they got; agent questions keep the dialog.
   const permissionRequests = usePermissionRequests(activeThreadId, setSendError, describeAnswerOutcome, sidePanel)
   const placePermissionRequests = permissionRequests.place
@@ -969,10 +974,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const secretRequestsElsewhere = useSecretRequestsElsewhere(secretCardsThere ? activeThread?.node : undefined, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests), turnSenders))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
+  }, [uiMessages, turnSenders, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },
@@ -1744,7 +1749,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         }
         if (!reportUnsent && !cancelled && !known && stillVisible()) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
-        // another computer that computer's default mode and this device's limit too, which the thread may run in.
+        // another computer that computer's default mode too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
         // A thread without a mode or model of its own runs on the profile's, which may have changed unheard too.
         if (refusedCode === 'thread_settings_changed') refreshSelection().catch(() => undefined)
@@ -3010,12 +3015,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
   const modePendingHere = remoteNode && activeThreadId ? remoteModesPending[activeThreadId] : undefined
   const remoteMode = remoteNode
-    ? remotePermissionView({
+    ? remotePermissionMode({
         threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
         permission: remoteOptions.loaded ? remoteOptions.permission : undefined
       })
     : undefined
-  const shownPermissionMode = remoteMode ? remoteMode.mode : permissionMode
+  const shownPermissionMode = remoteMode ?? permissionMode
   // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
   const chipPermissionMode = firstSendMode ?? modePendingHere?.mode ?? shownPermissionMode
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
@@ -3039,9 +3044,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     remoteRulesWaiters.current.clear()
     for (const wake of waiting) wake(false)
   }, [])
-  const shownCeiling = remoteMode
-    ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
-    : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
+  const shownCeiling = activeThread?.lineage ? permissionCeiling : undefined
 
   // A message sent while an approval waits waits for its answer, and never answers it; the composer says so.
   const approvalWaiting = permissionRequests.waiting || Boolean(pendingQuestions?.approval)
@@ -3210,6 +3213,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         permissionRequests={permissionRequests.controls}
         turnActions={turnActions}
         queue={queue}
+        senders={turnSenders}
         beforeTurns={beforeTurns}
         startingSince={optimisticSubagentStarting ? ownSubagent?.subagent.createdAt : undefined}
         composer={(
@@ -3236,6 +3240,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ReconnectingSendNotice waiting={shownReconnectingSends.length > 0} onCancel={() => shownReconnectingSends.forEach((entry) => entry.cancel())} />
         <ApprovalNotice
           request={approvalRequest}
+          from={approvalRequest?.runId ? turnSenders?.[approvalRequest.runId]?.person : undefined}
           composerHasText={composerHasContent}
           placed={approvalPlaced}
           isShown={() => !inputAreaRef.current?.closest('[inert]')}
@@ -3442,13 +3447,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               lastPrompt={lastPrompt}
               {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
-                <RemoteSubagentNotice threadId={activeThread?.id} runsOn={activeThread?.runsOn} />
+                <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
                 {!newChat && activeThreadId && <ComposerTakeaways threadId={activeThreadId} subagents={threadSubagents} />}
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ...(modePendingHere && remoteNode ? { pending: `Waiting for ${computerName(remoteNode)}…` } : {}), ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ...(modePendingHere && remoteNode ? { pending: `Waiting for ${computerName(remoteNode)}…` } : {}), ceiling: shownCeiling, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {

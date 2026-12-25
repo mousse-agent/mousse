@@ -1,13 +1,15 @@
 /**
  * One table over every way a link can be made and end: paired by hand, by the Mousse ID account, or both; removed here,
- * removed there, or not; blocked here or not; the other computer reachable or off meanwhile. Each case says what BOTH
+ * removed there, or not; Off here or not; the other computer reachable or off meanwhile. Each case says what BOTH
  * computers list, that nothing brings a removed pairing back, that what the Mousse ID links stays linked until the
  * account ends it, and that pairing the two again always leaves one entry on each side that works in both directions.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { give, personHere } from '../access/people'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { give, personHere } from '../access/people'
 import { computer, fabricOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -26,23 +28,21 @@ interface Expected {
   /** What `here` and `there` list once both are on again: the device, or that the other one removed it, or nothing. */
   here: 'device' | 'removed_there' | 'nothing'
   there: 'device' | 'removed_there' | 'nothing'
-  /** The access of `there` at `here` after pairing again by hand: what it had, or a new device's. */
-  access: 'kept' | 'new'
   /** Whether its row at `here` is the same one after that. */
   row: 'same' | 'new'
 }
-/** Whether it is blocked and whether the other one was reachable never change what is listed. */
+/** Whether it is Off and whether the other one was reachable never change what is listed. */
 const BY_HAND: Record<Ended, Expected> = {
-  here: { here: 'nothing', there: 'removed_there', access: 'new', row: 'new' },
-  there: { here: 'removed_there', there: 'nothing', access: 'kept', row: 'same' },
-  not: { here: 'device', there: 'device', access: 'kept', row: 'new' }
+  here: { here: 'nothing', there: 'removed_there', row: 'new' },
+  there: { here: 'removed_there', there: 'nothing', row: 'same' },
+  not: { here: 'device', there: 'device', row: 'new' }
 }
 /** Remove is refused where only the Mousse ID links the two: nothing changes. */
 const BY_ACCOUNT: Expected = BY_HAND.not
-/** Remove ends what was paired by hand: the Mousse ID links the two on, and the access here is a new device's. */
+/** Remove ends what was paired by hand: the Mousse ID links the two on. */
 const BY_BOTH: Record<Ended, Expected> = {
-  here: { here: 'device', there: 'device', access: 'new', row: 'new' },
-  there: { here: 'device', there: 'device', access: 'kept', row: 'new' },
+  here: { here: 'device', there: 'device', row: 'new' },
+  there: { here: 'device', there: 'device', row: 'new' },
   not: BY_HAND.not
 }
 const expected = (made: Made, ended: Ended): Expected =>
@@ -50,13 +50,13 @@ const expected = (made: Made, ended: Ended): Expected =>
 
 const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
   (['here', 'there', 'not'] as Ended[]).flatMap((ended) =>
-    [false, true].flatMap((blocked) =>
+    [false, true].flatMap((off) =>
       [true, false].map((reachable) => ({
         made,
         ended,
-        blocked,
+        off,
         reachable,
-        name: `paired ${made}, removed ${ended}${blocked ? ', blocked' : ''}, the other one ${reachable ? 'reachable' : 'off'}`
+        name: `paired ${made}, removed ${ended}${off ? ', Off' : ''}, the other one ${reachable ? 'reachable' : 'off'}`
       }))
     )
   )
@@ -88,7 +88,6 @@ describe('every way a link is made and ends', () => {
     if (devices.length + (ended?.length ?? 0) > 1) return `${devices.length} devices and ${ended?.length ?? 0} ended`
     return devices.length ? 'device' : (ended?.[0]?.why ?? 'nothing')
   }
-  const policy = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.saved(node)
 
   it('owes nothing to a computer that heard it was removed, also when this one restarts right then', async () => {
     const [here, there] = await Promise.all([computer(fabric, 'h-heard'), computer(fabric, 't-heard')])
@@ -156,8 +155,8 @@ describe('every way a link is made and ends', () => {
     await eventually(() => expect(here!.mms.netEngine.online(rowFor(here!, there!)!.localId)).toBe(true), 30_000)
   }, 60_000)
 
-  for (const { name, made, ended, blocked, reachable } of CASES) it.concurrent(name, async () => {
-    const id = `${made.slice(3, 9)}-${ended}-${blocked}-${reachable}`.replace(/ /g, '')
+  for (const { name, made, ended, off, reachable } of CASES) it.concurrent(name, async () => {
+    const id = `${made.slice(3, 9)}-${ended}-${off}-${reachable}`.replace(/ /g, '')
     const [here, there] = await Promise.all([computer(fabric, `h-${id}`), computer(fabric, `t-${id}`)])
     if (made !== 'by Mousse ID') await fabric.pair(there!, here!)
     if (made !== 'by hand') account(here!, there!)
@@ -171,7 +170,8 @@ describe('every way a link is made and ends', () => {
       }
     })
     const node = rowFor(here!, there!)!.localId
-    here!.mms.net.runtime().policy.set(node, { terminal: true, maxPermissionMode: 'full', blocked })
+    give(here!, node, off ? 'off' : 'read')
+    const kim = personHere(here!, node)
 
     // What ends it, with the other computer off or not. Then both are on.
     const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]
@@ -188,7 +188,7 @@ describe('every way a link is made and ends', () => {
       expect({ here: listed(here!), there: listed(there!) }).toEqual({ here: want.here, there: want.there })
     }
     await eventually(asExpected)
-    if (ended === 'not') expect(policy(here!, node)).toMatchObject({ blocked, terminal: true })
+    if (ended === 'not') expect(personHere(here!, node)).toEqual(kim)
 
     // The account that still lists both, and a restart, bring nothing back.
     listAgain(here!, there!)
@@ -197,32 +197,30 @@ describe('every way a link is made and ends', () => {
     await sleep(400)
     asExpected()
 
-    // Pairing again leaves one entry on each side, not blocked, and it works in both directions.
+    // Pairing again leaves one entry on each side, and it works in both directions.
     await fabric.pair(there!, here!)
     await eventually(async () => {
       for (const [on, to] of [[here!, there!], [there!, here!]] as const) {
         expect(listed(on)).toBe('device')
         const device = on.mms.netEngine.status().devices[0]!
         expect(device.direction).toBeUndefined()
-        expect(policy(on, device.node as NodeId).blocked).toBe(false)
         await fabric.connect(on, rowFor(on, to)!.localId)
       }
     })
-    // The account lets both in again on its own list: still that one entry, and no block of before comes back with it.
+    // The account lets both in again on its own list: still that one entry, and still its owner's own.
     if (made !== 'by hand') {
       account(here!, there!)
       await eventually(async () => {
         for (const [on, to] of [[here!, there!], [there!, here!]] as const) {
           expect(listed(on)).toBe('device')
           expect(rowFor(on, to)?.accountGrant).toBeTruthy()
-          expect(policy(on, rowFor(on, to)!.localId).blocked).toBe(false)
+          expect(personHere(on, rowFor(on, to)!.localId).id).toBe('me')
           await fabric.connect(on, rowFor(on, to)!.localId)
         }
       })
     }
     const again = rowFor(here!, there!)!.localId
     expect(again === node).toBe(want.row === 'same')
-    expect(policy(here!, again).terminal).toBe(want.access === 'kept')
     for (const [on, to] of [[here!, there!], [there!, here!]] as const)
       expect(await on.dispatch('projects.open', { node: rowFor(on, to)!.localId, path: fabric.folder() })).toBeTruthy()
   }, 60_000)

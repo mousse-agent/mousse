@@ -41,7 +41,6 @@ describe('phase1a.removal', () => {
     const caller = await fabric.computer(name)
     const { callerOnOwner: onOwner, ownerOnCaller: ownerOn } = await fabric.pair(owner, caller)
     await fabric.connect(caller, ownerOn)
-    await owner.dispatch('bridge.policy', { node: onOwner, terminal: true }, true)
     const project = await step(undefined, () =>
       caller.dispatch('projects.open', { node: ownerOn, path: fabric.folder() })
     )
@@ -90,7 +89,7 @@ describe('phase1a.removal', () => {
       expect(owner.mms.netEngine.peerRows().find((row) => row.localId === node)?.state).toBe(
         'removed'
       )
-      expect(count('SELECT COUNT(*) AS n FROM net_node_policy WHERE node=?', node)).toBe(0)
+      expect(count('SELECT COUNT(*) AS n FROM net_node_person WHERE node=?', node)).toBe(0)
       expect(count('SELECT COUNT(*) AS n FROM net_bridge_artifacts WHERE caller=?', node)).toBe(0)
       expect(count('SELECT COUNT(*) AS n FROM net_rpc_aliases WHERE caller=?', node)).toBe(0)
     })

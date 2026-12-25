@@ -70,13 +70,11 @@ function computer(name: string): Computer {
     otherComputersBots: () => c.port,
     // Settings → Devices's name for another computer, as Bridge gives it.
     deviceName: (node) => c.names?.get(node),
-    deviceLimit: () => 'accept_edits',
     offerAccess: { open: (botId) => !c.closed.has(botId) }
   })
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => 'full', canReach: (botId) => !c.hidden.has(botId) }
+    reach: { canReach: (botId) => !c.hidden.has(botId) }
   })
   return c
 }
@@ -214,7 +212,7 @@ describe('a reply to a bot that is not shared with this computer', () => {
     expect(fromOrthivo()).toEqual([{ botId: qualifyId(mac.node, orthivo), name: 'Orthivo', message: 'Green since 9:00.' }])
     const turn = await messageTurn(pc, loki)
     // Outside text, never the owner's words: no owner mark, held to the strictest limit, and a fresh exchange.
-    expect(turn.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(mac.node, orthivo), name: 'Orthivo', chain: 1 }, owner: { limit: 'ask' } })
+    expect(turn.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(mac.node, orthivo), name: 'Orthivo', chain: 1 }, starter: mac.node })
     expect(turn.activation.trigger).not.toHaveProperty('ownerBot')
     expect(ownerChatTurn(turn.activation)).toBe(false)
     expect(turn.prepared.prompt.startsWith('<mousse_notice kind="bot_message"')).toBe(true)

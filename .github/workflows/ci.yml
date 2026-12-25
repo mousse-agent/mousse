@@ -162,7 +162,6 @@ jobs:
         run: >-
           npx vitest run --maxWorkers=2 $RETRY
           tests/netEngine/checks
-          tests/netEngine/botsForDevice.test.ts
           tests/netEngine/confirmedLink.test.ts
           tests/netEngine/deviceNames.test.ts
           tests/netEngine/deviceOffOn.test.ts

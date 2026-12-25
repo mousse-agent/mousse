@@ -7,6 +7,7 @@ import type {
   PendingUserQuestions,
   ThreadApprovalRequest,
 } from "../../../../../shared/types";
+import type { TurnSenders } from "../../../adapters/mousseToUI";
 import { isQuickActionApproval } from "./quick-action-approval";
 
 /**
@@ -33,6 +34,8 @@ export type PermissionRequestData = {
   cancelReason?: string;
   /** When it was answered or cancelled: the turn's time does not count the wait (`turnWaitSpans`). */
   settledAt?: string;
+  /** Somebody else's turn asks: their name. */
+  from?: string;
 };
 
 /** The option ids of a waiting request: allow once, allow always (when offered) and deny. */
@@ -117,6 +120,7 @@ export function withPermissionRequests(
   saved: readonly ThreadApprovalRequest[],
   waiting: readonly PendingUserQuestions[] = [],
   answered: Readonly<Record<string, LocalPermissionAnswer>> = {},
+  senders?: TurnSenders,
 ): UIMessage[] {
   const withAnswer = (data: PermissionRequestData): PermissionRequestData => {
     const local = data.status === "pending" ? answered[data.requestId] : undefined;
@@ -133,6 +137,7 @@ export function withPermissionRequests(
     if (request.runId && !olderThread && !turns.has(request.runId)) continue;
     const at = readTime(request.createdAt);
     if (at == null) continue;
+    const from = request.runId ? senders?.[request.runId]?.person : undefined;
     placed.push({
       at,
       message: requestMessage(
@@ -146,6 +151,7 @@ export function withPermissionRequests(
           ...(request.answeredBy ? { answeredBy: request.answeredBy } : {}),
           ...(request.cancelReason ? { cancelReason: request.cancelReason } : {}),
           ...(request.settledAt ? { settledAt: request.settledAt } : {}),
+          ...(from ? { from } : {}),
         }),
         request.createdAt,
       ),
@@ -353,6 +359,7 @@ export const PermissionRequestRow = memo(function PermissionRequestRow({
           <Icon size={15} strokeWidth={1.8} className="permission-request-icon" aria-hidden="true" />
           <span className="permission-request-verb">{summary.verb}</span>
           <code className="permission-request-target">{summary.target}</code>
+          {data.from && <span className="permission-request-from">from {data.from}</span>}
           <ChevronDown
             size={12}
             strokeWidth={2}

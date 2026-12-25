@@ -153,14 +153,14 @@ const LATER_CONFLICTS: ReadonlySet<string> = new Set([
 ])
 
 /** Conflicts no retry gets past in this turn. */
-const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded', 'device_limit', 'not_started_by_this_computer'])
+const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded'])
 
 /** Codes of another computer's refusals that its person decided: no retry gets past one before that person changes it. */
-const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 'computer_not_shared', 'computer_not_allowed', 'private_thread', 'computer_forbidden'])
+const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['computer_not_shared', 'private_thread', 'computer_forbidden'])
 
 /**
  * Another computer's refusal (or one about reaching it), as an error result. Its own code stays as it was, in
- * `data.code`, with the other fields it named (`computer`, `reach`, `computers`, `candidates`).
+ * `data.code`, with the other fields it named (`computer`, `computers`, `candidates`).
  */
 export function remoteRefusal(code: string, message: string, data: Record<string, unknown> = {}): { text: string; isError: true } {
   const options: RefusalOptions = { data: { ok: false, code, ...data } }

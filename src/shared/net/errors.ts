@@ -55,7 +55,6 @@ export const NET_ERRORS = {
   },
   revoked: { category: 'denied', retryable: false, message: 'This device was removed. Pair it again to use it.' },
   awaiting_approval: { category: 'denied', retryable: false, message: 'This device is waiting for approval.' },
-  policy_denied: { category: 'denied', retryable: false, message: 'This computer’s access settings refused the request.' },
   stale_generation: { category: 'conflict', retryable: false, message: 'These devices were paired again since. Try again.' },
   update_needed: { category: 'unsupported', retryable: false, message: 'Update Mousse to connect this device.' },
   disabled: {
@@ -168,35 +167,22 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
 }
 
 /**
- * Why a routed call to another computer was refused (`forbidden`). It lets the caller say "turn on
- * Works on threads", "this computer blocked this device" or "turned the setting off" instead of a
- * bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
+ * Why a routed call to another computer was refused (`forbidden`). It lets the caller say what is missing
+ * instead of a bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
  * `not_connected`: the other computer has not connected this device (a connection it refuses for that reason is
  * tried again slowly, never given up).
- * `work_off`: the other computer lets this device view threads only ("Work on threads from this device" is off there),
- * so it refuses every call that would start, change or stop work. Bot calls are not refused for it.
- * `full_control_needed`: only a device with Full control there may update that computer's Mousse.
- * `bots_off`: the other computer lets this device reach none of its bots: an earlier version's switch there, until the
- * bots' own lists say it.
- * `bots_full_needed`: this device uses the other computer's bots without the Full access it takes to set one up or
- * make one (the bot method's level is Full).
- * `full_access_needed`: a bot call that would let the bot use threads with full access (Allow on "use your threads",
- * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
+ * `off`, `read_only`, `owner_only`: what whoever has this device may do there (`REFUSAL_WORDS`).
  * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
  * from before a memory export could be saved from another device refuses that ask so too).
  * `not_greeted`: the connection the call came on never finished its hello there, so nothing is served on it.
  */
 export const FORBIDDEN_REASONS = [
   'capability',
+  'off',
+  'read_only',
+  'owner_only',
   'blocked',
-  'setting_off',
-  'terminal_off',
   'not_connected',
-  'work_off',
-  'full_control_needed',
-  'bots_off',
-  'bots_full_needed',
-  'full_access_needed',
   'answer_on_computer',
   'not_greeted'
 ] as const

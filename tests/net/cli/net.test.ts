@@ -29,65 +29,7 @@ function args(
 const bearer = 'mj1_c2VjcmV0'
 const nodeId = 'nod_00000000000000000000000000'
 describe('network CLI validation', () => {
-  it('maps block, unblock, limits, caps and kind to the daemon methods and refuses bad input', () => {
-    expect(prepareNetCommand(args('bridge', 'block', [nodeId]))).toEqual({
-      method: 'bridge.policy',
-      params: { node: nodeId, blocked: true }
-    })
-    expect(prepareNetCommand(args('bridge', 'unblock', [nodeId]))).toEqual({
-      method: 'bridge.policy',
-      params: { node: nodeId, blocked: false }
-    })
-    expect(
-      prepareNetCommand(
-        args(
-          'bridge',
-          'limits',
-          [nodeId],
-          [
-            ['max-mode', 'full'],
-            ['terminal', 'on']
-          ]
-        )
-      )
-    ).toEqual({
-      method: 'bridge.policy',
-      params: { node: nodeId, maxPermissionMode: 'full', terminal: true }
-    })
-    // The editor switch is its own: on, off, and together with the others.
-    expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['editor', 'on']]))).toEqual({
-      method: 'bridge.policy',
-      params: { node: nodeId, editor: true }
-    })
-    expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['editor', 'off']]))).toEqual({
-      method: 'bridge.policy',
-      params: { node: nodeId, editor: false }
-    })
-    expect(
-      prepareNetCommand(
-        args(
-          'bridge',
-          'limits',
-          [nodeId],
-          [
-            ['terminal', 'on'],
-            ['editor', 'on']
-          ]
-        )
-      )
-    ).toEqual({ method: 'bridge.policy', params: { node: nodeId, terminal: true, editor: true } })
-    // What the device's agents may change here.
-    for (const reach of ['none', 'launched', 'all'])
-      expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['agent-reach', reach]]))).toEqual({
-        method: 'bridge.policy',
-        params: { node: nodeId, agentReach: reach }
-      })
-    // Work on threads from this device: off leaves it to view threads.
-    for (const [flag, work] of [['off', false], ['on', true]] as const)
-      expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['work', flag]]))).toEqual({
-        method: 'bridge.policy',
-        params: { node: nodeId, work }
-      })
+  it('maps caps and kind to the daemon methods and refuses bad input, and what the levels took the place of', () => {
     expect(
       prepareNetCommand(args('bridge', 'caps', [nodeId], [['caps', 'read,chat,write,settings']]))
     ).toEqual({
@@ -99,23 +41,13 @@ describe('network CLI validation', () => {
       params: { node: nodeId, kind: 'phone' }
     })
     for (const bad of [
-      args('bridge', 'block', []),
-      args('bridge', 'block', ['not-a-node']),
-      args('bridge', 'limits', [nodeId]),
-      args('bridge', 'limits', [nodeId], [['max-mode', 'root']]),
-      args('bridge', 'limits', [nodeId], [['terminal', 'maybe']]),
-      args('bridge', 'limits', [nodeId], [['editor', 'maybe']]),
-      args('bridge', 'limits', [nodeId], [['agent-reach', 'everything']]),
-      args('bridge', 'limits', [nodeId], [['work', 'maybe']]),
-      args('bridge', 'limits', [nodeId], [['bots', 'on']]),
-      args('bridge', 'block', [nodeId], [['work', 'off']]),
-      args('bridge', 'block', [nodeId], [['agent-reach', 'all']]),
-      args('bridge', 'block', [nodeId], [['editor', 'on']]),
+      args('bridge', 'block', [nodeId]),
+      args('bridge', 'unblock', [nodeId]),
+      args('bridge', 'limits', [nodeId], [['terminal', 'on']]),
       args('bridge', 'caps', [nodeId]),
       args('bridge', 'caps', [nodeId], [['caps', 'read,read']]),
       args('bridge', 'caps', [nodeId], [['caps', 'read,root']]),
-      args('bridge', 'kind', [nodeId, 'tablet']),
-      args('bridge', 'block', [nodeId], [['max-mode', 'full']])
+      args('bridge', 'kind', [nodeId, 'tablet'])
     ])
       expect(() => prepareNetCommand(bad)).toThrow()
   })
