@@ -10,6 +10,7 @@
  * - Continue or Stop on what a bot holds: a window's goes, marked as a person's; the command line's is refused; a
  *   refusal with no reason is an update to make when that computer does not list the method, and a grant it withholds
  *   when it does;
+ * - a secret a bot asks for: its card is read and answered in this window, told live, the value kept there alone;
  * - a row above the viewer's bot level: the owner's refusal, and nothing changes there;
  * - a write while the owner is away: refused at once, nothing kept to send later; a read of the chat answers the copy;
  * - a write whose reply is lost: asked for again by its request id, and run once;
@@ -184,6 +185,49 @@ describe('a window’s calls about a bot of another computer', () => {
     // Answered once: a second answer, from any device, is refused before the bot's computer takes it.
     expect(await refused(viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'continue' }))).toMatchObject({ code: 'hold_settled' })
     expect(sent(from)).toEqual(['bots.chainHold.answer', 'bots.chainHold.answer'])
+  }, 60_000)
+
+  it('answers a secret a bot there asks for: told live, taken from a window only, refused in words, and kept there alone', async () => {
+    const VALUE = 'made-up-weather-key-4417'
+    const requests = owner.mms.secretRequests
+    const { threadId } = owner.mms.personalBots!.service.secretHome(keeper)
+    const before = viewer.events.length
+    const told = () => viewer.events.slice(before).filter((event) => event.type === 'secrets.requests.changed').map((event) => event.data)
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      await vi.waitFor(() => expect(registry().chats.openChats()).toMatchObject([{ botId: keeper, attached: true }]), { timeout: 20_000 })
+      const opened = told().length
+      const asked = requests.request(threadId, { label: 'Weather API key', reason: 'To read the forecast.', name: 'WEATHER_API_KEY' }, { detach: false })
+      const other = requests.request('another-thread', { label: 'Not yours', reason: 'x' })
+      await vi.waitFor(() => expect(told().length).toBeGreaterThan(opened), { timeout: 20_000 })
+      expect(told().every((data) => JSON.stringify(data) === JSON.stringify({ botId: q }))).toBe(true)
+
+      const listed = (await viewer.dispatch('bots.secrets.requests.list', { botId: q })).requests
+      expect(listed).toMatchObject([{ label: 'Weather API key', name: 'WEATHER_API_KEY' }])
+      const requestId = listed[0].requestId as string
+      const answer = { botId: q, requestId, value: VALUE, keep: 'day' }
+      // Not from a command line, not for another thread's request, and a value that can't be kept says so in words.
+      expect(await refused(fromCli('bots.secrets.requests.answer', answer))).toMatchObject({ code: 'bad_request' })
+      const elsewhere = requests.list('another-thread')[0].requestId
+      expect(await viewer.dispatch('bots.secrets.requests.answer', { ...answer, requestId: elsewhere })).toEqual({ ok: false, code: 'not_found', error: 'This request has ended.' })
+      expect(await viewer.dispatch('bots.secrets.requests.answer', { ...answer, value: 'abc' })).toMatchObject({ ok: false, code: 'invalid' })
+      expect(requests.list(threadId)).toHaveLength(1)
+
+      expect(await viewer.dispatch('bots.secrets.requests.answer', answer)).toEqual({ ok: true, name: 'WEATHER_API_KEY' })
+      await expect(asked).resolves.toMatchObject({ kind: 'stored', name: 'WEATHER_API_KEY' })
+      expect(owner.mms.secretVault.value('WEATHER_API_KEY')).toBe(VALUE)
+      expect(viewer.mms.secretVault.value('WEATHER_API_KEY')).toBeUndefined()
+      expect((await viewer.dispatch('bots.secrets.requests.list', { botId: q })).requests).toEqual([])
+      expect(JSON.stringify(viewer.events.slice(before))).not.toContain(VALUE)
+
+      const again = requests.request(threadId, { label: 'Weather API key', reason: 'Once more.' }, { detach: false })
+      expect(await viewer.dispatch('bots.secrets.requests.decline', { botId: q, requestId: requests.list(threadId)[0].requestId })).toEqual({ ok: true })
+      await expect(again).resolves.toEqual({ kind: 'declined' })
+      requests.decline('another-thread', elsewhere)
+      await other
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+    }
   }, 60_000)
 
   it('tells a computer that needs an update from one that withholds the chat grant, both refusing with no reason', async () => {

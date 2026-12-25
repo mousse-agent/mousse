@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A Group no longer says your bot is offline while it answers there. A bot that runs on someone else's computer shows no status, because Mousse cannot see it.
+- Changing a Group, or adding your bot to it, no longer interrupts what you are typing there.
 - A long message with several quotes in it no longer leaves a blank screen under it after you send it, in threads and in bot chats.
 - The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
 - With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.
@@ -619,6 +620,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
+- When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

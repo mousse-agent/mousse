@@ -89,7 +89,8 @@ export function GroupBots({
 }: {
   view: GroupView
   localBots: readonly { id: string; name: string; look?: BotLook }[]
-  onChanged: () => void
+  /** Its writes stay off until this is done: the next one needs the Group's new revision. */
+  onChanged: () => void | Promise<void>
   online?: boolean
   request?: Request
 }) {
@@ -213,7 +214,7 @@ export function GroupBots({
         setForm(null)
         setDialogError(null)
         setAlert(`${done.name} was added, but who can mention it wasn’t saved. Select Set up to finish.`)
-        onChanged()
+        await onChanged()
         return
       }
     }
@@ -226,7 +227,7 @@ export function GroupBots({
     setDialogError(null)
     setAlert(null)
     await load()
-    onChanged()
+    await onChanged()
   }
 
   // A refusal is final: the write is forgotten. Anything that may have committed stays frozen.

@@ -58,3 +58,29 @@ it.each([
   expect(bot.shown()).toBe('idle')
   bot.stop()
 })
+
+it("tells a bot's chat that its secret cards changed, never what was asked, and nothing of another thread's", () => {
+  const secretRequests = new EventEmitter()
+  const told: unknown[] = []
+  const summary = { id: BOT, name: 'Penny', state: 'idle', homeThreadId: 'home' }
+  const source = botStreamSource({
+    personalBots: {
+      service: { list: () => ({ bots: [summary] }), summary: () => summary, chatList: () => ({ botId: BOT, messages: [], hasMore: false }) },
+      liveActivity: () => undefined,
+      feedTelling: () => ({ readSeq: 0 }),
+      events: new EventEmitter()
+    },
+    orchestrator: new EventEmitter(),
+    secretRequests
+  } as unknown as BotStreamsServices, READER, BOT)
+  const stop = source.watch({ change: () => undefined, notice: (_key, type, data) => void told.push([type, data]), restart: () => undefined, fail: () => undefined })
+  secretRequests.emit('changed', { threadId: 'home', opened: { requestId: 'r', label: 'Weather API key' } })
+  secretRequests.emit('changed', { threadId: 'other', opened: true })
+  secretRequests.emit('changed', { threadId: 'home' })
+  expect(told).toEqual([
+    ['secrets.requests.changed', { botId: BOT, opened: true }],
+    ['secrets.requests.changed', { botId: BOT }]
+  ])
+  stop()
+  expect(secretRequests.listenerCount('changed')).toBe(0)
+})

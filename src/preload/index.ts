@@ -518,9 +518,9 @@ const api = {
       ipcRenderer.on('orchestrator:openQuestionsChanged', handler)
       return () => ipcRenderer.removeListener('orchestrator:openQuestionsChanged', handler)
     },
-    /** A thread's open secret cards changed (#595); read them with `secrets.requests.list`. Carries no value. */
-    onSecretRequestsChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+    /** The open secret cards of a thread, or of a bot of another computer (`botId`), changed (#595): read them again. Carries no value. */
+    onSecretRequestsChanged: (cb: (payload: { threadId?: string; botId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId?: string; botId?: string }) => cb(payload)
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
     },

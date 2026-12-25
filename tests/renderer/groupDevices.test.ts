@@ -31,7 +31,7 @@ async function render(
   group = { groupId, revision: '7' }
 ) {
   useGroupsStore.getState().connectDevices(devices as never, status as never)
-  useGroupsStore.setState({ online: true, refresh: vi.fn(async () => undefined) })
+  useGroupsStore.setState({ online: true, reread: vi.fn(async () => undefined) })
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   await act(async () => root!.render(createElement(GroupDevices, { view: { group, channel: {} } as never })))
