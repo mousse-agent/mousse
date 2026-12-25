@@ -2,7 +2,7 @@ import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
-import { createSileroSpeechGate, gatedTranscribe, type SpeechGate, type SpeechGateOutcome } from './speechGate'
+import { createSileroSpeechGate, gatedTranscribe, type SpeechGate } from './speechGate'
 import { resolveWorkerModel } from './workerModel'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
@@ -53,11 +53,11 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
     }
   }
 
-  const run = async (id: number, work: (engine: SttEngine) => Promise<{ text: string; gate?: SpeechGateOutcome }>): Promise<void> => {
+  const run = async (id: number, work: (engine: SttEngine) => Promise<string>): Promise<void> => {
     try {
       if (!engine) throw startError
-      const { text, gate } = await work(engine)
-      post({ type: 'result', id, text: text.trim(), ...(gate ? { gate } : {}) })
+      const text = await work(engine)
+      post({ type: 'result', id, text: text.trim() })
     } catch (error) {
       post({ type: 'error', id, message: error instanceof Error ? error.message : String(error) })
     }
@@ -70,7 +70,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
       queue = queue.then(() =>
         run(message.id, async (ready) => {
           await ready.warm()
-          return { text: '' }
+          return ''
         })
       )
     }

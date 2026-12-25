@@ -118,7 +118,7 @@ it('never goes on with an online model from before that computer, until the pers
 })
 
 it('picks no online model by itself for someone who only ever chose that computer', async () => {
-  const listed = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: { live: false } } }]
+  const listed = [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: { listen: true } }]
   await after(null)
   ;(window as unknown as { mousse: unknown }).mousse = bridge({ 'settings.getOptions': async () => ({ voiceModels: listed }) })
   expect(await firstDictationModel(() => undefined)).toBeNull()

@@ -1,19 +1,11 @@
 import { findLocalSttModel, type LocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { serveModelFiles } from '../speechModels/pageSupport'
-import { MIN_SEGMENT_SECONDS, decodeRecording, isSilent, peakRms, splitIntoSegments } from './audio'
 import { frameAudioForModel } from './audioFraming'
-import { joinTranscriptParts } from './postProcess'
-import type { SpeechGateOutcome } from './speechGate'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
-interface Answer {
-  text: string
-  gate?: SpeechGateOutcome
-}
-
 interface Pending {
-  resolve: (answer: Answer) => void
+  resolve: (text: string) => void
   reject: (error: Error) => void
 }
 
@@ -83,7 +75,7 @@ export function createLocalEngine() {
       const request = pending.get(message.id)
       if (!request) return
       pending.delete(message.id)
-      if (message.type === 'result') request.resolve({ text: message.text, gate: message.gate })
+      if (message.type === 'result') request.resolve(message.text)
       else request.reject(new Error(message.message))
     })
     created.addEventListener('error', (event) => {
@@ -127,7 +119,7 @@ export function createLocalEngine() {
   }
 
   /** Sends one request to the worker of `model`, starting it if needed, and waits for the answer. */
-  function ask(model: LocalSttModel, message: (id: number) => LocalSttWorkerRequest, transfer: Transferable[] = []): Promise<Answer> {
+  function ask(model: LocalSttModel, message: (id: number) => LocalSttWorkerRequest, transfer: Transferable[] = []): Promise<string> {
     return new Promise((resolve, reject) => {
       // Before the request is registered: switching models stops the old worker and fails its requests.
       const target = ensureWorker(model)
@@ -172,7 +164,7 @@ export function createLocalEngine() {
 
   // Cohere always transcribes verbatim, so it never drops or rephrases words on its own; fillers are
   // removed afterwards by `postProcessTranscript` when the user asks for it.
-  function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<Answer> {
+  function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<string> {
     // Framing always returns a fresh buffer: segments are views of one large buffer, and
     // transferring a view would detach all of it.
     const copy = frameAudioForModel(model, samples)
@@ -188,7 +180,7 @@ export function createLocalEngine() {
     if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
     const release = hold()
     try {
-      const { text } = await transcribeSegment(model, samples)
+      const text = await transcribeSegment(model, samples)
       if (worker?.modelId === model.id) worker.ready = true
       return text
     } finally {
@@ -196,68 +188,12 @@ export function createLocalEngine() {
     }
   }
 
-  /**
-   * Transcribes a recording with a local model, one segment at a time. `onPartial` receives the
-   * text of the segments done so far after each one. Aborting `signal` stops before the next
-   * segment goes to the worker and rejects; the segment the worker is already on finishes unseen.
-   */
-  async function transcribeWithLocalModel(
-    modelId: LocalSttModelId,
-    recording: Blob,
-    onPartial?: (text: string) => void,
-    signal?: AbortSignal
-  ): Promise<string> {
-    const model = findLocalSttModel(modelId)
-    if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
-    const release = hold()
-    try {
-      signal?.throwIfAborted()
-      const state = localEngineState(model.id)
-      const started = performance.now()
-      const samples = await decodeRecording(recording, model.sampleRate)
-      const decoded = performance.now()
-      const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
-      const parts: string[] = []
-      const gates: SpeechGateOutcome[] = []
-      let segments = 0
-      for (const segment of splitIntoSegments(samples, model.sampleRate, model.maxSegmentSeconds)) {
-        signal?.throwIfAborted()
-        if (segment.length < minSamples || isSilent(segment)) continue
-        segments++
-        const { text, gate } = await transcribeSegment(model, segment)
-        gates.push(gate ?? 'off')
-        if (text) {
-          parts.push(text)
-          if (!signal?.aborted) onPartial?.(joinTranscriptParts(parts))
-        }
-      }
-      signal?.throwIfAborted()
-      if (worker?.modelId === model.id) worker.ready = true
-      const seconds = (samples.length / model.sampleRate).toFixed(1)
-      console.info(
-        `[dictation] ${model.label}: ${seconds} s of audio, decoded in ${Math.round(decoded - started)} ms, ` +
-          `${segments} segment(s) in ${Math.round(performance.now() - decoded)} ms, model was ${state}`
-      )
-      if (parts.length === 0 && samples.length > 0) {
-        // Why a recording gave no text: too quiet, the speech gate said no speech, or the model heard nothing.
-        console.info(
-          `[dictation] ${model.id}: no text from ${seconds} s of audio, peak RMS ${peakRms(samples, model.sampleRate).toFixed(4)}, ` +
-            `speech gate ${gates.length ? gates.join(', ') : 'not run (silent)'}`
-        )
-      }
-      return joinTranscriptParts(parts)
-    } finally {
-      release()
-    }
-  }
-
-  return { disposeLocalEngine, localEngineState, warmLocalEngine, transcribeLocalSamples, transcribeWithLocalModel }
+  return { disposeLocalEngine, localEngineState, warmLocalEngine, transcribeLocalSamples }
 }
 
 export const {
   disposeLocalEngine,
   localEngineState,
   warmLocalEngine,
-  transcribeLocalSamples,
-  transcribeWithLocalModel
+  transcribeLocalSamples
 } = createLocalEngine()

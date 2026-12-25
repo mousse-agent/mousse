@@ -521,7 +521,7 @@ export type LocalSttModelStatus = LocalModelStatus<LocalSttModelId>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Largest recording sent to a provider. The audio travels to the daemon base64-encoded in one
+ * Largest recording a provider request may carry; the app sends far shorter pieces. The audio travels to the daemon base64-encoded in one
  * protocol frame (4 MiB), which leaves room for about 2.2 MB of compressed audio.
  */
 export const PROVIDER_STT_MAX_BYTES = 2_200_000

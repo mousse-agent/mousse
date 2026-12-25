@@ -283,7 +283,7 @@ describe('the first microphone click, with no model chosen yet', () => {
   function offer(options: { providerModel?: boolean; downloaded?: boolean; download?: Promise<{ modelId: string; state: { status: string } }> }) {
     const download = vi.fn(() => options.download ?? Promise.resolve({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'downloaded' } }))
     const cancelDownload = vi.fn(async () => undefined)
-    const voiceModels = options.providerModel ? [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }] : []
+    const voiceModels = options.providerModel ? [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'whisper-1', can: { listen: true } }] : []
     vi.stubGlobal('mousse', {
       speech: { claimMicrophone: mocks.claimMicrophone, releaseMicrophone: mocks.releaseMicrophone },
       settings: { getOptions: async () => ({ voiceModels }) },
@@ -304,14 +304,14 @@ describe('the first microphone click, with no model chosen yet', () => {
     ['local-server', { source: 'local', modelId: RECOMMENDED_STT_MODEL_ID }]
   ])('sends a voice to %s only as before, or once the person picked it', async (providerId, expected) => {
     offer({ downloaded: true })
-    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }
+    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: true } }
     window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
     expect(await firstDictationModel(() => undefined)).toMatchObject(expected)
   })
 
   it.each(['openai', 'groq'])('after the chosen model was deleted, opens the model window instead of sending the voice to %s', async (providerId) => {
     offer({ downloaded: true })
-    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }
+    const listed = { providerId, providerLabel: providerId, modelId: 'whisper-1', label: 'whisper-1', can: { listen: true } }
     window.mousse.settings.getOptions = (async () => ({ voiceModels: [listed] })) as never
     window.mousse.dictation.deleteLocalModel = (async (modelId: string) => ({ modelId, state: { status: 'not-downloaded' } })) as never
     useDictationStore.getState().setSelection({ source: 'local', modelId: 'moonshine-tiny', label: 'Moonshine Tiny' })

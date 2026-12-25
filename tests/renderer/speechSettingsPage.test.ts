@@ -10,7 +10,7 @@ import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, se
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
-const SCRIBE = { providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'elevenlabs/scribe', label: 'ElevenLabs: Scribe', can: { listen: { live: false } } } as never
+const SCRIBE = { providerId: 'openrouter', providerLabel: 'OpenRouter', modelId: 'elevenlabs/scribe', label: 'ElevenLabs: Scribe', can: { listen: true } } as never
 const preferences = () => useSpeechPreferences.getState().preferences
 
 beforeEach(() => {

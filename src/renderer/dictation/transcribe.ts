@@ -1,7 +1,5 @@
-import type { DictationSelection } from '../../shared/dictation'
 import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
 import type { DictationRoute } from '../speech/speechRoute'
-import { listen } from './listen'
 import type { LiveWords } from './liveWords'
 import { postProcessTranscript } from './postProcess'
 
@@ -23,22 +21,4 @@ export function postProcessWords(words: LiveWords | null, route: DictationRoute)
   const settled = postProcessDictation(words.settled, route)
   // A term half settled is still open: its clean-up needs both halves.
   return text.startsWith(settled) ? { settled, open: text.slice(settled.length) } : { settled: '', open: text }
-}
-
-/**
- * Turns a recording into cleaned-up text with the model the user picked for dictation. Local models
- * report the raw text so far through `onPartial` as they go; provider models answer once. Aborting
- * `signal` stops a local transcription between segments; a provider request already sent runs to its end.
- * `postProcess: false` returns the model's text as is, for voice chat, whose turns are not dictation.
- */
-export async function transcribeRecording(
-  recording: Blob,
-  selection: DictationSelection,
-  onPartial?: (text: string) => void,
-  signal?: AbortSignal,
-  { postProcess = true }: { postProcess?: boolean } = {}
-): Promise<string> {
-  signal?.throwIfAborted()
-  const text = await listen(selection, recording, onPartial, signal)
-  return postProcess ? postProcessDictation(text, selection) : text
 }

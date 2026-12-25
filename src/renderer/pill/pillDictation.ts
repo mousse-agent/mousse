@@ -130,9 +130,7 @@ export function startPillDictation(): void {
       usePillStore.getState().setMode('dictation')
       const owned = release
       release = undefined
-      const opened = await loaded.openDictationCapture(selection, owned, (error) => {
-        if (mine === generation) endWith({ kind: 'error', text: loaded.microphoneErrorText(error) })
-      }, (words) => {
+      const opened = await loaded.openDictationCapture(selection, owned, (words) => {
         if (mine === generation) set({ words })
       })
       if (mine !== generation) {

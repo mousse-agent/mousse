@@ -1,5 +1,3 @@
-import { PROVIDER_STT_MAX_BYTES } from './dictation'
-
 /**
  * The one description of a voice model that dictation, read aloud and voice chat use, whoever makes the model and
  * wherever it runs. The service lists the online ones (`SettingsOptions.voiceModels`) and runs them through a plug
@@ -10,14 +8,6 @@ export interface Voice {
   /** The model's own name for the voice, as it is sent. */
   id: string
   label: string
-}
-
-/** A model that turns sound into words. */
-export interface ListenAbility {
-  /** It gives words while the person still speaks; otherwise only once the recording has ended. */
-  live: boolean
-  /** Largest recording it takes, in bytes; absent when there is no limit. */
-  maxBytes?: number
 }
 
 /** A model that turns text into sound. */
@@ -33,7 +23,8 @@ export interface SpeakAbility {
 
 /** What a voice model can do. */
 export interface VoiceAbility {
-  listen?: ListenAbility
+  /** It turns sound into words. */
+  listen?: true
   speak?: SpeakAbility
 }
 
@@ -68,8 +59,7 @@ export function voiceOf(speak: SpeakAbility, asked: string | undefined): string 
 /** OpenAI's `/audio/speech` input limit; longer text is sent in several requests. */
 export const PROVIDER_TTS_MAX_CHARS = 4096
 
-/** Turns a finished recording into words. */
-export const LISTENS: VoiceAbility = { listen: { live: false, maxBytes: PROVIDER_STT_MAX_BYTES } }
+export const LISTENS: VoiceAbility = { listen: true }
 
 /** A voice as a model list names it: the name it is asked for by, with a readable one where the list gives that too. */
 export type VoiceName = string | { id: string; name: string }
