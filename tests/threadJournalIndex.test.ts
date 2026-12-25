@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFile as readRecord } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -15,6 +16,11 @@ import type { ChangeReceipt } from '../src/shared/threadActions'
 vi.mock('node:fs', async (load) => {
   const actual = await load<typeof import('node:fs')>()
   return { ...actual, readFileSync: vi.fn(actual.readFileSync), readdirSync: vi.fn(actual.readdirSync), openSync: vi.fn(actual.openSync) }
+})
+
+vi.mock('node:fs/promises', async (load) => {
+  const actual = await load<typeof import('node:fs/promises')>()
+  return { ...actual, readFile: vi.fn(actual.readFile) }
 })
 
 const roots: string[] = []
@@ -134,4 +140,68 @@ it('an append that loses the race to another process takes the next free sequenc
   }) as typeof fs.readdirSync)
   expect(journal.append({ operationId: 'ours', operationType: 'fixture', state: 'running' }).sequence).toBe(3)
   expect([...journal.latestByOperation().keys()]).toEqual(['a', 'theirs', 'ours'])
+})
+
+/** Record files read synchronously so far: what holds the event loop. */
+const syncReads = (): number => vi.mocked(fs.readFileSync).mock.calls.filter(([path]) => /\d{16}\.json$/.test(String(path))).length
+
+// What can happen to the folder between two reads ahead, or while one runs.
+const aheadRows: { case: string; before?: (directory: string, journal: ThreadJournal) => void; during?: (directory: string) => void; syncReads: number }[] = [
+  { case: 'nothing was read before', syncReads: 0 },
+  { case: 'some records are already held', before: (directory, journal) => { journal.list(); outside(directory, 41, 'new') }, syncReads: 0 },
+  { case: 'another process appends while it reads', during: (directory) => outside(directory, 41, 'late'), syncReads: 1 },
+  { case: 'the folder was replaced since the index was read', before: (directory, journal) => { journal.list(); rmSync(join(directory, 'journal'), { recursive: true }); for (let at = 1; at <= 40; at += 1) outside(directory, at, `new-${at}`) }, syncReads: 0 }
+]
+
+for (const row of aheadRows) {
+  it(`a read ahead gives what a full read gives, without reading its records on the event loop: ${row.case}`, async () => {
+    const directory = thread(); const journal = new ThreadJournal(directory)
+    for (let at = 1; at <= 40; at += 1) outside(directory, at, `op-${at % 7}`, at % 3 ? 'running' : 'completed')
+    row.before?.(directory, journal)
+    const reads = syncReads()
+    const { readFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    // Once the first record is read, the folder has been listed.
+    if (row.during) vi.mocked(readRecord).mockImplementationOnce((async (path: string) => { row.during!(directory); return readFile(path, 'utf8') }) as unknown as typeof readRecord)
+    await journal.readAhead()
+    const records = journal.list()
+    expect(syncReads() - reads).toBeLessThanOrEqual(row.syncReads)
+    expect(records).toEqual(diskRecords(directory))
+    expect(journal.unsettled()).toEqual(fullRead(directory).map(([, record]) => record).filter((record) => !TERMINAL.includes(record.state)))
+  })
+}
+
+it('records read ahead from a folder replaced meanwhile are never folded into the new one', async () => {
+  const directory = thread(); const journal = new ThreadJournal(directory)
+  outside(directory, 1, 'old')
+  const { readFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(readRecord).mockImplementationOnce((async (path: string) => {
+    const text = await readFile(path, 'utf8')
+    fs.renameSync(join(directory, 'journal'), join(directory, 'moved'))
+    outside(directory, 1, 'new')
+    return text
+  }) as unknown as typeof readRecord)
+  await journal.readAhead()
+  expect(readRecord).toHaveBeenCalled()
+  expect(journal.list().map((record) => record.operationId)).toEqual(['new'])
+})
+
+it('a read ahead that meets a missing folder or an unfinished record fails nothing, and the record still throws where it is needed', async () => {
+  const directory = thread(); const journal = new ThreadJournal(directory)
+  await expect(journal.readAhead()).resolves.toBeUndefined()
+  expect(journal.list()).toEqual([])
+  outside(directory, 1, 'a')
+  writeFileSync(join(directory, 'journal', name(2)), '{"schemaVersion":1')
+  await expect(journal.readAhead()).resolves.toBeUndefined()
+  expect(() => journal.unsettled()).toThrow(SyntaxError)
+  outside(directory, 2, 'b')
+  await journal.readAhead()
+  expect(journal.unsettled().map((record) => record.operationId)).toEqual(['a', 'b'])
+})
+
+it('two callers share one read ahead', async () => {
+  const directory = thread()
+  outside(directory, 1, 'a')
+  const first = new ThreadJournal(directory).readAhead()
+  expect(new ThreadJournal(directory, { readOnly: true }).readAhead()).toBe(first)
+  await first
 })

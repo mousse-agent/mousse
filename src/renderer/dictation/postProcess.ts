@@ -1,4 +1,5 @@
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
+import { writeSoundAlikeNames } from './soundAlikeNames'
 
 /**
  * Deterministic clean-up of a finished transcript, with no model involved. Each stage is pure and
@@ -243,10 +244,10 @@ export function joinTranscriptParts(parts: readonly string[]): string {
   return out
 }
 
-/** The full deterministic pass: credits, then fillers (when asked), then vocabulary. */
+/** The full deterministic pass: credits, then fillers (when asked), then vocabulary: listed spellings first, then names that sound alike. */
 export function postProcessTranscript(text: string, options: PostProcessOptions = {}): string {
   let out = stripHallucinatedCredits(text)
   if (options.stripFillers) out = stripFillerWords(out)
-  if (options.vocabulary?.length) out = applyVocabularyReplacements(out, options.vocabulary)
+  if (options.vocabulary?.length) out = writeSoundAlikeNames(applyVocabularyReplacements(out, options.vocabulary), options.vocabulary)
   return out.replace(/[ \t]+/g, ' ').trim()
 }
