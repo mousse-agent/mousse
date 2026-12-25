@@ -98,19 +98,6 @@
       "expiresAt": "2026-12-25T01:19:53.941Z"
     },
     {
-      "task": "use-computer-sign-in",
-      "session": "pc-0db3bc-4304bb",
-      "machine": "pc-0db3bc",
-      "branch": "use-computer-sign-in",
-      "paths": [
-        "src/renderer/components/providers/AddProviderDialog.tsx",
-        "src/renderer/components/providers/ProvidersSettings.tsx",
-        "src/mms/harness/drivers/opencode.ts"
-      ],
-      "claimedAt": "2026-12-25T05:13:32.951Z",
-      "expiresAt": "2026-12-25T11:13:32.951Z"
-    },
-    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
