@@ -124,6 +124,15 @@ describe.each([
     expect(`${summary.text}${recent.text}`).not.toMatch(/SECRET|call\d|asked\d|note\d/)
   }, 60_000)
 
+  it('gets all three views with every project shared, too', async () => {
+    t.may('read', null)
+    for (const view of ['messages', 'summary', 'recent']) {
+      const out = await read(shared, { view })
+      expect(out.refusal, `${view}: ${out.text}`).toBeUndefined()
+      expect(out.text, view).not.toMatch(/SECRET|call\d|asked\d|note\d/)
+    }
+  }, 60_000)
+
   it('is told which views it can read when it asks for events, as it does when it names none', async () => {
     for (const args of [{}, { view: 'events' }])
       expect((await read(shared, args)).refusal).toMatchObject({ message: `You can only read messages on ${computer}: use view messages, recent or summary.`, refused: { code: 'scope_denied' } })
