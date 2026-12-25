@@ -6,8 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
+- Voice chat now says the last sentence of a message as soon as the message is finished. Before, it could wait up to a second first.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Blocking a computer, or taking away its right to work here, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages.

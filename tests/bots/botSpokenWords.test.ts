@@ -90,6 +90,15 @@ async function answer(text = 'Done.') {
   return running!
 }
 
+it('keeps which of the owner\'s messages were said in voice chat, after bots.db is read again', async () => {
+  await say('Said this', 'v1')
+  await f.bots.service.chatSend({ botId, text: 'Typed this', clientRequestId: 'v2' })
+  await flush()
+  const kept = (text: string) => f.store.message(rowOf(text)!.id)
+  expect(kept('Said this')).toMatchObject({ spoken: true })
+  expect(kept('Typed this')).not.toHaveProperty('spoken')
+})
+
 describe('words said over a question', () => {
   it('leave it open and are shown as waiting; after a tap the bot takes the answer first, then the words once', async () => {
     const [question] = await asked()

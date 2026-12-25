@@ -133,6 +133,7 @@ beforeEach(() => {
       snapshotThreadForSender: async () => ({ messages: [], queue: [], activeTurn: { active: false, running: false }, turnState: null, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
+      getWindowBinding: () => ({ profileId: 'profile' }),
       getWindowBindingForSender: () => ({ profileId: 'profile' })
     },
     settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
@@ -653,5 +654,70 @@ describe('a voice chat speaks its replies instead of alerting', () => {
     expect(electron.banners).toHaveLength(1)
     electron.banners[0]!()
     expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'b2')
+  })
+})
+
+describe('a message in a Group', () => {
+  const at = { groupId: 'a'.repeat(32), channelId: 'b'.repeat(32) }
+  let head: number
+  beforeEach(() => {
+    head = 0
+    completedChannels.sound = true
+    request.mockImplementation(async (method: string, _params: unknown): Promise<any> => {
+      if (method === 'groups.capabilities') return { capabilities: ['groups.history', 'groups.messages.meta'] }
+      if (method === 'groups.channels.info') return { name: 'general', muted: false, unread: 1 }
+      if (method === 'groups.history') return { messages: [{ sequence: String(head), memberId: 'ana', text: 'hello' }] }
+      if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [], channels: [{ channelId: at.channelId, unread: 1 }] }
+      return { connection: senderContext.getStore() }
+    })
+  })
+  const hear = async (senderId = 1) => {
+    bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...at, reason: 'message', head: String(++head) } } })
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  it('is alerted by the main window, not the pill, and a click opens its channel there', async () => {
+    await hear(2)
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    expect(main.focus).not.toHaveBeenCalled()
+    electron.banners[0]!()
+    expect(main.restore).toHaveBeenCalled()
+    expect(main.focus).toHaveBeenCalled()
+    expect(main.webContents.send).toHaveBeenLastCalledWith('notifications:openGroup', at)
+  })
+
+  it.each<[string, () => unknown]>([
+    ['is muted in this app', () => invoke('platform:request', main, { method: 'groups.channels.mute', params: { ...at, opId: 'c'.repeat(32), muted: true } })],
+    ['is no longer open to this person', () => bus.emit('window-event', { senderId: 1, event: { type: 'ui.notify', profileId: 'profile', sequence: ++sequence, data: { kind: 'groups.forgotten', ...at } } })]
+  ])('is not alerted when its channel %s while its text is being read', async (_name, happen) => {
+    const answer = request.getMockImplementation()!
+    const text = Promise.withResolvers<void>()
+    request.mockImplementation(async (method: string, params: unknown): Promise<any> => {
+      if (method === 'groups.history') await text.promise
+      return answer(method, params)
+    })
+    await hear()
+    await happen()
+    text.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('stays quiet only while its channel is on screen in a focused window', async () => {
+    await invoke('notifications:viewGroup', main, at)
+    main.focused = true
+    await hear()
+    expect(electron.banners).toHaveLength(0)
+    main.focused = false
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    main.focused = true
+    await invoke('notifications:viewGroup', main, null)
+    await hear()
+    expect(electron.banners).toHaveLength(2)
   })
 })

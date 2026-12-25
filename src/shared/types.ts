@@ -1039,6 +1039,8 @@ export interface ChatMessage {
   settleNotice?: import('./settleNotice').SettleNoticeItem[]
   /** Set on a user message a scheduled job sent, so the thread can show "Scheduled: <name>" instead of passing it off as typed. */
   scheduled?: { jobId: string; jobName?: string }
+  /** Set on a user message said in voice chat. Dictated text is sent as typed and never carries it. */
+  spoken?: true
   /** Set on a user message another thread's agent sent (`thread_send`), so the thread can say whose it is. */
   origin?: AgentOrigin
   /**
