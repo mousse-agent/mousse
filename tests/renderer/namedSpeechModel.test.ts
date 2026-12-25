@@ -11,7 +11,7 @@ import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
 import { useComputersStore } from '../../src/renderer/lib/computers'
-import { fetchRemoteSpeechOptions, remoteSpeechCall, sendRecording, speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { fetchRemoteSpeechOptions, remoteSpeechCall, sendRecording, speakOnRemoteComputer, warmRemoteDictation } from '../../src/renderer/speech/remoteSpeechClient'
 import { useSpeechCatalogue, useVoiceChoice, voicesThere, type Catalogue, type VoiceChoice } from '../../src/renderer/speechModels/speechCatalogue'
 import { DEFAULT_SPEECH_PREFERENCES, parseSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel, type SpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../../src/renderer/speechRelay/phoneSpeechJobs'
@@ -96,7 +96,7 @@ function studio({ old = false } = {}) {
       deadlineAt: Date.now() + 60_000,
       progress: (data: unknown) => (progress(data), Promise.resolve(true))
     } as unknown as RpcContext)
-    const { takesModel: _takesModel, modelVoices: _modelVoices, ...before } = answer as Record<string, unknown>
+    const { takesModel: _takesModel, modelVoices: _modelVoices, warmKeepsListening: _warmKeepsListening, ...before } = answer as Record<string, unknown>
     return old ? before : answer
   }
   return { ran, asked, net, refusing, deps, choices: [setDictationSelection, setReadAloudSelection], ready: () => vi.waitFor(() => expect(relay.hostAttached()).toBe(true)), close: () => { stop(); relay.shutdown() } }
@@ -110,6 +110,9 @@ const dictate = (): Promise<string> => {
   return recording.finish()
 }
 const ask = (kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => useSpeechPreferences.getState().setRemoteModel(STUDIO, kind, model)
+
+/** Where dictation runs ("Run on"). */
+const choose = (dictationNode: string | null) => useSpeechPreferences.setState((state) => ({ preferences: { ...state.preferences, dictationNode } }))
 
 let there: ReturnType<typeof studio>
 async function connect(options?: { old?: boolean }) {
@@ -250,6 +253,60 @@ describe('a computer from before requests named a model', () => {
     expect(await remoteSpeechCall(STUDIO, 'speech.speak', { text: 'Hello.', speed: 1.5 })).toMatchObject({ ok: true })
     expect(await remoteSpeechCall(STUDIO, 'speech.warm', { kind: 'readAloud' })).toEqual({ ok: true })
     expect(there.ran).toEqual(['kokoro-82m af_heart', 'warm kokoro-82m'])
+  })
+})
+
+describe('getting the dictation model of another computer ready', () => {
+  const asked = () => there.asked.map(({ method }) => method)
+
+  it('asks whether that is safe there, then warms the model picked for it, each time', async () => {
+    await connect()
+    choose(STUDIO)
+    ask('dictation', TINY)
+    await warmRemoteDictation(STUDIO)
+    await warmRemoteDictation(STUDIO)
+    expect(asked()).toEqual(['speech.options', 'speech.warm', 'speech.options', 'speech.warm'])
+    expect(there.ran).toEqual(['warm moonshine-tiny', 'warm moonshine-tiny'])
+  })
+
+  it('sends an older computer none, also when it was newer the last time', async () => {
+    await connect()
+    choose(STUDIO)
+    await warmRemoteDictation(STUDIO)
+    there.close()
+    await connect({ old: true })
+    await warmRemoteDictation(STUDIO)
+    expect(asked()).toEqual(['speech.options'])
+    expect(there.ran).toEqual([])
+  })
+
+  it.each(['computer_offline', 'computer_forbidden', 'stale_generation', 'deadline_exceeded'])('sends none, and fails nothing, when the question ends in %s; the next one works again', async (code) => {
+    await connect()
+    choose(STUDIO)
+    there.refusing.with = () => code
+    await expect(warmRemoteDictation(STUDIO)).resolves.toBeUndefined()
+    expect(asked()).toEqual(['speech.options'])
+    there.refusing.with = undefined
+    await warmRemoteDictation(STUDIO)
+    expect(there.ran).toEqual(['warm moonshine-base'])
+  })
+
+  it('sends none when another computer, or this one, was chosen before the answer came', async () => {
+    await connect()
+    for (const next of ['node_mac', null]) {
+      choose(STUDIO)
+      there.refusing.with = () => void choose(next)
+      await warmRemoteDictation(STUDIO)
+    }
+    expect(asked()).toEqual(['speech.options', 'speech.options'])
+  })
+
+  it('does not try again when the link breaks after the answer: what comes back may be older', async () => {
+    await connect()
+    choose(STUDIO)
+    there.refusing.with = (method) => method === 'speech.warm' && 'computer_offline'
+    await expect(warmRemoteDictation(STUDIO)).resolves.toBeUndefined()
+    expect(asked()).toEqual(['speech.options', 'speech.warm'])
   })
 })
 
