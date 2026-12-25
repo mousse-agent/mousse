@@ -80,6 +80,20 @@
       "expiresAt": "2026-12-25T00:55:06.140Z"
     },
     {
+      "task": "limits-out",
+      "session": "pc-0db3bc-a9e201",
+      "machine": "pc-0db3bc",
+      "branch": "limits-out",
+      "paths": [
+        "src/mms/run",
+        "src/mms/orchestrator",
+        "src/mms/scheduled",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-25T18:58:35.236Z",
+      "expiresAt": "2026-12-25T20:58:35.236Z"
+    },
+    {
       "task": "local-server-levels",
       "session": "pc-0db3bc-931fc6",
       "machine": "pc-0db3bc",
