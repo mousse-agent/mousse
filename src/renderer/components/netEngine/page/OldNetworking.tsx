@@ -10,6 +10,7 @@ import {
   LegacyUnlockRow,
   type LegacyNet
 } from '../legacyRows'
+import { asSomebody } from './accessWords'
 import { usePage } from './pageApi'
 
 /** What the old networking needs from this owner, for devices paired under it. Nothing shows for anyone else. */
@@ -49,7 +50,7 @@ export function OldNetworking({ legacy, onUndo }: { legacy: LegacyNet; onUndo: (
         side={side}
         busy={busy}
         canRemove={!!v1?.self?.isAuthority}
-        onAllow={() => void act('bridge.allow', { node: device.node })}
+        onAllow={() => void act('bridge.allow', { node: device.node, whose: asSomebody(device.name, 'read') })}
         onNotNow={() => setNotNow((list) => [...list, device.node])}
         onRemove={() => remove(device.node)}
       />

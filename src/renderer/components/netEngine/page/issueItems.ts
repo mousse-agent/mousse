@@ -1,10 +1,7 @@
-import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
-import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
-import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
-import { accessChoice, accessName, asksForWords } from './accessWords'
+import { asksForWords, levelName } from './accessWords'
 import { DEFAULT_ANSWER, type DeviceAsk } from './asks'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
@@ -36,7 +33,6 @@ export interface IssueContext {
   page: PageApi
   views: readonly DeviceView[]
   asks: readonly DeviceAsk[]
-  editorAsks: readonly EditorAskView[]
   now: number
   /** The page's own reminders (`useKeptDevices`). */
   seen: {
@@ -45,25 +41,13 @@ export interface IssueContext {
   }
   open: (node: string) => void
   answer: (ask: DeviceAsk, yes: boolean) => void
-  answerEditor: (ask: EditorAskView, yes: boolean) => void
   fix: (view: DeviceView) => void
 }
 
 /** Everything that needs this owner, what waits for a yes first. */
 export function issueItems(context: IssueContext): IssueItem[] {
-  const { page, views, asks, editorAsks, now, seen } = context
+  const { page, views, asks, now, seen } = context
   const items: IssueItem[] = [
-    ...editorAsks.map((ask): IssueItem => ({
-      id: `editor-${ask.node}`,
-      order: 0,
-      node: ask.node,
-      title: `Let ${ask.name} open this computer in its editor?`,
-      text: 'That also gives it a shell here, as you.',
-      buttons: [
-        { label: 'Not now', run: () => context.answerEditor(ask, false) },
-        { label: 'Allow', primary: true, run: () => context.answerEditor(ask, true) }
-      ]
-    })),
     ...asks.filter((ask) => !ask.letting).map((ask): IssueItem => ({
       id: `ask-${ask.request}`,
       order: 0,
@@ -102,16 +86,6 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
       ])
     case 'no_way':
       return row(`${name} has no way to connect`, 'Every way is off.', [{ label: 'Turn one on', run: () => open(node) }])
-    case 'less': {
-      const had = view.engine!.hadAccess!
-      return row(`${name} can do less here than before`, lessWords(had, view.policy), [
-        { label: 'OK', quiet: true, run: () => void page.act('netEngine.accessNotice.dismiss', { node }) },
-        {
-          label: levelOf(had) === 'custom' ? 'Give it back' : `Give back “${accessName(levelOf(had))}”`,
-          run: () => void page.act('bridge.policy', { node, ...had })
-        }
-      ])
-    }
     case 'old_copy':
       return row(`There are two ${name}`, 'This one hasn’t been here since the other came. It’s probably the old one.', [
         { label: 'Keep both', quiet: true, run: () => seen.keep(view) },
@@ -124,22 +98,13 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
 
 function askWords(ask: DeviceAsk): { title: string; text: string } {
   if (ask.wants) {
-    const { question, line } = asksForWords(ask.wants, ask.has ?? 'none')
+    const { question, line } = asksForWords(ask.wants, ask.has ?? 'off')
     return { title: question(ask.name), text: line }
   }
   return {
     title: `Let ${ask.name} use this computer?`,
-    text: ask.access ? `It keeps “${accessName(levelOf(ask.access))}”.` : `It gets “${accessName(DEFAULT_ANSWER)}”.`
+    text: ask.person ? 'It gets back what it had here.' : `It gets “${levelName(DEFAULT_ANSWER)}”.`
   }
-}
-
-const levelOf = (access: AccessPresetFields) => accessPresetOf(access) ?? 'custom'
-
-/** What it could do here before, and what it may now; two sets of single switches have no names to tell them apart. */
-function lessWords(had: AccessPresetFields, now: BridgeNodePolicy | undefined): string {
-  const before = accessName(levelOf(had))
-  const after = now && accessName(accessChoice(now, false))
-  return after && after !== before ? `It had “${before}”. Paired again, it has “${after}”.` : 'It was paired again with fewer rights.'
 }
 
 function fixTitle(view: DeviceView): string {

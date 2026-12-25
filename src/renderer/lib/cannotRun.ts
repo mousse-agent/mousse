@@ -1,4 +1,3 @@
-import { accessPreset } from '../../shared/net/accessPresets'
 import type { Device } from './netDevices'
 
 /** What keeps threads of this computer from running on another one it knows. */
@@ -25,12 +24,10 @@ export function cannotRun({ name, state, computerStatus: status, there }: Device
       : fix('Needs pairing', `${name} needs pairing with this computer`)
   if (status?.kind === 'offline' || (!status && state === 'closed') || (status?.kind === 'not_used' && there?.kind === 'offline'))
     return { note: 'Offline', reason: `${name} is offline` }
-  if (there?.kind === 'off') return fix('Turned off', `“Let my other devices work here” is off on ${name}`)
   const level = there?.kind === 'level' ? there.level : there?.last
-  const only = level === 'none' || level === 'view' || (there?.kind === 'level' && there.noWork)
-  if (only && there?.ask.state === 'waiting') return fix('Asked', `You asked ${name} for access, and someone has to say yes there`)
-  if (level === 'none' || status?.kind === 'not_used') return fix('No access', `${name} hasn’t given this computer access`)
-  if (only) return fix(accessPreset('view').label, `${name} doesn’t let this computer start threads`)
+  if ((level === 'off' || level === 'read') && there?.ask.state === 'waiting') return fix('Asked', `You asked ${name} for access, and someone has to say yes there`)
+  if (level === 'off' || status?.kind === 'not_used') return fix('No access', `${name} hasn’t given this computer access`)
+  if (level === 'read') return fix('Read-only', `${name} doesn’t let this computer start threads`)
   if (status?.kind === 'denied') return fix('No access', `${name} refused this computer`)
   if (state === 'connecting') return { note: 'Connecting…', reason: `${name} is connecting` }
   return undefined

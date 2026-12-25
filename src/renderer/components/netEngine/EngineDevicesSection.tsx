@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { plusLinked, type NetEngineRemoval, type NetEngineStatus, type NetEngineWay } from '../../../shared/netEngine/local'
 import type { SshRecordView } from '../../../shared/net/local'
 import { refreshComputers, useComputers } from '../../lib/computers'
 import { canWorkOnThreads, sshRecordFor, workOnThreadsDisclosure, WORKS_ON_THREADS, type Device } from '../../lib/netDevices'
 import { openSettingsSection, takePendingAddDevice, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
-import { useEditorAskStore } from '../../stores/editorAskStore'
 import { useUpdateStore } from '../../stores/updateStore'
 import { UndoSetupDialog } from '../devices/SshRecordDialogs'
 import { Modal } from '../ui/Modal'
@@ -68,7 +67,7 @@ const PLATFORM: Record<string, string> = { darwin: 'Mac', win32: 'Windows', linu
  * Settings → Devices: this computer and one device face to face, what each may do on the other, and how they connect.
  * One entry per device, whatever pairings with it are stored; what needs the owner is listed above everything.
  */
-export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
+export function EngineDevicesSection() {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1On = legacyOn(legacy.status)
@@ -89,8 +88,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const asks = useMemo(() => deviceAsks(status), [status])
   const askedOn = useRef<ReadonlySet<string | undefined>>(new Set())
   askedOn.current = new Set(asks.map((ask) => ask.invitation))
-  const editorAsks = useEditorAskStore((state) => state.asks)
-  const answerEditor = useEditorAskStore((state) => state.answer)
   const [selected, setSelected] = useState<string>()
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string>()
@@ -211,7 +208,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     views,
     // The one that is open asks right there.
     asks: asks.filter((ask) => ask.node !== open),
-    editorAsks: editorAsks.filter((ask) => ask.expiresAt > Date.now()),
     now: Date.now(),
     seen: {
       isKept: (view) => seen.isKept(seenId(view), view.lastSeenAt),
@@ -219,7 +215,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     },
     open: show,
     answer,
-    answerEditor: (ask, yes) => void answerEditor(ask.node, yes).then(reload),
     fix
   })
 
@@ -273,7 +268,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     <PageProvider value={page}>
       <div ref={root} className="dp" data-settings-anchor="devices-list">
         <DevicesHead
-          computerMenu={computerMenu}
           find={pills.length >= FIND_FROM && !addPage ? { text: find, onText: setFind } : undefined}
           onAdd={on && !notInBuild && !addPage ? openAdd : undefined}
           addDisabled={!status?.on}

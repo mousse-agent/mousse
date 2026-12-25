@@ -22,7 +22,7 @@ import { useLocalProjects } from '../hooks/useLocalProjects'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import { ProvidersSettings } from './providers/ProvidersSettings'
 import { SpeechSettings } from '../speech/SpeechSettings'
-import { DevicesSettings } from './netEngine/DevicesSettings'
+import { EngineDevicesSection } from './netEngine/EngineDevicesSection'
 import { ThisComputerSection } from './netEngine/ThisComputerSection'
 import { ActivitySection } from './ActivitySection'
 import { takePendingSettingsRequest } from '../lib/settingsNavigation'
@@ -565,7 +565,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
           {activeSection === 'connections' && (
           <section id="connections" className="settings-section">
-            <DevicesSettings />
+            <EngineDevicesSection />
           </section>
           )}
 

@@ -6,8 +6,6 @@ export type DeviceIssue =
   | { kind: 'fix' }
   /** Every way to it is off. */
   | { kind: 'no_way' }
-  /** Paired again, it may do less here than before, and nobody was asked. */
-  | { kind: 'less' }
   /** Another device here has its name and is newer: this one may be what is left of it from before. */
   | { kind: 'old_copy' }
   | { kind: 'stale' }
@@ -16,7 +14,6 @@ export type DeviceIssue =
 export const ISSUE_ORDER: Readonly<Record<DeviceIssue['kind'], 1 | 2 | 3>> = Object.freeze({
   fix: 1,
   no_way: 1,
-  less: 2,
   old_copy: 2,
   stale: 3
 })
@@ -36,7 +33,6 @@ export function deviceIssues(
   const issues: DeviceIssue[] = []
   if (view.state?.kind === 'no_way') issues.push({ kind: 'no_way' })
   else if (view.stale && !kept) issues.push({ kind: 'stale' })
-  if (view.engine?.hadAccess) issues.push({ kind: 'less' })
   return issues
 }
 

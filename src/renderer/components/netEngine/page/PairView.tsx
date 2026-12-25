@@ -55,12 +55,12 @@ export function PairView({
     if ((next === 'remove') !== removing) onRemoving(next === 'remove')
     setOpened({ at, ...(next && next !== 'remove' ? { box: next } : {}) })
   }
-  const { bots, coming, load } = useDeviceBots(view.inside === 'on' ? node : undefined, policy?.bots)
+  const { bots, coming, load } = useDeviceBots(view.inside ? node : undefined, policy?.bots)
   return (
     <>
       <Duo ways={view.ways.length}>
         {ask ? (
-          <AskCard key={ask.request} ask={ask} phone={view.phone} />
+          <AskCard key={ask.request} ask={ask} />
         ) : (
           <HereCard
             view={view}
@@ -101,7 +101,7 @@ export function PairView({
 /** A device that isn't let in yet: the question on the left, what it said about itself on the right. */
 export const AskView = ({ ask }: { ask: DeviceAsk }) => (
   <Duo ways={2}>
-    {ask.letting ? <LettingCard ask={ask} /> : <AskCard key={ask.request} ask={ask} phone={ask.phone} />}
+    {ask.letting ? <LettingCard ask={ask} /> : <AskCard key={ask.request} ask={ask} />}
     <div className="dp-mid">
       <div className="dp-slot" role="status">
         <span className="dp-status-text">

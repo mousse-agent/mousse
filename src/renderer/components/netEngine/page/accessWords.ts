@@ -1,57 +1,33 @@
-import { ACCESS_PRESETS, accessPreset, accessPresetOf, type AccessPresetFields, type AccessPresetId } from '../../../../shared/net/accessPresets'
 import type { BridgeAccessThere, BridgeNodePolicy } from '../../../../shared/net/local'
-import type { AccessLevelNow } from '../../../../shared/netEngine/deviceAccess'
+import { DEVICE_NAME_SHOWN_MAX, cleanDeviceName } from '../../../../shared/bridge/deviceName'
+import type { AskedLevel, Level, NewPerson } from '../../../../shared/people'
 import type { SelectOption } from '../../ui/Select'
 
-export type AccessChoice = AccessPresetId | 'custom'
-
-const PRESET_OPTIONS: readonly SelectOption<AccessChoice>[] = ACCESS_PRESETS.map((preset) => ({
-  value: preset.id,
-  label: preset.label,
-  textValue: preset.label
-}))
-
-/** What a device may be given. A phone has no switches of its own to set one by one, so it never has Custom. */
-export const accessOptions = (phone: boolean, value: AccessChoice): SelectOption<AccessChoice>[] =>
-  phone
-    ? [...PRESET_OPTIONS]
-    : [...PRESET_OPTIONS, { value: 'custom', label: value === 'custom' ? 'Custom' : 'Custom…', textValue: 'Custom' }]
-
-export const accessName = (choice: AccessChoice): string => (choice === 'custom' ? 'Custom' : accessPreset(choice).label)
-
+const NAMES: Readonly<Record<Level, string>> = { off: 'No access', read: 'Read-only', full: 'Full' }
 /** A level of access as the page says it, no access included. */
-export const levelName = (level: AccessLevelNow): string => (level === 'none' ? 'No access' : accessName(level))
+export const levelName = (level: Level): string => NAMES[level]
 
-const LEVELS: readonly AccessLevelNow[] = ['none', 'view', 'work', 'custom', 'full']
-export const levelsInOrder = (levels: readonly AccessLevelNow[]): AccessLevelNow[] => LEVELS.filter((level) => levels.includes(level))
+const option = <T extends Level>(value: T): SelectOption<T> => ({ value, label: levelName(value), textValue: levelName(value) })
+/** What a device may be given, beside nothing at all. */
+export const ACCESS_OPTIONS: SelectOption<AskedLevel>[] = [option('read'), option('full')]
 
 /** What another computer's request for `level` asks this owner, by what it may do here now. */
-export function asksForWords(level: AccessPresetId, now: AccessLevelNow): { question: (name: string) => string; line: string } {
+export function asksForWords(level: AskedLevel, now: Level): { question: (name: string) => string; line: string } {
   const wants = `“${levelName(level)}”`
-  return now === 'none'
+  return now === 'off'
     ? { question: (name) => `Let ${name} use this computer?`, line: `It asks for ${wants}.` }
     : { question: (name) => `Let ${name} do more here?`, line: `It has “${levelName(now)}” and asks for ${wants}.` }
 }
 
-/** What a device may do here, as its Access shows it. A phone shows the nearest: it has no Custom. */
-export function accessChoice(policy: BridgeNodePolicy, phone: boolean): AccessChoice {
-  const nearest = policy.work === false ? 'view' : policy.maxPermissionMode === 'full' ? 'full' : 'work'
-  return phone ? nearest : (accessPresetOf(policy) ?? nearest)
-}
+/** What a device may do here, as its Access shows it. */
+export const accessChoice = (policy: BridgeNodePolicy): AskedLevel => (policy.maxPermissionMode === 'full' ? 'full' : 'read')
 
 /** What this computer may do there, in the same words as the left card; undefined until the device said so. */
-export function accessThereWords(there: BridgeAccessThere | undefined): string | undefined {
-  if (there?.state !== 'known') return undefined
-  const { access } = there
-  if (!access.threads) return 'Nothing'
-  // What its owner's own card says. It may let no other computer work there at all, whatever this one's limits are.
-  const choice = accessPresetOf(access) ?? 'custom'
-  return accessName(choice === 'custom' && !access.work && !access.terminal && !access.editor ? 'view' : choice)
-}
+export const accessThereWords = (there: BridgeAccessThere | undefined): string | undefined =>
+  there?.state === 'known' ? levelName(there.access.level) : undefined
 
-/** The change picking `choice` makes: every field of the preset. Which bots the device can use has its own row and stays. */
-export const accessChange = (choice: AccessPresetId): AccessPresetFields => ({ ...accessPreset(choice).fields })
-
-/** The fields `change` sets, as they are now: what Undo sends back. */
-export const before = <K extends keyof BridgeNodePolicy>(policy: BridgeNodePolicy, change: Partial<Pick<BridgeNodePolicy, K>>) =>
-  Object.fromEntries(Object.keys(change).map((key) => [key, policy[key as K]]))
+/** Until the page asks whose a device is, one let in here is somebody of its own, with the device's name. */
+export const asSomebody = (device: string, level: Level): NewPerson => ({
+  name: cleanDeviceName(device, 'A device').slice(0, DEVICE_NAME_SHOWN_MAX),
+  level
+})

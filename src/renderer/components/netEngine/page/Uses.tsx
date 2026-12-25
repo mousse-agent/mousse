@@ -1,16 +1,16 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { AccessAsk, AccessLevel, AccessLevelNow, AccessThere } from '../../../../shared/netEngine/deviceAccess'
-import { isAccessPresetId } from '../../../../shared/net/accessPresets'
+import type { AccessAsk, AccessThere } from '../../../../shared/netEngine/deviceAccess'
+import type { AskedLevel, Level as AccessLevel } from '../../../../shared/people'
 import { useBotsStore } from '../../../stores/botsStore'
-import { Select, type SelectOption } from '../../ui/Select'
-import { accessThereWords, levelName, levelsInOrder } from './accessWords'
+import { Select } from '../../ui/Select'
+import { ACCESS_OPTIONS, accessThereWords, levelName } from './accessWords'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
-import { deliberate, Faces, Line, TextButton } from './parts'
+import { Faces, Line, TextButton } from './parts'
 import { offThere, useAccessThere } from './useAccessThere'
 
-/** What this computer may do on another one, which that one decides: asked for here, given up here, given there. */
+/** What this computer may do on another one, which that one decides: asked for here, given there. */
 export function Uses({ view }: { view: DeviceView }) {
   const there = view.engine?.access.there
   if (there) return <Level view={view} there={there} />
@@ -28,13 +28,12 @@ function Bots({ view }: { view: DeviceView }) {
 }
 
 /** The level as far as it is known, whatever stands in the way of using it now. */
-const levelOf = (there: AccessThere): AccessLevelNow | undefined =>
+const levelOf = (there: AccessThere): AccessLevel | undefined =>
   there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
 
 function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const page = usePage()
   const { name, node } = view
-  const [picked, setPicked] = useState<{ node: string; level: AccessLevel }>()
   const asked = there.ask.state !== 'none' && (
     <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={() => void page.act('netEngine.access.cancel', { node })} />
   )
@@ -42,82 +41,45 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   if (there.kind === 'unavailable' && there.why === 'link') return asked && <div className="dp-uses">{asked}</div>
   if (there.kind === 'unavailable')
     return <Nothing words={`${name} added this computer over SSH. That lets it use this one, not the other way round.`}>{asked}</Nothing>
-  if (there.kind === 'off') return <Nothing words={`No other computer can work on ${name} now. That’s turned on there.`}>{asked}</Nothing>
 
   const level = levelOf(there)
-  // Only while it still is less than what this computer has.
-  const lowering = there.kind === 'level' && picked?.node === node && there.lower.includes(picked.level) ? picked.level : undefined
-  const pick = (next: AccessLevelNow) => {
-    if (there.kind !== 'level') return
-    if (isAccessPresetId(next) && there.raise.includes(next)) return void page.act('netEngine.access.ask', { node, level: next })
-    if (next !== 'custom' && there.lower.includes(next)) setPicked({ node, level: next })
-  }
-  const lower = (to: AccessLevel) => {
-    setPicked(undefined)
-    void page.change(to === 'none' ? `You gave up your access to ${name}` : `Your access to ${name}: ${levelName(to)}`, {
-      method: 'netEngine.access.lower',
-      params: { node, level: to }
-    })
-  }
-  const words = lowering ? undefined : there.ask.state === 'none' ? hint(name, there, level) : undefined
+  const words = there.ask.state === 'none' ? hint(name, there, level) : undefined
   return (
     <div className="dp-uses">
-      <Line big={level === 'none'} label={level === 'none' ? 'No access' : 'Access'} title={level === 'none' ? undefined : `${name} decides this`}>
-        {there.kind === 'level' && there.ask.state !== 'waiting' && (there.raise.length > 0 || there.lower.length > 0) ? (
-          <Select<AccessLevelNow>
+      <Line big={level === 'off'} label={level === 'off' ? 'No access' : 'Access'} title={level === 'off' ? undefined : `${name} decides this`}>
+        {there.kind === 'level' && there.ask.state !== 'waiting' && there.raise.length > 0 ? (
+          <Select<AskedLevel>
             size="small"
             align="end"
             className="dp-select"
             ariaLabel={`Your access to ${name}`}
-            value={level === 'none' ? undefined : level}
+            value={there.level === 'off' ? undefined : there.level}
             placeholder="Ask for…"
-            options={options(name, there)}
+            options={ACCESS_OPTIONS.flatMap((option) =>
+              option.value === there.level ? [option] : there.raise.includes(option.value) ? [{ ...option, group: `Ask ${name} for` }] : []
+            )}
             disabled={page.busy}
-            onChange={pick}
+            onChange={(next) => void (next !== there.level && page.act('netEngine.access.ask', { node, level: next }))}
           />
         ) : (
-          level !== 'none' && (
+          level !== 'off' && (
             <b className={there.kind === 'level' ? undefined : 'dp-muted'}>
               {level ? levelName(level) : there.kind === 'reading' ? 'Checking…' : 'Not known yet'}
             </b>
           )
         )}
       </Line>
-      {lowering && (
-        <div className="dp-asked" data-mousse-decision="">
-          <p className="dp-muted">
-            {lowering === 'none' ? `Give up your access to ${name}?` : `Go down to “${levelName(lowering)}”?`} Only someone on {name} can raise it again.
-          </p>
-          <div className="dp-actions end">
-            <button type="button" className="settings-btn" onClick={() => setPicked(undefined)}>
-              Cancel
-            </button>
-            <button type="button" className="settings-btn danger" disabled={page.busy} onClick={deliberate(() => lower(lowering))}>
-              {lowering === 'none' ? 'Give it up' : 'Go down'}
-            </button>
-          </div>
-        </div>
-      )}
-      {!lowering && asked}
+      {asked}
       {words && <p className="dp-muted">{words}</p>}
-      {level && level !== 'none' && <Bots view={view} />}
+      {level && level !== 'off' && <Bots view={view} />}
     </div>
   )
 }
 
-/** The levels it can go to from the one it has: less at once, more once someone there says yes. */
-function options(name: string, there: Extract<AccessThere, { kind: 'level' }>): SelectOption<AccessLevelNow>[] {
-  const now: AccessLevelNow[] = there.level === 'none' ? [] : [there.level]
-  return [
-    ...levelsInOrder([...now, ...there.lower]).map((value) => ({ value, label: levelName(value), textValue: levelName(value) })),
-    ...levelsInOrder(there.raise).map((value) => ({ value, label: levelName(value), textValue: levelName(value), group: `Ask ${name} for` }))
-  ]
-}
-
 /** What to know about a level with no request open. */
-function hint(name: string, there: AccessThere, level: AccessLevelNow | undefined): string | undefined {
-  if (there.kind === 'offline') return level === undefined ? `It shows once ${name} is connected.` : level === 'none' ? `${name} isn’t connected right now.` : undefined
-  if (there.kind !== 'level' || level !== 'none') return undefined
+function hint(name: string, there: AccessThere, level: AccessLevel | undefined): string | undefined {
+  if (there.kind === 'offline') return level === undefined ? `It shows once ${name} is connected.` : level === 'off' ? `${name} isn’t connected right now.` : undefined
+  if (there.kind !== 'level' || level !== 'off') return undefined
   return there.raise.length ? `Someone has to say yes on ${name}.` : `${name} can’t be asked right now.`
 }
 

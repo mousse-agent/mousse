@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AccessPresetFields } from '../../../shared/net/accessPresets'
+import type { AskedLevel } from '../../../shared/people'
 import {
   groupedId,
   type NetEngineAccountApproval,
@@ -11,6 +11,7 @@ import { Modal } from '../ui/Modal'
 import { Checkbox } from '../ui/Tick'
 import { accountQuestion } from './accountPhones'
 import { AllowPrompt } from './AllowPrompt'
+import { asSomebody } from './page/accessWords'
 import { useEngineStatus } from './useEngineStatus'
 import '../../styles/settings.css'
 import '../../styles/devices.css'
@@ -18,7 +19,7 @@ import './engine.css'
 
 /**
  * A phone on this computer's Mousse ID account asks to use it (account trust §15): the Allow card, wherever this
- * window is, with the phone's short device id (the phone shows the same one) and the level picker, Work on threads
+ * window is, with the phone's short device id (the phone shows the same one) and the level picker, Read-only
  * first. Allow lets it in at the level picked, Not now leaves it waiting (Allow… on its row in Devices opens this
  * again), Block refuses it here. Closed without an answer, it is set aside in this window only, until Allow… opens it
  * again. An answer's error shows on that phone's card only; one whose card is gone (the request ended, or the answer
@@ -92,14 +93,14 @@ export function AccountAllowHost() {
     })
   const ticked = computers.filter((c) => !off.has(c.endpoint)).map((c) => c.endpoint)
   const close = () => setSetAside((list) => [...list, asideKey(card)])
-  const answer = async (choice: 'allow' | 'not_now' | 'block', access?: AccessPresetFields) => {
+  const answer = async (choice: 'allow' | 'not_now' | 'block', level: AskedLevel = 'read') => {
     setBusy(true)
     setError(undefined)
     try {
       await window.mousse.platformRequest.request('netEngine.account.answer', {
         request: card.request,
         choice,
-        ...(choice === 'allow' ? { access, ...(ticked.length ? { computers: ticked } : {}) } : {})
+        ...(choice === 'allow' ? { whose: asSomebody(card.name || 'A phone', level), ...(ticked.length ? { computers: ticked } : {}) } : {})
       })
     } catch (cause) {
       setError({ request: card.request, text: errorText(cause), name: card.name || 'A phone' })
@@ -119,7 +120,7 @@ export function AccountAllowHost() {
           showDevice
           busy={busy}
           line="On your Mousse ID account."
-          onAnswer={(yes, access) => void answer(yes ? 'allow' : 'not_now', access)}
+          onAnswer={(yes, level) => void answer(yes ? 'allow' : 'not_now', level)}
           onBlock={() => void answer('block')}
         >
           {computers.length > 0 && <AlsoAllowOn computers={computers} unticked={off} busy={busy} onTick={tick} />}

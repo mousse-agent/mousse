@@ -10,15 +10,11 @@ import { platformWord, shortVersion, versionStep } from './versions'
 
 /** Whether this computer can use the device. */
 export type OutSide = 'on' | 'never'
-/** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
-export type InSide = 'on' | 'blocked' | 'never'
 
 function outSide(there: NonNullable<DeviceAccess['there']>): OutSide {
   const level = there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
-  return level === 'none' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
+  return level === 'off' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
 }
-
-const inSide = ({ level, kept }: DeviceAccess['here']): InSide => (level !== 'none' ? 'on' : kept ? 'blocked' : 'never')
 
 /** One device as the page shows it, worked out from its pairing every time and never stored. */
 export interface DeviceView {
@@ -43,8 +39,8 @@ export interface DeviceView {
   shortId?: string
   /** It came with the owner's Mousse ID. */
   fromAccount: boolean
-  /** Whether it can use this computer, and what for. */
-  inside: InSide
+  /** Whether it can use this computer. */
+  inside: boolean
   policy?: BridgeNodePolicy
   /** Whether this computer can use it; undefined for a phone, which nothing can be used on. */
   outside?: OutSide
@@ -104,7 +100,7 @@ export function engineView(
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
-    inside: inSide(device.access.here),
+    inside: device.access.here.level !== 'off',
     ...(policy ? { policy } : {}),
     ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
@@ -157,7 +153,7 @@ export function legacyView(
     ...(platform ? { platform } : {}),
     ...versionOf(device, device.name, current),
     fromAccount: false,
-    inside: device.policy?.blocked ? 'blocked' : 'on',
+    inside: !device.policy?.blocked,
     ...(device.policy ? { policy: device.policy } : {}),
     ...(phone ? {} : { outside: 'on' as const }),
     online,

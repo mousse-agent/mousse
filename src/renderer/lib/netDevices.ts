@@ -7,7 +7,6 @@ import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
 import { describePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { accessPreset } from '../../shared/net/accessPresets'
 import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
 import { compareVersions, isDevBuild } from '../../shared/net/version'
 import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
@@ -312,8 +311,7 @@ export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'm
 
 /** What Allow does, for its tooltip. */
 export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
-  const work = accessPreset('work')
-  return `Allow connects ${name} here with ${work.label}: ${work.detail}`
+  return `Allow connects ${name} here. It can read this computer’s threads.`
 }
 
 /** What one device may do on one computer, in either direction. */

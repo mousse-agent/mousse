@@ -1,6 +1,5 @@
 /**
- * Lowering what a device may do here (`bridge.policy`, `devices.policy`, `devices.block`) or removing it
- * (`netEngine.remove`, `bridge.revoke`, `devices.remove`) while threads it started still run here with more than that.
+ * Removing a device (`netEngine.remove`, `bridge.revoke`) while threads it started still run here.
  * The caller says what becomes of them (`running`): `ask`, refuse with `work_running` and change nothing, so a person
  * can choose; or the person's answer, which names the threads it was asked about (`RunningWork.runs`) and is asked
  * again when another one runs by then. Without `running` the change is made and only a block stops anything.

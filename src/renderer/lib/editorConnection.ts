@@ -1,6 +1,5 @@
-import type { EditorAskReply } from '../../shared/bridge/editorAsk'
 import { editorSshProblemWords } from './editorSsh'
-import type { EditorConnectionFailure, RemoteAskResult, RemoteOpenResult } from '../../shared/remoteEditor'
+import type { EditorConnectionFailure, RemoteOpenResult } from '../../shared/remoteEditor'
 
 /**
  * Why an editor cannot open a folder of another computer, as the side card says it: one terse line and one
@@ -9,8 +8,6 @@ import type { EditorConnectionFailure, RemoteAskResult, RemoteOpenResult } from 
  */
 
 export type EditorHelpAction =
-  /** Asks the computer to allow editor connections from this one. */
-  | { kind: 'ask'; label: string }
   /** Opens the folder again. */
   | { kind: 'retry'; label: string }
   /** Opens Settings, Devices at that computer. */
@@ -28,8 +25,6 @@ export interface EditorHelp {
   command?: { text: string; label: string }
   /** The one action; with `steps`, it follows them. */
   actions: EditorHelpAction[]
-  /** Show the action next to the `stepsLabel` link instead of after it (the steps are a side path, not the way on). */
-  stepsAlongside?: boolean
 }
 
 const retry: EditorHelpAction = { kind: 'retry', label: 'Retry' }
@@ -95,20 +90,8 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
   switch (failure) {
     case 'offline':
       return { message: `${computer} offline`, actions: [retry] }
-    case 'editor_off':
-      return {
-        message: `Editor connections off on ${computer}`,
-        tip: 'Gives shell access',
-        actions: [{ kind: 'ask', label: `Ask ${computer}` }]
-      }
     case 'blocked':
       return { message: `No access to ${computer} yet`, tip: 'Ask for it in Settings, Devices.', actions: [{ kind: 'devices', label: 'Devices' }] }
-    case 'setting_off':
-      return {
-        message: `${computer} is not sharing`,
-        tip: `On ${computer}, turn on "Let my other devices work here" in Settings, This computer.`,
-        actions: [retry]
-      }
     case 'capability':
       return {
         message: `Not allowed on ${computer}`,
@@ -158,7 +141,6 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
     case 'closed':
     case 'cancelled':
     // A browser tab's loopback refusals: an editor connection never meets them.
-    case 'terminal_off':
     case 'no_server':
       return { message: `Connection to ${computer} ended`, actions: [retry] }
   }
@@ -231,50 +213,3 @@ export function viaWords(via: { path: 'direct' | 'relay'; transport?: string }):
 
 /** The badge after an open: "via Mousse relay". */
 export const openedWords = (via: { path: 'direct' | 'relay'; transport?: string }): string => `via ${viaWords(via)}`
-
-/** What an Ask came to: one short state and the action that follows. */
-export interface AskOutcome {
-  message: string
-  tip?: string
-  command?: { text: string; label: string }
-  steps?: string
-  stepsLabel?: string
-  stepsAlongside?: boolean
-  actions: EditorHelpAction[]
-}
-
-/**
- * What to tell the person after asking `computer`. `self` is this computer's node id, for the command to run on
- * a computer that has no screen to show the question on (behind "No screen on <computer>?").
- */
-export function askOutcomeWords(result: RemoteAskResult, computer: string, self?: string): AskOutcome {
-  if (!result.ok) {
-    const help = editorConnectionHelp({ failure: result.failure, computer })
-    // Blocked, offline, switched off, too old: the same words as when the open was refused; never an Ask again.
-    return { ...help, actions: help.actions.filter((action) => action.kind !== 'ask') }
-  }
-  return replyWords(result.reply, computer, self)
-}
-
-function replyWords(reply: EditorAskReply, computer: string, self?: string): AskOutcome {
-  // A computer with no screen cannot show the question: its command is behind a link, not in the way.
-  const noScreen = self
-    ? {
-        stepsLabel: `No screen on ${computer}?`,
-        steps: 'Run this on it:',
-        command: { text: `mousse-cli bridge limits ${self} --editor on`, label: 'Copy command' },
-        stepsAlongside: true
-      }
-    : {}
-  switch (reply.state) {
-    case 'asked':
-    case 'pending':
-      return { message: 'Asked · waiting', ...noScreen, actions: [retry] }
-    case 'already_on':
-      return { message: `${computer} allows it`, actions: [{ kind: 'retry', label: 'Open' }] }
-    case 'declined_recently':
-      return { message: `${computer} said not now`, tip: `Ask again later, or turn it on in Settings, Devices on ${computer}.`, ...noScreen, actions: [retry] }
-    case 'rate_limited':
-      return { message: 'Asked too often', tip: `Ask again later, or turn it on in Settings, Devices on ${computer}.`, ...noScreen, actions: [retry] }
-  }
-}

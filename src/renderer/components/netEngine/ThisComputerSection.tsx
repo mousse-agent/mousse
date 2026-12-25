@@ -6,7 +6,6 @@ import type { PlatformRequestMethod } from '../../../shared/platform'
 import { refreshComputers } from '../../lib/computers'
 import { openAddDevice } from '../../lib/settingsNavigation'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
-import { WorkHereRow } from '../devices/WorkHereRow'
 import { errorText } from '../devices/useDaemonCall'
 import { Modal } from '../ui/Modal'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
@@ -74,7 +73,6 @@ export function ThisComputerSection() {
   }
 
   if (!status && !v1) return nameGroup
-  const workHere = status?.workOnThreads
   // The old networking's ways in and relays, only where they are on or set today.
   const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
   const relays = legacyRelaysSet(legacy)
@@ -99,14 +97,6 @@ export function ThisComputerSection() {
             description={networking ? 'On · your devices and this computer can use each other' : 'Off · nothing can reach this computer. Your devices are kept.'}
             control={<Switch checked={networking} label="Networking" disabled={busy} onChange={(next) => void setNetworking(next)} />}
           />
-          {networking && workHere !== undefined && (
-            <WorkHereRow
-              anchor="devices-inbound"
-              on={workHere}
-              busy={busy}
-              onChange={(next) => void action('netEngine.workOnThreads', { enabled: next })}
-            />
-          )}
         </SettingsGroup>
       )}
 

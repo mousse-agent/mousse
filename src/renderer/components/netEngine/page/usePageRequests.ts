@@ -10,18 +10,8 @@ import type { RunningAsk } from './RunningDialog'
 /** A failure that needs no words on the page: the old networking's lapsed pass is told by its own note. */
 const TOLD_ELSEWHERE = 'bad_delegation'
 
-/** The requests that ask about the threads a device still runs here, and what each does to it. */
-const asksAs = (method: string, params: Record<string, unknown>): RunningAsk['change'] | undefined => {
-  if (method === 'bridge.policy') return params.blocked === true ? 'off' : 'lower'
-  if (method === 'netEngine.access.lower') return params.level === 'none' ? 'give_up' : 'lower'
-  if (method === 'netEngine.access.answer' || method === 'netEngine.access.let') return 'lower'
-  if (method === 'bridge.revoke' || method === 'netEngine.remove') return 'remove'
-  return undefined
-}
-
-/** Whose threads they are, and where they run: this computer gives up its own access on the other one. */
-const sides = (method: string, name: string): Pick<RunningAsk, 'name' | 'place'> =>
-  method === 'netEngine.access.lower' ? { name: 'This computer', place: name } : { name }
+/** The requests that ask about the threads a device still runs here. */
+const ASKS: ReadonlySet<string> = new Set(['bridge.revoke', 'netEngine.remove'])
 
 /**
  * The requests of the page: one at a time, its last failure in plain words, and everything read again after each.
@@ -44,8 +34,7 @@ export function usePageRequests(
       const send = (sent: Record<string, unknown>) =>
         window.mousse.platformRequest.request(method, sent)
       try {
-        const change = asksAs(method, params)
-        if (!change) return (await send(params)) ?? true
+        if (!ASKS.has(method)) return (await send(params)) ?? true
         for (let running: Running = 'ask'; ; ) {
           try {
             return (await send({ ...params, running })) ?? true
@@ -53,7 +42,7 @@ export function usePageRequests(
             const work = runningWorkOf(cause)
             if (!work) throw cause
             const then = await new Promise<Parameters<RunningAsk['onChoose']>[0]>((onChoose) =>
-              setAsking({ ...sides(method, names.current(String(params.node))), work, change, onChoose })
+              setAsking({ name: names.current(String(params.node)), work, onChoose })
             )
             setAsking(undefined)
             if (!then) return undefined

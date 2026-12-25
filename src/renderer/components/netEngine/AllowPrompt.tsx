@@ -1,118 +1,14 @@
 import { useState, type ReactNode } from 'react'
-import {
-  ACCESS_PRESETS,
-  accessPreset,
-  accessPresetOf,
-  type AccessPresetFields,
-  type AccessPresetId
-} from '../../../shared/net/accessPresets'
 import { groupedId, type NetEngineApproval } from '../../../shared/netEngine/local'
-import { Switch } from '../settings/SettingsRow'
+import type { AskedLevel } from '../../../shared/people'
+import { ACCESS_OPTIONS } from './page/accessWords'
 import { ChoiceRow } from './pairingParts'
 
-/** The single switches Customize opens, each one field of a preset. */
-const SWITCHES: ReadonlyArray<{
-  label: string
-  detail: string
-  on: (fields: AccessPresetFields) => boolean
-  set: (fields: AccessPresetFields, on: boolean) => AccessPresetFields
-}> = [
-  {
-    label: 'Work on threads',
-    detail: 'Start, send to, steer and stop threads here.',
-    on: (fields) => fields.work,
-    set: (fields, on) => ({ ...fields, work: on })
-  },
-  {
-    label: 'Terminals',
-    detail: 'Open terminals here: shell access as you.',
-    on: (fields) => fields.terminal,
-    set: (fields, on) => ({ ...fields, terminal: on })
-  },
-  {
-    label: 'Editor connections',
-    detail: 'Open this computer’s folders in its editor.',
-    on: (fields) => fields.editor,
-    set: (fields, on) => ({ ...fields, editor: on })
-  },
-  {
-    label: 'Full access mode',
-    detail: 'Threads it starts may run in Full access. Off: up to Auto-accept edits.',
-    on: (fields) => fields.maxPermissionMode === 'full',
-    set: (fields, on) => ({ ...fields, maxPermissionMode: on ? 'full' : 'accept_edits' })
-  },
-  {
-    label: 'Agents change all threads',
-    detail: 'Its agents may change every thread here. Off: only the threads they started.',
-    on: (fields) => fields.agentReach === 'all',
-    set: (fields, on) => ({ ...fields, agentReach: on ? 'all' : 'launched' })
-  }
-]
-
-/**
- * What a device may do here: the three presets (Work on threads first picked), each its name over what it does, and
- * Customize, which opens the single switches. Used where a device is let in (Allow) and where a Send link is made.
- */
-export function LevelPicker({
-  fields,
-  onChange,
-  busy
-}: {
-  fields: AccessPresetFields
-  onChange: (fields: AccessPresetFields) => void
-  busy: boolean
-}) {
-  const [customize, setCustomize] = useState(false)
-  const picked = accessPresetOf(fields)
-  return (
-    <>
-      <div className="engine-choice-list" role="radiogroup" aria-label="Access">
-        {ACCESS_PRESETS.map((preset) => (
-          <ChoiceRow
-            key={preset.id}
-            selected={picked === preset.id}
-            disabled={busy}
-            label={preset.label}
-            detail={preset.line}
-            title={preset.detail}
-            onPick={() => onChange({ ...accessPreset(preset.id).fields })}
-          />
-        ))}
-      </div>
-      {picked === 'custom' && (
-        <p className="settings-muted engine-allow-custom" role="status">
-          Custom
-        </p>
-      )}
-      {customize ? (
-        <div className="engine-allow-switches" role="group" aria-label="Customize">
-          {SWITCHES.map((item) => (
-            <label key={item.label} className="engine-allow-switch" title={item.detail}>
-              <span>{item.label}</span>
-              <Switch
-                checked={item.on(fields)}
-                label={item.label}
-                disabled={busy}
-                onChange={(on) => onChange(item.set(fields, on))}
-              />
-            </label>
-          ))}
-        </div>
-      ) : (
-        <p className="engine-hint">
-          <button type="button" className="engine-text-btn" onClick={() => setCustomize(true)}>
-            Customize
-          </button>{' '}
-          · You can change or remove it later.
-        </p>
-      )}
-    </>
-  )
-}
+const LINES: Readonly<Record<AskedLevel, string>> = { read: 'Reads threads and chats', full: 'Everything you can do here' }
 
 /**
  * "Let <name> use this computer?" on the computer that showed the code: what it may do here, then Not now or Allow.
- * The level is saved before the device is let in.
+ * It is saved before the device is let in.
  */
 export function AllowPrompt({
   approval,
@@ -120,25 +16,20 @@ export function AllowPrompt({
   onAnswer,
   line,
   showDevice = false,
-  first,
-  fields: held,
-  onFields,
+  asked = false,
   question,
   onBlock,
   children
 }: {
   approval: Pick<NetEngineApproval, 'name' | 'kind'> & { device?: string; identity?: string }
   busy: boolean
-  onAnswer: (yes: boolean, access?: AccessPresetFields) => void
+  onAnswer: (yes: boolean, level: AskedLevel) => void
   /** One line under the question (a paired computer: how it connects). */
   line?: string
   /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
   showDevice?: boolean
-  /** Picked at first: what it could do here before, or asks for; else Work on threads. */
-  first?: AccessPresetFields
-  /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
-  fields?: AccessPresetFields
-  onFields?: (fields: AccessPresetFields) => void
+  /** It asked for a level, which Allow gives: there is nothing to pick. */
+  asked?: boolean
   /** The question, when "Let <name> use this computer?" is not it (a phone on the Plus account names its platform). */
   question?: string
   /** Block: it is refused here for good, until unblocked on its row (a phone on the Plus account). */
@@ -146,9 +37,7 @@ export function AllowPrompt({
   /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
   children?: ReactNode
 }) {
-  const [own, setOwn] = useState<AccessPresetFields>(() => first ?? { ...accessPreset('work').fields })
-  const fields = held ?? own
-  const setFields = onFields ?? setOwn
+  const [level, setLevel] = useState<AskedLevel>('read')
   const name = approval.name || 'This device'
   // For account phones the helper supplies a short id derived from the key fingerprint.
   const keyId = approval.kind === 'account' ? approval.device : approval.identity
@@ -167,7 +56,13 @@ export function AllowPrompt({
         </p>
       )}
       {line && <p className="settings-muted">{line}</p>}
-      <LevelPicker fields={fields} onChange={setFields} busy={busy} />
+      {!asked && (
+        <div className="engine-choice-list" role="radiogroup" aria-label="Access">
+          {ACCESS_OPTIONS.map(({ value, textValue }) => (
+            <ChoiceRow key={value} selected={level === value} disabled={busy} label={textValue!} detail={LINES[value]} onPick={() => setLevel(value)} />
+          ))}
+        </div>
+      )}
       {children}
       <div className="devices-dialog-actions">
         {onBlock && (
@@ -181,7 +76,7 @@ export function AllowPrompt({
             Block
           </button>
         )}
-        <button type="button" className="settings-btn" disabled={busy} onClick={() => onAnswer(false)}>
+        <button type="button" className="settings-btn" disabled={busy} onClick={() => onAnswer(false, level)}>
           Not now
         </button>
         <button
@@ -189,7 +84,7 @@ export function AllowPrompt({
           className="settings-btn ui-btn-primary"
           disabled={busy}
           title="You can change this later on its row."
-          onClick={() => onAnswer(true, fields)}
+          onClick={() => onAnswer(true, level)}
         >
           Allow
         </button>

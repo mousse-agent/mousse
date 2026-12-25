@@ -11,7 +11,6 @@ import { useAppStore } from './stores/appStore'
 import { AppTooltip } from './components/AppTooltip'
 import { SpeechHost } from './speechModels/SpeechHost'
 import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
-import { EditorAskHost } from './components/EditorAskPrompt'
 import { AccountAllowHost } from './components/netEngine/AccountAllowHost'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
 import { InviteAskOpener } from './components/netEngine/inviteAsks'
@@ -74,7 +73,6 @@ function Root() {
       {profileReady && <ProfilePages />}
       {profileReady && <SpeechHost />}
       {profileReady && <PhoneSpeechHost />}
-      {profileReady && <EditorAskHost />}
       {/* A computer this one uses asks to use this one too: the Allow prompt, wherever the window is (Settings too). */}
       {profileReady && <AccessAskHost />}
       {/* A phone on the Mousse ID account waits for Allow on this computer: the same card, wherever the window is. */}

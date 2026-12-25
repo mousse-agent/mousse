@@ -11,11 +11,11 @@ function accessLines({ there, here }: DeviceAccess): string[] {
   return [
     ...(there
       ? [
-          `This computer on it: ${there.kind === 'level' ? said(there.level) : there.kind === 'reading' || there.kind === 'offline' ? `${there.kind}, last ${said(there.last)}` : there.kind === 'off' ? 'no computer works there' : there.why}` +
+          `This computer on it: ${there.kind === 'level' ? said(there.level) : there.kind === 'reading' || there.kind === 'offline' ? `${there.kind}, last ${said(there.last)}` : there.why}` +
             (there.ask.state === 'none' ? '' : `, asked for ${levelName(there.ask.level)}: ${there.ask.state}`)
         ]
       : []),
-    `It on this computer: ${said(here.level)}${here.kept ? ` (kept: ${said(here.kept)})` : ''}`
+    `It on this computer: ${said(here.level)}`
   ]
 }
 
@@ -154,7 +154,7 @@ export function connectionReport(
         (addresses && miss.reason ? `: ${miss.reason}` : '')
     )
   if (view.engine) lines.push(...accessLines(view.engine.access))
-  else lines.push(`It uses this computer: ${view.inside}`)
+  else lines.push(`It uses this computer: ${view.inside ? 'on' : 'off'}`)
   return lines.join('\n')
 }
 

@@ -1,17 +1,14 @@
 import { askNode } from '../inviteAsks'
-import type { AccessPresetFields, AccessPresetId } from '../../../../shared/net/accessPresets'
-import { accessPreset } from '../../../../shared/net/accessPresets'
-import type { AccessLevelNow } from '../../../../shared/netEngine/deviceAccess'
+import type { PersonId } from '../../../../shared/accessByPerson'
+import type { AskedLevel, Level } from '../../../../shared/people'
 import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { accountPhonesShown, platformLabel } from '../accountPhones'
+import { asSomebody } from './accessWords'
 import type { PageCall } from './pageApi'
 
-/**
- * What an asking device gets when this owner says yes; `keep`: what it had here before (`DeviceAsk.access`). Its bots are
- * never asked here: they are picked on its card.
- */
-export type AskAnswer = AccessPresetId | 'keep'
+/** What an asking device gets when this owner says yes; `keep`: it stays whose it was here (`DeviceAsk.person`). */
+export type AskAnswer = AskedLevel | 'keep'
 
 /**
  * A device that wants to use this computer and waits for a yes here: it used a code or link of this computer
@@ -30,11 +27,12 @@ export interface DeviceAsk {
   invitation?: string
   /** A phone of the Mousse ID: what a no blocks, and Undo lets ask again. */
   identity?: string
-  /** `access`: the level it asks for, and what it may do here now. */
-  wants?: AccessPresetId
-  has?: AccessLevelNow
-  /** What it could do here when it was last paired. */
-  access?: AccessPresetFields
+  /** `access`: the level it asks for, what it may do here now, and whether somebody said whose it is. */
+  wants?: AskedLevel
+  has?: Level
+  placed?: boolean
+  /** Whose it was here when it was last paired. */
+  person?: PersonId
   /** It has its yes and is being let in; `away`: it went away before that, and is let in once it is back. */
   letting?: 'now' | 'away'
 }
@@ -59,7 +57,7 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
           phone: false,
           ...(approval.device ? { shortId: groupedId(approval.device) } : {}),
           invitation: approval.invitation,
-          ...(approval.access ? { access: approval.access } : {}),
+          ...(approval.person ? { person: approval.person } : {}),
           ...(approval.decision === 'allowed' ? { letting: approval.state === 'away' ? 'away' : 'now' } : {})
         }
       ]
@@ -88,7 +86,8 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
         identity: phone.id,
         ...systemOf(phone)
       })
-  for (const ask of status.accessAsks ?? [])
+  for (const ask of status.accessAsks ?? []) {
+    const here = status.devices.find((device) => device.node === ask.node)?.access.here
     asks.push({
       kind: 'access',
       node: ask.node,
@@ -96,17 +95,17 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
       name: ask.name,
       phone: false,
       wants: ask.level,
-      has: status.devices.find((device) => device.node === ask.node)?.access.here.level ?? 'none'
+      has: here?.level ?? 'off',
+      placed: !!here?.person
     })
+  }
   return asks
 }
 
-export const DEFAULT_ANSWER: AccessPresetId = 'work'
+export const DEFAULT_ANSWER: AskedLevel = 'read'
 
-/** What Allow gives unless this owner picks something else: what it asks for, or what it had when it was here before. */
-export const firstAnswer = (ask: DeviceAsk): AskAnswer => ask.wants ?? (ask.access ? 'keep' : DEFAULT_ANSWER)
-
-export const answerFields = (answer: AccessPresetId): AccessPresetFields => ({ ...accessPreset(answer).fields })
+/** What Allow gives unless this owner picks something else: what it asks for, or to stay whose it was when it was here before. */
+export const firstAnswer = (ask: DeviceAsk): AskAnswer => ask.wants ?? (ask.person ? 'keep' : DEFAULT_ANSWER)
 
 /** The request that answers `ask`. A no to a phone of the Mousse ID leaves it waiting; Block is a separate answer. */
 export function answerCall(
@@ -115,14 +114,13 @@ export function answerCall(
   status: Pick<NetEngineStatus, 'account'> | undefined
 ): PageCall {
   const yes = answer !== false
-  // An invitation's Allow that names no access keeps what is saved here; the others name it.
-  const fields = answer === 'keep' ? (ask.kind === 'invite' ? undefined : ask.access) : answer && answerFields(answer)
-  const access = fields ? { access: fields } : {}
-  if (ask.kind === 'access') return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...access } }
-  if (ask.kind === 'invite') return { method: 'netEngine.approve', params: { request: ask.request, yes, ...access } }
+  // A device that is somebody's stays theirs: a request for a level raises them.
+  const whose = !answer || answer === 'keep' || ask.placed ? {} : { whose: asSomebody(ask.name, answer) }
+  if (ask.kind === 'access') return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...whose } }
+  if (ask.kind === 'invite') return { method: 'netEngine.approve', params: { request: ask.request, yes, ...whose } }
   const computers = (status?.account?.computers ?? []).map((computer) => computer.endpoint)
   return {
     method: 'netEngine.account.answer',
-    params: { request: ask.request, choice: yes ? 'allow' : 'block', ...access, ...(yes && computers.length ? { computers } : {}) }
+    params: { request: ask.request, choice: yes ? 'allow' : 'block', ...whose, ...(yes && computers.length ? { computers } : {}) }
   }
 }
