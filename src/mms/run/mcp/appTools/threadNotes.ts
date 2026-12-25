@@ -35,7 +35,6 @@ export const JOINS_REPLY_NOTE = 'The thread is working, so your message goes int
 const NOT_JOINED: Readonly<Record<string, string>> = {
   questions_pending: 'the thread waits for the person to answer a question or an approval, which your message never answers',
   run_paused: 'a usage limit paused the thread',
-  ceiling_exceeded: 'the running reply has a looser permission mode than yours, and a running reply cannot be narrowed',
   steer_target_not_ready: 'the reply there is still starting or has just ended',
   run_not_active: 'the reply there has just ended',
   run_input_closed: 'the reply there has just ended',

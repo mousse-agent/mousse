@@ -368,7 +368,6 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
         ['an add', enqueueMessage(items, { threadId: 't1', content: 'third' }).items],
         ['an edit of the text', editQueuedMessage(items, first.id, { content: 'first, edited' }).items],
         ['an edit of the mode', editQueuedMessage(items, first.id, { mode: 'build' }).items],
-        ['a mode limit', editQueuedMessage(items, first.id, { permissionMode: 'ask' }).items],
         ['an origin', editQueuedMessage(items, first.id, { origin: agent }).items],
         ['a removal', removeQueuedMessage(items, first.id).items],
         ['a reorder', reorderQueuedMessages(items, [second.id, first.id])],
@@ -403,11 +402,11 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(listPendingQueue(result.items).map((item) => item.id)).toEqual(items.map((item) => item.id))
     })
 
-    it('records who wrote the edited text and the limit it carries, and can drop the run the item owned', () => {
+    it('records who wrote the edited text, and can drop the run the item owned', () => {
       const { items, first } = seed()
       const owned = { ...first, runId: 'run-queued' }
-      const result = editQueuedMessage([owned, items[1]], first.id, { content: 'new words', origin: agent, permissionMode: 'ask', dropRun: true })
-      expect(result.item).toMatchObject({ origin: agent, permissionMode: 'ask' })
+      const result = editQueuedMessage([owned, items[1]], first.id, { content: 'new words', origin: agent, dropRun: true })
+      expect(result.item).toMatchObject({ origin: agent })
       expect(result.item.runId).toBeUndefined()
       expect(editQueuedMessage([owned], first.id, { content: 'x' }).item.runId).toBe('run-queued')
     })
@@ -419,12 +418,12 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
       expect(editQueuedMessage(sent, first.id, { content: 'new words' }).item.sentNow).toBe(true)
     })
 
-    it('a null origin makes the message a person\'s again, keeps the mode limit, and drops the run made for the agent message', () => {
+    it('a null origin makes the message a person\'s again, and drops the run made for the agent message', () => {
       const { items, first } = seed()
-      const agentOwned = editQueuedMessage([{ ...first, runId: 'run-queued' }, items[1]], first.id, { origin: agent, permissionMode: 'ask' }).items
+      const agentOwned = editQueuedMessage([{ ...first, runId: 'run-queued' }, items[1]], first.id, { origin: agent }).items
       const result = editQueuedMessage(agentOwned, first.id, { content: 'new words from a person', origin: null, dropRun: true })
       expect(result.item.origin).toBeUndefined()
-      expect(result.item).toMatchObject({ content: 'new words from a person', permissionMode: 'ask' })
+      expect(result.item).toMatchObject({ content: 'new words from a person' })
       expect(result.item.runId).toBeUndefined()
       // Without a null the origin stays.
       expect(editQueuedMessage(agentOwned, first.id, { content: 'x' }).item.origin).toEqual(agent)
@@ -451,12 +450,12 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
   })
 
   describe('normalization keeps what the queue file holds', () => {
-    it('keeps origin, mode limit and the run a steering item is bound to, and drops a bound run from any other state', () => {
+    it('keeps origin and the run a steering item is bound to, and drops a bound run from any other state', () => {
       const { items, first } = seed()
-      const steering = promoteQueuedMessageToSteer(editQueuedMessage(items, first.id, { origin: agent, permissionMode: 'ask' }).items, first.id, { steerRunId: 'run-a' }).item
-      expect(steering).toMatchObject({ state: 'steering', intent: 'steer', steerRunId: 'run-a', origin: agent, permissionMode: 'ask' })
+      const steering = promoteQueuedMessageToSteer(editQueuedMessage(items, first.id, { origin: agent }).items, first.id, { steerRunId: 'run-a' }).item
+      expect(steering).toMatchObject({ state: 'steering', intent: 'steer', steerRunId: 'run-a', origin: agent })
       const [loaded] = normalizeQueuedMessages(JSON.parse(JSON.stringify([steering])), 't1')
-      expect(loaded).toMatchObject({ steerRunId: 'run-a', origin: agent, permissionMode: 'ask' })
+      expect(loaded).toMatchObject({ steerRunId: 'run-a', origin: agent })
       expect(normalizeQueuedMessages([{ ...steering, state: 'pending', intent: 'normal' }], 't1')[0].steerRunId).toBeUndefined()
     })
   })
@@ -519,19 +518,19 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
   })
 
   describe('promotion and demotion', () => {
-    it('binds the promotion to a run and keeps the narrowed mode on the item', () => {
+    it('binds the promotion to a run', () => {
       const { items, first } = seed()
-      const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a', permissionMode: 'ask' })
-      expect(promoted.item).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-a', permissionMode: 'ask' })
+      const promoted = promoteQueuedMessageToSteer(items, first.id, { steerRunId: 'run-a' })
+      expect(promoted.item).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-a' })
       expect(promoteQueuedMessageToSteer(items, first.id).item.steerRunId).toBeUndefined()
     })
 
-    it('demotes the named items only, clears the bound run, and keeps origin and mode limit', () => {
+    it('demotes the named items only, clears the bound run, and keeps the origin', () => {
       const { items, first, second } = seed()
-      const edited = editQueuedMessage(items, first.id, { origin: agent, permissionMode: 'ask' }).items
+      const edited = editQueuedMessage(items, first.id, { origin: agent }).items
       const both = promoteQueuedMessageToSteer(promoteQueuedMessageToSteer(edited, first.id, { steerRunId: 'run-a' }).items, second.id, { steerRunId: 'run-a' }).items
       const some = demoteSteerItems(both, [first.id])
-      expect(some.find((item) => item.id === first.id)).toMatchObject({ intent: 'normal', state: 'pending', origin: agent, permissionMode: 'ask' })
+      expect(some.find((item) => item.id === first.id)).toMatchObject({ intent: 'normal', state: 'pending', origin: agent })
       expect(some.find((item) => item.id === first.id)!.steerRunId).toBeUndefined()
       expect(some.find((item) => item.id === second.id)).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-a' })
       expect(demoteSteerItems(both).every((item) => item.intent === 'normal' && item.steerRunId === undefined)).toBe(true)

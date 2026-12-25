@@ -200,6 +200,8 @@ describe('profile start order (H4)', () => {
       netEngine: { start: async () => { calls.push('netEngine') }, startHelper: async () => { calls.push('netEngine') } },
       orchestrator: {
         recoverRunEngineOnBoot: () => { engine.reconcileOnBoot(); calls.push('recover') },
+        writeExistingThreadModes: () => null,
+        threadPermissionMode: () => 'accept_edits',
         scheduleStartupQueueRecovery: () => undefined,
         startPreparedWorkspaceCleanup: () => undefined
       },

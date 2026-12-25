@@ -63,9 +63,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
   }
 
   const INTERRUPTED = 'system:Turn interrupted by a Mousse restart.'
-  // `steer-held-stricter`: a steer with no queue item of its own (an agent's in a stricter mode) held for a running compaction; it
-  // is saved as a `steering` row bound to the run, so the restart returns it once (docs/design/steer-and-interruptions.md §2.8).
-  const SCENARIOS = ['starting', 'accepted', 'streaming', 'tool', 'uncertain', 'steer', 'steer-taken', 'steer-held', 'steer-held-stricter', 'approval', 'question'] as const
+  const SCENARIOS = ['starting', 'accepted', 'streaming', 'tool', 'uncertain', 'steer', 'steer-taken', 'steer-held', 'approval', 'question'] as const
   /** What the provider was sent in the first process: `cut` reached it unless the turn died before its start. */
   const sentFirst = (scenario: string): string[] => (scenario === 'starting' || scenario === 'accepted' ? ['first:earlier'] : ['first:earlier', 'first:cut'])
   const CONTINUE = 'Continue where you left off.'
@@ -121,10 +119,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       // as a new one.
       const cutOff = rerun(scenario) ? ['c-1', 'completed', null] : scenario === 'uncertain' ? ['c-1', 'uncertain', null] : ['c-1', 'interrupted', 'daemon_restart']
       const queuedRun = scenario === 'steer' || scenario === 'steer-held' ? [['c-2', 'cancelled', 'user'], ['queue', 'completed', null]]
-        : scenario === 'steer-held-stricter' ? [['queue', 'completed', null]]
         : taken ? [['c-2', 'cancelled', 'user']] : [['c-2', 'completed', null]]
       // A steer held for a compaction was never offered before the kill (docs/design/steer-and-interruptions.md §2.8).
-      if (scenario === 'steer-held' || scenario === 'steer-held-stricter') expect(existsSync(join(home, 'cuts.log'))).toBe(false)
+      if (scenario === 'steer-held') expect(existsSync(join(home, 'cuts.log'))).toBe(false)
       expect(result.uncertain).toEqual([])
       const label = (id: string | null) => (id?.startsWith('queue:') ? 'queue' : id?.startsWith('approval-run:') ? 'continue' : id?.startsWith('restart:') ? 'restart' : id)
       expect(result.runs.map(({ clientRequestId, status, interruptedBy }) => [label(clientRequestId), status, interruptedBy]).sort()).toEqual([

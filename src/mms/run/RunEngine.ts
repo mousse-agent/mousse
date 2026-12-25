@@ -3,8 +3,9 @@ import { EventEmitter } from 'node:events'
 import type { SQLOutputValue } from 'node:sqlite'
 import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
-import { isStricter, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { SubagentForkOrigin } from '../../shared/subagents'
 import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
@@ -118,11 +119,10 @@ export type RunCommand =
       /**
        * With `steer`: an agent's message that joins the thread's running reply when it may (`thread_send`), and is an
        * ordinary send when it may not. Decided inside the transaction, so no start, binding or pause slips in between:
-       * the run must be the thread's active one with its turn bound to a mode no looser than `ceiling`, the sender's
-       * mode (a running turn cannot be narrowed). `refusal` is the host's part (a waiting question, a turn that takes
+       * the run must be the thread's active one with its turn bound. `refusal` is the host's part (a waiting question, a turn that takes
        * nothing more), read in the same transaction. Why it did not join is the result's `notJoined`.
        */
-      agentJoin?: { ceiling: PermissionMode; refusal: () => string | undefined }
+      agentJoin?: { refusal: () => string | undefined }
       /**
        * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
        * send's own admission, when no request of the thread still waits. A send never answers a request.
@@ -187,13 +187,6 @@ export type RunCommand =
       runId: string
       actor?: AgentActor
       delivery: Omit<SteerTurnPayload, 'runId' | 'threadId' | 'inboxIds'>
-      /**
-       * With `actor`: the permission mode the sender runs in. Decided inside the transaction against the
-       * mode the run is bound to: a run with no binding yet (it is still starting) is refused
-       * (`steer_target_not_ready`), and so is one bound to a looser mode (`ceiling_exceeded`), because a running
-       * turn cannot be narrowed. Absent with an `actor` reads as the strictest mode.
-       */
-      ceiling?: PermissionMode
     }
 
 /** The delegation row a follow-up `send` writes with its run (the child thread is the command's). */
@@ -435,6 +428,9 @@ export interface ForkThreadRequest {
   clientRequestId: string
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
+  /** The mode and the model a person chose for the fork; absent: its source's. */
+  permissionMode?: PermissionMode
+  model?: ModelOverride
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
   startedBy?: ForkStarter
   /** An agent on another computer made the fork (`ForkRemoteAgent`): written with the fork thread itself. */
@@ -493,7 +489,7 @@ export function narrowestAccess(tasks: ReadonlyArray<Pick<DelegationRecord, 'acc
 /** A thread the engine asks its host to create: a delegated child or a fork. */
 export type ThreadCreation =
   | { kind: 'delegation'; request: DelegationRequest }
-  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
+  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; permissionMode?: PermissionMode; model?: ModelOverride; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
 
 /** Source runs a fork may start after (SPEC §16.2): never `running` or `uncertain`. */
 export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
@@ -1334,7 +1330,7 @@ un_time_limits). */
 
   /**
    * Writes the run that carries on what a restart cut off on `threadId` (§12.9): `cutOff`, or only its background work
-   * when null. An ordinary send with source `restart`, in the cut-off run's mode, so the turn executor runs it, rule 5
+   * when null. An ordinary send with source `restart`, so the turn executor runs it, rule 5
    * starts it again if a later restart strands it, and the Stop fence refuses it after a Stop. Joins boot's transaction.
    */
   private startRestartContinuation(threadId: string, cutOff: RunRecord | null, cause: RestartCause, epoch: number): RunRecord {
@@ -1357,8 +1353,8 @@ un_time_limits). */
     })
     const cutOffStart = cutOff ? this.outbox.listForRun(cutOff.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload : undefined
     const mode = modeOfTurnPayload(cutOffStart)
-    // The model and permission limit the cut-off turn ran under (a scheduled turn's own model, a job's mode).
-    const { modelOverride, permissionMode } = (isSendTurnPayload(cutOffStart) ? cutOffStart : {}) as { modelOverride?: unknown; permissionMode?: unknown }
+    // The model the cut-off turn ran on (a scheduled turn's own).
+    const { modelOverride } = (isSendTurnPayload(cutOffStart) ? cutOffStart : {}) as { modelOverride?: unknown }
     this.outbox.enqueue({
       threadId,
       runId: run.runId,
@@ -1370,8 +1366,7 @@ un_time_limits). */
         reuseLastUser: false,
         displayUserMessage: false,
         source: RESTART_SOURCE,
-        ...(modelOverride ? { modelOverride } : {}),
-        ...(typeof permissionMode === 'string' ? { permissionMode } : {})
+        ...(modelOverride ? { modelOverride } : {})
       }
     })
     store.appendEvent({ threadId, runId: run.runId, type: 'restart.continuation', payload: { continuationOf: continuationOf ?? null, cause } })
@@ -2389,6 +2384,8 @@ un_time_limits). */
           sourceRunId: source.runId,
           title: input.title,
           ...(input.sideChat ? { sideChat: true } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          ...(input.model ? { model: input.model } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
@@ -2748,7 +2745,9 @@ un_time_limits). */
       return run
     }
     const run = this.store.listRuns(threadId).find((entry) => FORKABLE_RUN_STATUSES.has(entry.status))
-    if (!run) reject('no_forkable_run', `Thread ${threadId} has no completed, failed, interrupted or cancelled run to fork.`)
+    if (!run) reject('no_forkable_run', this.store.getActiveRun(threadId)
+      ? 'Nothing to fork yet: wait for the first reply to finish.'
+      : 'Nothing to fork yet: send this thread a message first.')
     return run
   }
 
@@ -2901,17 +2900,13 @@ un_time_limits). */
   }
 
   /** Why an agent's message may not join run `runId` of the thread now (`agentJoin`); undefined when it may. */
-  private agentJoinRefusal(threadId: string, runId: string, join: { ceiling: PermissionMode; refusal: () => string | undefined }): string | undefined {
+  private agentJoinRefusal(threadId: string, runId: string, join: { refusal: () => string | undefined }): string | undefined {
     if (this.store.getPausedRun(threadId)) return 'run_paused'
     const run = this.store.getRun(runId)
     if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return 'run_not_active'
-    const binding = this.bindingForRun(runId)
-    // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
-    if (this.store.getActiveRun(threadId)?.runId !== runId || !binding) return 'steer_target_not_ready'
+    if (this.store.getActiveRun(threadId)?.runId !== runId || !this.bindingForRun(runId)) return 'steer_target_not_ready'
     if (run.outcome?.stopRequested) return 'run_stopping'
-    const refusal = join.refusal()
-    if (refusal) return refusal
-    return isStricter(join.ceiling, binding.policy.permissionMode ?? 'ask') ? 'ceiling_exceeded' : undefined
+    return join.refusal()
   }
 
   private commitSend(command: Extract<RunCommand, { kind: 'send' }>, tracked?: SendDelegation): CommandResult {
@@ -3141,15 +3136,8 @@ un_time_limits). */
       }
       // An agent sends it as a message instead; a person's is the next turn (`OrchestratorService.steerRun`).
       if (kind === 'steer' && command.actor && !store.sharesRun(runId, command.delivery.starter)) return { status: 'rejected', reason: OTHER_STARTER, sequence: store.maxSeq(threadId) }
-      // An agent's steer joins the live turn as it is: its authority is the run's, which the sender must not
-      // exceed. Decided here, with the run, so no start or binding can slip in between.
-      if (kind === 'steer' && command.actor) {
-        const binding = this.bindingForRun(runId)
-        const refuse = (reason: string): CommandResult => ({ status: 'rejected', reason, sequence: store.maxSeq(threadId) })
-        // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
-        if (!binding) return refuse('steer_target_not_ready')
-        if (isStricter(command.ceiling ?? 'ask', binding.policy.permissionMode ?? 'ask')) return refuse('ceiling_exceeded')
-      }
+      // An agent's steer joins a turn that is set up; decided here, with the run, so no binding can slip in between.
+      if (kind === 'steer' && command.actor && !this.bindingForRun(runId)) return { status: 'rejected', reason: 'steer_target_not_ready', sequence: store.maxSeq(threadId) }
       if (kind === 'stop') {
         const next = store.casRunOutcome({
           runId,

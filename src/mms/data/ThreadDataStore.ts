@@ -1434,13 +1434,14 @@ export class ThreadDataStore extends EventEmitter {
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
    * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean; permissionMode?: PermissionMode }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
     const now = new Date().toISOString()
     const initial: ThreadMeta = { id, name, projectId, createdAt: now, updatedAt: now, startedAt: now, order: this.nextThreadOrder(projectId) }
     if (opts?.localOnly === true) initial.localOnly = true
+    if (opts?.permissionMode) initial.permissionMode = opts.permissionMode
     if (opts?.botOwned === true) initial.botOwned = true
     if (opts?.unwritten === true) initial.unwritten = true
     if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
@@ -1735,7 +1736,7 @@ export class ThreadDataStore extends EventEmitter {
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
-    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled'>>,
+    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled' | 'firstSendPending'>>,
     opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
   ): Thread {
     const thread = this.getThread(id)
@@ -2712,10 +2713,12 @@ export class ThreadDataStore extends EventEmitter {
     if (thread.startedAt) return true
 
     let hasMessages = false
+    let empty = false
     let threadDir: string | null = null
     try {
       threadDir = this.resolveThreadDir(thread)
       hasMessages = this.messageCountAt(threadDir) > 0
+      empty = !hasMessages
     } catch {
       // Project path may be unavailable; fall through to title-based detection.
     }
@@ -2725,7 +2728,9 @@ export class ThreadDataStore extends EventEmitter {
 
     const updated: ThreadMeta = {
       ...thread,
-      startedAt: thread.updatedAt || new Date().toISOString()
+      startedAt: thread.updatedAt || new Date().toISOString(),
+      // Listed for its title only: its first message is still to come, and chooses its mode.
+      ...(empty ? { firstSendPending: true as const } : {})
     }
     if (threadDir) {
       try {
@@ -2736,6 +2741,7 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     thread.startedAt = updated.startedAt
+    if (empty) thread.firstSendPending = true
     this.patchListCache({ ...thread, ...updated })
     return true
   }

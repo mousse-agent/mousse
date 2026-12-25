@@ -55,7 +55,7 @@ function stubBridge(): void {
     skills: section({ list: async () => ({ skills: [] }) }),
     threads: section({
       create, select: async () => undefined, get: async (id: string) => madeThread(id),
-      applySettings: async (id: string, _setup: unknown, revision: number) => ({ ok: true, thread: { ...madeThread(id), settingsRevision: revision + 1 } })
+      applyModel: async (id: string, _model: unknown, revision: number) => ({ ok: true, thread: { ...madeThread(id), settingsRevision: revision + 1 } })
     }),
     orchestrator: section({ sendToThread, isTurnActive: async () => false })
   }

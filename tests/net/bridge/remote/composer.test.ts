@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -107,6 +107,27 @@ describe('remote composer methods', () => {
       'queue.promoteToSteer'
     ] as const)
       expect(BRIDGE_REMOTE_METHODS[method]).toEqual({ capability: 'chat', mutating: true })
+  })
+
+  it('says the default mode a new chat starts in: its project\'s own, else the profile\'s', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-composer-default-')))
+    const mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    resources.push(() => rmSync(home, { recursive: true, force: true }), () => mms.stop())
+    mms.settings.set({ permissions: { ...mms.settings.get().permissions, defaultMode: 'accept_edits' } })
+    const [own, plain] = ['own', 'plain'].map((name) => {
+      mkdirSync(join(home, name))
+      return mms.projects.openProject(join(home, name)).id
+    })
+    mms.projects.setSettings(own!, { permissionMode: 'full' })
+    const thread = mms.threads.createThread('In it', own)
+    const backend = new MmsRemoteBackend(mms)
+    const defaultMode = async (params: Record<string, unknown>) =>
+      ((await backend.execute('composer.options', params)) as { permission: { defaultMode: string } }).permission.defaultMode
+    expect(await defaultMode({ projectId: own })).toBe('full')
+    expect(await defaultMode({ projectId: plain })).toBe('accept_edits')
+    expect(await defaultMode({})).toBe('accept_edits')
+    // A thread that is there already has its mode, or the profile's.
+    expect(await defaultMode({ threadId: thread.id })).toBe('accept_edits')
   })
 
   it('validates modes, attachments, model selections and image chunks', () => {
@@ -566,7 +587,7 @@ describe('remote composer methods on a real profile', () => {
 
     // 1. Live notice steer (carried + subagentNotice)
     session.activeTurn = { runId: run.runId, abort: new AbortController(), inputClosed: false } as unknown as typeof session.activeTurn
-    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
+    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     session.activeTurn = null
 
     // 2. Late notice steer
@@ -577,7 +598,7 @@ describe('remote composer methods on a real profile', () => {
       thread.id,
       '<mousse_notice>late notice</mousse_notice>',
       { inboxIds: [lateRow.inboxId], effectId: lateEffect.effectId },
-      undefined, undefined, undefined, undefined, { starter: 'local' }
+      undefined, undefined, undefined, { starter: 'local' }
     )
 
     // 3. Settle notice

@@ -223,7 +223,7 @@ describe('OrchestratorService concurrent threads and queue', () => {
     orch.bindThread(thread.id, [], undefined, [])
     const session = orch.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), runId: 'run-live' }
-    expect(orch.steerThread(thread.id, 'local-fast', undefined, undefined, undefined, undefined, { starter: NO_RUN })).toBe(true)
+    expect(orch.steerThread(thread.id, 'local-fast', undefined, undefined, undefined, { starter: NO_RUN })).toBe(true)
     expect(orch.listQueue(thread.id).find((i) => i.content === 'local-fast')).toMatchObject({ intent: 'steer', state: 'steering', steerRunId: 'run-live' })
     expect(orch.getMessages(thread.id).filter((m) => m.role === 'user')).toEqual([])
   })

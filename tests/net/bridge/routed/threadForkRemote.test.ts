@@ -108,7 +108,7 @@ describe('thread_fork of a thread on another computer (#2202)', () => {
   it('a fork is held to its source\'s own mode', async () => {
     const { tool } = await caller()
     const source = await personThread()
-    t.owner.orchestrator.setThreadPermissionMode(source.thread.id, 'ask')
+    t.owner.threads.updateThreadMeta(source.thread.id, { permissionMode: 'ask' })
     const out = await tool('thread_fork', forkArgs(source.id, 'fork-source'))
     expect(out.body).toMatchObject({ permissionMode: 'ask' })
   }, 120_000)

@@ -618,6 +618,11 @@ export interface LlmProviderOption {
   label: string
   models: LlmModelOption[]
   /**
+   * The permission modes every model here has now, strictest first: what a picker offers for a new thread or a fork. A
+   * mode that isn't here is refused (`permission_mode_unenforceable`).
+   */
+  modes?: PermissionMode[]
+  /**
    * Which permission modes the agent can run in, for a composer that has this listing but not the instance's snapshot:
    * a chat on another computer. Absent from a computer on an older version.
    */

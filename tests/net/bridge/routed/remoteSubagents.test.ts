@@ -66,7 +66,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
       const far = t.owner.threads.getThread(launched.remoteThreadId)!
       // Both computers know the agent mark, so the owner took every call as an agent's (issue #1160): the thread records
       // the agent that started it, and the task runs as an agent's message, from this computer.
-      expect(far).toMatchObject({ name: 'Remote tester', startedFrom: { node: t.callerNode, agent: { thread: parentThread.id, title: 'Parent', mode: 'auto', subagent: true } } })
+      expect(far).toMatchObject({ name: 'Remote tester', startedFrom: { node: t.callerNode, agent: { thread: parentThread.id, title: 'Parent', subagent: true } } })
       // A subagent is reached through its parent: on the computer it runs on it stays out of the sidebar.
       expect(far.hidden).toBe(true)
       expect(far.permissionMode).toBe('auto')
@@ -75,7 +75,6 @@ describe('remote subagents over Bridge (issue #469)', () => {
       expect(ownerSend.mock.calls[0][2]).toMatchObject({
         threadId: far.id,
         source: 'mcp',
-        permissionMode: 'auto',
         sentFrom: { node: t.callerNode },
         agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'auto' } }
       })

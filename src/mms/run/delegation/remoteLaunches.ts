@@ -40,11 +40,9 @@ export interface RemoteLaunchRecord {
   instanceId: string | null
   model: string | null
   effort?: string
-  /** The mode the thread runs in there: the launcher's own. */
+  /** The mode the thread is made with there: the launcher's own. */
   permissionMode: PermissionMode
-  /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
-  inheritDefault?: true
-  /** The mode the receiving computer assigned, once known. */
+  /** The mode the thread got there, once known. */
   remoteMode: PermissionMode | null
   firstMessage: { content: string } | null
   /** The agent mark every write of the launch carries, fixed at launch (the launcher's run, title, hops and mode). */
@@ -87,9 +85,9 @@ const STATES: ReadonlySet<string> = new Set(['starting', 'created', 'launched', 
 const FIRST: ReadonlySet<string> = new Set(['none', 'pending', 'sent', 'failed', 'uncertain'])
 const UNFINISHED_LAUNCH = "state IN ('starting', 'created') OR (state = 'launched' AND first_message_state IN ('pending', 'uncertain'))"
 
-function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
+function parseMark(raw: unknown): RoutedAgentMark {
   try {
-    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark> & { inheritDefault?: unknown }
+    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark>
     return {
       thread: String(value.thread ?? ''),
       run: String(value.run ?? ''),
@@ -97,8 +95,7 @@ function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
       // A mark that cannot be read narrows to the strictest mode, and its work counts as a webhook's.
       mode: isPermissionMode(value.mode) ? value.mode : 'ask',
-      webhookRooted: value.webhookRooted !== false,
-      ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
+      webhookRooted: value.webhookRooted !== false
     }
   } catch {
     return { thread: '', run: '', title: '', hops: 1, mode: 'ask', webhookRooted: true }
@@ -139,7 +136,6 @@ function fromRow(row: Row): RemoteLaunchRecord {
   const state = String(row.state)
   const first = String(row.first_message_state)
   const content = str(row.first_message)
-  const { inheritDefault, ...mark } = parseMark(row.mark)
   return {
     creationKey: String(row.creation_key),
     launcherThreadId: String(row.launcher_thread_id),
@@ -157,8 +153,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
     remoteMode: remoteMode && isPermissionMode(remoteMode) ? remoteMode : null,
     // A row's first_message_mode is retired (Plan mode is gone): a first message always runs as an agent turn.
     firstMessage: content === null ? null : { content },
-    mark,
-    ...(inheritDefault ? { inheritDefault } : {}),
+    mark: parseMark(row.mark),
     ...(parseSenderBot(row.mark) ? { senderBot: parseSenderBot(row.mark) } : {}),
     remoteThreadId: str(row.remote_thread_id),
     remoteRunId: str(row.remote_run_id),
@@ -230,7 +225,7 @@ export class RemoteLaunchRecords {
         input.permissionMode,
         input.firstMessage?.content ?? null,
         input.firstMessage ? 'agent' : null,
-        JSON.stringify({ ...input.mark, inheritDefault: input.inheritDefault, ...(input.senderBot ? { bot: input.senderBot } : {}) }),
+        JSON.stringify({ ...input.mark, ...(input.senderBot ? { bot: input.senderBot } : {}) }),
         input.firstMessage ? 'pending' : 'none',
         now,
         now

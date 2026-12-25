@@ -119,7 +119,7 @@ export interface BridgeRemoteParams {
   }
   'composer.options': {
     threadId?: string
-    /** A new chat's project there (its id there): its skills are offered too. Ignored with `threadId`. */
+    /** A new chat's project there (its id there): its skills are offered too, and its own default mode is `permission.defaultMode`. Ignored with `threadId`. */
     projectId?: string
   }
   'threads.setModel': {

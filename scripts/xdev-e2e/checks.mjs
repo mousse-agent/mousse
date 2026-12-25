@@ -140,11 +140,14 @@ const unresponsiveCloses = (name, peer) => {
   return Number(sh(name, `grep -rIsh --include='*.log' 'closed ${id}.*the peer stopped answering' /data /root 2>/dev/null | wc -l`).out.trim()) || 0
 }
 
+/** What a window shows as it sends: the first message chooses the thread's mode, the later ones match it. */
+const SHOWN = { permissionMode: 'ask' }
+
 /** Sends a message with one image from `from` to the shared pc thread; the call's answer. */
 function sendImage(from, threadId, image, clientRequestId, timeoutMs = 300_000) {
   return sessions[from].call(
     'orchestrator.send',
-    { threadId, content: `xdev image ${clientRequestId}`, clientRequestId, images: [{ name: `${clientRequestId}.png`, mimeType: 'image/png', data: image.toString('base64') }] },
+    { threadId, content: `xdev image ${clientRequestId}`, clientRequestId, expect: SHOWN, images: [{ name: `${clientRequestId}.png`, mimeType: 'image/png', data: image.toString('base64') }] },
     { timeoutMs }
   )
 }
@@ -240,7 +243,7 @@ export const CHECKS = [
     id: 'turn',
     title: 'A turn on a pc thread, sent from laptop, runs on the fake model',
     async run() {
-      const sent = expectOk('send', await sessions.laptop.call('orchestrator.send', { threadId: world.thread, content: 'hello from laptop', clientRequestId: randomUUID() }))
+      const sent = expectOk('send', await sessions.laptop.call('orchestrator.send', { threadId: world.thread, content: 'hello from laptop', clientRequestId: randomUUID(), expect: SHOWN }))
       const reply = await until(async () => (await messagesOf('laptop', world.thread)).find((message) => message.role === 'assistant'), 60_000, 250)
       if (reply.timedOut) fail('no answer from the fake model in 60 s')
       return { result: 'PASS', detail: `send ${sent ? 'accepted' : '?'}; answer seen on laptop in ${reply.ms} ms` }
