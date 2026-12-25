@@ -141,6 +141,12 @@ jobs:
           CARGO_INCREMENTAL: 0
           CARGO_TARGET_DIR: ${{ github.workspace }}/native/net-helper/target/cargo
         run: |
+          # The helper links libdbus. Ubuntu's mirrors fail now and then: a few tries, as in the full suite.
+          for attempt in 1 2 3 4; do
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends libdbus-1-dev && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 30))
+          done
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 build --locked -p mousse-helper --bin mousse-helper --example test-sshd
           mkdir -p ../target/checks
