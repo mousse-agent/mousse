@@ -372,7 +372,7 @@ describe('registerSpeechRemoteMethods', () => {
       const link = (asked: string[], answer: () => Promise<unknown>) => {
         const made = fakeLink(names)
         new EngineHost(made.inbound, {
-          gate: () => undefined, check: () => undefined, allowed: () => true, caller: () => ({ node: names.callerOnOwner, grant: '1' }), revoked: () => new AbortController().signal, now: () => Date.now(), name: () => 'LabBox',
+          gate: () => undefined, check: () => undefined, allowed: () => ({ level: 'full', isMe: true }), caller: () => ({ node: names.callerOnOwner, grant: '1' }), revoked: () => new AbortController().signal, now: () => Date.now(), name: () => 'LabBox',
           rpc: { dispatch: async (method: string) => { asked.push(method); return method === 'speech.options' ? answer() : { ok: true } }, result: async () => null, cancel: async () => undefined }
         } as never)
         helloFirst(made.outbound)
