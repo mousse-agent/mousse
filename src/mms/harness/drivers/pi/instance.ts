@@ -71,7 +71,7 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
     auth: async () => {
       const provider = configuredProvider()
       if (!signedIn()) return { state: 'signed_out', methodLabel: 'API key or sign-in' }
-      return { state: 'signed_in', methodLabel: provider?.authType === 'api_key' ? 'API key' : provider?.source ?? 'Sign-in', credential: piCredential(provider) }
+      return { state: 'signed_in', methodLabel: provider?.authType === 'api_key' ? 'API key' : provider?.source ?? 'Sign-in', credential: piCredential(provider), ...(provider?.billedByUse ? { billedByUse: true as const } : {}) }
     },
     // A local server's list is read from that server only, never with the shared catalogue's refresh.
     refreshModels: async () => {
