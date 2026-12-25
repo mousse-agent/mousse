@@ -1041,6 +1041,8 @@ export interface ChatMessage {
   scheduled?: { jobId: string; jobName?: string }
   /** Set on a user message said in voice chat. Dictated text is sent as typed and never carries it. */
   spoken?: true
+  /** When a `spoken` message that waited in the queue was said; `timestamp` is when the agent got it. */
+  saidAt?: string
   /** Set on a user message another thread's agent sent (`thread_send`), so the thread can say whose it is. */
   origin?: AgentOrigin
   /**
