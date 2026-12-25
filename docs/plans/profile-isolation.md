@@ -28,10 +28,14 @@ A sign-out never reaches past its profile. An entry on the profile's own sign-in
 
 ## This computer's sign-ins
 
-`providers.instances.computerSignIns` says for one agent (Claude Code, Codex or Antigravity) whether the computer's own copy is installed and signed in, so a page can offer that sign-in before any entry exists. Each answer is the agent's own, asked when a page needs it. Nothing is added, recorded or signed in, and the rest of Mousse never uses the answer.
+`providers.instances.computerSignIns` says for one agent (Claude Code, Codex, Antigravity or OpenCode) whether the computer's own copy is installed and signed in, so a page can offer that sign-in before any entry exists. Each answer is the agent's own, asked when a page needs it. Nothing is added, recorded or signed in, and the rest of Mousse never uses the answer.
 
 - Claude Code: `claude auth status`. Codex: `codex login status`, where only a ChatGPT sign-in counts.
 - Antigravity: a session opened in an empty home, which works only on a sign-in in the system keyring. Without a keyring (many Linux servers) `agy` keeps the sign-in inside one home, so that computer has none to offer.
+- OpenCode: a sign-in in its own database. It is not started for this, and a key in the environment does not count.
+- Every other agent reads `unknown`. Grok Build's sign-in is always the profile's own, and an ACP agent is not known before it is installed.
+
+Add provider asks for every agent it offers when it opens. "Use this computer's sign-in" is there only for an agent that answered `signed_in`, and adds it on the person's own setup. "Continue with …" always adds an account of the profile's own, so the computer's sign-in is never taken without being asked for.
 
 ## The one-time update
 
