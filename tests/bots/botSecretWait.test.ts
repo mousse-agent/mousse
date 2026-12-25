@@ -51,11 +51,11 @@ async function asked(): Promise<Turn> {
 }
 
 /** The turn calls `secret_request`; `result` holds what it was told once it stops waiting. */
-async function request(turn: Turn, signal = new AbortController().signal): Promise<{ result?: ToolOutcome }> {
+async function request(turn: Turn, signal = new AbortController().signal, label = 'Weather API key'): Promise<{ result?: ToolOutcome }> {
   const host = createSecretToolHost({ vault: new SecretVault({ profileRoot: dir, threadAlive: () => true }), requests, scratchRoot: dir })
   const tool = secretTools({ secrets: () => host, botHomeOf: () => HOME } as never).find((entry) => entry.name === 'secret_request')!
   const call: { result?: ToolOutcome } = {}
-  void tool.handler({ label: 'Weather API key', reason: 'To read the forecast.' }, {
+  void tool.handler({ label, reason: 'To read the forecast.' }, {
     caller: { threadId: turn.payload.threadId, runId: turn.payload.runId, provider: 'pi', accessLevel: 'lineage' },
     turn: { threadId: turn.payload.threadId, runId: turn.payload.runId, bot: turn.prepared.authority },
     toolCallId: 'secret', signal, transport: 'mcp'
@@ -111,6 +111,62 @@ describe("a bot's card while its owner writes to it", () => {
     expect(late.prepared.prompt).toContain(told)
     expect(late.prepared.prompt).not.toContain(VALUE)
     expect(requests.list(HOME)).toEqual([])
+  })
+
+  it.each([
+    ['the answer first', ['answer', 'write'], undefined],
+    ['the message first', ['write', 'answer'], 'your owner wrote to you in the chat']
+  ])('a message and Save at the same moment, %s: the secret is kept and the bot is told once', async (_order, steps, told) => {
+    const turn = await asked()
+    const call = await request(turn)
+    const id = requests.list(HOME)[0]!.requestId
+    for (const step of steps) step === 'write' ? await write('What is it for?', 'second') : requests.answer(HOME, id, VALUE, 'day')
+    await flush()
+    expect(call.result?.text).toContain(told ?? 'WEATHER_API_KEY')
+    expect(lateTurn() !== undefined).toBe(told !== undefined)
+    expect(f.store.pendingWorkNotes(running()[0]!.id)).toHaveLength(1)
+    expect(requests.list(HOME)).toEqual([])
+  })
+
+  it('two cards open: one message ends both waits, and each answer has its own turn', async () => {
+    const turn = await asked()
+    const calls = [await request(turn), await request(turn, undefined, 'Map API key')]
+    await write('What are they for?', 'second')
+    await flush()
+    for (const call of calls) expect(call.result?.text).toContain('your owner wrote to you in the chat')
+    const [weather, map] = requests.list(HOME)
+    requests.answer(HOME, weather!.requestId, VALUE, 'day')
+    requests.decline(HOME, map!.requestId)
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['queued']).map((row) => row.idempotencyKey)).toEqual([`answer:secret:${weather!.requestId}`, `answer:secret:${map!.requestId}`])
+  })
+
+  it('Stop after the message ended the wait: the card stays open and a later answer still reaches the bot', async () => {
+    const turn = await asked()
+    await request(turn)
+    await write('Never mind', 'second')
+    await flush()
+    await f.bots.service.chatStop(botId, running()[0]!.id)
+    await finish(f, turn.payload, 'interrupted')
+    requests.answer(HOME, requests.list(HOME)[0]!.requestId, VALUE, 'day')
+    await flush()
+    expect(lateTurn()).toBeDefined()
+  })
+
+  it('a late answer whose turn waits when Mousse restarts still runs', async () => {
+    const turn = await asked()
+    await request(turn)
+    await write('What is it for?', 'second')
+    await flush()
+    requests.answer(HOME, requests.list(HOME)[0]!.requestId, VALUE, 'day')
+    await flush()
+    await f.restart()
+    for (let i = 0; i < 6 && lateTurn()?.status !== 'running'; i += 1) {
+      const row = running()[0]
+      if (!row) break
+      await finish(f, (await start(f, row.id, f.store.lastMainDispatch(row.id)!.n)).payload, 'completed', { text: 'Done.' })
+    }
+    expect((await start(f, lateTurn()!.id)).prepared.prompt).toContain('WEATHER_API_KEY')
   })
 
   it('asked again while the card is open: one card, the new one', async () => {
