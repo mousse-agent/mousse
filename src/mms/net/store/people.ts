@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto'
+import { NetError, isId, type NodeId } from '../../../shared/net'
+import { ME, type Person, type PersonId, type ProjectScope } from '../../../shared/accessByPerson'
+import { isLevel, isPersonName, isProjectScope, isWhose, type Level, type Whose } from '../../../shared/people'
+import type { NetDatabase } from './database'
+
+/** What somebody could do before and can do now. */
+export interface AccessChange {
+  before: Person
+  /** null: nobody's any more, as after the pairing went. */
+  after: Person | null
+  nodes: readonly NodeId[]
+}
+
+/** Whoever holds a device nobody was asked about yet: nothing may be done from it. */
+const nobody = (node: NodeId): Person => ({ id: node, name: '', level: 'off', projects: null })
+/** `node` is in nobody's hands: its person stands only for what it could do before there were people. */
+export const isUnplaced = (person: Person, node: NodeId): boolean => person.id === node
+
+const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
+const FORGET_EMPTY = `DELETE FROM net_person WHERE id!='${ME}' AND id NOT IN (SELECT person FROM net_node_person)`
+
+function toPerson(row: Record<string, unknown>): Person {
+  // A list this build can't read shows nothing, never everything.
+  let projects: ProjectScope = null
+  if (row.projects !== null) {
+    const list: unknown = JSON.parse(String(row.projects))
+    projects = isProjectScope(list) ? list : []
+  }
+  return { id: String(row.id), name: String(row.name), level: isLevel(row.level) ? row.level : 'off', projects }
+}
+
+/**
+ * The people this computer knows and whose each paired device is (`net_person`, `net_node_person`). One pairing is one
+ * node here, on either network. Asked for every call and every push to a live view, so it answers from memory; what is in
+ * memory is read again after each write is on disk, whoever wrote it, and the listeners hear what became different.
+ */
+export class SqlitePeople {
+  private byNode = new Map<string, Person>()
+  private readonly listeners = new Set<(change: AccessChange) => void>()
+  constructor(private readonly db: NetDatabase) {
+    this.byNode = this.read()
+  }
+
+  personOf(node: NodeId): Person {
+    return this.byNode.get(node) ?? nobody(node)
+  }
+  /** Whether anything is known of whose `node` is: false for one that was paired and not placed. */
+  known(node: NodeId): boolean {
+    return this.byNode.has(node)
+  }
+  person(id: PersonId): Person | undefined {
+    const row = this.db.database.prepare('SELECT id,name,level,projects FROM net_person WHERE id=?').get(id)
+    return row && toPerson(row)
+  }
+  nodesOf(id: PersonId): NodeId[] {
+    return [...this.byNode].filter(([, person]) => person.id === id).map(([node]) => node as NodeId)
+  }
+  /** The devices whose person may not work here. */
+  belowFull(): NodeId[] {
+    return [...this.byNode].filter(([, person]) => person.level !== 'full').map(([node]) => node as NodeId)
+  }
+  /** Everybody the owner named, me first and the others by name. */
+  list(): Person[] {
+    return this.db.database
+      .prepare(`SELECT id,name,level,projects FROM net_person WHERE id NOT IN (SELECT node FROM net_node_person) ORDER BY id!='${ME}',name COLLATE NOCASE,id`)
+      .all()
+      .map(toPerson)
+  }
+
+  /** `nodes` (the pairings of one device) are `whose`'s from now on. */
+  place(nodes: readonly NodeId[], whose: Whose): Person {
+    if (!nodes.length || !nodes.every((node) => isId('node', node)) || !isWhose(whose)) throw new NetError('bad_request')
+    return this.write(() => {
+      let id: PersonId
+      if (typeof whose === 'string') {
+        // A device nobody has placed is no person to give another one to.
+        if (!this.list().some((person) => person.id === whose)) throw new NetError('bad_request', 'There is no such person here.')
+        id = whose
+      } else {
+        id = `person_${randomUUID()}`
+        this.db.database.prepare('INSERT INTO net_person(id,name,level,projects) VALUES(?,?,?,?)')
+          .run(id, whose.name.trim(), whose.level, saved(whose.level, whose.projects))
+      }
+      for (const node of nodes) assign(this.db, node, id)
+      return this.person(id)!
+    })
+  }
+
+  change(id: PersonId, change: { name?: string; level?: Level; projects?: ProjectScope }): Person {
+    if (
+      (change.name !== undefined && !isPersonName(change.name)) ||
+      (change.level !== undefined && !isLevel(change.level)) ||
+      (change.projects !== undefined && !isProjectScope(change.projects))
+    )
+      throw new NetError('bad_request')
+    if (id === ME) throw new NetError('bad_request', 'You always have Full on your own computer.')
+    return this.write(() => {
+      const before = this.list().find((person) => person.id === id)
+      if (!before) throw new NetError('bad_request', 'There is no such person here.')
+      const level = change.level ?? before.level
+      const projects = change.projects !== undefined ? change.projects : before.projects
+      this.db.database.prepare('UPDATE net_person SET name=?,level=?,projects=? WHERE id=?')
+        .run(change.name?.trim() ?? before.name, level, saved(level, projects), id)
+      return this.person(id)!
+    })
+  }
+
+  /** Nobody's any more, so nothing may be done from them. */
+  forget(nodes: readonly NodeId[]): void {
+    this.write(() => {
+      for (const node of nodes) forgetNode(this.db, node)
+    })
+  }
+
+  onChange(listener: (change: AccessChange) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** Reads the tables again, after a write of this class or one inside another store's transaction (`onPeopleWritten`). */
+  reread(): void {
+    const was = this.byNode
+    this.byNode = this.read()
+    const changes = new Map<string, { before: Person; after: Person | null; nodes: NodeId[] }>()
+    for (const node of new Set([...was.keys(), ...this.byNode.keys()]) as Set<NodeId>) {
+      const before = was.get(node) ?? nobody(node)
+      const after = this.byNode.get(node) ?? null
+      if (after && same(before, after)) continue
+      const key = `${before.id}\n${after?.id ?? ''}`
+      const change = changes.get(key) ?? { before, after, nodes: [] }
+      change.nodes.push(node)
+      changes.set(key, change)
+    }
+    for (const change of changes.values())
+      for (const listener of this.listeners) {
+        try {
+          listener(change)
+        } catch {
+          // One listener failing cannot keep a lowered level from taking effect in the others.
+        }
+      }
+  }
+
+  private read(): Map<string, Person> {
+    return new Map(
+      this.db.database.prepare('SELECT n.node,p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person').all()
+        .map((row) => [String(row.node), toPerson(row)])
+    )
+  }
+  private write<T>(work: () => T): T {
+    return this.db.transaction(() => {
+      this.db.charge(4)
+      const result = work()
+      this.db.database.exec(FORGET_EMPTY)
+      this.db.afterCommit(() => this.reread())
+      return result
+    })
+  }
+}
+
+const saved = (level: Level, projects: ProjectScope | undefined): string | null =>
+  level === 'read' && projects ? JSON.stringify(projects) : null
+const same = (a: Person, b: Person): boolean =>
+  a.id === b.id && a.name === b.name && a.level === b.level && JSON.stringify(a.projects) === JSON.stringify(b.projects)
+
+function assign(db: NetDatabase, node: NodeId, person: PersonId): void {
+  db.database.prepare('INSERT INTO net_node_person(node,person) VALUES(?,?) ON CONFLICT(node) DO UPDATE SET person=excluded.person').run(node, person)
+}
+
+// ---- For another store's own transaction. It has `SqlitePeople.reread` called once that is on disk.
+
+/** Whose `node` is, read from the tables; undefined when it was never placed. */
+export function personIn(db: NetDatabase, node: NodeId): Person | undefined {
+  const row = db.database.prepare(PERSON_OF).get(node)
+  return row && toPerson(row)
+}
+export function forgetNode(db: NetDatabase, node: NodeId): boolean {
+  const gone = Number(db.database.prepare('DELETE FROM net_node_person WHERE node=?').run(node).changes) === 1
+  if (gone) db.database.exec(FORGET_EMPTY)
+  return gone
+}
+/** `to` is another pairing of the device `from`, so it is the same person's. */
+export function placeLike(db: NetDatabase, from: NodeId, to: NodeId): void {
+  const person = personIn(db, from)
+  if (!person || from === to) return
+  if (isUnplaced(person, from))
+    db.database.prepare("INSERT INTO net_person(id,name,level) VALUES(?,'',?) ON CONFLICT(id) DO UPDATE SET level=excluded.level").run(to, person.level)
+  assign(db, to, person.id === from ? to : person.id)
+}

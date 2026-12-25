@@ -1496,7 +1496,7 @@ function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[
     watch: { t: 'watch', key: 'botId', isId: isBotId },
     owns: (source, botId, threadId) => source.owns(botId, threadId),
     admit: (node, _caller, botId) => {
-      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
+      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'off' } })
       if (!allowed(node, botId, 'use') || !present(botId)) throw new NetError('stream_unknown', 'This bot is gone.')
     },
     allowed: (node, _caller, botId, wanted) => allowed(node, botId, wanted),

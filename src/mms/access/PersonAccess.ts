@@ -1,80 +1,65 @@
+import { ME, type Person } from '../../shared/accessByPerson'
 import { NetError, type NodeId } from '../../shared/net'
-import { REACHABLE, type AccessNetwork } from '../../shared/net/accessClasses'
-import { accessPresetOf } from '../../shared/net/accessPresets'
+import { REFUSAL_WORDS, type RefusalReason } from '../../shared/people'
 import type { SqliteBridgeAudit } from '../net/store/audit'
-import type { SqliteNodePolicy } from '../net/store/nodePolicy'
+import type { SqlitePeople } from '../net/store/people'
+import { HANDSHAKE, OWNER_ONLY, READS, REACHABLE, type AccessNetwork } from './reachable'
+
+/** `not_offered`: only the other network carries it. */
+type Why = RefusalReason | 'not_offered' | 'unknown'
 
 /** The gate's no. `why` is its fixed word, the same on both networks. */
 export class AccessRefused extends NetError {
-  constructor(code: 'forbidden' | 'policy_denied', readonly why: string) {
-    super(code, undefined, { details: { reason: why } })
+  constructor(readonly why: Why) {
+    super('forbidden', Object.hasOwn(REFUSAL_WORDS, why) ? REFUSAL_WORDS[why as RefusalReason] : undefined, { details: { reason: why } })
   }
 }
 
 /**
- * The one gate: whether another device may open something here, by its name (`shared/net/accessClasses.ts`). Everything
- * that opens passes it first, on both networks; what it opened is checked again while it lasts. Read from this
- * computer's settings each time, so a change applies at once.
+ * The one gate: whether whoever has another computer may open something here, by its name (`reachable.ts`). Everything
+ * that opens passes it first, on both networks; what it opened is checked again while it lasts. Whose the computer is
+ * gets looked up each time, so a change applies at once.
  */
 export class PersonAccess {
+  /** Whether `person` may read the thread. Nobody may until a profile's threads are here (`BridgeProfileService`). */
+  sees: (person: Person, threadId: string) => boolean = () => false
+
   constructor(
     private readonly options: {
-      policy: Pick<SqliteNodePolicy, 'get'>
+      people: Pick<SqlitePeople, 'personOf'>
       audit: Pick<SqliteBridgeAudit, 'refused'>
-      /** "Let my other devices work here". */
-      workOnThreads(): boolean
     }
   ) {}
 
-  /** Throws unless `node` may open `name` over `network` now. A refusal is logged. */
-  gate(node: NodeId, name: string, network: AccessNetwork): void {
+  personOf(node: NodeId): Person {
+    return this.options.people.personOf(node)
+  }
+
+  /** Whose `node` is, if they may open `name` over `network` now; else it throws, and the refusal is logged. */
+  gate(node: NodeId, name: string, network: AccessNetwork): Person {
     try {
-      this.check(node, name, network)
+      return this.check(node, name, network)
     } catch (error) {
       // The other computer chose a name that isn't one of ours: it is no log's to keep.
-      const known = Object.hasOwn(REACHABLE.net, name) || Object.hasOwn(REACHABLE.engine, name)
+      const known = REACHABLE.net.has(name) || REACHABLE.engine.has(name)
       this.options.audit.refused(node, known ? name.replace(/^routed\./, '') : 'unknown', error instanceof AccessRefused ? error.why : 'internal')
       throw error
     }
   }
 
   /** The same question, of something already open, or asked by this computer itself: nothing is logged. */
-  check(node: NodeId, name: string, network: AccessNetwork): void {
-    const why = this.refusal(node, name, network)
-    if (!why) return
-    // The engine says `policy_denied`, but for a name nobody knows and for the bot level, which say `forbidden`.
-    const denied = network === 'engine' && !why.startsWith('bots_') && why !== 'unknown'
-    throw new AccessRefused(denied ? 'policy_denied' : 'forbidden', why)
+  check(node: NodeId, name: string, network: AccessNetwork): Person {
+    const person = this.personOf(node)
+    const why = refusal(person, name, network)
+    if (why) throw new AccessRefused(why)
+    return person
   }
+}
 
-  private refusal(node: NodeId, name: string, network: AccessNetwork): string | undefined {
-    if (!Object.hasOwn(REACHABLE[network], name))
-      return Object.hasOwn(REACHABLE[network === 'net' ? 'engine' : 'net'], name) ? 'not_offered' : 'unknown'
-    const access = REACHABLE[network][name]!
-    if (access === 'handshake') return undefined
-    const policy = this.options.policy.get(node)
-    if (policy.blocked) return 'blocked'
-    if (name.startsWith('routed.') && !this.options.workOnThreads()) return 'setting_off'
-    switch (access) {
-      case 'work':
-        return policy.work ? undefined : 'work_off'
-      case 'terminal':
-        return policy.terminal ? undefined : 'terminal_off'
-      case 'ports':
-        return policy.work && policy.terminal ? undefined : 'terminal_off'
-      case 'editor':
-        return policy.editor ? undefined : 'editor_off'
-      case 'bots_use':
-        return policy.bots === 'off' ? 'bots_off' : undefined
-      case 'bots_full':
-        return policy.bots === 'off' ? 'bots_off' : policy.bots === 'full' ? undefined : 'bots_full_needed'
-      case 'update':
-      case 'devices_full':
-        return accessPresetOf(policy) === 'full' ? undefined : 'full_control_needed'
-      case 'view':
-      case 'speech':
-      case 'devices_view':
-        return undefined
-    }
-  }
+function refusal(person: Person, name: string, network: AccessNetwork): Why | undefined {
+  if (!REACHABLE[network].has(name)) return REACHABLE[network === 'net' ? 'engine' : 'net'].has(name) ? 'not_offered' : 'unknown'
+  if (HANDSHAKE.has(name)) return undefined
+  if (person.level === 'off') return 'off'
+  if (OWNER_ONLY.has(name)) return person.id === ME ? undefined : 'owner_only'
+  return person.level === 'full' || READS.has(name) ? undefined : 'read_only'
 }

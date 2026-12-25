@@ -23,7 +23,8 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { CommandRejection } from '../../run/db/RunStoreError'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
-import type { AgentReach, NodePolicy, SqliteNodePolicy } from '../../net/store/nodePolicy'
+import type { DeviceLimits, NodePolicy } from '../../access/deviceLimits'
+import type { AgentReach } from '../../../shared/net/local'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { refuseAboveDeviceLimit } from '../../scheduled/deviceLimit'
 
@@ -137,7 +138,7 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => !!va
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
-  policy: Pick<SqliteNodePolicy, 'get'>
+  policy: Pick<DeviceLimits, 'get'>
   /** This computer's name for a device, from its pairing record. */
   deviceName: (node: NodeId) => string
 }

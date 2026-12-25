@@ -1,5 +1,4 @@
 import type { NodeCapability } from '../../net/capabilities'
-import type { AccessClass } from '../../net/accessClasses'
 import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
 import type { BotDeviceLocalMethod } from './deviceAccess'
 import { BOT_ATTACHMENT_WIDTH_VERSION, BOT_LARGE_SEND_VERSION, BOT_SHOWN_FILE_VERSION } from './remoteFiles'
@@ -428,13 +427,6 @@ export function remoteBotLevel(name: RemoteBotMethod): 'use' | 'full' {
   const level = row(name).level
   if (level === 'local') throw new Error(`${name} is local`)
   return level
-}
-
-/** The bot rows of `METHOD_ACCESS`: each method another device may call, with the class of its level. */
-export function botMethodAccess(): Record<RemoteBotMethod, AccessClass> {
-  return Object.fromEntries(
-    REMOTE_BOT_METHOD_NAMES.map((name) => [name, remoteBotLevel(name) === 'full' ? 'bots_full' : 'bots_use'])
-  ) as Record<RemoteBotMethod, AccessClass>
 }
 
 const BOT_NET_METHODS: ReadonlySet<string> = new Set<string>(REMOTE_BOT_METHOD_NAMES)

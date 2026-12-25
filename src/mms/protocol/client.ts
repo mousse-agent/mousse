@@ -129,7 +129,6 @@ export const MMS_CLIENT_MAX_WAITING_REQUESTS = 1_024
 export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'actions.list',
   'agentDefinitions.list',
-  'bridge.editorAsks',
   'capabilities',
   'files.root',
   'git.branches',

@@ -1,8 +1,8 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
-import { accessPreset, type AccessPresetFields, type AccessPresetId } from '../../shared/net/accessPresets'
 import { covers, type AccessAsk } from '../../shared/netEngine/deviceAccess'
 import type { NetEngineAccessAsk } from '../../shared/netEngine/local'
+import type { AskedLevel, Level, Whose } from '../../shared/people'
 import { AskedOf, Asking, only, type AskedStanding } from './accessAsks'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
@@ -16,7 +16,7 @@ import {
   type Channel,
   type EngineConnection
 } from './session/transport'
-import { grantRole } from './roles'
+import { GRANT_ROLE } from './roles'
 import { USED_AGAIN, directionOf, isPairedState, type EnginePeerRow, type EnginePeerStore } from './store'
 
 /** What a pairing's two directions, and asking for more of either, need from the profile's engine. */
@@ -24,10 +24,12 @@ export interface EngineAccessPort {
   peers: EnginePeerStore
   sessions: EngineSessions
   helper(): EngineHelper | undefined
-  /** What `node` may do here now: its settings, and whether they are off (`blocked`). */
-  policy(node: NodeId): AccessPresetFields & { blocked: boolean }
-  /** Saves the level the owner picked for `node`, before the helper's grant for it exists. */
-  applyAccess(node: NodeId, access: AccessPresetFields): void
+  /** What whoever has `node` may do here now. */
+  level(node: NodeId): Level
+  /** Saves whose `node` is, as the owner said. */
+  place(node: NodeId, whose: Whose): void
+  /** Gives whoever has `node` the level they asked for. False when nobody has said whose it is. */
+  raise(node: NodeId, level: AskedLevel): boolean
   /** The row took a grant: every way it may come over opens. Settles once they did, or could not. */
   granted(node: NodeId): Promise<void>
   /** This computer may use `node` now: its call back on the other computer's connection is attached. */
@@ -65,9 +67,6 @@ const ENDED: AccessState = { granted: false, uses: false }
 const sameState = (a: AccessState | undefined, b: AccessState): boolean =>
   a?.granted === b.granted && a.uses === b.uses
 
-/** Sets the level of a pairing that holds a grant here: the owner's own change of it (`setDevicePolicy`). */
-export type SaveAccess = (access: AccessPresetFields) => Promise<void>
-
 /** One open `access.*` exchange with a pairing: this computer opened it (`client`), or the other one did. */
 interface AccessLink {
   channel: Channel
@@ -101,11 +100,11 @@ export function grantName(name: string, fallback: string): string {
 }
 
 /**
- * The two directions of a pairing (`docs/plans/device-access.md`), over one long-lived `mousse.hello` exchange that each
+ * The two directions of a pairing (`docs/plans/access-by-person.md`), over one long-lived `mousse.hello` exchange that each
  * calling side opens once both apps said `access-ask`:
  *
  * - `access.asks` and `access.answer`: a computer asks the other's owner for a level there (`accessAsks.ts`). Allow sets
- *   the level of one that holds a grant here. One that holds none is granted first: the level is saved, the helper
+ *   whose it is and so its level. One that holds no grant here is granted first: that is saved, the helper
  *   grants the connection's own peer (`grant.add_connected`), then the row records it.
  * - `access.state {granted, uses}` tells whether the sender lets the receiver in and whether it uses the receiver, at
  *   setup and after each change; both false: it removed the pairing. The receiver answers `access.heard`. Nothing a
@@ -517,14 +516,13 @@ export class EngineAccess {
   // ---------------------------------------------------------------- asking, and this owner's answer
 
   /** What a request of `node` for `level` can come to here now. */
-  private standing(node: NodeId, level: AccessPresetId): AskedStanding {
+  private standing(node: NodeId, level: AskedLevel): AskedStanding {
     const row = this.port.peers.serving(node)
     if (!row || row.deviceKind) return 'gone'
     // While the other one is being let in, the level is saved already and the grant is not: nothing is met yet.
     if (row.state !== 'connected' || row.revoking || this.granting.has(node)) return 'later'
     if (!this.grants(row)) return row.source ? 'never' : 'ask'
-    const policy = this.port.policy(node)
-    return !policy.blocked && covers(policy, accessPreset(level).fields) ? 'met' : 'ask'
+    return covers(this.port.level(node), level) ? 'met' : 'ask'
   }
 
   /** What this computer asked `node` for, and how that stands. */
@@ -541,7 +539,7 @@ export class EngineAccess {
   }
 
   /** Asks the owner of `node` for `level` there, whether or not this computer uses it already. */
-  request(node: NodeId, level: AccessPresetId): void {
+  request(node: NodeId, level: AskedLevel): void {
     const row = this.port.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     if (row.deviceKind || (row.source === 'ssh' && directionOf(row) === 'in')) throw new NetError('bad_request', "This device can't be asked.")
@@ -555,29 +553,30 @@ export class EngineAccess {
   }
 
   /**
-   * The owner answered another computer's request: Not now tells it so; Allow lets it in at `access`, which need not be
-   * the level asked for. `save` sets the level of one that holds a grant here, as its own switch does.
+   * The owner answered another computer's request: Not now tells it so; Allow says whose it is, whose level need not be
+   * the one asked for. Without `whose`, the person who has it already gets the level asked for.
    */
-  async answer(node: NodeId, id: string, yes: boolean, access: AccessPresetFields | undefined, save: SaveAccess): Promise<void> {
+  async answer(node: NodeId, id: string, yes: boolean, whose: Whose | undefined): Promise<void> {
     const request = this.asked.open(node, id)
-    if (yes) await this.let(node, access ?? accessPreset(request.level!).fields, save)
+    if (yes && whose === undefined && !this.port.raise(node, request.level!)) throw new NetError('bad_request', 'Say whose it is first.')
+    if (yes) await this.let(node, whose)
     this.asked.decide(node, request, yes ? 'allow' : 'not_now')
   }
 
-  /** This owner sets what `node` may do here, letting it in first when it was only used. */
-  async let(node: NodeId, access: AccessPresetFields, save: SaveAccess): Promise<void> {
+  /** This owner says whose `node` is, letting it in first when it was only used. */
+  async let(node: NodeId, whose: Whose | undefined): Promise<void> {
     // A second press while the helper makes the grant waits for it.
     while (this.granting.has(node)) await this.granting.get(node)!.catch(() => undefined)
     const row = this.port.peers.serving(node)
     if (!row || row.deviceKind) throw new NetError('bad_request', 'Unknown device.')
-    if (this.grants(row)) return save(access)
+    if (this.grants(row)) return whose === undefined ? undefined : this.port.place(node, whose)
     if (row.ways !== 'out' || row.source) throw new NetError('bad_request', "This device can't be let in from here.")
     if (!this.port.sessions.online(node) || !isLive(this.clients.get(node))) throw new NetError('peer_offline', 'Not connected right now.')
-    await this.letIn(node, access)
+    await this.letIn(node, whose)
   }
 
-  private letIn(node: NodeId, access: AccessPresetFields): Promise<void> {
-    const run = this.grant(node, access).finally(() => {
+  private letIn(node: NodeId, whose: Whose | undefined): Promise<void> {
+    const run = this.grant(node, whose).finally(() => {
       this.granting.delete(node)
       this.port.changed()
     })
@@ -586,12 +585,12 @@ export class EngineAccess {
   }
 
   /**
-   * The level is saved under the row's id first: nothing is served under it yet, since the row holds no grant.
+   * Whose it is, is saved under the row's id first: nothing is served under it yet, since the row holds no grant.
    * Then the helper grants the connection's peer and saves that grant; then the row takes it. A stop between the
    * last two leaves a grant without its row only until the next start, whose reconciliation writes the row
-   * (`EnginePairing.owe`) under the level saved first.
+   * (`EnginePairing.owe`), which is whose it was saved to be.
    */
-  private async grant(node: NodeId, access: AccessPresetFields): Promise<void> {
+  private async grant(node: NodeId, whose: Whose | undefined): Promise<void> {
     const { peers, sessions } = this.port
     const row = peers.serving(node)
     if (!row || row.state !== 'connected' || row.ways !== 'out' || row.source || row.revoking)
@@ -600,9 +599,9 @@ export class EngineAccess {
     if (!helper?.ready()) throw new NetError('peer_offline', 'Turn networking on first.')
     const conn = Number(sessions.client(node).connection.id)
     if (!Number.isSafeInteger(conn)) throw new NetError('peer_offline', 'Not connected right now.')
-    this.port.applyAccess(node, access)
+    if (whose !== undefined) this.port.place(node, whose)
     // Its ways are left to the helper: the way this connection came over.
-    const fields = { conn, name: grantName(row.name, `Computer ${row.endpoint.slice(0, 8)}`), role: grantRole(access) }
+    const fields = { conn, name: grantName(row.name, `Computer ${row.endpoint.slice(0, 8)}`), role: GRANT_ROLE }
     let answer: Record<string, unknown>
     try {
       try {

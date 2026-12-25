@@ -1,6 +1,6 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { busyDetails, type BusySide } from '../../../shared/net/busy'
-import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
+import type { RoutedRefusal } from '../../../shared/bridge/routed'
 import { notUsedMessage } from '../../../shared/bridge/computerErrors'
 import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -78,15 +78,11 @@ export function statusRefusal(status: ComputerStatus, computer: ComputerRef): Do
 
 const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string> = {
   blocked: (name) => `${name} refused this device.`,
-  setting_off: (name) => `Works on threads is off on ${name}.`,
-  capability: (name) =>
-    `This computer is not allowed to work on threads on ${name}. Turn on Works on threads for this computer in Settings, Devices, on the computer that manages your devices.`,
-  terminal_off: terminalOffMessage,
+  off: (name) => `${name} hasn't given you access. Ask for it, or use your own computer.`,
+  read_only: (name) => `You can only read on ${name}. Ask for Full, or start this from your own computer.`,
+  owner_only: (name) => `Only the owner of ${name} changes that, from one of their own computers.`,
+  capability: (name) => `This computer has no access to ${name}.`,
   not_connected: (name) => `${name} hasn't connected this computer.`,
-  work_off: (name) => `${name} lets this computer view threads only.`,
-  full_control_needed: (name) => `Only a computer with Full control on ${name} can update it.`,
-  bots_off: (name) => `${name} doesn't let this device reach its bots.`,
-  bots_full_needed: (name) => `${name} lets this device use its bots, not set them up. That needs Full control there.`,
   full_access_needed: (name) => `Allow this on ${name}.`,
   answer_on_computer: (name) => `Answer this on ${name}.`,
   not_greeted: (name) => `${name} dropped a connection that was not set up in time. Restart Mousse here to connect again.`,

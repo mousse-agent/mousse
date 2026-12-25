@@ -1,12 +1,13 @@
 import type { LiveSubject } from '../../../shared/bridge/live'
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
+import { DeviceLimits } from '../../access/deviceLimits'
+import { DevicesRevision, PeopleHost } from '../../access/people'
+import type { SqlitePeople } from '../../net/store/people'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import { botTalkUsages } from '../remote/botTalkUsage'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { ModelListRevision } from '../remote/modelListRevision'
-import { DevicesHost, devicesHostPorts, DevicesRevision } from '../routed/devicesHost'
 import { botsFeedSource, botStreamSource } from './bots'
 import { ListsSource, type ListsServices } from './lists'
 import type { LiveViewsOptions } from './LiveViews'
@@ -19,7 +20,7 @@ const LISTENERS = 256
 /** Where each kind of live view of this profile comes from. */
 export function liveSources(
   services: MmsProfileServices,
-  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>
+  people: Pick<SqlitePeople, 'personOf' | 'onChange'>
 ): LiveViewsOptions['source'] {
   const emitters: Array<{ getMaxListeners(): number; setMaxListeners(count: number): unknown } | undefined> = [
     services.orchestrator,
@@ -35,7 +36,8 @@ export function liveSources(
 
   const threads = new MmsRemoteBackend(services)
   const models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-  const devices = new DevicesRevision(new DevicesHost(devicesHostPorts(services, policy)), { policy, events: services.events })
+  const devices = new DevicesRevision(services.people ?? new PeopleHost(services), { people, events: services.events })
+  const policy = new DeviceLimits(people)
   const limits: ConstructorParameters<typeof ThreadSource>[3] = {
     of: (reader) => policy.get(reader).maxPermissionMode,
     onChange: (listener) => policy.onChange(listener)

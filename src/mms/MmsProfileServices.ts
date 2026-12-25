@@ -193,7 +193,7 @@ import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
 import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
-import type { EditorAsksPort } from './protocol/editorAsksPort'
+import { PeopleHost } from './access/people'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
@@ -431,8 +431,8 @@ export class MmsProfileServices {
   botRouter?: BotRouterPort
   /** The terminals other computers opened here, set while Bridge is on. */
   routedTerminals?: RoutedTerminalsPort
-  /** The asks other computers made for editor connections, set while Bridge is on. */
-  editorAsks?: EditorAsksPort
+  /** The people this computer knows, for Settings → Devices, `mousse-cli` and the owner's other computers. */
+  readonly people = new PeopleHost(this)
   /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
   botReach?: BotReachPort
   /**

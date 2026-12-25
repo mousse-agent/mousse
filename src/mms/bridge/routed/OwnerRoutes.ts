@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
-import { accessPresetOf, isAccessPresetId } from '../../../shared/net/accessPresets'
-import { ACCESS_LOWER_METHOD } from '../../../shared/net/local'
-import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
-import type { AccessLevel } from '../../../shared/netEngine/deviceAccess'
+import { REFUSAL_WORDS, type PeopleMethod } from '../../../shared/people'
 import { isRestoreReview } from '../../../shared/promptHistory'
-import { otherComputersSee } from '../../data/localOnlyThreads'
+import { DeviceLimits } from '../../access/deviceLimits'
+import { PeopleHost } from '../../access/people'
+import { isReadCall } from '../../access/reachable'
+import { readerAnswer } from '../../access/readerAnswers'
+import { ReaderView } from '../../access/readerView'
+import { otherComputersSee, personSees } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
 import { busyError } from '../../../shared/net/busy'
@@ -49,7 +51,7 @@ import {
 } from '../../../shared/bridge/routed'
 import { WORKFLOW_RUN_CAPABILITY } from '../../../shared/workflowRunPlatform'
 import { isProjectShellAgentId } from '../../../shared/types'
-import { choosesProgram, withHiddenLaunchSettings, type ProviderEventRelay } from './providerEvents'
+import { withHiddenLaunchSettings, type ProviderEventRelay } from './providerEvents'
 import {
   AppError,
   errorDiagnostic,
@@ -67,7 +69,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { Clock, RpcContext, RpcDispatcher, RpcMethod } from '../../net/contracts'
 import { systemClock } from '../../net/clock'
 import type { SqliteBridgeAudit } from '../../net/store/audit'
-import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
+import type { SqlitePeople } from '../../net/store/people'
 import { MmsRemoteBackend, withImageBudget, withoutImageData } from '../remote/MmsBackend'
 import type { BridgeOrdinaryMethod } from '../remote/capabilities'
 import { mmsJson } from '../remote/jsonOutput'
@@ -79,7 +81,6 @@ import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
-import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import { isHoldId, isRequestId, isWatchId, legacyHoldRequest, legacySentInputs, legacyTabRequest, type LegacyThreadBrowsers } from '../remote/legacyBotBrowser'
@@ -99,8 +100,8 @@ export interface OwnerRoutesOptions {
    * the device not blocked); a stream that opens after a read off the event loop is checked with it once more.
    */
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
-  /** What this computer lets each device do here. */
-  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>
+  /** Whose each device is, and what they may do here. */
+  people: Pick<SqlitePeople, 'personOf' | 'belowFull' | 'onChange'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
@@ -131,8 +132,8 @@ export interface OwnerRoutesOptions {
    * row of its own in the audit (`project.first_open`). It stands in for the first-use notice when both are due.
    */
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
-  /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
-  devices?: DevicesHost
+  /** Settings → Devices of this computer for another one (`people.*`). */
+  host?: PeopleHost
   /** The threads' browsers as other computers and phones watch and use them (`browser.view.*`); without it those rows are refused. */
   threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
 }
@@ -361,8 +362,8 @@ function withoutKeys(params: unknown, keys: readonly string[]): unknown {
  * that runs the same protocol handler a Mousse window on this computer would, as a person on another
  * of the user's computers (`clientType: 'bridge'`).
  *
- * Who may call is decided before a handler runs, by the `routed` family checks in `NetService` (the
- * "Works on threads" grant, not blocked here, the owner's switch, the terminal switch). This class
+ * Who may call is decided before a handler runs, by the gate (`access/PersonAccess.ts`): somebody with Full, and for the
+ * few reads a reader has, `ReaderView` answers instead (`answerReader`). This class
  * decides what a call may touch: the row's exact keys, a thread or project that is in this profile,
  * and secondary ids that belong to the thread.
  */
@@ -372,13 +373,15 @@ export class OwnerRoutes {
   /** The terminals other computers opened here, who opened them, and when each has to end. */
   readonly terminals: RoutedTerminals
   private readonly clock: Pick<Clock, 'now'>
+  private readonly limits: DeviceLimits
   constructor(private readonly options: OwnerRoutesOptions) {
+    this.limits = new DeviceLimits(options.people)
     this.backend = new MmsRemoteBackend(
       options.services,
       () => options.services.protocolSequence(),
       undefined,
-      (node) => options.policy.get(node).maxPermissionMode,
-      (node) => accessPresetOf(options.policy.get(node)) === 'full'
+      (node) => this.limits.get(node).maxPermissionMode,
+      (node) => options.people.personOf(node).level === 'full'
     )
     this.clock = options.clock ?? systemClock
     this.pages = options.pages ?? new ReplyPages(this.clock)
@@ -390,39 +393,35 @@ export class OwnerRoutes {
     })
     options.services.routedTerminals = this.terminals
     // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
-    options.services.orchestrator.remoteSenderPolicy = (node) => options.policy.get(node as NodeId)
+    options.services.orchestrator.remoteSenderPolicy = (node) => this.limits.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
-      policy: options.policy,
+      policy: this.limits,
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
-    this.devices = options.devices ?? new DevicesHost(devicesHostPorts(options.services, options.policy))
+    this.people = options.host ?? new PeopleHost(options.services)
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
   private readonly remoteAgent: RemoteAgentCalls
-  /** Settings → Devices of this computer, read and changed from another one (`devices.*`). */
-  readonly devices: DevicesHost
+  /** The people of this computer, read and changed from another one (`people.*`). */
+  readonly people: PeopleHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       this.options.rpc.register(this.methodFor(method, row))
     this.registerTransport()
     const stops = [
-      this.options.policy.onChange((event) => {
-        // The device's terminals end the moment its terminal switch goes off, or it is blocked: a shell
-        // that was already open must not outlive the permission that opened it.
-        if (event.before.terminal && !event.after.terminal)
-          this.terminals.end('terminal_off', event.node)
-        // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
-        this.pages.dropCaller(event.node)
-        // One that only views threads from here on starts nothing it left waiting.
-        if (event.before.work && !event.after.work && !event.after.blocked) this.cleanUp(event.node, false)
-        if (!event.after.blocked || event.before.blocked) return
-        this.terminals.end('blocked', event.node)
-        // A device that is blocked has nothing held for it: the values it staged go with it.
-        this.options.staging?.dropCaller(event.node)
-        // What the device queued, made a rule of and started is taken away too.
-        this.cleanUp(event.node, true)
+      this.options.people.onChange(({ before, after, nodes }) => {
+        for (const node of nodes) {
+          // A result held for it may say what it may no longer read: it asks again, checked anew.
+          this.pages.dropCaller(node)
+          if (before.level !== 'full' || after?.level === 'full') continue
+          // Whoever has Full no longer leaves nothing going here: their terminals, what they staged, and what they
+          // queued, made a rule of and started.
+          this.terminals.end('blocked', node)
+          this.options.staging?.dropCaller(node)
+          this.cleanUp(node)
+        }
       })
     ]
     // Values staged before a restart that nobody came back for are looked for now, and then every minute.
@@ -448,36 +447,6 @@ export class OwnerRoutes {
    */
   private registerTransport(): void {
     const { rpc, track } = this.options
-    // The caller takes away some of its own access here. No family, as `bridge.access.mine`: "Let my other devices work
-    // here" off keeps no computer from it. The call that ended its access is answered (`answersOwnCut`).
-    rpc.register({
-      method: ACCESS_LOWER_METHOD,
-      capability: 'read',
-      mutating: true,
-      finishesOnCancel: true,
-      answersOwnCut: (result) => (result as RoutedReply).ok,
-      validate: (params) => {
-        const { level, running, ...rest } = (params ?? {}) as Record<string, unknown>
-        if (Object.keys(rest).length || (level !== 'none' && !isAccessPresetId(level)) || (running !== undefined && !isRunning(running)) || (level === 'none' && letsFinish(running)))
-          throw new NetError('bad_request')
-        return { level, ...(running === undefined ? {} : { running }) }
-      },
-      authorize: (_params, context) => this.devices.admit(context.caller.node),
-      authorizeResult: (_execution, caller) => this.devices.admit(caller.node),
-      handle: (params, context) => {
-        const { level, running } = params as { level: AccessLevel; running?: Running }
-        return track(
-          this.devices.lower(context.caller.node, level, running).then(
-            () => ({ ok: true, result: null }) satisfies RoutedReply,
-            (error) => {
-              const refusal = refusalOf(error)
-              if (!refusal) throw error
-              return { ok: false, error: refusal } satisfies RoutedReply
-            }
-          )
-        )
-      }
-    })
     const common = { requires: ['settings'] as NodeCapability[] }
     rpc.register({
       ...common,
@@ -580,20 +549,15 @@ export class OwnerRoutes {
         ? { sequenced: true }
         : { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }),
       validate: (params) => validateRoutedParams(method, row, params),
-      // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
-      // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,
-      // even when that call was stopped while the change ran (`DevicesHost.write` never stops half way).
-      ...(method.startsWith('devices.')
+      // The people of this computer: only one of its paired computers, never a phone, may ask or look up what it was
+      // answered. Whoever takes their own access away is still told that it was done, even when the call was stopped
+      // while the change ran (`PeopleHost` never stops half way).
+      ...(method.startsWith('people.')
         ? {
-            authorize: (_params: unknown, context: RpcContext) => this.devices.admit(context.caller.node),
-            authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.devices.admit(caller.node),
+            authorize: (_params: unknown, context: RpcContext) => this.people.admit(context.caller.node),
+            authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.people.admit(caller.node),
             ...(row.durable
-              ? {
-                  finishesOnCancel: true,
-                  answersOwnCut: (result: unknown) =>
-                    (result as { ok?: unknown; result?: { cut?: unknown } } | null)?.ok === true &&
-                    (result as { result: { cut?: unknown } }).result?.cut === true
-                }
+              ? { finishesOnCancel: true, answersOwnCut: (result: unknown) => (result as { ok?: unknown } | null)?.ok === true }
               : {})
           }
         : {}),
@@ -615,6 +579,7 @@ export class OwnerRoutes {
   ): Promise<RoutedReply | RoutedPagedReply> {
     const { audit, staging } = this.options
     const node = context.caller.node
+    if (this.options.people.personOf(node).level !== 'full') return this.answerReader(method, sent, context)
     let params = sent
     // The staged values this call uses; they are used up once the call has gone through.
     let stagedIds: string[] = []
@@ -642,9 +607,9 @@ export class OwnerRoutes {
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
-    // A change of this computer's devices is not work on its threads.
+    // A change of this computer's people is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !method.startsWith('people.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     const request = `${node}\n${String(params.clientRequestId)}`
     // Read before the question is answered: a send that ends meanwhile is asked about once more, never called missing.
@@ -707,28 +672,8 @@ export class OwnerRoutes {
         params = rest
       }
       await this.assertOwned(node, method, row, params)
-      if (method.startsWith('providers.')) {
-        this.options.providerEvents?.admit(node, method, params)
-        // Which program an agent is, and what it runs with, decide what runs here: as much as a terminal, so the same switch.
-        const entry = (instanceId: string) => this.options.services.providerInstances?.get(instanceId)?.config
-        if (choosesProgram(method, params, entry) && !this.options.policy.get(node).terminal)
-          throw new DomainRpcError(
-            'forbidden',
-            "Choosing, installing or removing the program an agent runs there needs terminal access to that computer."
-          )
-      }
-      // Connecting GitHub here installs GitHub CLI and signs it in to an account every agent here then uses: as much as a
-      // terminal, so the same switch.
-      if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
-        throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
-      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
-      // whenever it uses Git there: as much as a terminal, so the same switch.
-      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
-        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
-      // Trusting a folder Git refuses changes the person's global Git config there: the same switch.
-      if (method === 'orchestrator.trustSetupFolder' && !this.options.policy.get(node).terminal)
-        throw new DomainRpcError('forbidden', "Trusting a project's folder for Git on that computer needs terminal access to it.")
-      // Terminals: a device whose terminal switch is on (the row's own check) works in every terminal of the thread, as
+      if (method.startsWith('providers.')) this.options.providerEvents?.admit(node, method, params)
+      // Terminals: a device works in every terminal of the thread, as
       // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
@@ -766,10 +711,10 @@ export class OwnerRoutes {
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
         result = await verdict.apply(sent, () => this.dispatch(method, row, params, context))
-      } else if (method === 'devices.read') result = await this.devices.read(node)
-      // Settings → Devices of this computer: the host decides, from this computer's own row for the caller.
-      else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
-      else if (method === 'providers.events')
+      } else if (method.startsWith('people.')) {
+        const { clientRequestId: _request, ...asked } = params
+        result = await this.people.handle(node, method as PeopleMethod, asked)
+      } else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
       // A thread's browser: its hold and input are the device's, bound to it, never to a window here.
@@ -777,10 +722,10 @@ export class OwnerRoutes {
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, slot)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.called(node, method, result)
-        // Launch arguments and variable values often hold keys: a computer that may not use a terminal here reads only
-        // the variables' names. A change's reply is kept in the request ledger and answered again to a retry, maybe
-        // after that access is gone, so it never carries them: the page reads them with the list, checked each time.
-        if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
+        // Launch arguments and variable values often hold keys. A change's reply is kept in the request ledger and
+        // answered again to a retry, maybe after its access is gone, so it never carries them: the page reads them with
+        // the list, checked each time.
+        if (row.durable) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
       // A durable reply can be replayed from the ledger after a bot's Reach changes.
@@ -805,6 +750,8 @@ export class OwnerRoutes {
           ? withoutLocalLists(method, result)
           : this.withTerminalState(node, method, result)
       }
+      // A read the device was still allowed when it asked is not answered once its person has less.
+      if (!row.durable && this.options.people.personOf(node).level !== 'full') throw new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
       const bytes = byteLength(reply)
       if (stagedIds.length || sentIds.length) {
         staging?.consume([...stagedIds, ...sentIds])
@@ -914,6 +861,30 @@ export class OwnerRoutes {
     }
   }
 
+  /** The same calls from somebody who may only read: answered from what is written out for a reader, never as the owner's are. */
+  private async answerReader(method: string, params: Record<string, unknown>, context: RpcContext): Promise<RoutedReply | RoutedPagedReply> {
+    const { audit, people, services } = this.options
+    const { node } = context.caller
+    if (!isReadCall(method)) throw new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
+    const large = ROUTED_LARGE_READS.includes(method)
+    if (large) this.enterLargeRead(node)
+    try {
+      const view = new ReaderView(services, () => people.personOf(node))
+      const own = (name: string, asked: Record<string, unknown>): Promise<unknown> => dispatchMethod(this.handlerContext(context), name, asked)
+      const reply: RoutedReply = { ok: true, result: mmsJson(await readerAnswer(view, method, params, own)) }
+      const bytes = byteLength(reply)
+      audit.countRead(node, bytes)
+      return bytes > ROUTED_REPLY_MAX_BYTES ? { ok: true, paged: this.pages.hold(node, reply) } : reply
+    } catch (error) {
+      audit.countRead(node, 0)
+      const refusal = refusalOf(error)
+      if (!refusal) throw error
+      return { ok: false, error: refusal }
+    } finally {
+      if (large) this.leaveLargeRead(node)
+    }
+  }
+
   /** What a device needs to know about a terminal it reads: where this computer is in its input numbers (`lastSeq`). */
   private withTerminalState(node: NodeId, method: string, result: unknown): unknown {
     if (!isPlainObject(result)) return result
@@ -934,9 +905,9 @@ export class OwnerRoutes {
   private readonly sending = new Map<string, number>()
   /** The clean-ups after devices under way (`cleanUpDevice`). */
   private readonly cleanups = new Set<Promise<void>>()
-  private cleanUp(node: NodeId, runs: boolean): void {
+  private cleanUp(node: NodeId): void {
     const cleanup: Promise<void> = this.options
-      .track(cleanUpDevice(this.options.services, node, { runs }))
+      .track(cleanUpDevice(this.options.services, node, { runs: true }))
       .then(
         () => undefined,
         () => undefined
@@ -946,15 +917,15 @@ export class OwnerRoutes {
   }
 
   /**
-   * Cleans up after every device that is blocked now. A block made while Bridge was off, or one whose
-   * clean-up a restart cut short, is finished here when Bridge starts. Running it twice does no harm:
-   * what it removes is gone the second time.
+   * Cleans up after every device whose person doesn't have Full now. A change made while Bridge was off, or one whose
+   * clean-up a restart cut short, is finished here when Bridge starts. Running it twice does no harm: what it removes
+   * is gone the second time.
    */
-  cleanUpBlockedDevices(): void {
-    for (const row of this.options.policy.list()) if (row.blocked) this.cleanUp(row.node, true)
+  cleanUpBelowFull(): void {
+    for (const node of this.options.people.belowFull()) this.cleanUp(node)
   }
 
-  /** Resolves when the clean-up of every device blocked so far is done. */
+  /** Resolves when every clean-up started so far is done. */
   async cleanedUp(): Promise<void> {
     while (this.cleanups.size) await Promise.all([...this.cleanups])
   }
@@ -1070,7 +1041,7 @@ export class OwnerRoutes {
 
   /**
    * Throws unless `caller` may watch the browser of `threadId` here now, as its `browser.view.get` call would be checked:
-   * the pairing and the routed family's policy (Works on threads, not blocked, the owner's switch), and a thread of this
+   * the pairing and its person (`PersonAccess`), and a thread of this
    * profile this computer shares. A thread that is not (any more) is refused as gone (`stream_unknown`). Read on every
    * watch of a view's stream (`LegacyThreadBrowsers`), which carries no call of its own.
    */
@@ -1079,9 +1050,9 @@ export class OwnerRoutes {
     if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
   }
 
-  /** Throws when `subject` is of a thread this computer does not share, which is refused as gone. */
-  admitLiveView(subject: LiveSubject): void {
-    if (subject.threadId !== undefined && !this.sharedThread(subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  /** Throws when `subject` is of a thread whoever has `node` may not read here, which is refused as gone. */
+  admitLiveView(subject: LiveSubject, node: NodeId): void {
+    if (subject.threadId !== undefined && !personSees(this.options.services.threads).sees(this.options.people.personOf(node), subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
   }
 
   /**
@@ -1358,7 +1329,7 @@ export class OwnerRoutes {
    * the capability a `/workflow` command needs, and carries the computer's limit for turns and rules.
    */
   private handlerContext(context: RpcContext, slot?: TerminalClaim): HandlerContext {
-    const { services, policy } = this.options
+    const { services, people } = this.options
     const node = context.caller.node
     const connection: DomainConnectionContext = {
       // One id per computer: the Git action it starts can be cancelled by it, and by no other.
@@ -1371,8 +1342,8 @@ export class OwnerRoutes {
       bridgeCaller: {
         node,
         user: context.caller.user,
-        maxPermissionMode: policy.get(node).maxPermissionMode,
-        ...(accessPresetOf(policy.get(node)) === 'full' ? { fullControl: true } : {}),
+        maxPermissionMode: this.limits.get(node).maxPermissionMode,
+        ...(people.personOf(node).level === 'full' ? { fullControl: true } : {}),
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },

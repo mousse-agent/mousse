@@ -140,6 +140,7 @@ import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/a
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
+import { PEOPLE_METHODS, REFUSAL_WORDS, type PeopleMethod } from '../../shared/people'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
@@ -2705,9 +2706,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       )
     }
   }
-  // Settings → Devices of another computer: answered there (`DevicesHost`). This computer's own page uses its own calls.
-  if (method.startsWith('devices.'))
-    throw new DomainRpcError('invalid_params', `${method} names another computer.`)
+  // The people of this computer, for its own windows and `mousse-cli`. Another computer's call is answered before it gets
+  // here (`OwnerRoutes`), by whose that computer is.
+  if ((PEOPLE_METHODS as readonly string[]).includes(method)) {
+    if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', REFUSAL_WORDS.owner_only)
+    const { clientRequestId: _request, ...asked } = isObject(params) ? params : {}
+    return ctx.mms.people.handle(undefined, method as PeopleMethod, asked)
+  }
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.focus',
@@ -5796,16 +5801,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const lookup = threadLookupContext(ctx, p)
       if (!lookup.projectPath) throw new DomainRpcError('thread_has_no_folder', 'This thread has no folder on this computer.', { threadId: lookup.threadId })
       return await resolveEditorFolder({ threadId: lookup.threadId, threadDirectory: lookup.threadDirectory, projectPath: lookup.projectPath })
-    }
-    case 'editor.ask': {
-      // Another computer asks this one to allow its editor connections. Only a routed call carries the caller.
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, [])
-      const caller = ctx.connection?.bridgeCaller
-      if (!caller) throw new DomainRpcError('invalid_params', 'editor.ask asks another computer. Name it with node.')
-      const asks = ctx.mms.editorAsks
-      if (!asks) throw new DomainRpcError('not_available_remotely', 'This computer is not taking requests from other computers right now.')
-      return asks.ask(caller.node as NodeId)
     }
     case 'workspace.restore': {
       const p = isObject(params) ? params : {}
