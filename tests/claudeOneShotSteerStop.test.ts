@@ -276,30 +276,40 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
 
   // Hand-authored frames, in the order Claude Code 2.1.358 wrote them when a note cut in on a run with a background command:
   // the resumed process first ends the turn of the notification the interrupt left. At the first result after the prompt
-  // has ended the SDK closes Claude Code's input, and every later call is refused as Mousse's hook cannot answer.
+  // has ended the SDK closes Claude Code's input, and every later call is refused as Mousse's hook cannot answer. The
+  // process exits only once its input is closed, so it must close as soon as the prompt is over.
+  const leftover = { ...done, result: '', num_turns: 0 }
+  const answered = (uuid: string | undefined) => ({ ...done, user_message_uuids: [uuid] })
+  const cancelled = (uuid: string | undefined) => ({ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: SESSION })
   it.each([
-    ['answers the steer', (uuid: string | undefined) => [{ ...done, user_message_uuids: [uuid] }]],
-    ['drops the steer', (uuid: string | undefined) => [{ type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled', session_id: SESSION }]]
-  ])('a leftover task notification answered first leaves the input open until Claude Code %s', async (_name, over) => {
+    ['a labelled leftover, then the answer', { ...leftover, origin: { kind: 'task-notification' } }, answered, 'answered'],
+    ['a leftover that names no turn, then the answer', leftover, answered, 'answered'],
+    ['a labelled leftover, then the steer dropped', { ...leftover, origin: { kind: 'task-notification' } }, cancelled, 'failed']
+  ])('the input stays open past a leftover result and closes when the steer is over: %s', async (_name, first, over, outcome) => {
     let turn!: ReturnType<typeof cappedTurn>
     let openAfterLeftover: boolean | undefined
+    const closed: boolean[] = []
+    const inputCloses = (query: FakeQuery) => vi.waitFor(() => expect(query.promptEnded).toBe(true), { timeout: 1_000, interval: 5 }).then(() => true, () => false)
     turn = cappedTurn([
-      interruptedByTheSteers(() => turn.offer()),
+      async function* (prompt, query) {
+        yield* interruptedByTheSteers(() => turn.offer())(prompt, query)
+        closed.push(await inputCloses(query))
+      },
       async function* (prompt, query) {
         const { uuid } = await firstMessage(prompt)
         yield init
-        yield { ...done, result: '', num_turns: 0, origin: { kind: 'task-notification' } }
+        yield first
         yield started(uuid)
+        await new Promise((resolve) => setImmediate(resolve))
         openAfterLeftover = !query.promptEnded
         yield answer
-        yield* over(uuid)
-        // The process exits once its input is closed.
-        await vi.waitFor(() => expect(query.promptEnded).toBe(true), { timeout: 2_000, interval: 10 })
+        yield over(uuid)
+        closed.push(await inputCloses(query))
       }
     ], ONE)
-    await turn.run().catch(() => undefined)
+    expect(await turn.run().then(() => 'answered', () => 'failed')).toBe(outcome)
     expect(openAfterLeftover).toBe(true)
-    await vi.waitFor(() => expect(turn.queries[1]!.promptEnded).toBe(true))
+    await vi.waitFor(() => expect(closed).toEqual([true, true]))
     expect(turn.fates()).toEqual([['consumed', 'batch-1']])
   })
 

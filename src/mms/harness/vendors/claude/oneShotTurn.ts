@@ -7,7 +7,7 @@ export class OneShotTurnOutput {
   private pending: SDKMessage[] = []
   /**
    * Nothing more answers the prompt, so the process may lose its input (`promptUntil`): its own result came, or Claude
-   * Code said it is over. A result that names no turn counts too: from an older Claude Code it may be the prompt's own.
+   * Code said it is over.
    */
   settled = false
 
@@ -68,10 +68,10 @@ export class OneShotTurnOutput {
       return []
     }
     if (result) {
-      this.settled = true
       const pending = this.pending
       this.pending = []
       if (message.subtype === 'success' && !message.is_error && message.num_turns === 0 && !message.result?.trim() && this.root !== 'current') return []
+      this.settled = true
       this.root = 'unknown'
       return [...pending, message]
     }
