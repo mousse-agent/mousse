@@ -29,3 +29,10 @@ it('a name half settled in the words so far stays open until the rest is there',
   expect(writeVoiceWords({ settled: 'My moose', open: ' is on' })).toEqual({ settled: 'My Mousse', open: ' is on' })
   expect(writeVoiceWords({ settled: 'Ask Tail Skill', open: ' now' })).toEqual({ settled: 'Ask Tailscale', open: ' now' })
 })
+
+it('names only the learned ones that are in the words so far, not one a longer name took the place of', () => {
+  const two = [{ term: 'Mousse', soundsLike: ['moose'] }, { term: 'MooseTrack', soundsLike: ['moose track'] }]
+  const used = new Set<(typeof two)[number]>()
+  expect(writeVoiceWords({ settled: 'Ask moose ', open: 'track' }, two, used)).toEqual({ settled: '', open: 'Ask MooseTrack' })
+  expect([...used]).toEqual([two[1]])
+})

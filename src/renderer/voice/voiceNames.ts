@@ -22,7 +22,8 @@ export function writeVoiceNames(text: string, learned: readonly DictationVocabul
 /** The words so far with the same names, so they do not change once more when the turn ends. */
 export function writeVoiceWords(words: LiveWords, learned: readonly DictationVocabularyTerm[] = learnedNames(), used?: Set<DictationVocabularyTerm>): LiveWords {
   const text = writeVoiceNames(words.settled + words.open, learned, used)
-  const settled = writeVoiceNames(words.settled, learned, used)
+  // Not `used`: these words are the start of `text`, or are not sent.
+  const settled = writeVoiceNames(words.settled, learned)
   // A name half settled is still open.
   return text.startsWith(settled) ? { settled, open: text.slice(settled.length) } : { settled: '', open: text }
 }
