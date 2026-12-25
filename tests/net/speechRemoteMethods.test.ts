@@ -308,6 +308,20 @@ describe('registerSpeechRemoteMethods', () => {
     ).rejects.toMatchObject({ code: 'computer_needs_update', message: 'LabBox needs a Mousse update.' })
   })
 
+  it('sends a warm-up with a key of its own each time, which older computers refuse to go without', async () => {
+    const registry = new DomainHandlerRegistry()
+    const keys: unknown[] = []
+    const rpc = vi.fn(async (_method: string, _params: unknown, options: { idem?: string }) => {
+      keys.push(options.idem)
+      return { ok: true }
+    })
+    registerSpeechRemoteMethods(registry, () => ({ client: () => makeClient({ rpc }), name: () => 'LabBox', cutOff: () => undefined, whereNow: () => ({}) }))
+    for (let time = 0; time < 2; time += 1)
+      await registry.dispatch(makeContext(), 'speech.remote.call', { node: newId('node'), method: 'speech.warm', params: { kind: 'dictation' } })
+    expect(keys).toEqual([expect.any(String), expect.any(String)])
+    expect(keys[0]).not.toBe(keys[1])
+  })
+
   // A chosen computer whose connection, access or networking is off: what the person reads is about speech.
   it.each([
     ['networking is off here', 'client', new NetError('disabled')],
