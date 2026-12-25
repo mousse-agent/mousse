@@ -93,11 +93,23 @@ export interface PeopleView {
 
 /**
  * `bridge.activity` and `bridge.clearDeviceRules` take `{ person }` (or `{ node }` for one device nobody has placed) and
- * answer for all of the person's devices. Each entry names its device, and how often it came when it was refused again.
+ * answer for all of the person's devices. Each entry names its device.
  */
 export interface PersonActivityEntry {
   device: string
-  count: number
+}
+
+/** Who sent a message, by the names whoever asks may be shown: their device, and the person when it is somebody else. */
+export interface MessageSender {
+  device: string
+  person?: string
+}
+/**
+ * `threads.senders` (`{ threadId }`): the messages of a thread that were not sent on the device that asks, by the run a
+ * message started (its `turnId`), or by its own id when it joined a running turn. No id of a device or a person is in it.
+ */
+export interface ThreadSenders {
+  senders: Record<string, MessageSender>
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)

@@ -16,8 +16,7 @@ import type { PersonActivityEntry } from '../people'
  */
 export const BRIDGE_ACTIVITY_METHODS = [
   'bridge.activity',
-  'bridge.clearDeviceRules',
-  'bridge.messageSenders'
+  'bridge.clearDeviceRules'
 ] as const
 export type BridgeActivityMethod = (typeof BRIDGE_ACTIVITY_METHODS)[number]
 
@@ -84,18 +83,11 @@ export interface BridgeActivityParams {
   'bridge.activity': ActivityOf
   /** One rule (`threadId` and `ruleId`), or every rule they made. */
   'bridge.clearDeviceRules': ActivityOf & { threadId?: string; ruleId?: string }
-  'bridge.messageSenders': { threadId: string }
 }
 
 export interface DeviceRulesCleared {
   removed: number
   rules: DeviceRuleView[]
-}
-
-/** The computers that sent turns in one thread of this computer, by the run each turn started. */
-export interface MessageSenders {
-  /** Run id to the computer whose person sent it. The messages of a turn carry the run id as `turnId`. */
-  runs: Record<string, { node: NodeId; name: string }>
 }
 
 // ---------------------------------------------------------------- words

@@ -122,7 +122,7 @@ it('knows nobody of a device that is not paired: back, it is asked about anew', 
   expect(net.database.prepare("SELECT name FROM pragma_table_info('net_engine_pending_access')").all().map(({ name }) => name)).not.toContain('had_access')
 })
 
-it('keeps the log: each row counts once and names nobody, and a refusal that comes again is counted in it', () => {
+it('keeps the log: each row counts once and names nobody, and a refusal that comes again writes nothing', () => {
   const before = old()
   const node = before.pair('engine')
   before.switches(node, { mode: 'full' })
@@ -130,7 +130,7 @@ it('keeps the log: each row counts once and names nobody, and a refusal that com
   const { net, people } = before.update()
   const audit = new SqliteBridgeAudit(net, systemClock, (of) => people.personOf(of))
   for (let asked = 0; asked < 3; asked++) audit.refused(node, 'git.log', 'off')
-  expect(audit.recent(10, node)).toMatchObject([{ method: 'git.log', count: 3 }, { method: 'threads.rename', outcome: 'ok' }])
+  expect(audit.recent(10, node)).toMatchObject([{ method: 'git.log' }, { method: 'threads.rename', outcome: 'ok' }])
   expect(audit.reads(node)).toEqual([])
   const me = people.place([node], ME)
   audit.record({ node, method: 'threads.pin', outcome: 'ok', kind: 'change' })

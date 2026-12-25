@@ -199,11 +199,11 @@ describe('a person who is Off, over the engine', () => {
     const search = () => refusal(t.session().rpc('routed.git.log', {}, { id: newId('rpc'), deadlineMs: 15_000 }))
     await search()
     expect(rows()).toMatchObject([{ outcome: 'off' }])
-    const { count = 1 } = rows()[0]!
+    const first = rows()
     const calls = () => audit.reads(t.callerNode).reduce((sum, total) => sum + total.calls, 0)
     const before = calls()
     for (let asked = 0; asked < 5; asked++) await search()
-    expect(rows()).toMatchObject([{ count: count + 5 }])
+    expect(rows()).toEqual(first)
     expect(rows()[0]!.person).toBe(t.owner.net.runtime().people.personOf(t.callerNode).id)
     // It read nothing: a refusal is no read.
     expect(calls()).toBe(before)

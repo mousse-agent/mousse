@@ -157,6 +157,7 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'threads.backgroundWork',
   'thread.snapshot',
   'threads.approvalRules',
+  'threads.senders',
   'threads.get',
   'threads.list',
   'workflows.list',

@@ -3549,7 +3549,7 @@ export class OrchestratorService extends EventEmitter {
       const write = { msgId: item.id, transcript: [message] }
       const consumed = item.origin?.kind === 'agent' && item.runId && item.runId !== runId
         ? this.consumeAgentJoin(item, item.runId, token, runId, write)
-        : queue.markConsumed(item.id, token, write)
+        : this.consumeSteer(item, token, runId, write)
       if (!consumed) continue
       read = true
       // The notices it carried are read by this run: their rows go back to the effect that delivered them, taken.
@@ -3599,6 +3599,16 @@ export class OrchestratorService extends EventEmitter {
       if (engine.getRun(ownRunId)?.status === 'queued') engine.markTerminal(ownRunId, 'cancelled', { interruptedBy: 'user', joinedRunId: runId })
       if (item.clientRequestId) engine.store.recordSteerDelivery(item.threadId, item.clientRequestId, item.id, runId)
       if (item.sentFrom?.node) engine.store.appendEvent({ threadId: item.threadId, runId, type: 'run.joined_from', payload: { node: item.sentFrom.node } })
+      return true
+    })
+  }
+
+  /** Run `runId` read a steer: with the row's `consumed`, a person's message is recorded as theirs on it (`threads.senders`), by the device it came from; none for this one. */
+  private consumeSteer(item: QueuedMessage, token: string, runId: string, write: Parameters<RunEngine['queue']['markConsumed']>[2]): boolean {
+    const engine = this.runEngine
+    return engine.store.db.transaction(() => {
+      if (!engine.queue.markConsumed(item.id, token, write)) return false
+      if (item.sentFrom?.node || item.localSender) engine.store.appendEvent({ threadId: item.threadId, runId, type: 'run.joined_from', payload: { message: item.id, ...(item.sentFrom ? { node: item.sentFrom.node } : {}) } })
       return true
     })
   }
@@ -17204,7 +17214,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * The computers run `runId` of `threadId` records a message from (`run.sent_from`, written by the authenticated routed
-   * send, never from the thread's own metadata; `run.joined_from`, an agent's message that joined the run as it ran), in
+   * send, never from the thread's own metadata; `run.joined_from`, a message that joined the run as it ran), in
    * the order recorded, each once; undefined when the log can't be read.
    */
   private runSentFromNodes(threadId: string, runId: string): string[] | undefined {

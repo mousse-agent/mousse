@@ -144,6 +144,7 @@ import { PEOPLE_METHODS, REFUSAL_WORDS, type PeopleMethod } from '../../shared/p
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor, starterOfCaller } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
+import { threadSenders } from '../access/senders'
 import { isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
@@ -3953,6 +3954,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread: updated, threads: listedThreadsFor(ctx, threads), version }
+    }
+    case 'threads.senders': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      return threadSenders(ctx.mms, threadId, ctx.connection?.bridgeCaller?.node as NodeId | undefined)
     }
     case 'threads.approvalRules': {
       // The thread's "Always for this thread" rules (SPEC §17.8). Not exposed on the Bridge.

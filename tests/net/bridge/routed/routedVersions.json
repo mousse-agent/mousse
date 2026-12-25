@@ -1244,6 +1244,11 @@
     "digest": "560aa311996d068d",
     "security": "2455464eaace895f"
   },
+  "threads.senders": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "04f7c680ffd36337"
+  },
   "threads.setExpiry": {
     "version": 1,
     "digest": "2a770365061273f0",

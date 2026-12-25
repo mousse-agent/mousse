@@ -438,6 +438,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // so the caller can build a Remote-SSH address (`editorFolder.ts`).
   'editor.folder': read('thread', ['threadId'], KEYS),
   'threads.approvalRules': read('thread', ['threadId'], KEYS),
+  // Who sent its messages, by name (`src/mms/access/senders.ts`).
+  'threads.senders': read('thread', ['threadId'], KEYS),
   // The thread's saved approval requests and their answers, which its transcript shows where they were asked.
   'threads.approvalRequests': read('thread', ['threadId'], KEYS),
   // Version 2: `view: 'prompts'` answers only what the thread's prompts show (`PromptHistory`), not every action and receipt.

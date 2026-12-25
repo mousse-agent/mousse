@@ -1,41 +1,30 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { MessageSenders } from '../../shared/bridge/deviceActivity'
-import type { PeopleView } from '../../shared/people'
+import { useEffect, useState } from 'react'
+import type { ThreadSenders } from '../../shared/people'
 import type { TurnSenders } from '../chat/adapters/mousseToUI'
-import { isMe, personOf, usePeople } from '../lib/people'
+import { useComputersStore } from '../lib/computers'
+import { levelThere } from '../lib/levelThere'
 
 /**
- * The turns another device sent, by run id, from the daemon's answer: whose they are when they are somebody else's, or
- * which of my devices. Anything else reads as none.
+ * Who sent the messages of the open thread, so the transcript can say "from <name>" on those of another device. It is
+ * asked for a thread of this computer that one of them has sent in (`sentIn`, from the thread's own record), for a thread
+ * of a computer (`node`) that gives this one Full, and again when the thread has more messages. A computer without
+ * Networking, or an older one, answers an error and the messages carry no label.
  */
-export function turnSendersFrom(answer: Partial<MessageSenders> | undefined, people?: PeopleView): TurnSenders {
-  const senders: Record<string, TurnSenders[string]> = {}
-  for (const [runId, who] of Object.entries(answer?.runs ?? {})) {
-    if (typeof who?.name !== 'string' || !who.name) continue
-    const person = personOf(people, [who.node])
-    senders[runId] = { device: who.name, ...(person && !isMe(person.id) ? { person: person.name } : {}) }
-  }
-  return senders
-}
-
-/**
- * Which turns of the open thread came from another device, so the transcript can say "from <name>". It is asked only
- * for a thread of this computer that one of them has sent in (`sentIn`, from the thread's own record), and again when
- * the thread has more turns. A computer without Networking, or an older daemon, answers an error and the turns carry no
- * label.
- */
-export function useTurnSenders(threadId: string | null | undefined, sentIn: boolean, turns: number): TurnSenders | undefined {
-  const [known, setKnown] = useState<{ threadId: string; answer: MessageSenders }>()
-  const { people } = usePeople(sentIn)
+export function useTurnSenders(threadId: string | null | undefined, node: string | undefined, sentIn: boolean, messages: number): TurnSenders | undefined {
+  const [known, setKnown] = useState<{ threadId: string; senders: TurnSenders }>()
+  const full = useComputersStore((state) => {
+    const there = node ? state.devices.find((device) => device.node === node)?.there : undefined
+    return there !== undefined && levelThere(there) === 'full'
+  })
+  const ask = node ? full : sentIn
   useEffect(() => {
-    if (!threadId || !sentIn) return
+    if (!threadId || !ask) return
     let alive = true
-    void window.mousse.platformRequest.request<MessageSenders>('bridge.messageSenders', { threadId }).then(
-      (answer) => { if (alive) setKnown({ threadId, answer }) },
+    void window.mousse.platformRequest.request<ThreadSenders>('threads.senders', { threadId }).then(
+      ({ senders }) => { if (alive) setKnown({ threadId, senders }) },
       () => undefined
     )
     return () => { alive = false }
-  }, [threadId, sentIn, turns])
-  const answer = sentIn && known?.threadId === threadId ? known?.answer : undefined
-  return useMemo(() => answer && turnSendersFrom(answer, people), [answer, people])
+  }, [threadId, ask, messages])
+  return ask && known?.threadId === threadId ? known?.senders : undefined
 }

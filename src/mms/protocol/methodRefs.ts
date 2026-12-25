@@ -110,6 +110,7 @@ const DECLARED = {
   'threads.setPermissionMode': AS_ROUTED,
   'threads.setExpiry': AS_ROUTED,
   'threads.approvalRules': AS_ROUTED,
+  'threads.senders': AS_ROUTED,
   'threads.clearApprovalRules': AS_ROUTED,
   'threads.approvalRequests': AS_ROUTED,
   'thread.snapshot': AS_ROUTED,

@@ -1,6 +1,6 @@
 /**
  * The Devices screen asks this computer what another one did here: the audit in plain words, the "Always"
- * rules a person on it made (with Clear), and which turns of a thread it sent.
+ * rules a person on it made (with Clear).
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -133,7 +133,7 @@ describe('a refused row', () => {
   it.each([
     ['files.read', 'off', 'Refused: Off'],
     ['view.thread', 'off', 'Refused: Off'],
-    ['pty.write', 'policy_denied', 'Refused: Policy denied'],
+    ['pty.write', 'some_code', 'Refused: Some code'],
     ['threads.rename', 'thread_not_found', 'Refused: The thread was gone (tried: renamed a thread)'],
     ['editor.open', 'capability', 'Refused: Read-only (tried: opened its editor here)']
   ])('%s, %s: %s', (method, outcome, words) => {
@@ -204,8 +204,6 @@ describe('the Devices screen requests', () => {
     // A rule is named by its thread and its id together.
     expect(() => validateActivityParams('bridge.clearDeviceRules', { node, ruleId: 'r' })).toThrow()
     expect(() => validateActivityParams('bridge.clearDeviceRules', { node, threadId: 't' })).toThrow()
-    expect(validateActivityParams('bridge.messageSenders', { threadId: 't' })).toEqual({ threadId: 't' })
-    expect(() => validateActivityParams('bridge.messageSenders', { threadId: '' })).toThrow()
     expect(() => validateActivityParams('bridge.hub.get' as never, {})).toThrow()
   })
 })

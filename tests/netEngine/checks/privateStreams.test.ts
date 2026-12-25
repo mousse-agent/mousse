@@ -95,7 +95,7 @@ describe('phase1a.private-streams', () => {
   async function nothingServed(): Promise<void> {
     const client = () => second.mms.netEngine.client(ownerOnSecond)
     for (const { stream, blob } of opened.blobs)
-      await ownerRefused('foreign_read', ['forbidden', 'policy_denied'], () => client().getBlob(stream, blob))
+      await ownerRefused('foreign_read', ['forbidden'], () => client().getBlob(stream, blob))
     const error = await refused('foreign_write', () => client().putStaged(opened.stage, 0, opened.bytes))
     expect(error).toMatchObject({ code: 'conflict', details: { reason: 'stage_not_found' } })
   }

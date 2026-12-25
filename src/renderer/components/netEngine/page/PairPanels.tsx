@@ -104,7 +104,6 @@ export function Activity({ person, deviceName }: { person: string; /** The devic
                     </>
                   )}
                   {entry.project?.name && `, project ${entry.project.name}`}
-                  {entry.count > 1 && `, ${entry.count} times`}
                   {on && <span className="dp-muted"> · {on}</span>}
                 </span>
               </li>

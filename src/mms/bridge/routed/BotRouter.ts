@@ -336,6 +336,7 @@ export class BotRouter implements BotRouterPort {
   constructor(private readonly options: BotRouterOptions) {
     this.browsers = new RemoteBrowsers({
       whose: 'bot',
+      computer: (node) => this.computer(node),
       open: (node) => options.openBrowserView(node),
       call: (node, method, params, signal) =>
         options.client.callBot(node, method, params, { write: false, noRetry: true, deadlineMs: REMOTE_BROWSER_DEADLINE_MS, ...(signal ? { signal } : {}) })

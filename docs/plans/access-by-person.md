@@ -71,7 +71,7 @@ Each gets an automated test.
 7. Work of two people is never mixed into one turn.
 8. Taking a level away ends what that person has going at once: open views and terminals, running turns, queued messages, goals, schedules, and the "Always allow" rules they made.
 9. Everything works without an account.
-10. Every change and every refusal is logged where it arrived: which computer, whose, which thread. Repeated refusals are counted, not written one by one.
+10. Every change and every refusal is logged where it arrived: which computer, whose, which thread. The same refusal again within the hour writes nothing, so nobody can make this computer write at every call.
 
 ## 4. Two questions we keep apart
 
@@ -105,7 +105,7 @@ function gate(node: NodeId, name: string): Person {
   if (!REACHABLE.has(name)) throw refused(person, name)  // not for other computers, at any level
   if (OWNER_ONLY.has(name) ? person.isMe : person.level === 'full') return person
   if (person.level === 'read' && READS.has(name)) return person
-  throw refused(person, name)                            // counts it in the log
+  throw refused(person, name)                            // logs it
 }
 ```
 
@@ -266,7 +266,7 @@ export interface ReaderLists {
 // src/mms/access/PersonAccess.ts
 export interface PersonAccess {
   personOf(node: NodeId): Person
-  /** Throws a refusal and counts it in the log. `network` says which of the two networks the name came over. */
+  /** Throws a refusal and logs it. `network` says which of the two networks the name came over. */
   gate(node: NodeId, name: string, network: 'net' | 'engine'): Person
   sees(person: Person, threadId: string): boolean
   mayStart(starter: Starter): boolean

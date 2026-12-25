@@ -17,12 +17,16 @@ import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE } from '../../../../src/shared/bridge/routed'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
+import { mine as ownDevice, peopleOf } from '../../../access/people'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { PI, piAdapter, ScriptedAdapter, waitFor } from '../../../run/phase6Fixture'
 import { cleanupAll, cleanups, linked } from './routerFixture'
 
 type Loose = Record<string, any>
+/** A window of the owner's own. */
+const localConnection = { id: 'owner-window', clientType: 'gui', isGui: true, isAlive: () => true }
 let t: Awaited<ReturnType<typeof linked>>
 let repo: string
 let owner: ReadingAdapter
@@ -293,5 +297,39 @@ describe('work an agent sends a thread that is writing a reply on another comput
     await w.send({ content: 'agent two' })
     expect(t.owner.orchestrator.listQueue(w.far).map((item) => /(agent|person) (one|two|last)/.exec(item.content)![0])).toEqual(order)
     emptyQueue(w.far)
+  }, 60_000)
+})
+
+describe('who sent the messages of a thread on another computer (`threads.senders`)', () => {
+  it('names the device where it is another of mine, and the person where it is somebody else, for a message that joined a reply too', async () => {
+    const far = t.owner.threads.createThread('Two people').id
+    const asked = { threadId: t.qualified(far) }
+    const here = async () => ((await t.dispatch('threads.senders', asked)) as Loose).senders
+    const there = async () =>
+      ((await dispatchMethod({ mms: t.owner, connection: localConnection, globalSequence: () => 0 } as never, 'threads.senders', { threadId: far })) as Loose).senders
+    const idOf = (content: string): string => t.owner.orchestrator.getOrCreateSession(far).messages.find((message) => message.content === content)!.id
+
+    const first = (await t.owner.orchestrator.send(`held ${++seq} there`, false, { threadId: far, source: 'gui', starter: 'local', localSender: true, clientRequestId: `senders-${seq}`, awaitMode: 'ack' })).runId!
+    await waitFor(() => owner.prompts.length === 1 && Boolean(t.owner.runEngine.bindingForRun(first)), 'the reply there')
+    await t.dispatch('orchestrator.steer', { ...asked, text: 'joined from here', clientRequestId: `senders-steer-${seq}` })
+    t.owner.orchestrator.steerThreadOrEnqueue(far, 'joined there', { source: 'gui', starter: 'local', localSender: true })
+    await waitFor(() => owner.read.length === 2, 'both messages in the reply')
+    owner.release()
+    await waitFor(() => t.owner.runEngine.getRun(first)?.status === 'completed', 'the end of the reply')
+    const second = ((await t.dispatch('orchestrator.send', { ...asked, content: 'sent from here', clientRequestId: `senders-send-${seq}` })) as Loose).runId as string
+    await waitFor(() => t.owner.runEngine.getRun(second)?.status === 'completed', 'the turn sent from here')
+
+    const mine = idOf('joined from here')
+    expect(await there()).toEqual({ [mine]: { device: 'caller computer' }, [second]: { device: 'caller computer' } })
+    expect(await here()).toEqual({})
+    t.may('full')
+    try {
+      expect(await there()).toEqual({ [mine]: { device: 'caller computer', person: 'Kim' }, [second]: { device: 'caller computer', person: 'Kim' } })
+      expect(await here()).toEqual({ [first]: { device: 'owner computer' }, [idOf('joined there')]: { device: 'owner computer' } })
+      t.may('read')
+      expect(await t.refused(here())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only', node: t.node } })
+    } finally {
+      ownDevice(peopleOf(t.owner), t.callerNode)
+    }
   }, 60_000)
 })

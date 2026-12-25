@@ -456,7 +456,6 @@ CREATE TABLE net_person(id TEXT PRIMARY KEY, name TEXT NOT NULL, level TEXT NOT 
 CREATE TABLE net_node_person(node TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES net_person(id)) STRICT;
 INSERT INTO net_person(id,name,level) VALUES('me','Me','full');
 ALTER TABLE bridge_audit ADD COLUMN person TEXT;
-ALTER TABLE bridge_audit ADD COLUMN count INTEGER NOT NULL DEFAULT 1;
 `
 /** Once the devices are converted. */
 const STEP_3_ENDS = 'DROP TABLE net_node_policy;'

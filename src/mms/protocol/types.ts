@@ -340,6 +340,7 @@ export const PROTOCOL_METHODS = [
   'threads.setPermissionMode',
   'threads.setExpiry',
   'threads.approvalRules',
+  'threads.senders',
   'threads.clearApprovalRules',
   'threads.approvalRequests',
   'thread.snapshot',

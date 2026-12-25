@@ -22,8 +22,6 @@ export interface BridgeAuditEntry {
   kind: BridgeAuditKind
   /** Whose the device was then; absent while nobody was asked. */
   person?: PersonId
-  /** How often it came: more than 1 only for a refusal that came again. */
-  count?: number
   /** `agent`: the call was marked as an agent's on the device (`ROUTED_AGENT_KEY`); absent for a person's. */
   actor?: 'agent'
 }
@@ -41,8 +39,8 @@ export interface BridgeReadTotal {
  * - A change row is deleted only when it is older than this AND beyond the newest `CHANGE_ROWS_PER_NODE`
  *   rows of that device. A flood of refusals never touches it, and replacing it takes that many real changes.
  * - Refusals have a small budget of their own, newest first.
- * - What the gate, a tunnel or an editor's connection refuses is a row once per `REFUSED_AGAIN_MS` and kind; the ones
- *   after it are counted in that row, so a device cannot make rows for free.
+ * - What the gate, a tunnel or an editor's connection refuses is a row once per `REFUSED_AGAIN_MS` and kind. The ones
+ *   after it write nothing, so a device cannot make this computer write at every call.
  */
 export const BRIDGE_AUDIT_CHANGE_ROWS_PER_NODE = 20_000
 export const BRIDGE_AUDIT_CHANGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
@@ -51,7 +49,7 @@ export const BRIDGE_AUDIT_REFUSED_ROWS_PER_NODE = 1_000
 export const BRIDGE_READ_TOTALS_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const PRUNE_EVERY = 50
-/** How long a refusal of the same kind is only counted after its row. */
+/** How long a refusal of the same kind is left out after its row. */
 const REFUSED_AGAIN_MS = HOUR_MS
 
 /**
@@ -62,21 +60,20 @@ const REFUSED_AGAIN_MS = HOUR_MS
  */
 export class SqliteBridgeAudit {
   private inserts = 0
-  /** The row each kind of refusal of each device last became, and when. */
-  private readonly refusals = new Map<string, { at: number; id: number }>()
+  /** When each kind of refusal of each device last became a row. */
+  private readonly refusals = new Map<string, number>()
   constructor(
     private readonly db: NetDatabase,
     private readonly clock: Clock,
     private readonly personOf?: (node: NodeId) => Person
   ) {}
 
-  /** Answers the row's id, or undefined when it could not be written. */
-  record(entry: Omit<BridgeAuditEntry, 'at' | 'person' | 'count'>): number | undefined {
+  record(entry: Omit<BridgeAuditEntry, 'at' | 'person'>): void {
     try {
-      return this.db.transaction(() => {
+      this.db.transaction(() => {
         const person = this.personOf?.(entry.node).id
         this.db.charge(1, 192)
-        const { lastInsertRowid } = this.db.database
+        this.db.database
           .prepare(
             'INSERT INTO bridge_audit(at,node,kind,method,thread,project,outcome,actor,person) VALUES(?,?,?,?,?,?,?,?,?)'
           )
@@ -93,34 +90,21 @@ export class SqliteBridgeAudit {
             person === undefined || person === entry.node ? null : person
           )
         if (++this.inserts % PRUNE_EVERY === 0) this.prune(entry.node)
-        return Number(lastInsertRowid)
       })
     } catch {
       // The audit never decides whether a call runs.
-      return undefined
     }
   }
 
-  /** `node` was refused `method`, for `outcome`: a row the first time, then counted in it for a while. */
+  /** `node` was refused `method`, for `outcome`: a row the first time, then nothing for a while. */
   refused(node: NodeId, method: string, outcome: string): void {
     const now = this.clock.now()
     const key = `${node}\n${method}\n${outcome}`
-    const recent = (row: { at: number } | undefined): boolean => !!row && Math.abs(now - row.at) < REFUSED_AGAIN_MS
-    const row = this.refusals.get(key)
-    if (row && recent(row)) return this.again(row.id)
-    if (this.refusals.size >= 512) for (const [kind, held] of this.refusals) if (!recent(held)) this.refusals.delete(kind)
-    const id = this.record({ node, method, outcome, kind: 'refused' })
-    if (id !== undefined) this.refusals.set(key, { at: now, id })
-  }
-  private again(id: number): void {
-    try {
-      this.db.transaction(() => {
-        this.db.charge(1, 32)
-        this.db.database.prepare('UPDATE bridge_audit SET count=count+1 WHERE id=?').run(id)
-      })
-    } catch {
-      // Counting is best effort too.
-    }
+    const recent = (at: number | undefined): boolean => at !== undefined && Math.abs(now - at) < REFUSED_AGAIN_MS
+    if (recent(this.refusals.get(key))) return
+    if (this.refusals.size >= 512) for (const [kind, at] of this.refusals) if (!recent(at)) this.refusals.delete(kind)
+    this.refusals.set(key, now)
+    this.record({ node, method, outcome, kind: 'refused' })
   }
 
   /** Whether this computer has a change row of `method` for `node` (the first terminal a device opens is told apart by it). */
@@ -174,7 +158,7 @@ export class SqliteBridgeAudit {
 
   private rows(which: string, ...values: Array<string | number>): BridgeAuditEntry[] {
     return this.db.database
-      .prepare(`SELECT at,node,kind,method,thread,project,outcome,actor,person,count FROM bridge_audit ${which}`)
+      .prepare(`SELECT at,node,kind,method,thread,project,outcome,actor,person FROM bridge_audit ${which}`)
       .all(...values)
       .map((row) => ({
         at: Number(row.at),
@@ -185,8 +169,7 @@ export class SqliteBridgeAudit {
         ...(row.project === null ? {} : { project: String(row.project) }),
         outcome: String(row.outcome),
         ...(row.actor === 'agent' ? { actor: 'agent' as const } : {}),
-        ...(row.person === null ? {} : { person: String(row.person) }),
-        ...(row.count === 1 ? {} : { count: Number(row.count) })
+        ...(row.person === null ? {} : { person: String(row.person) })
       }))
   }
 
@@ -201,7 +184,7 @@ export class SqliteBridgeAudit {
   ): { counts: Array<{ method: string; count: number }>; uncertain: number; refused: number } {
     const rows = this.db.database
       .prepare(
-        'SELECT method, kind, outcome = ? AS lost, SUM(count) AS n FROM bridge_audit WHERE node IN (SELECT value FROM json_each(?)) AND at>=? GROUP BY method, kind, lost'
+        'SELECT method, kind, outcome = ? AS lost, COUNT(*) AS n FROM bridge_audit WHERE node IN (SELECT value FROM json_each(?)) AND at>=? GROUP BY method, kind, lost'
       )
       .all('uncertain', JSON.stringify(nodes), since) as Array<{
       method: string

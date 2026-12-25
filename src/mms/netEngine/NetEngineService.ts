@@ -4161,7 +4161,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(connection.peer)
     const self = started.rt.identity.self()
-    if (!self || connection.direction !== 'inbound') throw new NetError('policy_denied')
+    if (!self || connection.direction !== 'inbound') throw new NetError('forbidden')
     if (!row || !row.grant) {
       if (connection.endpoint && this.plus.account.awaiting(connection.endpoint)) throw new NetError('awaiting_approval')
       throw new NetError('revoked')

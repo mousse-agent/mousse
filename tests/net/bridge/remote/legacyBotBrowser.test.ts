@@ -283,7 +283,7 @@ describe('mousse.botview over the native browser', () => {
     c.access.level = 'off'
     c.changed()
     await vi.waitFor(() => expect(view.ended).toBeDefined())
-    expect(view.heard.at(-1)!.header).toEqual({ t: 'end', reason: 'forbidden' })
+    expect(view.heard.at(-1)!.header).toEqual({ t: 'end', reason: 'forbidden', why: 'off' })
   })
 })
 
@@ -822,6 +822,7 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     const rows: string[] = []
     const remote = new RemoteBrowsers({
       whose: 'bot',
+      computer: (at) => ({ node: at, name: 'Studio' }),
       open: () => link.outbound.open('mousse.botview'),
       call: async (_node, row, params) => {
         rows.push(row)
@@ -849,6 +850,16 @@ describe('a window of another computer, over the same stream and rows (`RemoteBr
     c.host.pages[0]!.picture = 'second'
     expect(text((await next).frame!.data)).toBe('second')
     expect(w.rows).toEqual([])
+  })
+
+  it('says which computer ended the view and why, once it may no longer watch', async () => {
+    const c = computer()
+    const w = windows(c)
+    await w.view()
+    const next = w.view()
+    c.access.level = 'off'
+    c.changed()
+    await expect(next).rejects.toMatchObject({ code: 'computer_forbidden', details: { node: expect.stringMatching(/^nod_/), name: 'Studio', reason: 'off' } })
   })
 
   it('shows a device at Use the picture and its other tabs, with no control', async () => {

@@ -1,20 +1,24 @@
 import { expect, it } from 'vitest'
-import type { PeopleView } from '../../src/shared/people'
-import { turnSendersFrom } from '../../src/renderer/hooks/useTurnSenders'
+import type { ChatMessage } from '../../src/shared/types'
+import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 
-it('reads an unexpected answer about who sent a turn as no senders', () => {
-  expect(turnSendersFrom(undefined)).toEqual({})
-  expect(turnSendersFrom({ runs: { x: { node: 'nod_build', name: '' }, y: null as never } })).toEqual({})
+const said = (id: string, turnId: string | undefined, steered?: true): ChatMessage => ({
+  id,
+  role: 'user',
+  content: `words of ${id}`,
+  timestamp: '2026-12-01T00:00:00.000Z',
+  ...(turnId ? { turnId } : {}),
+  ...(steered ? { steered } : {})
 })
 
-it('names the person where a turn is somebody else’s, and only the device where it is mine', () => {
-  const at = (device: string) => ({ device, name: device, kind: 'computer', direction: 'both', online: true }) as const
-  const people: PeopleView = {
-    people: [{ id: 'me', name: 'Me', level: 'full', projects: null, devices: [at('nod_mine')] }, { id: 'p1', name: 'Ravi', level: 'full', projects: null, devices: [at('nod_his')] }],
-    unplaced: [],
-    tickable: [],
-    mayChange: true
-  }
-  const runs = { a: { node: 'nod_mine', name: 'Laptop' }, b: { node: 'nod_his', name: 'Tower' } } as never
-  expect(turnSendersFrom({ runs }, people)).toEqual({ a: { device: 'Laptop' }, b: { device: 'Tower', person: 'Ravi' } })
+it('marks the message that started a turn by the turn, one that joined it by its own id, and nothing else', () => {
+  const ravi = { device: 'Tower', person: 'Ravi' }
+  const phone = { device: 'Phone' }
+  const shown = mousseToUIMessages([said('first', 'run-1'), said('joined', 'run-1', true), said('mine', 'run-1', true), said('second', 'run-2')], { 'run-1': ravi, joined: phone })
+  expect(shown.map((message) => [message.id, (message.metadata as { sentFrom?: unknown } | undefined)?.sentFrom])).toEqual([
+    ['first', ravi],
+    ['joined', phone],
+    ['mine', undefined],
+    ['second', undefined]
+  ])
 })

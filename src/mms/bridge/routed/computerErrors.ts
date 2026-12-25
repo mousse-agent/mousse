@@ -245,7 +245,6 @@ export function translateNetError(
   if (!(error instanceof NetError)) return undefined
   switch (error.code) {
     case 'forbidden':
-    case 'policy_denied':
       return computerForbidden(computer, forbiddenReason(error.details) ?? 'unknown')
     case 'revoked':
     case 'not_enrolled':
@@ -296,7 +295,7 @@ export function translateNetError(
  * computer. Any other refusal (one of the two needs an update, it is not used from here) leaves what is kept as it is.
  */
 export const isOwnersNo = (code: string | undefined): boolean =>
-  code !== undefined && ['stream_unknown', 'forbidden', 'policy_denied', 'revoked', 'computer_forbidden'].includes(code)
+  code !== undefined && ['stream_unknown', 'forbidden', 'revoked', 'computer_forbidden'].includes(code)
 
 /** The parts of a busy refusal's `BusyDetails` a person's error carries: the limit, its value, which computer refused. */
 function busyFields(error: unknown): { limit?: string; value?: number; side?: BusySide } {

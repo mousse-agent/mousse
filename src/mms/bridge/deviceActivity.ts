@@ -1,6 +1,6 @@
 /**
- * What the Devices screen asks this computer about another one: what it did here (from the audit), the
- * "Always" rules a person on it made, and which turns of a thread it sent. Everything is read from this
+ * What the Devices screen asks this computer about another one: what it did here (from the audit) and the
+ * "Always" rules a person on it made. Everything is read from this
  * computer's own records; nothing is asked of the other computer, and no path of this computer is returned
  * (a folder the device asked to open is kept hashed in the audit and left out here).
  */
@@ -18,15 +18,12 @@ import {
   type DeviceActivity,
   type DeviceActivityEntry,
   type DeviceRulesCleared,
-  type DeviceRuleView,
-  type MessageSenders
+  type DeviceRuleView
 } from '../../shared/bridge/deviceActivity'
 import type { BridgeAuditEntry } from '../net/store/audit'
 import { deviceNameOf } from './routed/deviceName'
 
 const HOUR_MS = 60 * 60 * 1000
-/** A run's sender is read from at most this many events; a thread has far fewer turns from other computers. */
-const SENDER_EVENTS_MAX = 5_000
 
 function invalid(): never {
   throw new NetError('bad_request')
@@ -41,9 +38,7 @@ export function validateActivityParams<M extends BridgeActivityMethod>(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid()
   const row = value as Record<string, unknown>
   const [required, optional]: [string[], string[]] =
-    method === 'bridge.messageSenders'
-      ? [['threadId'], []]
-      : [[Object.hasOwn(row, 'person') ? 'person' : 'node'], method === 'bridge.activity' ? [] : ['threadId', 'ruleId']]
+    [[Object.hasOwn(row, 'person') ? 'person' : 'node'], method === 'bridge.activity' ? [] : ['threadId', 'ruleId']]
   if (
     required.some((key) => !Object.hasOwn(row, key)) ||
     Object.keys(row).some((key) => !required.includes(key) && !optional.includes(key))
@@ -88,7 +83,6 @@ function entryOf(
   const entry: DeviceActivityEntry = {
     at: row.at,
     device: sources.name?.(row.node) ?? deviceNameOf(sources.runtime.identity, row.node),
-    count: row.count ?? 1,
     method: row.method,
     kind: row.kind,
     outcome: row.outcome
@@ -153,35 +147,4 @@ export function clearDeviceRules(
   const one = threadId !== undefined && ruleId !== undefined ? { threadId, ruleId } : undefined
   const removed = nodes.reduce((total, node) => total + sources.services.orchestrator.clearApprovalRulesMadeBy(node, one), 0)
   return { removed, rules: rulesOf(sources, nodes) }
-}
-
-/**
- * Which turns of a thread a person on another computer sent: the run each started carries a
- * `run.sent_from` event, and the turn's messages carry the run id as `turnId`. A thread that does not exist
- * here (the id of a thread of another computer) has none.
- */
-export function messageSendersOf(sources: Sources, threadId: string): MessageSenders {
-  const { services, runtime } = sources
-  const runs: MessageSenders['runs'] = {}
-  if (!threadHere(services, threadId)) return { runs }
-  const rows = services.runEngine.store.db
-    .statement(
-      "SELECT run_id, payload FROM thread_events WHERE thread_id = ? AND type = 'run.sent_from' AND run_id IS NOT NULL ORDER BY seq LIMIT ?"
-    )
-    .all(threadId, SENDER_EVENTS_MAX)
-  const names = new Map<string, string>()
-  for (const row of rows) {
-    const runId = String(row.run_id)
-    if (runs[runId]) continue
-    let node: unknown
-    try {
-      node = (JSON.parse(String(row.payload)) as { node?: unknown }).node
-    } catch {
-      continue
-    }
-    if (!isId('node', node)) continue
-    if (!names.has(node)) names.set(node, sources.name?.(node as NodeId) ?? deviceNameOf(runtime.identity, node as NodeId))
-    runs[runId] = { node: node as NodeId, name: names.get(node)! }
-  }
-  return { runs }
 }

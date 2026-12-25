@@ -943,9 +943,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   // Deterministic agent-elements adapter: sorted transcript -> UIMessage[]
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
-  // A turn sent from another device says whose it is, or which of mine (the sender is kept on the run).
-  const userTurns = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && message.turnId ? 1 : 0), 0), [messages])
-  const turnSenders = useTurnSenders(activeThreadId, Boolean(activeThread?.sentFrom && !activeThread.node), userTurns)
+  // A message sent on another device says whose it is, or which of mine.
+  const userMessages = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && (message.turnId || message.steered) ? 1 : 0), 0), [messages])
+  const turnSenders = useTurnSenders(activeThreadId, activeThread?.node, Boolean(activeThread?.sentFrom), userMessages)
   // Permission requests show inline in the turn that asked them, with the answer they got; agent questions keep the dialog.
   const permissionRequests = usePermissionRequests(activeThreadId, setSendError, describeAnswerOutcome, sidePanel)
   const placePermissionRequests = permissionRequests.place

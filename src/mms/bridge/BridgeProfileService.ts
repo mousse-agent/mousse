@@ -56,7 +56,7 @@ import { personSees } from '../data/localOnlyThreads'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { busyError } from '../../shared/net/busy'
 import { deviceNameOf } from './routed/deviceName'
-import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
+import { clearDeviceRules, deviceActivityOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
 import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
 
@@ -940,7 +940,7 @@ export class BridgeProfileService {
   activeCount(): number {
     return this.tasks.size + this.hub.activeCount()
   }
-  /** Answers the Devices screen of this computer's windows (`bridge.activity`, `bridge.clearDeviceRules`, `bridge.messageSenders`). */
+  /** Answers the Devices screen of this computer's windows (`bridge.activity`, `bridge.clearDeviceRules`). */
   activityAbout<M extends BridgeActivityMethod>(method: M, value: unknown): unknown {
     if (this.stopped) throw new NetError('cancelled')
     const params = validateActivityParams(method, value)
@@ -951,9 +951,7 @@ export class BridgeProfileService {
       name: (node: NodeId) => this.peers.name(node, 'another computer')
     }
     if (method === 'bridge.activity') return deviceActivityOf(sources, params as BridgeActivityParams['bridge.activity'])
-    if (method === 'bridge.clearDeviceRules')
-      return clearDeviceRules(sources, params as BridgeActivityParams['bridge.clearDeviceRules'])
-    return messageSendersOf(sources, (params as BridgeActivityParams['bridge.messageSenders']).threadId)
+    return clearDeviceRules(sources, params as BridgeActivityParams['bridge.clearDeviceRules'])
   }
   private track<T>(work: Promise<T>): Promise<T> {
     this.tasks.add(work)

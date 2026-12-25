@@ -102,6 +102,7 @@ export const GIT_ACCESS = {
   'threads.setPermissionMode': 'none',
   'threads.setExpiry': 'none',
   'threads.approvalRules': 'none',
+  'threads.senders': 'none',
   'threads.clearApprovalRules': 'none',
   'threads.approvalRequests': 'none',
   'thread.snapshot': 'none',
