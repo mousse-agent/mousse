@@ -12,7 +12,7 @@ import { routedRefsOr } from '../../shared/bridge/routed'
 
 type RunOwner = { profileId: string; deferExecution?: boolean }
 export interface WorkflowRunDomainRuntime extends Pick<WorkflowRuntimePort, 'get' | 'list' | 'trace' | 'pause' | 'cancel'> {
-  resume(runId: string, owner: RunOwner & { reconcile?: 'retry' | 'abandon' }): Promise<WorkflowRunSnapshot>
+  resume(runId: string, owner: RunOwner & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot>
   approve(runId: string, owner: RunOwner, decision: { approvalId: string; approved: boolean; actorId: string }): Promise<WorkflowRunSnapshot>
   answer(runId: string, owner: RunOwner, answer: { instanceKey: string; data: unknown }): Promise<WorkflowRunSnapshot>
 }
@@ -86,7 +86,7 @@ export function registerWorkflowRunMethods(domains: DomainHandlerRegistry, servi
         }
         switch (method) {
           case 'workflowRuns.pause': return await present(await services.runtime.pause(runId, owner))
-          case 'workflowRuns.resume': return await present(await services.runtime.resume(runId, owner))
+          case 'workflowRuns.resume': return await present(await services.runtime.resume(runId, { ...owner, starter: starterOfCaller(context.connection) }))
           case 'workflowRuns.cancel': return await present(await services.runtime.cancel(runId, owner, params.reason as string | undefined))
           case 'workflowRuns.approve': {
             const approval = services.approvals.get(params.approvalId as string, profileId)

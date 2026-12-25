@@ -1,3 +1,4 @@
+import type { Starter } from '../../../shared/accessByPerson'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -424,13 +425,13 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     }
   }
 
-  async resume(runId: string, owner: { profileId: string; deferExecution?: boolean } & { reconcile?: 'retry' | 'abandon' }): Promise<WorkflowRunSnapshot> {
+  async resume(runId: string, owner: { profileId: string; deferExecution?: boolean } & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot> {
     const snapshot = await this.resumeInternal(runId, owner)
     await this.wakeParents(runId, snapshot)
     return snapshot
   }
 
-  private async resumeInternal(runId: string, owner: { profileId: string; deferExecution?: boolean } & { reconcile?: 'retry' | 'abandon' }): Promise<WorkflowRunSnapshot> {
+  private async resumeInternal(runId: string, owner: { profileId: string; deferExecution?: boolean } & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot> {
     this.assertOwner(owner.profileId)
     const lease = await this.acquireAfterCancellation(runId)
     try {
@@ -460,6 +461,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       if (manifest.state.startsWith('waiting-') && !hasReadyWork && (this.nextWakeAt(checkpoint) || Object.keys(waits).length) && !Object.values(waits).some((wait) => this.waitOver(wait))) {
         return this.snapshot(runId)
       }
+      // Whoever resumed it, written with the state that lets it go on.
+      if (owner.starter) {
+        this.passOn(runId, owner.starter)
+        manifest.starter = owner.starter
+      }
       this.store.setState(manifest, 'running', this.iso())
       this.store.writeManifest(manifest, lease.token)
       // An answer is told before the step it let run ends: whoever shows the request takes it away now.
@@ -478,6 +484,26 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       }
     } finally {
       this.store.release(runId, lease.token)
+    }
+  }
+
+  /** The workflows `parentRunId` started that are not over become `starter`'s with it. One at work right now stays whose it is. */
+  private passOn(parentRunId: string, starter: Starter): void {
+    for (const id of this.store.listRunIds()) {
+      let lease: RunLease | undefined
+      try {
+        if (this.store.readManifest(id).parentRunId !== parentRunId) continue
+        lease = this.store.acquire(id, this.iso())
+        const manifest = this.store.readManifest(id)
+        if (isFinishedRunState(manifest.state)) continue
+        this.store.writeManifest({ ...manifest, starter }, lease.token)
+      } catch {
+        // At work under its own lease, or its folder can't be read (`list` reports that).
+        continue
+      } finally {
+        if (lease) this.store.release(id, lease.token)
+      }
+      this.passOn(id, starter)
     }
   }
 

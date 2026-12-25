@@ -216,7 +216,8 @@ export interface WorkflowRuntimePort {
   get(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
   trace(runId: string, owner: { profileId: string }): Promise<WorkflowTrace>
   pause(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
-  resume(runId: string, owner: WorkflowControlOptions & { reconcile?: 'retry' | 'abandon' }): Promise<WorkflowRunSnapshot>
+  /** `starter`: somebody resumes it, so it is theirs from there on, with the unfinished workflows it started; absent: it goes on by itself, as whose it is. */
+  resume(runId: string, owner: WorkflowControlOptions & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot>
   approve(
     runId: string,
     owner: WorkflowControlOptions,

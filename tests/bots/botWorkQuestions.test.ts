@@ -255,6 +255,27 @@ describe('work that asks', () => {
     })
   })
 
+  it.each([['Skip', 'unknown'], ['its time running out', 'the answerer']] as const)('a default taken by %s from the laptop, then an answer here to the other question: %s', async (how, expected) => {
+    const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+    const { workId } = await handOff('Flat hunt', 'w1')
+    f.store.setStarter(workId, LAPTOP)
+    const work = await start(f, workId)
+    const ask = async (args: Record<string, unknown>) => (JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, args)).text) as { questionId: string }).questionId
+    const minor = await ask({ ...FLATS, choices: ['Flat A', 'Flat B'], wait: false, ifNoAnswer: 'default', default: 'Flat A', after: 30 })
+    const other = await ask({ question: 'Which day?', choices: ['Friday', 'Saturday'] })
+    await endTurn(work)
+    if (how === 'Skip') await remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'full' } as never).find((entry) => entry.method === 'bots.questions.skip')!.handle({ botId, questionId: minor }, { caller: { node: LAPTOP, user: 'owner' } } as never)
+    else {
+      f.clock.now += 31 * 60_000
+      await f.bots.deliverDueReminders()
+    }
+    expect(f.store.question(minor)?.status).toBe('defaulted')
+    await tap(other, 'Friday')
+    await flush()
+    expect(mainDispatches(workId)).toHaveLength(2)
+    expect(f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter).toBe(expected === 'unknown' ? 'unknown' : 'local')
+  })
+
   it('answering one piece of work’s question carries on only that one', async () => {
     const flats = await workThatAsks('Flat hunt', 'w1')
     await endTurn(flats.work)

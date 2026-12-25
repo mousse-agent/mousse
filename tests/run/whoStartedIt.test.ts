@@ -23,6 +23,7 @@ import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { writeTriggerPayload } from '../../src/mms/scheduled/webhookFiles'
 import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
+import { WORKFLOW_RUN_CAPABILITY } from '../../src/shared/workflowRunPlatform'
 import { providerResponse } from '../fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from '../fixtures/agent-platform/exactDefinitionRuntime'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
@@ -140,7 +141,7 @@ type Profile = Awaited<ReturnType<MousseMainService['getProfileServices']>>
  * A workflow that starts another, which asks for a word and then runs an agent; the first runs one after it. `begin`
  * starts it. Mousse restarts before the word is given, so both agents run after it.
  */
-async function workflowRuns(begin: (profile: Profile, workflow: { slug: string; definitionId: string; threadId: string }) => Promise<unknown>, waits = true): Promise<RunRecord[]> {
+async function workflowRuns(begin: (profile: Profile, workflow: { slug: string; definitionId: string; threadId: string }) => Promise<unknown>, waits = true, resumedBy?: Starter): Promise<RunRecord[]> {
   const home = mkdtempSync(join(tmpdir(), 'mousse-who-started-'))
   const previous = process.env.MOUSSE_HOME
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
@@ -195,6 +196,15 @@ async function workflowRuns(begin: (profile: Profile, workflow: { slug: string; 
   }, { timeout: 10_000 })
   const asking = () => go((runs) => runs.find((run) => run.manifest.parentRunId && run.manifest.state === 'waiting-input'))
   if (waits) await asking()
+  if (resumedBy) {
+    // The first is paused and resumed as a window here, or another computer, asks for it; the one it started waits meanwhile.
+    const connection = { id: 'c1', binding: { profileId: profile.profileId, epoch: 1 }, capabilities: new Set([WORKFLOW_RUN_CAPABILITY]), ...(resumedBy === 'local' ? { clientType: 'gui' } : { clientType: 'bridge', ...(resumedBy === 'unknown' ? {} : { bridgeCaller: { node: resumedBy } }) }) }
+    const call = (method: string, runId: string) => main.domains.dispatch({ mms: profile, connection, globalSequence: () => 0 } as never, method, { profileId: profile.profileId, runId })
+    const { runId } = (await runtime().list(owner)).find((run) => !run.parentRunId)!
+    expect(await call('workflowRuns.pause', runId)).toMatchObject({ state: 'interrupted' })
+    await call('workflowRuns.resume', runId)
+    expect((await runtime().list(owner)).map((run) => run.starter)).toEqual([resumedBy, resumedBy])
+  }
   await main.stop()
   profile = await boot()
   const ask = await asking()
@@ -377,6 +387,8 @@ const RESTARTS: Array<[work: string, runs: (starter: Starter) => Promise<RunReco
   }],
   ['a workflow, and the workflow it starts', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
     profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter }))],
+  ['a paused workflow somebody else resumes, and the one it had started', (starter) => workflowRuns((profile, { definitionId, threadId }) =>
+    profile.platform.workflowRuns.start({ profileId: profile.profileId, definitionId, threadId, requestId: randomUUID(), input: {} }, { connectionId: 'window', source: 'gui', starter: LAPTOP }), true, starter)],
   ['a waiting message that starts a workflow', (starter) => workflowRuns(async ({ platform, orchestrator }, { slug, threadId }) => {
     vi.spyOn(orchestrator as unknown as { scheduleQueueDrain(): void }, 'scheduleQueueDrain').mockImplementation(() => undefined)
     const command = await platform.workflowChat.prepare(threadId, { content: `/${slug}`, requestId: randomUUID() }, 'gui', starter)

@@ -609,8 +609,6 @@ export class ScheduledJobStore {
         else updated.state = 'paused'
         updated.lastError = undefined
       }
-      // Whoever changes the job has what still waits to run too (`starterOfOccurrence`).
-      if (patch.starter && !patch.pressedBy) updated.pressedBy = undefined
       // A workflow runs itself: a prompt that becomes a workflow drops the saved agent.
       if (updated.agent && isWorkflowPrompt(updated.prompt)) delete updated.agent
       // A schedule edit that adds or removes the clock moves the next run with it.

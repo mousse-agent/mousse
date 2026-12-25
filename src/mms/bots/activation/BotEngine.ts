@@ -14889,12 +14889,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Somebody answered what work waits on (its question, its held call `answered`): it goes on as theirs, and as nobody's
-   * known when it also goes on with an answer another gave, which it has not had yet.
+   * known when it also goes on with an answer another gave, which it has not had yet. A Skip that took the default is an
+   * answer; a default taken because its time ran out is nobody's.
    */
   private workAnsweredInTx(workId: string, answered: string, starter: Starter): void {
     const work = this.store.activation(workId)
     if (!work) return
-    const others = this.store.unreadWorkQuestions(workId).some((question) => question.id !== answered && question.status === 'answered')
+    const others = this.store.unreadWorkQuestions(workId).some((question) => question.id !== answered && (question.status === 'answered' || question.answer?.skipped))
       || this.store.unreadWorkActions(workId).some((action) => action.id !== answered && action.card_json !== null && action.answered_at !== null)
     this.store.setStarter(workId, others ? commonStarter([work.trigger.starter, starter]) : readStarter(starter))
   }

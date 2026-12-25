@@ -104,6 +104,11 @@ describe('one owning computer per automation', () => {
       expect(await whose(byClock), 'the clock, after it').toBe('local')
       expect(await whose(() => t.dispatch('automations.request.resend', { jobId: job, occurrenceId })), 'Resend').toBe(t.callerNode)
       expect(t.owner.scheduled.getJob(id)!.starter, 'the schedule').toBe('local')
+      const renamedHere = async () => {
+        await t.dispatch('scheduled.run', { id: job })
+        await dispatchMethod({ mms: t.owner, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => 0 } as never, 'scheduled.update', { id, patch: { name: 'Renamed' } })
+      }
+      expect(await whose(renamedHere), 'Run now, then renamed here before it starts').toBe(t.callerNode)
       // Run now on a paused one also resumes it, as Resume does: the schedule is theirs too.
       t.owner.scheduled.pauseJob(id)
       expect(await whose(() => t.dispatch('scheduled.run', { id: job })), 'Run now while paused').toBe(t.callerNode)

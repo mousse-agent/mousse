@@ -653,7 +653,7 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     expect(JSON.stringify(store.getJob(job.id))).toBe(before)
   })
 
-  it('keeps who pressed Run now with that occurrence alone, however often it is put back, until somebody edits the job', () => {
+  it('keeps who pressed Run now with that occurrence alone, however often it is put back, and also when somebody edits the job', () => {
     const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
     const job = store.createJob({ name: 'Mine', prompt: 'work', schedule: { kind: 'interval', minutes: 10 }, starter: 'local' })
     const claim = (now = new Date()) => store.claimDueJobs(new Date(now.getTime() + 1))[0]!
@@ -681,10 +681,12 @@ describe('scheduled job fields, manual jobs and occurrences', () => {
     due = claim(new Date(store.getJob(job.id)!.nextRunAt!))
     expect(whose(due), 'the clock\'s next').toBe('local')
     store.releaseClaim(job.id, due.runClaim!.token)
-    // Pressed there, then reworded here before it starts: what runs is what was written here.
+    // Pressed there, then edited here before it starts: that run stays the laptop's, the job is this computer's.
     store.triggerJob(job.id, LAPTOP)
-    store.updateJob(job.id, { prompt: 'other words', starter: 'local' })
-    expect(whose(claim()), 'edited while it waits').toBe('local')
+    store.updateJob(job.id, { name: 'Renamed', starter: 'local' })
+    due = claim()
+    expect(whose(due), 'edited while it waits').toBe(LAPTOP)
+    expect(due.starter).toBe('local')
   })
 
   it('claims at most `limit` due jobs and skips the jobs it is told it is running', () => {
