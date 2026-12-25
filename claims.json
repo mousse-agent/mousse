@@ -76,7 +76,7 @@
         "tests/harness/piLocalServer.test.ts"
       ],
       "claimedAt": "2026-12-25T06:15:23.204Z",
-      "expiresAt": "2026-12-25T09:17:09.853Z"
+      "expiresAt": "2026-12-25T09:44:44.942Z"
     },
     {
       "task": "new-profile-opens",
