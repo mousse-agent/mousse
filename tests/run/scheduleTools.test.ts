@@ -14,6 +14,7 @@ import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/shared/agentJobLimits'
 import { BOT_SETTINGS_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_SETTINGS } from '../../src/shared/bots/personal/mousseSettings'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import type { Starter } from '../../src/shared/accessByPerson'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
@@ -70,9 +71,9 @@ describe('the schedule tools (SPEC §15.1)', () => {
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
       pause: vi.fn((id: string, reason?: string) => jobs.pauseJob(id, reason)),
-      resume: vi.fn((id: string) => jobs.resumeJob(id)),
+      resume: vi.fn((id: string, starter: Starter) => jobs.resumeJob(id, starter)),
       remove: vi.fn((id: string) => jobs.deleteJob(id)),
-      trigger: vi.fn((id: string) => jobs.triggerJob(id)),
+      trigger: vi.fn((id: string, starter: Starter) => jobs.triggerJob(id, starter)),
       wake: woke
     } satisfies AgentScheduleHost
     const recordAgentAction = vi.fn()
@@ -356,6 +357,16 @@ describe('the schedule tools (SPEC §15.1)', () => {
       }
       expect(schedules.trigger).not.toHaveBeenCalled()
       expect(woke).not.toHaveBeenCalled()
+    })
+
+    it('starts it for whoever started the turn that ran the tool, not for whose job it is', async () => {
+      const { call, create, jobs, schedules } = await world()
+      const job = await create({ schedule: { kind: 'manual' } })
+      const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
+      jobs.updateJob(job.id, { starter: LAPTOP })
+      await call('schedule_run', { jobId: job.id })
+      expect(schedules.trigger).toHaveBeenCalledExactlyOnceWith(job.id, 'local')
+      expect(jobs.getJob(job.id)!.starter).toBe(LAPTOP)
     })
 
     it('never brings back a one-time job that ran, or a job that ran out of time', async () => {

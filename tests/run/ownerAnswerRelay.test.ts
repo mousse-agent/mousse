@@ -75,7 +75,7 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     const names: Record<string, string> = { b1: 'alpha', b2: 'beta' }
     /** A run working in `threadId` now, as a turn's tools need. */
     const running = async (threadId: string, key: string) => {
-      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'internal' })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'internal' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       d.engine.markStarting(sent.runId)
       const run = d.engine.markRunning(sent.runId)

@@ -65,7 +65,7 @@ describe('a bot turn through the orchestrator', () => {
       ...bot
     }
     const bindTurn = vi.spyOn(orch as any, 'bindTurn')
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: thread.id, clientRequestId: 'turn', source: 'bot' }, runId => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'work', dispatchN: 1 }))
+    const sent = await engine.sendWithStart({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'turn', source: 'bot' }, runId => ({ kind: 'bot', runId, threadId: thread.id, activationId: 'work', dispatchN: 1 }))
     if (sent.status !== 'accepted') throw new Error('run refused')
     const turn = (orch as any).runTurnOnSession(orch.getOrCreateSession(thread.id), { content: 'Hi', mode: 'agent' }, false, true, {
       bot: prepared, runId: sent.runId, source: 'bot', externalDrainSteer: () => undefined, externalPeekSteer: () => undefined

@@ -129,7 +129,7 @@ describe('who a queued message is from', () => {
       heldFolders(w.d.store.getThreadDir(w.parent.id))
       const review = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Is the key right?', instanceId: own.instanceId, model: own.model, readOnly: false }) as Json
       const item = await waiting(w, review.childThreadId)
-      w.d.orch.editQueuedItem(review.childThreadId, item.id, { content: 'Is the size right?' })
+      w.d.orch.editQueuedItem(review.childThreadId, item.id, { content: 'Is the size right?' }, { starter: 'local' })
       expect(w.d.orch.listQueue(review.childThreadId)[0]).toMatchObject({ content: 'Is the size right?' })
       expect(w.d.orch.listQueue(review.childThreadId)[0]!.origin).toBeUndefined()
     })

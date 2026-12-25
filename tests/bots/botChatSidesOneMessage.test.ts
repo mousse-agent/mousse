@@ -46,7 +46,7 @@ const OWNER_TURN_SAYS = 'I told Kuenji to copy the files and stop.'
 /** A wake-up comes, as a background command's end queues one; it starts at once on the notices' side when that is free. */
 async function wakeUp(n: number): Promise<string> {
   const id = `act_wake_${n}`
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, `wake:rem_${n}`, notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Your background command ${n} ended.`]), id))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, `wake:rem_${n}`, notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Your background command ${n} ended.`]), id, undefined, { starter: 'local' }))
   await f.bots.startQueuedChat(botId, id)
   return id
 }
@@ -54,7 +54,7 @@ async function wakeUp(n: number): Promise<string> {
 /** A thread of the bot's writes to it while it works: a notice that never waits for the owner's turn. */
 async function threadWrites(n: number): Promise<string> {
   const id = `act_threadmsg_${n}`
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, `threadmsg:t1:${n}`, notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Thread t1 says ${n}.`]), id))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, `threadmsg:t1:${n}`, notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Thread t1 says ${n}.`]), id, undefined, { starter: 'local' }))
   await f.bots.startQueuedChat(botId, id)
   return id
 }
@@ -97,7 +97,7 @@ it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the ow
   const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== wake)!
   const { payload: ownerTurn } = await start(f, owner.id)
   const { workId } = await f.bots.tools.work.start(botId, owner.id, { title: 'Copy', brief: 'Copy the files.', key: 'w1' })
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:rem_2', notice({ kind: 'bot_wake', reply: 'if-needed' }, ['Your background command 2 ended.']), 'act_wake_2'))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:rem_2', notice({ kind: 'bot_wake', reply: 'if-needed' }, ['Your background command 2 ended.']), 'act_wake_2', undefined, { starter: 'local' }))
 
   // The owner's turn is shown first, and the wake-up beside it names no thread to stream; once the owner's turn ends,
   // the wake-up's shows, which names none either: its words never stream.

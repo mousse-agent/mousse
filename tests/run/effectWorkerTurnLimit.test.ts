@@ -75,7 +75,7 @@ describe('EffectWorker turn limit', () => {
     }
     /** A person's message: a run requested now and its turn. */
     const send = (threadId: string, requestedAt?: string) => {
-      const run = store.createRun({ threadId, source: 'gui', ...(requestedAt ? { requestedAt } : {}) })
+      const run = store.createRun({ starter: 'local', threadId, source: 'gui', ...(requestedAt ? { requestedAt } : {}) })
       return outbox.enqueue({ threadId, runId: run.runId, kind: 'turn.start', payload: { threadId, runId: run.runId, source: 'gui' } })
     }
     return { outbox, worker, store, started, release, send, running: () => running, peak: () => peak }
@@ -150,7 +150,7 @@ describe('EffectWorker turn limit', () => {
     send('person')
     await waitFor(() => started.includes('person'), "the person's new message")
     // A message the person queued earlier: its run was requested then, its turn.start is enqueued when the queue drains.
-    const queuedRun = store.createRun({ threadId: 'queued', source: 'gui' })
+    const queuedRun = store.createRun({ starter: 'local', threadId: 'queued', source: 'gui' })
     const queueItemId = 'queue-item-1'
     outbox.enqueue({
       threadId: 'queued',
@@ -191,7 +191,7 @@ describe('EffectWorker turn limit', () => {
     outbox.enqueue({ threadId: 'agent', kind: 'turn.start', payload: { threadId: 'agent', source: 'gui', agent: { threadId: 'x' } } })
     // Turns Mousse starts on its own: a settle notice for a parent and a goal's next turn.
     for (const source of ['thread-notice', 'goal']) {
-      const run = store.createRun({ threadId: source, source })
+      const run = store.createRun({ starter: 'local', threadId: source, source })
       outbox.enqueue({ threadId: source, runId: run.runId, kind: 'turn.start', payload: { threadId: source, runId: run.runId, source } })
     }
     await new Promise((resolve) => setTimeout(resolve, 50))

@@ -1,3 +1,4 @@
+import type { Starter } from '../accessByPerson'
 import type { PermissionMode } from '../permissionMode'
 import type {
   ArtifactReference,
@@ -112,6 +113,8 @@ export interface WorkflowRunManifest {
   cancellationId: string
   actor: ExecutionActor
   source: ExecutionSource
+  /** Who started it. Its steps and the workflows it starts are theirs too, also after a restart. */
+  starter: Starter
   trigger?: WorkflowTriggerPayload
   state: WorkflowRunState
   journalSeq: number
@@ -173,6 +176,8 @@ export interface StartWorkflowRequest {
   projectId?: string
   actor: ExecutionActor
   source: ExecutionSource
+  /** Who starts it (`WorkflowRunManifest.starter`). Not part of what makes a repeat the same request: the first one's stays. */
+  starter: Starter
   definitionId?: string
   slug?: string
   revisionId?: string
@@ -211,7 +216,8 @@ export interface WorkflowRuntimePort {
   get(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
   trace(runId: string, owner: { profileId: string }): Promise<WorkflowTrace>
   pause(runId: string, owner: { profileId: string }): Promise<WorkflowRunSnapshot>
-  resume(runId: string, owner: WorkflowControlOptions & { reconcile?: 'retry' | 'abandon' }): Promise<WorkflowRunSnapshot>
+  /** `starter`: somebody resumes it, so it is theirs from there on, with the unfinished workflows it started; absent: it goes on by itself, as whose it is. */
+  resume(runId: string, owner: WorkflowControlOptions & { reconcile?: 'retry' | 'abandon'; starter?: Starter }): Promise<WorkflowRunSnapshot>
   approve(
     runId: string,
     owner: WorkflowControlOptions,

@@ -302,7 +302,7 @@ describe('a turn in the thread\'s own worktree', () => {
     const { d, adapter, thread, starts, actionOf, idle, worktreeOf, undo, releaseWakes } = await setup({ holdWakes: true })
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
-    d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
+    d.engine.inbox.append({ starter: 'local', inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
     adapter.answer()
     await waitFor(() => idle() && d.engine.listRuns(thread.id).some((run) => run.source === 'wake'), 'the turn to settle with its wake waiting', 300_000)
     await undo()

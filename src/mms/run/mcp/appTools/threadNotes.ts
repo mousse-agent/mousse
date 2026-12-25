@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Starter } from '../../../../shared/accessByPerson'
 import type { Thread, ThreadNativeHelper } from '../../../../shared/types'
 import type { HeldMessage } from '../../AgentChains'
 import type { SteerStrategy } from '../../CommandPolicy'
@@ -75,11 +76,11 @@ export function noteFrom(relation: Exclude<FamilyRelation, 'native'>): AgentNote
 }
 
 /** Posts the note (or a monitor's notice) to the thread's inbox, once per request key. */
-export function postNote(engine: Pick<RunEngine, 'inbox' | 'getActiveRun'>, requestKey: string, payload: AgentNotePayload | MonitorEventPayload | ThreadWakePayload, threadId: string): { row: InboxRecord; replayed: boolean } {
+export function postNote(engine: Pick<RunEngine, 'inbox' | 'getActiveRun'>, requestKey: string, payload: AgentNotePayload | MonitorEventPayload | ThreadWakePayload, threadId: string, starter: Starter): { row: InboxRecord; replayed: boolean } {
   const inboxId = noteInboxId(requestKey)
   const existing = engine.inbox.get(inboxId)
   if (existing) return { row: existing, replayed: true }
-  const row = engine.inbox.append({ inboxId, threadId, runId: engine.getActiveRun(threadId)?.runId ?? null, kind: 'reconcile_notice', payload })
+  const row = engine.inbox.append({ inboxId, threadId, starter, runId: engine.getActiveRun(threadId)?.runId ?? null, kind: 'reconcile_notice', payload })
   return { row, replayed: false }
 }
 

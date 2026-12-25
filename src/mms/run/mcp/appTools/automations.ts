@@ -1,6 +1,8 @@
 import { AutomationDraftError, type AutomationDrafts, type AutomationEditor, type DraftAuthor } from '../../../automations/AutomationDrafts'
 import { RunReportError } from '../../../automations/AutomationRuns'
 import { deviceToSave, type SavedDevice } from '../../../../shared/bots/personal/definition'
+import type { Starter } from '../../../../shared/accessByPerson'
+import type { RunEngine } from '../../RunEngine'
 import type { InboxRun } from '../../../../shared/automationInbox'
 import type { AppToolHost } from './host'
 import { checkedInHandler, json, McpToolError, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -74,7 +76,8 @@ const FIELDS = {
  * automations. The profile's hidden manager thread, an ordinary chat's agent and a bot that was granted them use them
  * (a bot asks its owner first); questions under a draft (`automation_ask`) are the manager's and a bot's.
  */
-export function automationTools(host: AppToolHost): MousseTool[] {
+export function automationTools(host: AppToolHost, engine: RunEngine | undefined): MousseTool[] {
+  const starterOf = (ctx: ToolCallContext): Starter => engine?.store.starterOf(ctx.caller.runId) ?? 'unknown'
   /** The manager's thread, a bot's, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
   const reach = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
@@ -89,17 +92,18 @@ export function automationTools(host: AppToolHost): MousseTool[] {
   }
   const author = (tools: AutomationToolHost, ctx: ToolCallContext): DraftAuthor => {
     const botId = tools.botOf(ctx.caller.threadId)
-    if (botId) return { botId }
-    return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId } : { originThreadId: ctx.caller.threadId }
+    const starter = starterOf(ctx)
+    if (botId) return { botId, starter }
+    return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId, starter } : { originThreadId: ctx.caller.threadId, starter }
   }
   /** Who edits: a bot (its own drafts and schedules), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
     const botId = tools.botOf(ctx.caller.threadId)
     if (botId) {
       const activationId = tools.activationOf?.(ctx.caller.threadId)
-      return { botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined, ownerBegan: tools.ownerBegan?.(ctx.caller.threadId) === true }
+      return { starter: starterOf(ctx), botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined, ownerBegan: tools.ownerBegan?.(ctx.caller.threadId) === true }
     }
-    return { threadId: ctx.caller.threadId, permissionMode: ctx.turn.permissionMode }
+    return { starter: starterOf(ctx), threadId: ctx.caller.threadId, permissionMode: ctx.turn.permissionMode }
   }
   const run = (ctx: ToolCallContext, act: (tools: AutomationToolHost) => unknown, find: (threadId: string) => AutomationToolHost | undefined = reach): ToolOutcome => {
     const tools = find(ctx.caller.threadId)

@@ -3,6 +3,7 @@
  * until the agent reports it met (`goal_update`), the agent is blocked, a limit is reached or the person stops it.
  * The goal is saved on the thread (`Thread.goal`), so it survives a restart.
  */
+import type { Starter } from './accessByPerson'
 import type { PermissionMode } from './permissionMode'
 
 /** `working`: Mousse starts the next turn after each one. The others start nothing until Continue. */
@@ -29,6 +30,8 @@ export interface ThreadGoal {
    * report and its end count only while that is still the thread's goal (a goal set or continued meanwhile is another).
    */
   epoch: string
+  /** Who set the goal, or last continued it: its turns are theirs. Absent on a goal from before it was kept. */
+  starter?: Starter
   state: ThreadGoalState
   /** Set when stopped: why. */
   stoppedBy?: GoalStopCause
@@ -74,17 +77,17 @@ function clip(text: string, max: number): string {
 }
 
 /** A new goal, counting the turn that starts it; `permissionLimit` when another computer's device set it. */
-export function newGoal(text: string, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
-  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), setAt: now, updatedAt: now }
+export function newGoal(text: string, turnLimit: number, now: string, epoch: string, starter: Starter, permissionLimit?: PermissionMode): ThreadGoal {
+  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, starter, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), setAt: now, updatedAt: now }
 }
 
 /**
  * Continue: the goal works again with a fresh allowance of turns, counting the turn Continue starts. Its limit is the
- * one of whoever continues it: a device's, or none for a person at this computer.
+ * one of whoever continues it: a device's, or none for a person at this computer. The goal is theirs from then on.
  */
-export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
+export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string, starter: Starter, permissionLimit?: PermissionMode): ThreadGoal {
   const { stoppedBy: _stoppedBy, permissionLimit: _earlier, ...rest } = goal
-  return { ...rest, epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), updatedAt: now }
+  return { ...rest, epoch, starter, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), updatedAt: now }
 }
 
 export function stoppedGoal(goal: ThreadGoal, cause: GoalStopCause, now: string): ThreadGoal {

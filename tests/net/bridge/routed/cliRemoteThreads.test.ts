@@ -68,7 +68,7 @@ describe('a one-shot message to a thread on another computer', () => {
   it('keeps the reply there of a send from here, so a wait from here reads it; a person\'s turn there keeps none', async () => {
     const engine = t.owner.runEngine
     const ended = async (threadId: string, options: { sentFrom?: string }, text: string): Promise<string> => {
-      const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `kept-${++seq}`, source: 'gui', ...options } as never)
+      const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `kept-${++seq}`, source: 'gui', ...options } as never)
       if (sent.status !== 'accepted') throw new Error('not accepted')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)

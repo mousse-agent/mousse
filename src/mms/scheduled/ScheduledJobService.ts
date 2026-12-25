@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/accessByPerson'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'events'
 import { clockTime } from '../bots/chat/projection'
@@ -19,7 +20,8 @@ import {
   recordTickerHeartbeat,
   readTickerHeartbeat,
   type ScheduledRunDetails,
-  type SchedulerDowntime
+  type SchedulerDowntime,
+  starterOfOccurrence
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
 import { savedDevice } from '../../shared/bots/personal/definition'
@@ -48,7 +50,7 @@ export interface ScheduledBotRunner {
   editSchedule?(botId: string, save: () => ScheduledJob | null): ScheduledJob | null
   /** The run already inserted for this claim, before a crash interrupted the hand-over. */
   findOccurrence(input: { botId: string; scheduleId: string; occurrenceKey: string }): { activationId: string; occurrenceAt: string } | { messageId: string; occurrenceAt: string } | { kind: 'skipped'; reason: string } | undefined
-  runOccurrence(input: { jobId: string; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick']; device?: NonNullable<ScheduledJob['bot']>['device'] }):
+  runOccurrence(input: { jobId: string; starter: Starter; botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now: Date; model?: string; pick?: NonNullable<ScheduledJob['bot']>['pick']; device?: NonNullable<ScheduledJob['bot']>['device'] }):
     | { kind: 'checked'; failure?: string }
     | { kind: 'said'; messageId: string }
     | { kind: 'started'; activationId: string }
@@ -242,7 +244,7 @@ export class ScheduledJobService extends EventEmitter {
     for (const job of this.store.listJobs()) {
       if (!job.bot || job.enabled || job.pausedReason !== LASTING_BOT_SKIPS.bots_unavailable) continue
       try {
-        if (this.store.resumeJob(job.id)) resumed = true
+        if (this.store.resumeJob(job.id, job.starter)) resumed = true
       } catch (error) {
         console.warn('a bot schedule paused while bots were unavailable could not resume', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }
@@ -380,11 +382,11 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   /** Resend: runs the job again with the payload an earlier delivery stored; it starts within seconds. */
-  resendWebhook(id: string, occurrenceId: string): { occurrenceId: string } {
+  resendWebhook(id: string, occurrenceId: string, starter: Starter): { occurrenceId: string } {
     this.lifecycle.assertAccepting()
     let result: { occurrenceId: string }
     try {
-      result = this.store.resendWebhook(id, occurrenceId)
+      result = this.store.resendWebhook(id, occurrenceId, starter)
     } catch (error) {
       throw error instanceof Error ? new ScheduledWebhookError(error.message) : error
     }
@@ -568,31 +570,31 @@ export class ScheduledJobService extends EventEmitter {
     return job
   }
 
-  resumeJob(id: string): ScheduledJob | null {
+  resumeJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.editBotSchedule(id, () => this.store.resumeJob(id))
+    const job = this.editBotSchedule(id, () => this.store.resumeJob(id, starter))
     if (job) this.emitUpdated()
     return job
   }
 
   /** Keep: an agent-added automation loses only its end (`ScheduledJobStore.keepJob`, which `options` passes to). */
-  keepJob(id: string, options?: Parameters<ScheduledJobStore['keepJob']>[1]): ScheduledJob | null {
-    this.store.keepJob(id, options)
+  keepJob(id: string, starter: Starter, options?: Parameters<ScheduledJobStore['keepJob']>[2]): ScheduledJob | null {
+    this.store.keepJob(id, starter, options)
     const job = this.store.getJob(id) ?? null
     this.emitUpdated()
     return job
   }
 
-  extendJob(id: string, days?: number): ScheduledJob | null {
+  extendJob(id: string, starter: Starter, days?: number): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.store.extendJob(id, days)
+    const job = this.store.extendJob(id, starter, days)
     if (job) this.emitUpdated()
     return job
   }
 
-  triggerJob(id: string): ScheduledJob | null {
+  triggerJob(id: string, starter: Starter): ScheduledJob | null {
     this.lifecycle.assertAccepting()
-    const job = this.store.triggerJob(id)
+    const job = this.store.triggerJob(id, starter)
     if (job) this.emitUpdated()
     return job
   }
@@ -976,7 +978,7 @@ export class ScheduledJobService extends EventEmitter {
         const missedReason = `Missed ${new Date(occurrenceAt).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(occurrenceAt)} (computer off)`
         const rendered = this.promptFor(job, claim)
         outcome = expired ? { kind: 'skipped', reason: missedReason } : rendered.error !== undefined ? { kind: 'skipped', reason: rendered.error } : this.botRunner
-          ? this.botRunner.runOccurrence({ jobId: job.id, botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
+          ? this.botRunner.runOccurrence({ jobId: job.id, starter: starterOfOccurrence(job, claim.occurrenceKey), botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
           : { kind: 'skipped', reason: 'bots_unavailable' }
       }
     } catch (error) {
@@ -1069,6 +1071,7 @@ export class ScheduledJobService extends EventEmitter {
         workspace: job.workspace,
         permissionMode: job.permissionMode,
         permissionCeiling: this.heldCeiling(job),
+        starter: starterOfOccurrence(job, occurrenceKey),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,
         onWorkflowPrepared: (invocationId) => {

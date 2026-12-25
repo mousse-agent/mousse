@@ -213,7 +213,7 @@ describe('bots.chat.send', () => {
     engine.postReply = postReply
     f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.kind', 'work', '$.title', 'Soup', '$.from', id, '$.managedAsk', 'ask_older') WHERE id = ?", run.id)
     const rewriteId = `act_${randomUUID()}`
-    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId))
+    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId, undefined, { starter: 'local' }))
     if (rewrite === 'posted') {
       f.store.moveActivation(rewriteId, ['queued'], 'done')
       f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Here is what I found: tomato soup.', activationId: rewriteId, lane: 'chat' })

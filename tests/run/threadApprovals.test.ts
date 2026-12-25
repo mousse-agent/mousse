@@ -98,7 +98,7 @@ describe('saved approval requests: the store and the question service', () => {
   }
 
   const running = async (engine: RunEngine, threadId: string, key: string): Promise<RunRecord> => {
-    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'gui' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     engine.markStarting(sent.runId)
     return engine.markRunning(sent.runId)
@@ -785,7 +785,7 @@ describe('approval requests across a daemon restart', () => {
     const first = phase6Daemon(home!, [scripted(() => 'unused')], { pid: 1 })
     const thread = first.store.createThread('Approvals')
     first.orch.setThreadModelOverride(thread.id, PI)
-    const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+    const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     first.engine.markStarting(sent.runId)
     const run = first.engine.markRunning(sent.runId)
@@ -984,7 +984,7 @@ describe('approval requests across a daemon restart', () => {
       const first = phase6Daemon(home!, [scripted(() => 'unused')], { pid: 1 })
       const thread = first.store.createThread('Rules')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       bindRun(first, first.engine.markRunning(sent.runId))
@@ -1341,7 +1341,7 @@ describe('approval requests across a daemon restart', () => {
       const first = phase6Daemon(home!, [scripted(() => 'unused')], { pid: 1 })
       const thread = first.store.createThread('Crash')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       bindRun(first, first.engine.markRunning(sent.runId))

@@ -1,5 +1,6 @@
 import type { AgentActivityItem } from './agentActivity'
 import type { AppletReference } from './applets'
+import type { Starter } from './accessByPerson'
 import type { CloneProgress } from './cloneProgress'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
@@ -337,6 +338,8 @@ export interface ScheduledJob {
    * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
    */
   permissionCeiling?: PermissionMode
+  /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
+  starter: Starter
   /** Daemon-only: made by a bot in a turn held to another device, whose limit then holds each run too. */
   heldTo?: ScheduledJobHeldTo
   /**
@@ -365,6 +368,8 @@ export interface ScheduledJob {
   trigger?: { webhook?: ScheduledJobWebhookTrigger; threadEvent?: ScheduledThreadEventTrigger }
   /** A verified delivery that the next tick starts (one at a time). */
   pendingTrigger?: ScheduledJobPendingTrigger
+  /** Who pressed Run now or Resend for an occurrence that waits or runs: it is theirs, not whose job it is, also once the job is edited. */
+  pressedBy?: Array<{ occurrenceKey: string; starter: Starter }>
   /** Pull request events waiting for their run (a thread-event job). */
   pendingEvent?: ScheduledPendingEvent
   /** When a pull request event last started a run: the rate limit counts from it. */
@@ -1397,6 +1402,8 @@ export interface QueuedMessage {
   waitsFor?: QueuedMessageWait
   /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */
   permissionMode?: PermissionMode
+  /** Who sent it, or last edited it. */
+  starter: Starter
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
   sentFrom?: ThreadSentFrom
   /** The daemon received this message from its own GUI or CLI. */

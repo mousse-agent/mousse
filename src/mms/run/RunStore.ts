@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
 import { json, str, type Row } from './db/rows'
@@ -168,6 +169,7 @@ export class RunStore {
 
   createRun(input: {
     threadId: string
+    starter: Starter
     source: string
     clientRequestId?: string
     userMessageId?: string
@@ -181,6 +183,7 @@ export class RunStore {
       const ordinal = Number(max.max) + 1
       const record: RunRecord = {
         runId: makeRunId(input.threadId, ordinal),
+        starter: input.starter,
         threadId: input.threadId,
         ordinal,
         status: 'queued',
@@ -198,10 +201,10 @@ export class RunStore {
       this.db
         .statement(
           `INSERT INTO runs(run_id, thread_id, ordinal, status, epoch, active_attempt_id, source,
-             client_request_id, user_message_id, requested_at, started_at, completed_at, outcome, stop_generation)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             client_request_id, user_message_id, requested_at, started_at, completed_at, outcome, stop_generation, starter)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(...runParams(record), currentStopGeneration(this, record.threadId))
+        .run(...runParams(record), currentStopGeneration(this, record.threadId), record.starter)
       this.appendEvent({
         threadId: record.threadId,
         runId: record.runId,
@@ -284,6 +287,16 @@ export class RunStore {
       if (row.access_grant !== next) this.db.statement('UPDATE runs SET access_grant = ? WHERE run_id = ?').run(next, runId)
       return next
     })
+  }
+
+  /** Who started run `runId`, for the work it makes; `unknown` for a run that is gone, or none. */
+  starterOf(runId: string | null | undefined): Starter {
+    return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
+  }
+
+  /** Somebody else edited the waiting message run `runId` was made for: the run is theirs. One that has started keeps its starter. */
+  setQueuedRunStarter(runId: string, starter: Starter): void {
+    this.db.statement("UPDATE runs SET starter = ? WHERE run_id = ? AND status = 'queued'").run(starter, runId)
   }
 
   /** Merges `outcomePatch` into the run outcome under the same CAS rule as `casRunStatus`. */
@@ -745,6 +758,7 @@ function attemptParams(record: AttemptRecord): SQLInputValue[] {
 function toRun(row: Row): RunRecord {
   return {
     runId: String(row.run_id),
+    starter: readStarter(row.starter),
     threadId: String(row.thread_id),
     ordinal: Number(row.ordinal),
     status: row.status as RunStatus,

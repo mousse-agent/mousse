@@ -39,7 +39,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
             delivery.consumed(batch.token)
           }
         })
-        expect(main.orchestrator.steerActiveTurn('accepted guidance', input.threadId)).toBe(true)
+        expect(main.orchestrator.steerActiveTurn('accepted guidance', input.threadId, 'local')).toBe(true)
         await vi.waitFor(() => expect(read).toEqual(['accepted guidance']))
         unregister()
       }

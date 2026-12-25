@@ -39,7 +39,7 @@ function profile(): MmsProfileServices {
 
 /** A run of `threadId` in `running`, as the turn executor moves it. */
 async function running(services: MmsProfileServices, threadId: string, key: string): Promise<string> {
-  const sent = await services.runEngine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'gui' })
+  const sent = await services.runEngine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   services.runEngine.markStarting(sent.runId)
   services.runEngine.markRunning(sent.runId)
