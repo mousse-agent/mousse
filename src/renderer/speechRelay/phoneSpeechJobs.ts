@@ -217,7 +217,7 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false }),
+      : { reduceNoise: false, warmKeepsListening: true as const }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),

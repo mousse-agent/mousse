@@ -3,7 +3,7 @@ import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } f
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
 import { onlineVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
-import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
+import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechKind, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
@@ -421,6 +421,16 @@ describe('phone speech jobs', () => {
       expect([fake.listen.mock.calls, fake.synthesizeProvider.mock.calls]).toEqual([[], []])
       const computer = { ...job('listen', 'dictation', { mimeType: 'audio/webm' }), from: { node: 'nod_laptop', computer: true } }
       expect(await runPhoneSpeechJob(computer, fake.deps, io().io)).toEqual({ ok: true, text: 'here' })
+    })
+
+    it('tells a phone whether a warm-up is safe where the dictation runs: here, or on the chosen computer, unless that one is older', async () => {
+      const safe = async (fake: { deps: PhoneSpeechDeps }, kind: PhoneSpeechKind) =>
+        ((await runPhoneSpeechJob(fromPhone(job('options', kind)), fake.deps, io().io)) as PhoneSpeechOptions).warmKeepsListening
+      expect(await safe(fakeDeps(), 'dictation')).toBe(true)
+      expect(await safe(fakeDeps(), 'readAloud')).toBeUndefined()
+      const there = { ok: true, takesModel: true, kind: 'dictation', selection: null, providers: [], local: [] }
+      expect(await safe(routed({ 'speech.options': { ...there, warmKeepsListening: true } }), 'dictation')).toBe(true)
+      expect(await safe(routed({ 'speech.options': there }), 'dictation')).toBeUndefined()
     })
 
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
