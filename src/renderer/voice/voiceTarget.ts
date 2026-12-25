@@ -9,6 +9,8 @@ export interface VoiceSendOptions {
   requestId?: string
   /** The words go once this settles. The replies written before them are held back at once all the same. */
   after?: Promise<unknown>
+  /** The words as they are to go once `after` settled: a name may have been taken away meanwhile. */
+  write?: () => string
 }
 
 /** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */

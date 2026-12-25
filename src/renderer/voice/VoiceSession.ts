@@ -794,7 +794,8 @@ export class VoiceSession {
         return
       }
       // Written now, not when it was transcribed: it may have waited, and a name may have been taken away since.
-      const words = writeVoiceNames(result.value).trim()
+      const write = (): string => writeVoiceNames(result.value).trim()
+      const words = write()
       // Send now is the user's choice to send: the reply already stopped, and every word goes.
       if (!words || (how !== 'now' && !answers && isListeningSound(words))) {
         this.letReplyGoOn(id)
@@ -826,7 +827,7 @@ export class VoiceSession {
       // the wait goes right after them.
       const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
-        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after } : {}) })
+        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after, write } : {}) })
         this.turn.apply({ type: 'saved', id })
         for (const reply of this.untilSent) {
           reply.suppressed = true

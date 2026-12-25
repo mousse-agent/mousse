@@ -269,15 +269,16 @@ export function observeVoiceTarget(send: (text: string, options: Omit<VoiceSendO
       const now = conversation() ?? talkedIn
       if (now) await noteHeard(now, parts)
     },
-    send: async (text, { after, ...options } = {}) => {
+    send: async (text, { after, write, ...options } = {}) => {
       const words: SentWords = { id: options.requestId ?? crypto.randomUUID(), text, held: after !== undefined }
       unread.push(words)
       sending++
       refresh?.()
       try {
         if (after) await after
+        if (after && write) words.text = write()
         words.held = false
-        await send(text, { ...options, requestId: words.id })
+        await send(words.text, { ...options, requestId: words.id })
       } catch (error) {
         unread = unread.filter((entry) => entry !== words)
         throw error
