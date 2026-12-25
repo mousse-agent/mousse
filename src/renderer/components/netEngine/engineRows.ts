@@ -109,17 +109,6 @@ function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEn
 }
 
 /**
- * The way a device's live connection runs, by the name the way picker gives it, for "Connects over <way>, already
- * in use." (as "Connects over Same network" reads when using a computer).
- */
-export function engineWay(device: NetEngineDevice): string {
-  const route = device.route ?? 'lan'
-  if (route === 'relay') return relayName(device.viaKind)
-  if (route === 'quic') return 'Direct QUIC'
-  return route === 'ssh' ? ROUTE_WORDS.ssh : WAY_LABEL[route]
-}
-
-/**
  * Reads a scanned or pasted pairing link: the ticket after `#`, and the host's name from `?n=` when the link has
  * one. Answers undefined for text that is not a pairing link or a bare ticket.
  */

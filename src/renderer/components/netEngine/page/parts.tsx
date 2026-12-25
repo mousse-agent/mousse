@@ -158,20 +158,6 @@ export const SideName = ({ name, mark, sub }: { name: string; mark?: ReactNode; 
   </div>
 )
 
-/** The top of a page inside this computer's card, with the way back. */
-export const PageHead = ({ title, sub, onBack, children }: { title: string; sub?: string; onBack: () => void; children?: ReactNode }) => (
-  <div className="dp-page-head">
-    <IconButton label="Back" onClick={onBack}>
-      <ChevronLeft size={15} />
-    </IconButton>
-    <span className="dp-head-text">
-      <b>{title}</b>
-      {sub && <small title={sub}>{sub}</small>}
-    </span>
-    {children}
-  </div>
-)
-
 export const Face = ({ look, size }: { look: BotLook; size: number }) => (
   <span className="dp-face" style={{ width: size, height: size }}>
     <BotFace look={look} state="idle" size={size} view="head" still />

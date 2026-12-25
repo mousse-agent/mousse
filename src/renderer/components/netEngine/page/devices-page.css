@@ -69,7 +69,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 .dp-panel,
 .dp-remove,
 .dp-links,
-.dp-remote-work,
 .dp-issues-list,
 .dp .dp-banner {
   position: relative;
@@ -77,7 +76,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   background: var(--dp-sheen), var(--dp-face);
 }
 
-:is(.dp-surface, .pp, .dp-ask, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-remote-work, .dp-issues-list, .dp-banner, .dp-pop)::after {
+:is(.dp-surface, .pp, .dp-ask, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-issues-list, .dp-banner, .dp-pop)::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -204,7 +203,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   text-underline-offset: 2px;
 }
 
-:is(.dp-text, .dp-link, .dp-pill, .dp-option, .dp-open, .dp-goto, .dp-chip, .dp-issue-title, .plus-whole, .plus-figure, .plus-tab):focus-visible {
+:is(.dp-text, .dp-link, .dp-pill, .dp-option, .dp-chip, .dp-issue-title, .plus-whole, .plus-figure, .plus-tab):focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
@@ -443,35 +442,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 /* ---------- The devices ---------- */
-.dp-groups {
-  display: grid;
-  gap: 5px;
-  margin-bottom: 14px;
-}
-
-.dp-groups.few {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.dp-group {
-  display: flex;
-  align-items: flex-start;
-  min-width: 0;
-  padding: 4px;
-}
-
-.dp-groups.few .dp-group {
-  flex: 1 1 auto;
-}
-
-.dp-group-mark {
-  display: inline-grid;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-}
 
 .dp-pills {
   display: flex;
@@ -544,7 +514,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 }
 
 /* On its way down with the cards it covers a phone's buttons, not they its words. */
-.dp-duo ~ :is(.dp-links, .dp-remote-work) {
+.dp-duo ~ .dp-links {
   z-index: 1;
 }
 
@@ -781,8 +751,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   white-space: nowrap;
 }
 
-.dp-uses,
-.dp-said {
+.dp-uses {
   display: grid;
   gap: 2px;
 }
@@ -801,16 +770,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 .dp-asked > .dp-text {
   justify-self: start;
   margin: -4px -6px 0;
-}
-
-.device .dp-said {
-  position: absolute;
-  right: 11px;
-  bottom: 24px;
-  left: 11px;
-  gap: 4px;
-  font-size: var(--dp-tiny);
-  text-align: center;
 }
 
 /* ---------- What this computer's card shows ---------- */
@@ -931,62 +890,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   color: var(--text-primary);
 }
 
-/* A row that opens a page of the card. The last one stands at the card's foot. */
-.dp-goto {
-  width: 100%;
-  padding: 0;
-  border-radius: 7px;
-  font-size: var(--dp-small);
-  color: var(--text-secondary);
-  text-align: left;
-}
-
-.dp-page > .dp-goto {
-  margin-top: auto;
-}
-
-.dp-goto:hover,
-.dp-goto:hover > span:first-child {
-  color: var(--text-primary);
-}
-
-.dp-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
-
-.ui-select.small.dp-select {
-  width: 136px;
-  height: 26px;
-  border-color: transparent;
-  background-color: var(--ui-hover);
-}
-
-.ui-select.small.dp-select.tight {
-  width: 104px;
-}
-
-.dp-open {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  width: 136px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 8px;
-  font-size: var(--dp-small);
-  color: var(--text-primary);
-  background: var(--ui-hover);
-  box-sizing: border-box;
-}
-
-.dp-open > svg {
-  color: var(--text-secondary);
-}
-
 /* ---------- Bots ---------- */
 .dp-face {
   display: block;
@@ -1006,47 +909,6 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 .dp-faces small {
   margin-left: 4px;
   font-size: var(--dp-tiny);
-  color: var(--text-secondary);
-}
-
-.dp-bots {
-  max-height: 300px;
-  margin: 0 -8px;
-  padding: 0 8px;
-  overflow-y: auto;
-}
-
-.dp-side .dp-bot {
-  gap: 9px;
-  min-height: 36px;
-}
-
-.dp-bot-name {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  line-height: 15px;
-}
-
-.dp-bot-name b {
-  overflow: hidden;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--dp-move);
-}
-
-.dp-bot-name small {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.dp-bot.off .dp-face {
-  filter: grayscale(1);
-  opacity: 0.45;
-}
-
-.dp-bot.off b {
   color: var(--text-secondary);
 }
 
@@ -1809,17 +1671,6 @@ button.dp-lane:hover .dp-lane-label {
 .dp .dp-add-foot {
   margin: 0 8px;
   text-align: center;
-}
-
-.dp-saving {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dp-remote-work {
-  margin-top: 12px;
-  padding: 6px 13px;
 }
 
 .dp-links {
