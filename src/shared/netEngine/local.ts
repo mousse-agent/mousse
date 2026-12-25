@@ -4,8 +4,8 @@ import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestinati
 
 /**
  * The daemon methods a Mousse window calls for the new networking (Phase 1a): the switch, the devices and their
- * pairing. They are local only: a window of this computer calls them, and no paired computer can (they are not on
- * `ENGINE_OWNER_METHODS`).
+ * pairing. They are local only: a window of this computer calls them, and no paired computer can (they are not in
+ * `REACHABLE`).
  */
 export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.status',

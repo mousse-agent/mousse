@@ -1,6 +1,8 @@
 import { isBotLiveKind, readPosition, readSubject, type LivePosition, type LiveSubject } from '../../../shared/bridge/live'
+import { BOT_BROWSER_WATCH, VIEW_NAMES } from '../../../shared/net/accessClasses'
 import { NetError } from '../../../shared/net/errors'
 import type { BlobId, EventId, RpcId, StreamId } from '../../../shared/net'
+import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/bridge/routed'
 import type { AppendOutcome, BlobStore, EngineCaller } from '../../net/contracts'
 import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
 import { engineLimits } from '../limits'
@@ -46,6 +48,10 @@ export interface BotFileRead {
 
 /** What the host side of an engine session needs from the profile. */
 export interface EngineHostPort {
+  /** The gate (`PersonAccess`), before anything opens: throws unless `caller` may open `name` now, and logs a refusal. */
+  gate(caller: EngineCaller, name: string): void
+  /** The caller's grant and the gate, asked again of something already open: nothing is logged. */
+  check(caller: EngineCaller, name: string): void
   rpc: Pick<DurableRpcDispatcher, 'dispatch' | 'result' | 'cancel'>
   blobs: BlobStore
   now(): number
@@ -79,6 +85,8 @@ export interface EngineHostPort {
   botFile?(caller: EngineCaller, request: { botId: string; path: string }): Promise<BotFileRead>
   /** Request artifacts: the only streams a caller writes into (its own input artifacts) or reads a blob of. */
   artifacts: {
+    /** The method the caller's request artifact `stream` belongs to; another's is as one that is not there. */
+    methodOf(stream: StreamId, caller: EngineCaller): string | undefined
     acceptBlob(
       stream: StreamId,
       blob: BlobId,
@@ -114,6 +122,8 @@ export interface EngineHostPort {
     request: { stage: string; offset: number; bytes: number },
     events: { held(received: number): void; failed(error: unknown): void }
   ): StagedWrite
+  /** The method that opened the caller's send `stage` belongs to; another's is as one that is not there. */
+  stagedBy?(stage: string, caller: EngineCaller): string
   /**
    * The joiner asks for the other direction (§5.1 step 5): this computer records its addresses and connects back.
    * Resolves once its own `hello` there was answered; the reply is `pairback.done`.
@@ -123,8 +133,8 @@ export interface EngineHostPort {
   tunnel?(connection: EngineConnection, stream: EngineStream): void
   /** The method of an earlier call of `caller`'s, by its id, so its result is asked for on the label it rode on. */
   callMethod?(id: RpcId, caller: EngineCaller): string | undefined
-  /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
-  botview?(connection: EngineConnection, stream: EngineStream): void
+  /** A `mousse.botview` stream: one live view of a bot's browser, answered as `threadview`'s is. */
+  botview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /**
    * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
    * own lane (`LegacyThreadBrowsers`). Answers the listener for the stream's messages, its first included; the caller is
@@ -175,6 +185,30 @@ export interface StagedWrite {
   commit(): Promise<number>
   /** The write ended before its last byte (the stream went): what was saved stays. */
   abort(): void
+}
+
+/** A name, or how the first message says it. `null`: a call, whose dispatcher asks the gate with the method's name. */
+type Opening = string | null | ((header: EngineMessage['header'], port: EngineHostPort, caller: EngineCaller) => string)
+const ofArtifact: Opening = (h, port, caller) => port.artifacts.methodOf(h.stream as StreamId, caller) ?? ''
+const ofView: Opening = (h) => VIEW_NAMES[readSubject(h).kind]
+const CALLS = { call: null, cancel: null, 'result.get': null }
+/**
+ * What the first message of a stream opens, by the stream's label, with the name the gate knows it by. A stream that
+ * starts with anything else opens nothing. (The hello comes before any access, and each tunnel asks the gate itself.)
+ */
+export const OPENINGS: Readonly<Partial<Record<EngineStream['label'], Readonly<Record<string, Opening>>>>> = {
+  'mousse.hello': { 'access.open': 'access.open', 'access.state': 'access.state', 'access.watch': 'access.watch', pairback: 'pairback' },
+  'mousse.rpc': { ...CALLS, 'browser.watch': THREAD_VIEW_STREAM_METHOD },
+  'mousse.botrpc': CALLS,
+  'mousse.sub': { view: ofView },
+  'mousse.botsub': { view: ofView },
+  'mousse.botview': { watch: BOT_BROWSER_WATCH },
+  'mousse.blob': { get: ofArtifact, reply: 'routed.page', botFile: 'bots.chat.file' },
+  'mousse.put': {
+    append: ofArtifact,
+    'blob.put': ofArtifact,
+    'stage.put': (h, port, caller) => port.stagedBy?.(String(h.stage), caller) ?? 'routed.send.open'
+  }
 }
 
 /**
@@ -286,16 +320,15 @@ export class EngineHost {
   }
 
   private accept(stream: EngineStream): void {
-    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate.state !== 'open') {
+    if (stream.label === 'mousse.tunnel' && this.gate.state !== 'open') {
       // A caller refused now (a stale grant, a removed pairing) is refused at once, not held for a hello.
       if (this.gate.state === 'closed' || !this.callerNow()) return stream.reset('forbidden')
       const waiting: HeldStream = { bytes: 0, open: () => this.accept(stream), fail: () => stream.reset('forbidden') }
       if (!this.gate.hold(waiting)) stream.reset('forbidden')
       return
     }
-    if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
-      // The tunnels and the bot browser views read their own stream; the caller is checked here first, and each one's
-      // own refusal as it opens (the editor's; the bot level and the bot's Devices).
+    if (stream.label === 'mousse.tunnel') {
+      // The tunnels read their own stream, and ask the gate as each one opens; the caller is checked here first.
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -303,15 +336,14 @@ export class EngineHost {
         stream.reset('forbidden')
         return
       }
-      const serve = stream.label === 'mousse.tunnel' ? this.port.tunnel : this.port.botview
-      if (serve) serve(this.connection, stream)
+      if (this.port.tunnel) this.port.tunnel(this.connection, stream)
       else stream.reset('not_supported')
       return
     }
     const channel = new Channel(stream)
     const botLane = stream.label === 'mousse.botrpc' || stream.label === 'mousse.botsub'
     let count = 0
-    /** A stream a view took over (a thread's browser, a live view) reads its own messages. */
+    /** A stream a view took over (a browser's, a live view) reads its own messages. */
     let view: ((message: EngineMessage) => void) | undefined
     const refuse = (error: unknown, phone = false): void => {
       // Once this side has answered (an upload refused at its first message, whose chunks were already on the
@@ -390,8 +422,10 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
-          view = this.port.threadview(caller, channel)
+        if (first) this.openThroughGate(stream.label, message.header, caller)
+        if (stream.label === 'mousse.botview' || (first && message.header.t === 'browser.watch')) {
+          view = (stream.label === 'mousse.botview' ? this.port.botview : this.port.threadview)?.(caller, channel)
+          if (!view) throw new NetError('bad_request')
           return view(message)
         }
         if (isViewLabel(stream.label)) {
@@ -403,9 +437,19 @@ export class EngineHost {
           refuse(error, phone)
         )
       } catch (error) {
+        // A stream whose first message was refused opens nothing later either: what follows is dropped.
+        if (first) view = () => undefined
         refuse(error, phone)
       }
     }
+  }
+
+  /** Throws unless the first message of a stream opens something, and its caller may open that now. */
+  private openThroughGate(label: EngineStream['label'], header: EngineMessage['header'], caller: EngineCaller): void {
+    const openings = OPENINGS[label]
+    if (!openings || !Object.hasOwn(openings, header.t)) throw new NetError('bad_request')
+    const opening = openings[header.t]!
+    if (opening !== null) this.port.gate(caller, typeof opening === 'string' ? opening : opening(header, this.port, caller))
   }
 
   /** A live view, on the label of its kind: a bot's on the bot one, every other on the thread one. */
@@ -421,6 +465,7 @@ export class EngineHost {
     if (!this.port.view) throw new NetError('bad_request')
     await this.port.view(caller, channel, subject, readPosition(header.after), () => {
       if (this.port.caller(this.connection).grant !== caller.grant) throw new NetError('stale_generation')
+      this.port.check(caller, VIEW_NAMES[subject.kind])
     })
   }
 
@@ -454,14 +499,15 @@ export class EngineHost {
           this.port.access!.message(caller, channel, h)
           return
         }
+        if (!first) throw new NetError('bad_request')
         // A phone has no exchange: it says once, on a stream of its own, that it forgot this computer.
-        if (h.t === 'access.state' && first && this.port.access && this.port.isPhone?.(caller)) {
+        if (h.t === 'access.state' && this.port.access && this.port.isPhone?.(caller)) {
           channel.onEnd(() => channel.end())
           this.port.access.message(caller, channel, h)
           return
         }
         if (h.t === 'access.watch') {
-          if (!first || Object.keys(h).length !== 1) throw new NetError('bad_request')
+          if (Object.keys(h).length !== 1) throw new NetError('bad_request')
           this.accessWatch?.end()
           this.accessWatch = channel
           channel.onEnd(() => {
@@ -472,7 +518,7 @@ export class EngineHost {
           return
         }
         if (h.t === 'access.open') {
-          if (!first || !this.port.access) throw new NetError('bad_request')
+          if (!this.port.access) throw new NetError('bad_request')
           this.accessChannels.add(channel)
           this.port.access.open(caller, this.connection, channel)
           return

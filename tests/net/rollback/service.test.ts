@@ -41,7 +41,7 @@ it('retains actual late RPC ownership and open SQL after bounded uncertain drain
   let sawAbort = false
   rt.db.database.exec('CREATE TABLE rollback_late_effect(value TEXT NOT NULL)')
   rt.rpc.register({
-    method: 'fixture.rollback.delayed',
+    method: 'threads.get',
     capability: 'read',
     mutating: false,
     handle: async (_params, context) => {
@@ -65,7 +65,7 @@ it('retains actual late RPC ownership and open SQL after bounded uncertain drain
   })
   const rpc = b.net
     .session(self.node)
-    .rpc('fixture.rollback.delayed', {}, { id: newId('rpc'), deadlineMs: 20000 })
+    .rpc('threads.get', {}, { id: newId('rpc'), deadlineMs: 20000 })
     .catch((error) => error)
   await admitted
   try {

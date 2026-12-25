@@ -97,6 +97,8 @@ async function replay(vector: Vector): Promise<void> {
   Object.assign(view, { run: 'run-1' })
   for (const { key, type, data } of served?.before ?? []) sink.change(key, type, data)
   new EngineHost(link.inbound, {
+    gate: () => undefined,
+    check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => 100,

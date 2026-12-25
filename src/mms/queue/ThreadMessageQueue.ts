@@ -363,6 +363,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
       internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
+      ...(typeof item.taskRunId === 'string' && item.taskRunId ? { taskRunId: item.taskRunId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
       ...(item.agentFirst === true ? { agentFirst: true as const } : {}),
       ...(inboxIds ? { inboxIds } : {}),

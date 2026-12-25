@@ -5,12 +5,10 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /** Bundles a fixture and runs it in real Electron once per phase. */
-// Electron draws on no display with these. As arguments: a fixture's own switch comes too late to count.
-const NO_DISPLAY = process.platform === 'linux' ? ['--ozone-platform=headless', '--ozone-override-screen-size=1280,900'] : []
-
-async function runFixture(entry: string, phases: string[], timeout = 15000, args: string[] = []): Promise<void> {
+async function runFixture(entry: string, phases: string[], timeout = 15000): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'mousse-native-tabs-'))
   try {
     const outfile = join(directory, 'main.cjs')
@@ -18,7 +16,7 @@ async function runFixture(entry: string, phases: string[], timeout = 15000, args
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: directory }
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of phases) {
-      const run = spawnSync(electron as unknown as string, [outfile, phase, ...args], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
+      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
       // What it wrote, also when it was killed at the time limit.
       if (run.status !== 0) throw new Error(`${entry} ${phase}: ${run.error?.message ?? `exit ${run.status ?? run.signal}`}\n${run.stderr}`)
     }
@@ -68,7 +66,7 @@ it('opens a live native page through MMS before there is any desktop window', as
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: join(root, 'electron'), TEST_OWNER: ownerToken,
       TEST_ENDPOINT: await server.start(), TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId() }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 15000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 15000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })
@@ -172,7 +170,7 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       TEST_URL: url
     }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 20000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 20000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })
@@ -218,9 +216,13 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       const views = new LegacyBotBrowsers({ source: () => source, bot: () => undefined })
       const { RemoteBrowsers } = await import('../src/mms/bridge/routed/remoteBrowsers')
       const { fakeLink } = await import('./netEngine/fakeLink')
+      const { Channel } = await import('../src/mms/netEngine/session/transport')
       const there = 'nod_0123456789abcdefghjkmnpqrs' as import('../src/shared/net').NodeId
       const link = fakeLink({ ownerOnCaller: there, callerOnOwner: there, grant: '1', endpoint: 'e' })
-      link.inbound.onStream(stream => views.accept(there, stream))
+      link.inbound.onStream(stream => {
+        const channel = new Channel(stream)
+        channel.onMessage(views.attach(there, channel))
+      })
       const remote = new RemoteBrowsers({
         whose: 'bot',
         open: () => link.outbound.open('mousse.botview'),
@@ -472,12 +474,12 @@ it.skipIf(!desktopInput)('blocks the desktop page while the agent or another dev
 }, 45000)
 
 it('shows someone elsewhere the whole page and nothing else, and a tap lands where it was in the picture, wherever the tab is and whatever the page\'s size and zoom', async () => {
-  await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000, NO_DISPLAY)
+  await runFixture('tests/fixtures/native-tabs/phoneView.ts', ['run'], 60000)
 }, 75000)
 
 it('gives a picture of a page after its first ones were cancelled', async () => {
   // Not every start lost it: about four in ten, on no display.
-  await runFixture('tests/fixtures/native-tabs/firstPicture.ts', ['1', '2', '3', '4', '5', '6'], 15000, NO_DISPLAY)
+  await runFixture('tests/fixtures/native-tabs/firstPicture.ts', ['1', '2', '3', '4', '5', '6'])
 }, 95000)
 
 it('exits without an error while a tab is in a panel, by a quit and at once', async () => {
@@ -562,7 +564,7 @@ it('reads bounded visible page text and what its fields hold in an isolated worl
       TEST_PROFILE: mms.getInstallationHost()!.getDefaultProfileId()
     }
     delete env.ELECTRON_RUN_AS_NODE
-    const child = spawn(electron as unknown as string, [outfile], { env, timeout: 25000, killSignal: 'SIGKILL' })
+    const child = spawn(electron as unknown as string, [outfile, ...OFF_THE_DESKTOP], { env, timeout: 25000, killSignal: 'SIGKILL' })
     const closed = once(child, 'close')
     let stderr = ''
     child.stderr.on('data', data => { stderr += data })

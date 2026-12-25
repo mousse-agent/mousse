@@ -1628,6 +1628,10 @@ button.dp-lane:hover .dp-lane-label {
   gap: 8px;
 }
 
+.dp-report-foot > .dp-actions {
+  margin-left: auto;
+}
+
 .dp-tog {
   display: inline-flex;
   align-items: center;

@@ -1339,6 +1339,11 @@ export interface QueuedMessage {
   internal?: boolean
   /** Run Engine run this item executes when drained. */
   runId?: string
+  /**
+   * On a delegated task sent into a running turn (Send now), which has no run of its own any more: the run it was
+   * delegated with. Only says who it is from.
+   */
+  taskRunId?: string
   /** The paused run a resume item continues (`resume:<runId>`); its drain sends the continue turn for it. */
   continuationOfRunId?: string
   /**

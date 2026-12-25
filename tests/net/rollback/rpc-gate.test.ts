@@ -31,9 +31,8 @@ async function fixture() {
   const node = target.net.runtime().identity.self()!.node
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'))
   const session = caller.net.session(node),
-    thread = target.threads.createThread('Retained Bridge result'),
     id = newId('rpc')
-  const result = await session.rpc('threads.get', { threadId: thread.id }, { id, deadlineMs: 5000 })
+  const result = await session.rpc('threads.create', { name: 'Retained Bridge result' }, { id, idem: 'retained', deadlineMs: 5000 })
   expect(await session.rpcResult(id, { deadlineMs: 5000 })).toEqual(result)
   await target.net
     .runtime()

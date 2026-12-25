@@ -17,7 +17,6 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
  * capture, no page of an agent opening tabs without end, and a deleted bot's or thread's site data erased.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const PROFILE = 'one'

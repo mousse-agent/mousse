@@ -179,13 +179,18 @@
     "digest": "57c3c437c5eec96b",
     "security": "6f4539c345ae2836"
   },
+  "devices.let": {
+    "version": 1,
+    "digest": "7b3e7a35753bfedc",
+    "security": "6f4539c345ae2836"
+  },
   "devices.policy": {
     "version": 2,
     "digest": "b1c3e2b1549be00f",
     "security": "6f4539c345ae2836"
   },
   "devices.read": {
-    "version": 1,
+    "version": 2,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },

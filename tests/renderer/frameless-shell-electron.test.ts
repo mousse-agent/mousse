@@ -11,6 +11,7 @@ import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 import { themeTokensCss } from '../../src/renderer/lib/themeCss'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 type Rgb = [number, number, number]
 
@@ -177,7 +178,7 @@ it('feathers the colored docked sidebar cleanly and frames the right panel and k
 
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_FRAMELESS_DIR: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, ['tests/fixtures/frameless-shell/main.mjs'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, ['tests/fixtures/frameless-shell/main.mjs', ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })

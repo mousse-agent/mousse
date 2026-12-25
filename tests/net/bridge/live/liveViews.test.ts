@@ -144,6 +144,8 @@ function setup(devices: number) {
     const link = fakeLink({ ownerOnCaller: 'owner' as NodeId, callerOnOwner: node, grant: 'grant', endpoint: 'e' })
     inbound.add(link.inbound)
     new EngineHost(link.inbound, {
+      gate: () => undefined,
+      check: () => undefined,
       caller: () => ({ node, grant: 'grant' }) as never,
       revoked: () => new AbortController().signal,
       name: () => 'owner',

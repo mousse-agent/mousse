@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { newestToSendNow } from '../../src/renderer/lib/queuedContent'
+import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
 import type { QueuedMessage, SteerWaitState } from '../../src/shared/types'
 
 /** A message sent at 10:`minute`. */
@@ -9,6 +10,8 @@ const steer = (id: string, minute: number): QueuedMessage => item(id, minute, { 
 const wait = (messageIds: string[], patch: Partial<SteerWaitState> = {}): SteerWaitState =>
   ({ runId: 'run-1', waitRev: 3, messageIds, reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, since: '2026-11-13T10:00:00.000Z', ...patch })
 const agent = { origin: { kind: 'agent', threadId: 't2' } } as Partial<QueuedMessage>
+const guidance = `${forkedReviewPreamble('Cache user lookups', 't2')}\n\n`
+const question = { content: `${guidance}Is the key right?`, origin: { kind: 'agent', threadId: 't2', body: { head: guidance.length, tail: 0 } } } as Partial<QueuedMessage>
 
 type Queue = Parameters<typeof newestToSendNow>[0]
 type Turn = Parameters<typeof newestToSendNow>[1]
@@ -51,7 +54,8 @@ describe('what the steer chord in an empty composer is for', () => {
     ['a workflow command, which no reply takes', { items: [item('a', 1), item('b', 2, { workflowInvocationId: 'w1' })] }, {}, 'a'],
 
     ["an agent's newer message comes after the person's", { items: [item('b', 2, agent), item('a', 1)] }, {}, 'a'],
-    ["an agent's message when nothing of the person's waits", { items: [item('a', 1, agent), item('b', 2, agent)] }, {}, 'b']
+    ["an agent's message when nothing of the person's waits", { items: [item('a', 1, agent), item('b', 2, agent)] }, {}, 'b'],
+    ["the question of a review the person started, which is theirs", { items: [item('a', 1), item('b', 2, question)] }, {}, 'b']
   ])('%s', (_name, queue, turn, expected) => {
     expect(pick(queue, turn)).toBe(expected)
   })

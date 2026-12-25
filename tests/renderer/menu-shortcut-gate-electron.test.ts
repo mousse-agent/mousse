@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 it('keeps registry chords off the native menu in the window and the browser surface, and forwards eligible ones', async () => {
   const temporaryRoot = realpathSync(tmpdir())
@@ -23,7 +24,7 @@ it('keeps registry chords off the native menu in the window and the browser surf
     })
     const env = { ...process.env, MOUSSE_MENU_SHORTCUTS_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-6000) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-6000) })
