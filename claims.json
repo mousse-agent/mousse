@@ -79,18 +79,6 @@
       "expiresAt": "2026-12-25T09:17:09.853Z"
     },
     {
-      "task": "mousse/group-info-presence-offline-mention",
-      "session": "pc-edd4ed-2f5513",
-      "machine": "pc-edd4ed",
-      "branch": "mousse/group-info-presence-offline-mention",
-      "paths": [
-        "src/mms/groups/bots/GroupBotRunner.ts",
-        "src/renderer/components/groups"
-      ],
-      "claimedAt": "2026-12-25T06:52:50.903Z",
-      "expiresAt": "2026-12-25T08:52:50.903Z"
-    },
-    {
       "task": "new-profile-opens",
       "session": "pc-0db3bc-6c7edd",
       "machine": "pc-0db3bc",
