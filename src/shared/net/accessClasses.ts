@@ -1,64 +1,55 @@
 import { botMethodAccess } from '../bots/personal/methodTable'
+import type { LiveKind } from '../bridge/live'
+import { THREAD_VIEW_STREAM_METHOD } from '../bridge/routed'
 import { ACCESS_LOWER_METHOD } from './local'
+import type { TunnelKind } from './tunnel'
 
 /**
- * What a call or stream from another device of the user's list does on this computer, as the receiver's per-device
- * switches see it. Every remote method another device can call here (every family: routed, the Bridge remote API,
- * the hub, bots, lists, speech and Net's own) and every stream kind has one class. A test reads the methods a real
- * daemon registers (`tests/net/bridge/routed/accessClasses.test.ts`) and fails on one with no class, or a row here that
- * names none, so a new method is classed when it is added.
+ * What a call or stream from another device of the user's list does on this computer. Everything another device can open
+ * here has a name and one class, and the gate (`mms/access/PersonAccess.ts`) decides by it from the receiver's per-device
+ * switches. What has no class can't be opened. A test opens everything a real daemon serves
+ * (`tests/access/gate.test.ts`), so a new name is classed when it is added.
  *
+ * - `handshake`: knowing each other and asking for access. Passes for a blocked device too.
  * - `view`: reads threads, lists and what a transcript already shows, and the connection's own traffic. Passes for
  *   every device this computer serves.
  * - `bots_use`: a bot's chat, its replies, questions, held actions and pictures, its memory read; runs within the bot's
  *   own permissions. `bots_full`: makes a bot or sets one up (its name, look, permissions and asks, memory edits,
- *   schedules, pause). Both are the `level` of their `BOT_METHODS` row, held to the device's bot level here and each
- *   bot's Devices choice in `remoteBotMethods`' one wrapper; no thread switch governs them.
+ *   schedules, pause). Both follow the device's bot level here; which bot it reaches is each bot's Devices choice.
  * - `speech`: dictation and read-aloud for any message, on this computer's speech models. Passes for every device this
  *   computer serves, View and chat included; it never follows bot access.
  * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects
  *   and automations; and reads that expose the computer's files (Files, Git, review).
- * - `terminal`: opens, reads or types into a terminal (the device's terminal switch governs it).
+ * - `terminal`: opens, reads or types into a terminal (the device's terminal switch governs it). `ports`: a browser
+ *   connection to a server here, for a device that may work on threads and open terminals.
  * - `editor`: an editor connection or its folder (the device's editor switch governs it).
- * - `update`: installs an update of Mousse here, which stops every turn and the service. Only a device with Full
- *   control that is not blocked reaches it (`checkNodePolicy`), whatever its grant says.
+ * - `update`: installs an update of Mousse here, which stops every turn and the service. Only for Full control.
  * - `devices_view`: reads this computer's Settings → Devices (no keys, addresses or routes). Passes for every device
  *   this computer serves. `devices_full`: changes it (access rows, Block, Remove, "Let my other devices work here"):
- *   only a device with Full control that is not blocked (`checkNodePolicy`, and `DevicesHost` again).
+ *   only for Full control (`DevicesHost` checks again after any wait).
  *
- * "Work on threads from this device" off (`net_node_policy.work`) refuses `work` in every family, with the reason
- * `work_off`. Kept apart from the rows of `ROUTED_METHODS` and keyed by the Net method name.
+ * "Let my other devices work here" off refuses every `routed.` name.
  */
-export const ACCESS_CLASSES = ['view', 'bots_use', 'bots_full', 'speech', 'work', 'terminal', 'editor', 'update', 'devices_view', 'devices_full'] as const
+export const ACCESS_CLASSES = ['handshake', 'view', 'bots_use', 'bots_full', 'speech', 'work', 'terminal', 'ports', 'editor', 'update', 'devices_view', 'devices_full'] as const
 export type AccessClass = (typeof ACCESS_CLASSES)[number]
 
 const routed = (classes: Record<string, AccessClass>): Record<string, AccessClass> =>
   Object.fromEntries(Object.entries(classes).map(([name, value]) => [`routed.${name}`, value]))
 
-/** Every remote method by its Net name. A routed row is `routed.<row>`; the phone API's rows keep their bare names. */
-export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freeze({
-  // ---------------------------------------------------------------- Net itself
-  'net.info': 'view',
+/** What only the older networking carries. */
+const OLD_NETWORK: Readonly<Record<string, AccessClass>> = {
   'net.direct.endpoints': 'view',
-  // What this computer lets the caller do here: the caller's own access, read back.
-  'bridge.access.mine': 'view',
-  // The caller takes away some of that access itself (`DevicesHost.lower`).
-  [ACCESS_LOWER_METHOD]: 'view',
   // What the account's authority recorded each device of the account is (a phone or a computer).
   'net.nodeKinds': 'view',
   // Moving the keeper role: signed by the user's own keys, and never a thread's or a bot's.
-  'authority.transfer.ready': 'view',
-  'authority.transfer.import': 'view',
-  'authority.transfer.activate': 'view',
-  'authority.transfer.ack': 'view',
-  'authority.transfer.retirement': 'view',
-  // Updating this computer from another one (its status included: a blocked device sees nothing of it).
-  'update.prepare': 'update',
-  'update.status': 'update',
-  'update.install': 'update',
-  'update.cancel': 'update',
-
-  // ---------------------------------------------------------------- the Bridge remote API (phones)
+  'authority.transfer.ready': 'handshake',
+  'authority.transfer.import': 'handshake',
+  'authority.transfer.activate': 'handshake',
+  'authority.transfer.ack': 'handshake',
+  'authority.transfer.retirement': 'handshake',
+  // Its answer names a folder and opens nothing, so it is told with the editor switch off too.
+  'routed.editor.folder': 'view',
+  // The phone API's rows, by their bare names.
   'projects.list': 'view',
   'projects.match': 'view',
   'threads.list': 'view',
@@ -105,6 +96,23 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'queue.remove': 'work',
   'queue.reorder': 'work',
   'queue.promoteToSteer': 'work',
+}
+
+/** The methods of both networks. A routed row is `routed.<row>`. */
+const METHODS: Readonly<Record<string, AccessClass>> = {
+  // ---------------------------------------------------------------- Net itself
+  'net.info': 'handshake',
+  // What this computer lets the caller do here: the caller's own access, read back.
+  'bridge.access.mine': 'handshake',
+  // The caller takes away some of that access itself (`DevicesHost.lower`).
+  [ACCESS_LOWER_METHOD]: 'handshake',
+  // Updating this computer from another one (its status included: a blocked device sees nothing of it).
+  'update.prepare': 'update',
+  'update.status': 'update',
+  'update.install': 'update',
+  'update.cancel': 'update',
+
+  // ---------------------------------------------------------------- speech
   // Dictation and read-aloud for any message, a bot's included: runs nothing on a thread.
   'speech.options': 'speech',
   'speech.choose': 'speech',
@@ -235,8 +243,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'files.search': 'work',
     'files.grep': 'work',
     'editor.folder': 'editor',
-    // Asks a person here to turn editor connections on; it changes nothing by itself.
-    'editor.ask': 'editor',
+    // Asks a person here to turn editor connections on, so it works while they are off; it changes nothing by itself.
+    'editor.ask': 'view',
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
     'pty.agentRead': 'terminal',
@@ -431,7 +439,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.local.setModel': 'work',
     'providers.local.checkTools': 'work',
     // Settings → Devices of this computer, from another one: viewing it passes for any device this computer serves;
-    // changing it needs Full control (`checkNodePolicy`), checked again by `DevicesHost` after any wait.
+    // changing it needs Full control, checked again by `DevicesHost` after any wait.
     'devices.read': 'devices_view',
     'devices.let': 'devices_full',
     'devices.policy': 'devices_full',
@@ -439,11 +447,54 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'devices.remove': 'devices_full',
     'devices.workOnThreads': 'devices_full'
   })
+}
+
+/** Every remote method by its Net name, on either network. */
+export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freeze({ ...OLD_NETWORK, ...METHODS })
+
+/** The name of a live view, by its subject. */
+export const VIEW_NAMES: Readonly<Record<LiveKind, string>> = {
+  lists: 'routed.view.lists',
+  thread: 'routed.view.thread',
+  terminal: 'routed.view.terminal',
+  bots: 'bots.view.bots',
+  bot: 'bots.view.bot'
+}
+/** The name of a tunnel, by its kind. */
+export const TUNNEL_NAMES: Readonly<Record<TunnelKind, string>> = {
+  ssh: 'routed.editor.open',
+  'ssh.check': 'routed.editor.check',
+  loopback: 'routed.browser.open'
+}
+/** Watching a bot's browser. */
+export const BOT_BROWSER_WATCH = 'bots.browser.stream'
+
+const EDITOR_TUNNELS: Readonly<Record<string, AccessClass>> = {
+  [TUNNEL_NAMES.ssh]: 'editor',
+  [TUNNEL_NAMES['ssh.check']]: 'editor'
+}
+/** What opens over the engine without being a method. */
+const ENGINE_STREAMS: Readonly<Record<string, AccessClass>> = {
+  // The exchange in which two computers say what each lets the other do, and ask for more.
+  'access.open': 'handshake',
+  'access.state': 'handshake',
+  'access.watch': 'handshake',
+  pairback: 'handshake',
+  [VIEW_NAMES.lists]: 'view',
+  [VIEW_NAMES.thread]: 'view',
+  [VIEW_NAMES.terminal]: 'terminal',
+  [VIEW_NAMES.bots]: 'bots_use',
+  [VIEW_NAMES.bot]: 'bots_use',
+  [THREAD_VIEW_STREAM_METHOD]: 'view',
+  [BOT_BROWSER_WATCH]: 'bots_use',
+  [TUNNEL_NAMES.loopback]: 'ports',
+  ...EDITOR_TUNNELS
+}
+
+/** The older networking (`net`), or the engine. */
+export type AccessNetwork = 'net' | 'engine'
+/** Everything another device can open here, by the network it comes over. */
+export const REACHABLE: Readonly<Record<AccessNetwork, Readonly<Record<string, AccessClass>>>> = Object.freeze({
+  net: Object.freeze({ ...METHODS, ...EDITOR_TUNNELS, ...OLD_NETWORK }),
+  engine: Object.freeze({ ...METHODS, ...ENGINE_STREAMS })
 })
-
-/** A method with no class counts as work: a device that may only view threads never reaches it. */
-export const methodAccess = (method: string): AccessClass =>
-  Object.hasOwn(METHOD_ACCESS, method) ? METHOD_ACCESS[method]! : 'work'
-
-/** The classes "Work on threads from this device" governs: off, each is refused. Bot access is not among them. */
-export const needsWork = (access: AccessClass): boolean => access === 'work'

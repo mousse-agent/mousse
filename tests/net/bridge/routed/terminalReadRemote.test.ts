@@ -52,7 +52,7 @@ afterEach(() => {
 /** A thread on the caller with a live run, and its agent's `terminal_read`. */
 async function caller(options: { localOnly?: boolean } = {}) {
   const thread = t.caller.threads.createThread(`Caller ${++seq}`, undefined, undefined, { permissionMode: 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('caller run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)

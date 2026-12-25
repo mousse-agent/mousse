@@ -1,3 +1,4 @@
+import type { Starter } from '../accessByPerson'
 import type {
   AgentApprovalPolicy,
   AgentBrowserMode,
@@ -211,6 +212,8 @@ export interface AgentExecutionRequest {
   input?: string
   runId?: string
   source?: AgentExecutionSource
+  /** Who started it. */
+  starter: Starter
   signal?: AbortSignal
   /** A caller may lower definition limits, but cannot raise them. */
   budget?: Partial<AgentExecutionBudget>

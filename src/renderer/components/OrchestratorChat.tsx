@@ -1503,7 +1503,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           enqueuedAt: new Date().toISOString(),
           order: Number.MAX_SAFE_INTEGER,
           ...(request.steer ? { intent: 'steer' as const, state: 'steering' as const } : { intent: 'normal' as const, state: 'pending' as const }),
-          source: 'gui'
+          source: 'gui',
+          starter: 'local'
         }])
       } else if (options?.preparingQueueId) {
         setOptimisticQueueItems((current) => current.filter((item) => item.id !== options.preparingQueueId))
@@ -2255,7 +2256,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         preparingQueueId = id
         setOptimisticQueueItems((current) => [...current, {
           id, threadId: activeThreadId, content, mode: skillMode ?? chatMode, enqueuedAt: at,
-          order: Number.MAX_SAFE_INTEGER, intent: 'normal', state: 'pending', source: 'gui'
+          order: Number.MAX_SAFE_INTEGER, intent: 'normal', state: 'pending', source: 'gui', starter: 'local'
         }])
       } else {
         firstPrompt = { id, at, taken: false }

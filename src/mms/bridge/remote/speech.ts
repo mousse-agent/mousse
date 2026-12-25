@@ -30,11 +30,11 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.configure]: { capability: 'chat', mutating: true },
   // A recording is held in memory only, and its bytes say where they go: asking or sending again changes nothing, and
   // neither the calls (several a second) nor what was said is written to disk.
-  [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false, ephemeral: true },
-  [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false, ephemeral: true },
+  [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false },
+  [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
-} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
+} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/

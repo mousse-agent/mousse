@@ -98,7 +98,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
       expect(f!.store.getReceipt('shared-id')).toMatchObject({ commandKind: 'stop', threadId: 'parent' })
       expect(f!.engine.stopSubtree({ threadId: 'parent', reason: 'user', runId: parent.runId, clientRequestId: 'shared-id' })).toEqual({ ...first, replayed: true })
       expect(f!.engine.stopSubtree({ threadId: 'child-1', reason: 'user', runId: 'run:x', clientRequestId: 'shared-id' })).toMatchObject({ status: 'rejected', reason: 'client_request_id_conflict' })
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 'parent', clientRequestId: 'shared-id', source: 'gui' })
+      const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'parent', clientRequestId: 'shared-id', source: 'gui' })
       expect(sent).toMatchObject({ status: 'rejected', reason: 'client_request_id_conflict' })
     })
 
@@ -132,8 +132,8 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
 
     it('acknowledges every inbox row of the subtree, so no thread is woken after the Stop', async () => {
       const { parent, c } = await tree()
-      f!.engine.inbox.append({ threadId: 'child-1', kind: 'reconcile_notice', payload: { text: 'a note for the subagent' } })
-      f!.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'a note for the parent' } })
+      f!.engine.inbox.append({ starter: 'local', threadId: 'child-1', kind: 'reconcile_notice', payload: { text: 'a note for the subagent' } })
+      f!.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'a note for the parent' } })
       f!.engine.stopSubtree({ threadId: 'parent', reason: 'user' })
       for (const id of ['parent', 'child-1']) expect(f!.engine.inbox.listForThread(id).every((row) => row.status === 'acknowledged')).toBe(true)
       f!.engine.markTerminal(c.childRunId, 'interrupted', { interruptedBy: 'user' })
@@ -159,7 +159,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
     f = delegationFixture()
     const parent = await f.runningRun('parent')
     await f.engine.dispatch({ kind: 'stop', threadId: 'parent', clientRequestId: 'stop-1', runId: parent.runId })
-    f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'news' } })
+    f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'news' } })
     expect(f.reconciler.runOnce().wakes.steers).toEqual([])
     expect(f.outbox.listForRun(parent.runId).filter((effect) => effect.kind === 'turn.steer')).toEqual([])
     f.engine.markTerminal(parent.runId, 'interrupted', { interruptedBy: 'user' })
@@ -170,6 +170,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
     const send = (threadId: string, source: string, clientRequestId: string, delegation?: { parentRunId: string }) =>
       f!.engine.dispatch({
         kind: 'send',
+        starter: 'local',
         threadId,
         clientRequestId,
         source,
@@ -232,7 +233,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
     it('refuses work that starts on behalf of a parent once a Stop came after it was admitted, and never a person\'s send', async () => {
       f = delegationFixture()
       const mkRun = async (threadId: string, source: string) => {
-        const sent = await f!.engine.dispatch({ kind: 'send', threadId, clientRequestId: `${source}:${threadId}`, source })
+        const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `${source}:${threadId}`, source })
         if (sent.status !== 'accepted') throw new Error('send rejected')
         return sent.runId
       }
@@ -266,6 +267,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
       await expect(
         f.engine.dispatch({
           kind: 'send',
+          starter: 'local',
           threadId: child.childThreadId,
           clientRequestId: 'continue-1',
           source: 'delegation',
@@ -280,6 +282,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
       await expect(f.delegate(after.runId, 'spawn')).resolves.toMatchObject({ replayed: false })
       const continued = await f.engine.dispatch({
         kind: 'send',
+        starter: 'local',
         threadId: child.childThreadId,
         clientRequestId: 'continue-2',
         source: 'delegation',
@@ -292,6 +295,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
   describe('questions', () => {
     const question = (threadId: string, childThreadId: string, requestId: string) =>
       f!.engine.inbox.append({
+        starter: 'local',
         threadId,
         kind: 'reconcile_notice',
         payload: { kind: 'child_question', childThreadId, childRunId: null, requestId } satisfies ChildQuestionPayload
@@ -304,7 +308,7 @@ describe('RunEngine.stopSubtree (issue #142)', () => {
       const pending = question('parent', c.childThreadId, 'req-pending')
       const delivered = question('parent', c.childThreadId, 'req-delivered')
       f.engine.inbox.markDelivered([delivered.inboxId], 'effect:gone')
-      const note = f.engine.inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'an ordinary notice' } })
+      const note = f.engine.inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: 'an ordinary notice' } })
       const home = f.profileHome
       f.dispose(true)
       f = delegationFixture({ profileHome: home, pid: 2 })
@@ -495,7 +499,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const s = await scene()
       const start = (title: string) => {
         const thread = s.d.store.createThread(title, undefined, undefined, { started: true, createdByThreadId: s.parentId })
-        const run = s.d.engine.store.createRun({ threadId: thread.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+        const run = s.d.engine.store.createRun({ starter: 'local', threadId: thread.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
         s.d.engine.markStarting(run.runId)
         s.d.engine.markRunning(run.runId)
         return { thread, run }
@@ -520,8 +524,8 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
   it('a queue entry that starts work on behalf of a parent is refused once a Stop raised its thread\'s generation, even one a crash left behind', async () => {
     const s = await scene({ parentBlocks: false, childFinishes: true })
     const orch = s.d.orch as any
-    const item = orch.enqueueForThread(s.childThreadId, { content: 'late notice' }, { source: 'steer-late' })
-    const human = orch.enqueueForThread(s.childThreadId, { content: 'a person wrote this' }, { source: 'gui' })
+    const item = orch.enqueueForThread(s.childThreadId, { content: 'late notice' }, { starter: 'local', source: 'steer-late' })
+    const human = orch.enqueueForThread(s.childThreadId, { content: 'a person wrote this' }, { starter: 'local', source: 'gui' })
     expect(item.stopGeneration).toBe(0)
     expect(human.stopGeneration).toBeUndefined()
     // A Stop whose queue clean-up never ran: the generation is raised, the entries are still there.
@@ -599,9 +603,9 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       // (admitted before the Stop), the internal entry a steer falls back to when its run cannot be created, and one a person queued that names no run
       // (the composer's queue).
       const typed = await s.d.orch.send('typed to the worker', false, { threadId: s.childThreadId, source: 'gui', clientRequestId: 'typed', awaitMode: 'ack' })
-      const late = orch.enqueueForThread(s.childThreadId, { content: 'late notice' }, { source: 'steer-late' })
-      const internal = orch.enqueueForThread(s.childThreadId, { content: 'internal follow-up' }, { source: 'steer-followup', internal: true })
-      const nameless = orch.enqueueForThread(s.childThreadId, { content: 'no run' }, { source: 'remote' })
+      const late = orch.enqueueForThread(s.childThreadId, { content: 'late notice' }, { starter: 'local', source: 'steer-late' })
+      const internal = orch.enqueueForThread(s.childThreadId, { content: 'internal follow-up' }, { starter: 'local', source: 'steer-followup', internal: true })
+      const nameless = orch.enqueueForThread(s.childThreadId, { content: 'no run' }, { starter: 'local', source: 'remote' })
       const ids = () => s.d.engine.queue.list(s.childThreadId).map((item) => item.id).sort()
       expect(ids()).toEqual([typed.queueItem!.id, late.id, internal.id, nameless.id].sort())
       await s.d.orch.stopThread(s.parentId, 'user')
@@ -645,7 +649,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       await waitFor(() => s.terminal(s.parentRunId), 'the parent to end its turn')
       // Nothing drains the queue until the test says so.
       vi.spyOn(s.d.orch as any, 'scheduleQueueDrain').mockImplementation(() => undefined)
-      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests')).toBe(true)
+      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       s.gate.child.resolve()
       await waitFor(() => s.d.engine.listRuns(s.childThreadId).some((run) => run.source === 'steer-followup'), 'the follow-up run to be queued')
       const followUp = s.d.engine.listRuns(s.childThreadId).find((run) => run.source === 'steer-followup')!
@@ -701,7 +705,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
           atTerminalWrite.push(s.d.engine.delegations.get(delegationId)!.status)
       })
       // The steer reaches the subagent's live turn, which ends without ever reading it.
-      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests')).toBe(true)
+      expect(s.d.orch.steerThread(s.childThreadId, 'please also check the tests', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       s.gate.child.resolve()
       await waitFor(() => s.terminal(s.delegation.childRunId), 'the subagent\'s first turn to end')
       expect(atTerminalWrite).toEqual(['running'])

@@ -282,7 +282,7 @@ describe('profile drain and durable scheduler ownership', () => {
     const host = main.getInstallationHost()!, bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
     const services = await host.getProfileServices(bob.id)
     const thread = services.threads.createThread('Held')
-    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'r-1', source: 'gui' })
+    const sent = await services.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'r-1', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     const { runId } = sent
     const wait = services.runOwnedRequest('runs.wait', () => dispatchMethod({ mms: services } as never, 'runs.wait', { threadId: thread.id, runId }))

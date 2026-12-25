@@ -1131,11 +1131,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.resolve': read('project', ['projectId', 'reference'], KEYS, { required: ['reference'] }),
 
   // ---------------------------------------------------------------- Settings → Devices of the owner
-  // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations, and the
-  // caller's own level there. Each change is one owner operation with the row revision it saw and, for a change that
-  // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
-  // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
-  'devices.read': read('computer', [], KEYS),
+  // Its devices, what each may do there and, with Full control, how each is connected: never its keys, addresses,
+  // SSH records or invitations. And the caller's own level there. `devices.read` 2: each device once, with its link.
+  // Each change is one owner operation with the row revision it saw and, for a change that ends the caller's own
+  // Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to change, any other
+  // row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'devices.read': read('computer', [], KEYS, { version: 2 }),
   'devices.let': write('computer', ['device', 'access', 'revision', 'clientRequestId'], KEYS, {
     required: ['device', 'access', 'revision']
   }),
@@ -1383,17 +1384,18 @@ export interface RoutedPaged {
   sha256: string
 }
 export type RoutedPagedReply = { ok: true; paged: RoutedPaged }
-export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply => {
-  if (!value || typeof value !== 'object') return false
-  const reply = value as { ok?: unknown; paged?: Partial<RoutedPaged> }
+/** Whether an answer says where its pages are: the phone API's, which has no `ok`, or a routed one. */
+export const isPagedAnswer = (value: unknown): value is { paged: RoutedPaged } => {
+  const paged = (value as { paged?: Partial<RoutedPaged> } | null | undefined)?.paged
   return (
-    reply.ok === true &&
-    typeof reply.paged?.id === 'string' &&
-    Number.isSafeInteger(reply.paged.bytes) &&
-    Number.isSafeInteger(reply.paged.pages) &&
-    typeof reply.paged.sha256 === 'string'
+    typeof paged?.id === 'string' &&
+    Number.isSafeInteger(paged.bytes) &&
+    Number.isSafeInteger(paged.pages) &&
+    typeof paged.sha256 === 'string'
   )
 }
+export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
+  isPagedAnswer(value) && (value as { ok?: unknown }).ok === true
 
 /**
  * A paged reply read whole on the bulk lane: `mousse.blob` with `{ t: 'reply', id }` (the paged reply's `id`) answers

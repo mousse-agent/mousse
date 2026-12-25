@@ -98,7 +98,7 @@ describe('definitions through the gateway', () => {
 
   function request(resolved: ResolvedAgentDefinition, threadId: string, extra: Partial<AgentExecutionRequest> = {}): AgentExecutionRequest {
     return {
-      profileId, resolved, threadId, projectPath: work, input: 'review the work', source: 'editor',
+      profileId, resolved, threadId, projectPath: work, input: 'review the work', source: 'editor', starter: 'local',
       host: { workspaceRoots: [work], ...extra.host },
       context: { profileId, threadId, definitionId: resolved.definitionId, history: [], selectedFiles: [], memory: { scope: resolved.settings.memory.scope, entries: [] } },
       ...extra

@@ -469,7 +469,7 @@ describe('who may start one', () => {
       const owner = await chat('Watch the build', 'owner')
       await finish(f, owner.payload, 'completed', { text: 'OK.' })
       const ownerTools = [...owner.prepared.policy.tools!.allow!].sort()
-      if (idempotencyKey.startsWith('wake:')) f.store.insertReminder({ id: 'w1', botId, dueAt: f.store.now(), text: 'Follow up.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, chain: 1 })
+      if (idempotencyKey.startsWith('wake:')) f.store.insertReminder({ starter: 'local', id: 'w1', botId, dueAt: f.store.now(), text: 'Follow up.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, chain: 1 })
       // The id names the activation's scratch folder: no `:` in it, which Windows refuses in a folder name.
       const id = `test-${idempotencyKey.replaceAll(':', '-')}`
       f.store.insertActivation({ ...owner.activation, id, idempotencyKey, status: 'queued' }, {})

@@ -157,7 +157,7 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       restart('update')
       const [continuation] = continuationOf(cut)
       // A person's send whose turn the worker had not claimed yet when the person quit.
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 'u', clientRequestId: 'send-u', source: 'gui' })
+      const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'u', clientRequestId: 'send-u', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       f!.outbox.enqueue({ threadId: 'u', runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: 'u', input: 'hello' } })
       const report = restart('quit')
@@ -234,7 +234,7 @@ describe('a restart carries on the work it cut off (SPEC §12.9)', () => {
       boot()
       const done = await f!.runningRun('bg')
       f!.engine.markTerminal(done.runId, 'completed')
-      const later = f!.store.createRun({ threadId: 'bg', source: 'mcp', clientRequestId: 'later' })
+      const later = f!.store.createRun({ starter: 'local', threadId: 'bg', source: 'mcp', clientRequestId: 'later' })
       f!.engine.markTerminal(later.runId, 'cancelled', { interruptedBy: 'user', ...(joined ? { joinedRunId: done.runId } : {}) })
       f!.engine.backgroundWork.record('bg', [{ id: 'task-1', kind: 'shell', description: 'Run the tests', command: 'npm test' }])
       restart('update')

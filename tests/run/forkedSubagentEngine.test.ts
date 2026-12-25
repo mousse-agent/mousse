@@ -133,7 +133,7 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     })
     f.finish(review.childRunId, 'first review')
     // The person asks the review more from its side panel.
-    const sent = await f.engine.dispatch({ kind: 'send', threadId: review.childThreadId, clientRequestId: 'side-panel-1', source: 'gui' })
+    const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: review.childThreadId, clientRequestId: 'side-panel-1', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     const followUp = f.engine.delegations.listForChildThread(review.childThreadId).find((task) => task.childRunId === sent.runId)!
     expect(followUp.delegationId.startsWith(DIRECT_FORK_DELEGATION_PREFIX)).toBe(true)
@@ -154,7 +154,7 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     })
     let round = 0
     const again = async (text: string) => {
-      const sent = await fx.engine.dispatch({ kind: 'send', threadId: review.childThreadId, clientRequestId: `round-${++round}`, source: 'gui' })
+      const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: review.childThreadId, clientRequestId: `round-${++round}`, source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       fx.finish(sent.runId, text)
     }

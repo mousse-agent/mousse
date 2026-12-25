@@ -53,7 +53,7 @@ describe('RunEngine', () => {
   }
 
   const send = (engine: RunEngine, threadId: string, clientRequestId: string) =>
-    engine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
+    engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId, source: 'gui' })
 
   it('replays a duplicate clientRequestId without writing anything', async () => {
     const { store, engine, events } = open()
@@ -90,13 +90,13 @@ describe('RunEngine', () => {
     const { store, engine } = open()
     await send(engine, 't1', 'req-1')
     const stale = await engine.dispatch(
-      { kind: 'send', threadId: 't1', clientRequestId: 'req-2', source: 'gui' },
+      { kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'req-2', source: 'gui' },
       { expectedSequence: 0 }
     )
     expect(stale).toEqual({ status: 'rejected', reason: 'stale_sequence', sequence: 1 })
     expect(store.getReceipt('req-2')).toBeNull()
     const fresh = await engine.dispatch(
-      { kind: 'send', threadId: 't1', clientRequestId: 'req-2', source: 'gui' },
+      { kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'req-2', source: 'gui' },
       { expectedSequence: 1 }
     )
     expect(fresh.status).toBe('accepted')
@@ -291,7 +291,7 @@ describe('RunEngine', () => {
       return sent.runId
     }
     const continueFrom = (engine: RunEngine, threadId: string, from: string, extra: { acknowledgeUncertain?: boolean } = {}) =>
-      engine.dispatch({ kind: 'send', threadId, clientRequestId: `continue:${from}`, source: 'gui', continuationOfRunId: from, ...extra })
+      engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `continue:${from}`, source: 'gui', continuationOfRunId: from, ...extra })
 
     it.each([
       ['an unknown run', async () => 'run:missing', 'continuation_not_found'],
@@ -434,7 +434,7 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
     const stale: string[] = []
     const pass = setInterval(() => stale.push(...reconciler.runOnce().staleRuns), 10)
     try {
-      const { runId, result } = await engine.runLocalAction({ threadId: 't', source: 'undo' }, async () => {
+      const { runId, result } = await engine.runLocalAction({ starter: 'local', threadId: 't', source: 'undo' }, async () => {
         await new Promise((resolve) => setTimeout(resolve, 3 * heartbeatMs))
         return 'restored'
       })
@@ -448,7 +448,7 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
 
   it('keeps a terminal state something else wrote while the action ran', async () => {
     const { engine } = setup(10_000)
-    const { runId, result } = await engine.runLocalAction({ threadId: 't', source: 'revert' }, async (run) => {
+    const { runId, result } = await engine.runLocalAction({ starter: 'local', threadId: 't', source: 'revert' }, async (run) => {
       engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'provider', error: 'no terminal event' })
       return 'done'
     })
@@ -456,7 +456,7 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
     expect(engine.getRun(runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'provider' } })
     // A failing action whose run already ended still rethrows its own error.
     await expect(
-      engine.runLocalAction({ threadId: 't', source: 'undo' }, async (run) => {
+      engine.runLocalAction({ starter: 'local', threadId: 't', source: 'undo' }, async (run) => {
         engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'provider' })
         throw new Error('git failed')
       })
@@ -466,11 +466,11 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
   it('runs the gate under the thread mutex before the run exists; a gated action creates no run (M6)', async () => {
     const { engine } = setup(10_000)
     const order: string[] = []
-    const gated = engine.runLocalAction({ threadId: 't', source: 'undo' }, async () => 'never', {
+    const gated = engine.runLocalAction({ starter: 'local', threadId: 't', source: 'undo' }, async () => 'never', {
       gate: () => {
         order.push('gate')
         // A send racing the gate waits for the mutex: it cannot start a run in between.
-        void engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'racing-send', source: 'gui' }).then(() => order.push('send'))
+        void engine.dispatch({ kind: 'send', starter: 'local', threadId: 't', clientRequestId: 'racing-send', source: 'gui' }).then(() => order.push('send'))
         expect(engine.listRuns('t')).toEqual([])
         throw new Error('shared')
       }
@@ -482,7 +482,7 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
     // An ungated action records its outcome on the completed run.
     engine.markStarting(engine.listRuns('t')[0].runId)
     engine.markTerminal(engine.listRuns('t')[0].runId, 'completed')
-    const { runId } = await engine.runLocalAction({ threadId: 't', source: 'undo' }, async () => 'ok', { gate: () => undefined, outcome: { undoStrategy: 'checkpoint' } })
+    const { runId } = await engine.runLocalAction({ starter: 'local', threadId: 't', source: 'undo' }, async () => 'ok', { gate: () => undefined, outcome: { undoStrategy: 'checkpoint' } })
     expect(engine.getRun(runId)).toMatchObject({ status: 'completed', outcome: { undoStrategy: 'checkpoint' } })
   })
 })
@@ -525,7 +525,7 @@ describe('RunEngine pause (SPEC §5)', () => {
   }
   const resumeEffects = (runId: string) => f!.outbox.listForRun(runId).filter((effect) => effect.kind === 'run.resume')
   const sendFrom = (threadId: string, clientRequestId: string, source: string, continuationOfRunId?: string) =>
-    f!.engine.dispatch({ kind: 'send', threadId, clientRequestId, source, ...(continuationOfRunId ? { continuationOfRunId } : {}) })
+    f!.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId, source, ...(continuationOfRunId ? { continuationOfRunId } : {}) })
 
   it('pauseRun moves a running run to paused with its attempt interrupted and a timer at the reset', async () => {
     fixture()
@@ -580,7 +580,7 @@ describe('RunEngine pause (SPEC §5)', () => {
     f!.engine.markRunning(queued.runId)
     f!.engine.pauseRun({ runId: queued.runId, pause: pauseOf() })
     // A second run cannot be paused beside the first: `getPausedRun` allows one per thread.
-    const other = f!.store.createRun({ threadId: 't1', source: 'gui' })
+    const other = f!.store.createRun({ starter: 'local', threadId: 't1', source: 'gui' })
     f!.store.casRunStatus({ runId: other.runId, expectedEpoch: 0, status: 'running' })
     expect(reasonOf(() => f!.engine.pauseRun({ runId: other.runId, pause: pauseOf() }))).toBe('conflict')
   })
@@ -810,7 +810,7 @@ describe('RunEngine pause (SPEC §5)', () => {
       fixture()
       const run = await paused()
 
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 't1', clientRequestId: 'message-1', source: 'gui', queueBehindPause: true })
+      const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'message-1', source: 'gui', queueBehindPause: true })
 
       expect(sent).toEqual({ status: 'accepted', runId: 'run:thread:t1:ordinal:2', sequence: expect.any(Number), replayed: false, heldByPause: { runId: run.runId } })
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
@@ -818,10 +818,10 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(f!.store.getRun('run:thread:t1:ordinal:2')).toMatchObject({ status: 'queued', source: 'gui' })
       expect(resumeEffects(run.runId).map((effect) => effect.status)).toEqual(['pending'])
       // A retry replays the receipt, heldByPause included, and writes nothing.
-      expect(await f!.engine.dispatch({ kind: 'send', threadId: 't1', clientRequestId: 'message-1', source: 'gui', queueBehindPause: true })).toEqual({ ...sent, replayed: true })
+      expect(await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'message-1', source: 'gui', queueBehindPause: true })).toEqual({ ...sent, replayed: true })
       // On a thread that is not paused the flag changes nothing.
       f!.engine.endPause(run.runId, 'cancel')
-      const later = await f!.engine.dispatch({ kind: 'send', threadId: 't1', clientRequestId: 'message-2', source: 'gui', queueBehindPause: true })
+      const later = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'message-2', source: 'gui', queueBehindPause: true })
       expect(later).toEqual({ status: 'accepted', runId: 'run:thread:t1:ordinal:3', sequence: expect.any(Number), replayed: false })
     })
 
@@ -829,7 +829,7 @@ describe('RunEngine pause (SPEC §5)', () => {
       fixture()
       const run = await paused()
 
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 't1', clientRequestId: 'follow-up-1', source: 'gui', refuseWhilePaused: true })
+      const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 't1', clientRequestId: 'follow-up-1', source: 'gui', refuseWhilePaused: true })
 
       expect(sent).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
       expect(f!.store.getRun(run.runId)!.status).toBe('paused')
@@ -931,6 +931,7 @@ describe('RunEngine pause (SPEC §5)', () => {
 
       const result = await f!.engine.dispatch({
         kind: 'send',
+        starter: 'local',
         threadId: 'child-1',
         clientRequestId: 'delegation:follow-up',
         source: 'delegation',
@@ -966,7 +967,7 @@ describe('RunEngine pause (SPEC §5)', () => {
     it('a scheduled run (a webhook-triggered one too) is refused like work on the thread\'s behalf: it never ends a pause', async () => {
       fixture()
       const first = await f!.runningRun('t1')
-      const scheduled = f!.store.createRun({ threadId: 't1', source: 'schedule' })
+      const scheduled = f!.store.createRun({ starter: 'local', threadId: 't1', source: 'schedule' })
       f!.engine.pauseRun({ runId: first.runId, pause: pauseOf(), resumeAt: UNTIL })
 
       expect(reasonOf(() => f!.engine.markStarting(scheduled.runId))).toBe('conflict')

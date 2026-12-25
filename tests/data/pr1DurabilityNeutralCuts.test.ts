@@ -27,7 +27,7 @@ describe('PR 1 durability-neutral hot-path cuts', () => {
     try {
       const store = new RunStore(db)
       const outbox = new EffectOutbox(store)
-      const run = store.createRun({ threadId: 't1', source: 'user' })
+      const run = store.createRun({ starter: 'local', threadId: 't1', source: 'user' })
       outbox.enqueue({ threadId: 't1', runId: run.runId, kind: 'turn.start', payload: { ok: true } })
 
       const plan = db

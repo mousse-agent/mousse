@@ -53,6 +53,7 @@ export function createScheduledAgentRunner(deps: {
       projectPath: input.workspaceRoot,
       input: input.prompt,
       source: 'schedule',
+      starter: input.starter,
       host,
       context: { profileId: deps.services.profileId, threadId: input.threadId, definitionId: input.definitionId, history: [], selectedFiles: [], memory: { scope: resolved.settings.memory.scope, entries: [] } },
       signal: input.signal

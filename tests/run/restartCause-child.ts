@@ -21,7 +21,7 @@ async function main(): Promise<void> {
   const store = new RunStore(new ProfileDatabase({ profileHome }))
   const engine = new RunEngine({ store })
   engine.reconcileOnBoot()
-  const sent = await engine.dispatch({ kind: 'send', threadId: 'thread-1', clientRequestId: 'req-1', source: 'gui' })
+  const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'thread-1', clientRequestId: 'req-1', source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   engine.markStarting(sent.runId)
   engine.markRunning(sent.runId)

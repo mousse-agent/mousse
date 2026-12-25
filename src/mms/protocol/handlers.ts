@@ -75,7 +75,7 @@ import { AppError, createErrorProvider, knownAppError } from '../../shared/error
 import type { DiscardedCopy, GitOperationHandle, StatusReadOptions } from '../git/GitService'
 import { agentWorksIn, changeFolder, refuseWhileAgentWorks } from '../git/agentFolders'
 import { listClaimedQueue, listVisibleQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
-import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
+import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage, type TurnSender } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import { GoalError } from '../orchestrator/threadGoals'
@@ -140,7 +140,7 @@ import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/a
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
-import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
+import { connectionIsLocal, listedProjectsFor, listedThreadsFor, starterOfCaller } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { otherComputersSee } from '../data/localOnlyThreads'
 import { isSideChatThread } from '../../shared/threadLineage'
@@ -390,7 +390,7 @@ async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnTy
     if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
     return bot
   }
-  const { pick } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const { pick } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual' } })
   const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, policy: REPRESENTATIVE_BOT_POLICY })
   const bot = definition()
   if ('problem' in resolved && pick) {
@@ -558,10 +558,11 @@ function sentFromOf(ctx: HandlerContext): { node: string } | undefined {
 }
 
 /** Only the authenticated local GUI and CLI connections can stamp local sends. */
-function turnSenderOf(ctx: HandlerContext): { sentFrom?: { node: string }; localSender?: true } {
+function turnSenderOf(ctx: HandlerContext): TurnSender {
+  const starter = starterOfCaller(ctx.connection)
   const sentFrom = sentFromOf(ctx)
-  if (sentFrom) return { sentFrom }
-  return connectionIsLocal(ctx.connection) ? { localSender: true } : {}
+  if (sentFrom) return { starter, sentFrom }
+  return connectionIsLocal(ctx.connection) ? { starter, localSender: true } : { starter }
 }
 
 /** Records on the thread that its latest message came from another computer (a routed call), without moving it in the sidebar. */
@@ -734,7 +735,7 @@ async function localActionRun<T>(
   const busy = new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
   if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
   try {
-    return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, options)
+    return await ctx.mms.runEngine.runLocalAction({ threadId, source, starter: starterOfCaller(ctx.connection) }, action, options)
   } catch (error) {
     if (error instanceof CommandRejection && error.reason === 'thread_busy') throw busy
     throw error
@@ -788,7 +789,7 @@ async function prepareChatInput(ctx: HandlerContext, threadId: string, input: Or
   if (!bridge || !ctx.connection) return buildSendInput(input.content, input.mode, input.images)
   // A workflow typed on a thread runs under that thread's mode (#338).
   const prepared = await bridge.prepare(threadId, { ...input, requestId: asOptionalString(raw.requestId, 64) }, isPerson(ctx.connection) ? 'gui' : 'cli',
-    ctx.mms.orchestrator.workflowPermissionMode(threadId))
+    starterOfCaller(ctx.connection), ctx.mms.orchestrator.workflowPermissionMode(threadId))
   if (prepared.workflowInvocationId) {
     // A workflow's steps run under the workflow's own policy, not under the permission mode of a turn, so a
     // device's limit cannot bind them. Until workflows have a permission mode, a /workflow command typed on
@@ -2609,7 +2610,7 @@ function finishMeeting(ctx: HandlerContext, id: string) {
     const { segments } = meetings.get(id)
     atomicWriteFileSync(path, segments.map(segment => JSON.stringify(segment) + '\n').join(''), { mode: 0o600 })
     const prompt = MEETING_NOTES_PROMPT + '\n\n' + formatAttachedFilesMarker([{ name, path }])
-    await orchestrator.send(prompt, false, { threadId, clientRequestId, source: 'meeting-notes', awaitMode: 'ack', localSender: true })
+    await orchestrator.send(prompt, false, { threadId, clientRequestId, source: 'meeting-notes', awaitMode: 'ack', starter: 'local', localSender: true })
     return threadId
   })
 }
@@ -3297,7 +3298,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.', { threadId })
       }
       try {
-        const outcome = await ctx.mms.orchestrator.compactConversationContext(threadId, focus)
+        const outcome = await ctx.mms.orchestrator.compactConversationContext(threadId, starterOfCaller(ctx.connection), focus)
         return { outcome }
       } catch (error) {
         if (error instanceof CommandRejection && error.reason === 'thread_busy') {
@@ -3595,8 +3596,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...common,
           messages: withNewestImages(page?.messages ?? []),
           ...(page?.earlier ? { earlier: page.earlier } : {}),
-          queue: withTranscript ? withImageBudget(listVisibleQueue(items)) : [],
-          claimed: withImageBudget(listClaimedQueue(items).filter((item) => !item.internal)),
+          queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listVisibleQueue(items))) : [],
+          claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(items).filter((item) => !item.internal))),
           connectionFailed: rt.connectionFailed,
           ...(page ? { seq: page.seq, epoch: page.epoch } : {})
         }
@@ -3615,7 +3616,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
-        claimed: withImageBudget(listClaimedQueue(session.queue).filter((item) => !item.internal)),
+        claimed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, listClaimedQueue(session.queue).filter((item) => !item.internal))),
         connectionFailed: session.failedConnectionRequest !== null || rt.connectionFailed,
         ...(position ?? {})
       }
@@ -4237,7 +4238,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       try {
         // From another computer (a routed call): every turn the goal starts runs at no more than that device's limit here.
-        return ctx.mms.orchestrator.threadGoal(threadId, action, text, deviceLimit(ctx))
+        return ctx.mms.orchestrator.threadGoal(threadId, action, starterOfCaller(ctx.connection), text, deviceLimit(ctx))
       } catch (error) {
         if (error instanceof GoalError) throw new DomainRpcError(error.code === 'not_found' ? 'thread_not_found' : error.code === 'invalid' ? 'invalid_params' : 'conflict', error.message, { threadId })
         throw error
@@ -4354,7 +4355,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         { source, clientRequestId: asOptionalString(p.requestId, 64), ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.edit': {
       const p = isObject(params) ? params : {}
@@ -4369,7 +4370,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
-      return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
+      return { item: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [item]))[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.reorder': {
       const p = isObject(params) ? params : {}
@@ -4397,7 +4398,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
         throw new DomainRpcError('queue_item_not_found', 'Queued message was not found or is no longer removable.')
       }
-      return { outcome: 'removed', removed: withImageBudget([removed])[0] }
+      return { outcome: 'removed', removed: withImageBudget(ctx.mms.orchestrator.queueAsShown(threadId, [removed]))[0] }
     }
     case 'queue.promoteToSteer': {
       const p = isObject(params) ? params : {}
@@ -4574,7 +4575,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(excerpt ? { excerpt } : {}),
         ...(readOnly !== undefined ? { readOnly } : {}),
         ...(clientRequestId ? { clientRequestId } : {})
-      }))
+      }, starterOfCaller(ctx.connection)))
     }
     case 'subagents.attachTakeaway': {
       // A subagent's takeaway for its parent: delivered once with the parent's next sent message, never blocking its queue.
@@ -4972,6 +4973,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const job = withPermissionRefusals(() => ctx.mms.scheduled.createJob({
         ...input,
         permissionCeiling,
+        starter: starterOfCaller(ctx.connection),
         ...(checked.selection ? { selection: checked.selection } : {}),
         ...(checked.threadId ? { threadId: checked.threadId } : {})
       }))
@@ -4991,9 +4993,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         try {
           // On or off is Pause and Resume, as for any automation; the rest is the bot's own edit.
           const { enabled, ...rest } = patch
-          let job = Object.values(rest).some((value) => value !== undefined) ? ctx.mms.botSchedules.update(existing, rest) : existing
+          let job = Object.values(rest).some((value) => value !== undefined) ? ctx.mms.botSchedules.update(existing, rest, starterOfCaller(ctx.connection)) : existing
           if (enabled === false) job = ctx.mms.scheduled.pauseJob(id) ?? job
-          if (enabled === true) job = ctx.mms.scheduled.resumeJob(id) ?? job
+          if (enabled === true) job = ctx.mms.scheduled.resumeJob(id, starterOfCaller(ctx.connection)) ?? job
           return { job, jobs: ctx.mms.scheduled.listJobs() }
         } catch (error) {
           if (error instanceof BotScheduleError) throw jobRefused(error.message)
@@ -5045,6 +5047,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return after
       }
       const job = withPermissionRefusals(() => ctx.mms.scheduled.updateJob(id, {
+        // Turning it off alone leaves it whose it was.
+        ...(patch.enabled === false && Object.keys(patch).length === 1 ? {} : { starter: starterOfCaller(ctx.connection) }),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
         ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
@@ -5102,7 +5106,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const id = asString(p.id, 'id', 256)
       refuseOtherComputersJob(id)
       refuseAboveDeviceLimit(ctx, ctx.mms.scheduled.getJob(id))
-      const job = ctx.mms.scheduled.resumeJob(id)
+      const job = ctx.mms.scheduled.resumeJob(id, starterOfCaller(ctx.connection))
       // A watch that ended meanwhile (a Stop on the thread) starts again for it.
       if (job?.trigger?.threadEvent) ctx.mms.syncThreadEventWatch(job.trigger.threadEvent.threadId)
       return { job, jobs: ctx.mms.scheduled.listJobs() }
@@ -5116,7 +5120,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const refusal = current ? runNowRefusal(current) : undefined
       if (refusal) throw jobRefused(refusal)
       refuseAboveDeviceLimit(ctx, current)
-      const job = ctx.mms.scheduled.triggerJob(id)
+      const job = ctx.mms.scheduled.triggerJob(id, starterOfCaller(ctx.connection))
       // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
       if (job) ctx.mms.scheduled.wake()
       return { job, jobs: ctx.mms.scheduled.listJobs() }
@@ -5144,7 +5148,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const id = asString(p.id, 'id', 256)
       const days = p.days === undefined ? undefined : asBoundedInt(p.days, 'days', { min: 1, max: 365 })
-      const job = ctx.mms.scheduled.extendJob(id, days)
+      const job = ctx.mms.scheduled.extendJob(id, starterOfCaller(ctx.connection), days)
       if (!job) throw jobRefused(`Job not found: ${id}`)
       return { job, jobs: ctx.mms.scheduled.listJobs() }
     }

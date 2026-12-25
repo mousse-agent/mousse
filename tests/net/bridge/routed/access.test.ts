@@ -46,27 +46,29 @@ async function authority() {
   return { a, self, join }
 }
 
+/** Names the gate knows, of rows only the Bridge serves: here a stand-in does. */
+const READ = 'routed.threads.list'
+const TERMINAL = 'routed.pty.list'
+const WRITE = 'routed.threads.rename'
+const NUMBERED = 'routed.pty.write'
+
 /** A routed row of every shape the checks tell apart, each answering with its own name. */
 function registerRows(a: NetService) {
   const rpc = a.runtime().rpc
-  for (const [name, extra] of [
-    ['read', {}],
-    ['terminal', { needsTerminal: true }]
+  for (const [name, method] of [
+    ['read', READ],
+    ['terminal', TERMINAL]
   ] as const)
     rpc.register({
-      method: `routed.test.${name}`,
-      family: 'routed',
+      method,
       capability: 'read',
       requires: ['settings'],
-      ...extra,
       mutating: false,
-      ephemeral: true,
       handle: async () => ({ row: name })
     })
   let writes = 0
   rpc.register({
-    method: 'routed.test.write',
-    family: 'routed',
+    method: WRITE,
     capability: 'write',
     requires: ['settings'],
     mutating: true,
@@ -102,10 +104,10 @@ describe('who may call a routed method', () => {
     await a.request('bridge.workOnThreads', { enabled: true })
     const computer = await join(await inviteText(a), 'laptop')
     const phone = await join(await inviteText(a, { caps: ['read', 'chat', 'write'] }), 'pocket')
-    expect(await call(computer.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-    expect(await refusedWith(call(phone.net, a, 'routed.test.read'))).toBe('capability')
+    expect(await call(computer.net, a, READ)).toEqual({ row: 'read' })
+    expect(await refusedWith(call(phone.net, a, READ))).toBe('capability')
     // Neither the phone's reads nor its writes get through, and no write ran.
-    expect(await refusedWith(call(phone.net, a, 'routed.test.write', 'w-1'))).toBe('capability')
+    expect(await refusedWith(call(phone.net, a, WRITE, 'w-1'))).toBe('capability')
   }, 60_000)
 
   it('is allowed while the owner switch is on, which is the default, and refused once it is off', async () => {
@@ -113,18 +115,18 @@ describe('who may call a routed method', () => {
     registerRows(a)
     const laptop = await join(await inviteText(a), 'laptop')
     expect(a.status().workOnThreads).toBe(true)
-    expect(await call(laptop.net, a, 'routed.test.read')).toBeDefined()
+    expect(await call(laptop.net, a, READ)).toBeDefined()
     // Off, then on again: the choice is kept, and nothing else changes it.
     await a.request('bridge.workOnThreads', { enabled: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.read'))).toBe('setting_off')
+    expect(await refusedWith(call(laptop.net, a, READ))).toBe('setting_off')
     expect(await a.request('bridge.workOnThreads', { enabled: true })).toEqual({ enabled: true })
     expect(a.status().workOnThreads).toBe(true)
     const written = newId('rpc')
-    expect(await call(laptop.net, a, 'routed.test.write', 'w-1', written)).toEqual({ writes: 1 })
+    expect(await call(laptop.net, a, WRITE, 'w-1', written)).toEqual({ writes: 1 })
 
     // Turning it off is a kill switch: the next call, and the result of an earlier one, are refused.
     await a.request('bridge.workOnThreads', { enabled: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.read'))).toBe('setting_off')
+    expect(await refusedWith(call(laptop.net, a, READ))).toBe('setting_off')
     expect(
       await refusedWith(
         laptop.net
@@ -140,12 +142,12 @@ describe('who may call a routed method', () => {
     registerRows(a)
     await a.request('bridge.workOnThreads', { enabled: true })
     const laptop = await join(await inviteText(a), 'laptop')
-    expect(await call(laptop.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.terminal'))).toBe('terminal_off')
+    expect(await call(laptop.net, a, READ)).toEqual({ row: 'read' })
+    expect(await refusedWith(call(laptop.net, a, TERMINAL))).toBe('terminal_off')
     await a.request('bridge.policy', { node: laptop.node, terminal: true })
-    expect(await call(laptop.net, a, 'routed.test.terminal')).toEqual({ row: 'terminal' })
+    expect(await call(laptop.net, a, TERMINAL)).toEqual({ row: 'terminal' })
     await a.request('bridge.policy', { node: laptop.node, terminal: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.terminal'))).toBe('terminal_off')
+    expect(await refusedWith(call(laptop.net, a, TERMINAL))).toBe('terminal_off')
   }, 60_000)
 
   it('keeps the setting across a restart', async () => {
@@ -185,15 +187,13 @@ describe('who may call a routed method', () => {
     expect(routed).not.toHaveProperty('browser.view.files')
   }, 60_000)
 
-  it('runs a numbered change outside the ledger, behind the same checks, and refuses one that is not routed', async () => {
+  it('runs a numbered change outside the ledger, behind the same checks, and refuses one that takes uploads or changes nothing', async () => {
     const { a, join } = await authority()
     const applied: number[] = []
     a.runtime().rpc.register({
-      method: 'routed.test.numbered',
-      family: 'routed',
+      method: NUMBERED,
       capability: 'write',
       requires: ['settings'],
-      needsTerminal: true,
       mutating: true,
       sequenced: true,
       handle: async (params) => {
@@ -207,7 +207,7 @@ describe('who may call a routed method', () => {
       laptop.net
         .session(a.runtime().identity.self()!.node)
         .rpc(
-          'routed.test.numbered',
+          NUMBERED,
           { seq },
           { id: newId('rpc'), ...(idem ? { idem } : {}), deadlineMs: 5000 }
         )
@@ -233,14 +233,12 @@ describe('who may call a routed method', () => {
     expect(await refusedWith(send(6))).toBe('setting_off')
     expect(applied).toEqual([1, 2, 3])
 
-    // Only a routed change without uploads can be numbered instead of recorded.
+    // Only a change without uploads can be numbered instead of recorded.
     const rpc = a.runtime().rpc
     const base = { capability: 'write' as const, handle: async () => ({}) }
     for (const method of [
-      { ...base, method: 'test.numbered.plain', mutating: true, sequenced: true },
-      { ...base, method: 'routed.test.numbered.read', family: 'routed' as const, mutating: false, sequenced: true },
-      { ...base, method: 'routed.test.numbered.ephemeral', family: 'routed' as const, mutating: true, ephemeral: true, sequenced: true },
-      { ...base, method: 'routed.test.numbered.upload', family: 'routed' as const, mutating: true, uploadEnabled: true, sequenced: true }
+      { ...base, method: 'routed.test.numbered.read', mutating: false, sequenced: true },
+      { ...base, method: 'routed.test.numbered.upload', mutating: true, uploadEnabled: true, sequenced: true }
     ])
       expect(() => rpc.register(method), method.method).toThrow(
         expect.objectContaining({ code: 'bad_request' })

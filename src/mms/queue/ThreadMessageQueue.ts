@@ -11,6 +11,7 @@ import type {
   QueuedMessageState,
   ThreadSetupFailure
 } from '../../shared/types'
+import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
@@ -32,6 +33,7 @@ export interface EnqueueMessageInput {
   /** The paused run this item continues (`QueuedMessage.continuationOfRunId`). */
   continuationOfRunId?: string
   threadId: string
+  starter: Starter
   content: string
   workflowInvocationId?: string
   mode?: ChatMode
@@ -347,6 +349,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
     out.push({
       id: item.id,
       threadId: item.threadId,
+      starter: readStarter(item.starter),
       content: item.content,
       workflowInvocationId: item.workflowInvocationId,
       mode: item.mode !== undefined ? normalizeChatMode(item.mode) : undefined,
@@ -363,6 +366,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
       internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
+      ...(typeof item.taskRunId === 'string' && item.taskRunId ? { taskRunId: item.taskRunId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
       ...(item.agentFirst === true ? { agentFirst: true as const } : {}),
       ...(inboxIds ? { inboxIds } : {}),
@@ -467,6 +471,7 @@ export function enqueueMessage(
   const item: QueuedMessage = {
     id: input.id || uuidv4(),
     threadId: input.threadId,
+    starter: input.starter,
     content: input.content,
     workflowInvocationId: input.workflowInvocationId,
     mode: input.mode !== undefined ? normalizeChatMode(input.mode) : undefined,
@@ -606,6 +611,8 @@ export interface QueuedMessagePatch {
   permissionMode?: PermissionMode
   /** The edited text has no known sender. */
   clearSender?: true
+  /** Who edited it: the message is theirs now. */
+  starter: Starter
   /** The computer the edit came from: the text is theirs now. */
   sentFrom?: QueuedMessage['sentFrom']
   /**
@@ -655,6 +662,7 @@ export function editQueuedMessage(
   const item: QueuedMessage = {
     ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : original),
     content,
+    starter: patch.starter,
     ...(patch.mode !== undefined ? { mode: normalizeChatMode(patch.mode) } : {}),
     ...(patch.origin ? { origin: patch.origin } : {}),
     ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
@@ -911,6 +919,8 @@ export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): 
 /** A settle notice to deliver through a thread's queue (`mergeSettleNotice`). */
 export interface SettleNoticeInput {
   threadId: string
+  /** Who started the work the notice is about. */
+  starter: Starter
   item: SettleNoticeItem
   /** What the model reads for this notice. */
   text: string
@@ -950,6 +960,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
   if (!waiting) {
     const made = enqueueMessage(items, {
       threadId: input.threadId,
+      starter: input.starter,
       content: input.text,
       mode: input.mode,
       source: SETTLE_NOTICE_SOURCE,
@@ -965,6 +976,7 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
   const { heldNotice: _held, ...rest } = waiting
   const joined: QueuedMessage = {
     ...rest,
+    starter: commonStarter([waiting.starter, input.starter]),
     content: `${waiting.content}\n\n${input.text}`,
     internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],

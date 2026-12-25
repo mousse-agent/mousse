@@ -20,7 +20,7 @@ import { isWebUrl } from '../../../shared/nativeBrowser'
 import type { TabControl, TabControls } from '../../browser/TabControl'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
+import { toWireError, type Channel } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { engineLimits } from '../../netEngine/limits'
 
@@ -1083,15 +1083,9 @@ export class LegacyBrowsers {
 
   // ---------------------------------------------------------------- the live view (`mousse.botview`)
 
-  /** A view's stream another device opened (the engine checked its pairing; each watch checks the scope's access). */
-  accept(device: LegacyDevice, stream: EngineStream): void {
-    const channel = new Channel(stream)
-    channel.onMessage(this.attach(device, channel))
-  }
-
   /**
-   * A view's stream whose first message the engine already read (a thread's watch rides a `mousse.rpc` stream): answers
-   * the listener for its messages, that first one included.
+   * A view's stream another device opened, whose first message the engine already read (it passed the gate): answers the
+   * listener for its messages, that first one included. Each watch checks the scope's access.
    */
   attach(device: LegacyDevice, channel: Channel): (message: EngineMessage) => void {
     const node = this.seen(device)
@@ -1467,30 +1461,27 @@ export class LegacyBotBrowsers extends LegacyBrowsers {
     /** Whether the bot is there; throws when it is not. */
     bot(botId: string): void
     reach?: Pick<BotReachPort, 'level' | 'canReach'> & Partial<Pick<BotReachPort, 'onChange'>>
-    /** A device this computer blocked: Off here, whatever its bot level says. */
-    blocked?(node: string): boolean
     computer?(): string
     now?(): number
     lingerMs?: number
     framesKept?: number
   }) {
-    const { bot, reach, blocked, ...rest } = options
-    super({ ...rest, scope: botScope({ bot, ...(reach ? { reach } : {}), ...(blocked ? { blocked } : {}) }) })
+    const { bot, reach, ...rest } = options
+    super({ ...rest, scope: botScope({ bot, ...(reach ? { reach } : {}) }) })
   }
 }
 
 /** Watching needs Use and the bot within the device's reach, holds Full; a bot that is not there answers alike. */
-function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[0], 'bot' | 'reach' | 'blocked'>): LegacyScope {
+function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[0], 'bot' | 'reach'>): LegacyScope {
   const level = (node: string): BotLevel => {
     try {
-      if (options.blocked?.(node)) return 'off'
       return options.reach?.level(node) ?? 'full'
     } catch {
       return 'off'
     }
   }
   const allowed = (node: string, botId: string, wanted: 'use' | 'full'): boolean => {
-    if (!options.reach) return !options.blocked?.(node)
+    if (!options.reach) return true
     return botLevelReaches(level(node), wanted) && options.reach.canReach(botId, node)
   }
   const present = (botId: string): boolean => {

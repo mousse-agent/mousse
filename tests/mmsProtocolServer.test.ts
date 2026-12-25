@@ -398,7 +398,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // Pre-emit an event into the ring before subscribe.
     const thread = mms.threads.createThread('SubRace')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'before-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'before-sub', { starter: 'local' })
 
     await vi.waitFor(() => {
       // Wait until server has sequenced at least one event (via ring) — subscribe will replay.
@@ -409,14 +409,14 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // before replay for the handshake.
     const subP = client.subscribe(0)
     // Event emitted around subscribe response boundary.
-    mms.orchestrator.enqueueForThread(thread.id, 'around-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'around-sub', { starter: 'local' })
     const sub = await subP
     expect(typeof sub.sequence).toBe('number')
     expect(delivered.some((event) => event.replay === true)).toBe(true)
 
     // Consumers must distinguish profile history from new events so replay does
     // not repeat completion sounds and notifications on every profile switch.
-    mms.orchestrator.enqueueForThread(thread.id, 'after-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'after-sub', { starter: 'local' })
     await vi.waitFor(() => {
       expect(delivered.some((event) => event.replay === false && event.seq > sub.sequence)).toBe(true)
     })
@@ -581,7 +581,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // Bump sequence
     const thread = mms.threads.createThread('Inst')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'bump')
+    mms.orchestrator.enqueueForThread(thread.id, 'bump', { starter: 'local' })
     await vi.waitFor(() => expect(client.lastKnownSequence).toBeGreaterThan(0))
     const seqBefore = client.lastKnownSequence
     await client.close()
@@ -651,7 +651,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     const thread = mms.threads.createThread('Flood')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
     for (let i = 0; i < 200; i++) {
-      mms.orchestrator.enqueueForThread(thread.id, `flood-${i}`)
+      mms.orchestrator.enqueueForThread(thread.id, `flood-${i}`, { starter: 'local' })
     }
 
     // MMS still serves a healthy client
@@ -1283,7 +1283,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
 
     const thread = mms.threads.createThread('Proto')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'hello-queue')
+    mms.orchestrator.enqueueForThread(thread.id, 'hello-queue', { starter: 'local' })
 
     await vi.waitFor(() => {
       expect(events.length).toBeGreaterThan(0)
@@ -1341,7 +1341,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()
     const thread = mms.threads.createThread('Only looked at')
-    mms.orchestrator.enqueueForThread(thread.id, { content: 'waiting' }, { source: 'gui' })
+    mms.orchestrator.enqueueForThread(thread.id, { content: 'waiting' }, { starter: 'local', source: 'gui' })
     mms.orchestrator.markThreadRestored(thread.id)
     expect(mms.orchestrator.hasSession(thread.id)).toBe(false)
     const queue = await client.request<{ items: { content: string }[] }>('queue.list', { threadId: thread.id })
@@ -1357,8 +1357,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
     mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
-    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
-    const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
+    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { starter: 'local', source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
+    const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { starter: 'local', source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })
     const first = await list()
     expect(first).toMatchObject({ open: true, claimed: [], revision: expect.stringMatching(/^[0-9a-f]{16}$/) })

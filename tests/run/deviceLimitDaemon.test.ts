@@ -77,7 +77,7 @@ describe('turns from another computer', () => {
 
   it('runs a steer the turn never reads at the device limit, not at the thread’s Full access', async () => {
     const { gate, thread, followUps, modeOf } = await holdingThread()
-    expect(daemon!.orch.steerThreadOrEnqueue(thread.id, 'device text', { source: 'gui', permissionMode: 'ask' })).toMatchObject({ steered: true })
+    expect(daemon!.orch.steerThreadOrEnqueue(thread.id, 'device text', { starter: 'local', source: 'gui', permissionMode: 'ask' })).toMatchObject({ steered: true })
     gate.resolve()
     await waitFor(() => followUps().some((run) => run.status === 'completed'), 'the follow-up turn to finish')
     // A device's steer is saved as a queue item, so the turn that never read it hands it back to the queue, and it runs

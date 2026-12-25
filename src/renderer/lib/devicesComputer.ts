@@ -75,6 +75,19 @@ export type DevicesWriteState =
   | { kind: 'refused'; why: string }
   | { kind: 'uncertain'; requestId: string; method: RemoteDevicesWrite; params: Record<string, unknown>; denied?: true }
 
+/** Its answer with the times in it moved from that computer's clock to this one's. */
+function onThisClock(view: RemoteDevicesView, now: number): RemoteDevicesView {
+  const ahead = now - view.now
+  const devices = view.devices.map((device) => ({
+    ...device,
+    ...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt + ahead }),
+    ...(device.link?.directMisses
+      ? { link: { ...device.link, directMisses: device.link.directMisses.map((miss) => ({ ...miss, at: miss.at + ahead })) } }
+      : {})
+  }))
+  return { ...view, now, devices }
+}
+
 /** The calls of another computer's Devices page. */
 export function devicesApi(node: string) {
   return {
@@ -146,7 +159,7 @@ export function readRemoteDevices(node: string, fresh = false): Promise<void> {
         const revision = useComputerProjectsStore.getState().lists[node]?.devices
         dispatch(node, { type: 'read' })
         try {
-          const view = await devicesApi(node).read()
+          const view = onThisClock(await devicesApi(node).read(), Date.now())
           update(node, (held) => ({ ...held, revision, state: nextRemoteDevices(held.state, { type: 'answered', view }) }))
         } catch (error) {
           dispatch(node, { type: 'failed', failure: failureOf(error) })
