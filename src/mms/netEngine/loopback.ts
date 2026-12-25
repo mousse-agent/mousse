@@ -326,7 +326,7 @@ export class LoopbackTunnels implements SessionTunnelPort {
   /**
    * Opens a tunnel to `target` on the loopback of the computer at the other end of `link`. Rejects with a `TunnelError`:
    * `unsupported` when that computer's hello did not say `loopback-tunnel` (nothing is sent to it then), `offline`,
-   * `timeout`, `cancelled`, or that computer's refusal (`terminal_off`, `no_server`, `blocked`...).
+   * `timeout`, `cancelled`, or that computer's refusal (`capability`, `no_server`, `blocked`...).
    */
   async open(link: LoopbackLink, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
     if (!isPort(target.port) || (target.host !== undefined && !isLoopbackHost(target.host)))

@@ -53,10 +53,8 @@ import { isHostKey } from './sshConfig'
  * tunnel therefore cannot become an open proxy.
  *
  * **It is shell access.** An SSH login on that server is a shell as the user. So a tunnel follows the rules
- * of a terminal (docs/net/threat-model.md): the device needs "Works on threads", must not be blocked, the
- * owner's switch for other computers must be on, and its own switch, "Editor connections from this device",
- * must be on (off by default). The same checks run again, on every change, for every live tunnel: a block,
- * the switch going off, the owner's switch going off, a lost grant, a revoke and Net being turned off end
+ * of a terminal (docs/net/threat-model.md): the device's person needs Full. It is asked again on every change,
+ * for every live tunnel: a person put below Full, a lost grant, a revoke and Net being turned off end
  * every tunnel of the device at once. Each open and each end is audited, with the bytes that went each way
  * and the path.
  */
@@ -463,7 +461,7 @@ export interface ClientTunnel {
   transport?: string
   /**
    * Resolves when the tunnel is over, with why (`closed` for an ordinary end, `offline` when the session was
-   * lost, or the other computer's reason: `blocked`, `editor_off`...). The stream itself only ends.
+   * lost, or the other computer's reason: `blocked`, `limit`...). The stream itself only ends.
    */
   closed: Promise<TunnelFailure>
   close(): void

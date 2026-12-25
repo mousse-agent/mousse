@@ -3,6 +3,7 @@
  * clean-up is finished at start for a device blocked while Bridge was off or before a restart.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { peopleOf } from '../../../access/people'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -21,21 +22,22 @@ describe('the turns a device causes', () => {
       requestId: 'left-1'
     })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
-    // The block is written straight to the table: no change event, as when Bridge was off or the daemon restarted.
+    // Off is written straight to the table and nothing hears of it, as when Bridge was off or the daemon restarted.
+    t.may('full')
+    vi.spyOn(t.insideOwner.routes as unknown as { cleanUp(node: string): void }, 'cleanUp').mockImplementationOnce(() => undefined)
     t.owner.net
       .runtime()
-      .db.database.prepare(
-        'INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,created_at) VALUES(?,1,?,0,?) ON CONFLICT(node) DO UPDATE SET blocked=1'
-      )
-      .run(t.callerNode, 'accept_edits', Date.now())
+      .db.database.prepare("UPDATE net_person SET level='off' WHERE id=?")
+      .run(peopleOf(t.owner).personOf(t.callerNode).id)
+    peopleOf(t.owner).reread()
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
-    t.insideOwner.routes.cleanUpBlockedDevices()
+    t.insideOwner.routes.cleanUpBelowFull()
     await t.insideOwner.routes.cleanedUp()
     // A thread the device left nothing in is not opened to find that out.
     expect(t.owner.orchestrator.hasSession(other.id)).toBe(false)
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(0)
     // Again: nothing is left to do and nothing fails.
-    t.insideOwner.routes.cleanUpBlockedDevices()
+    t.insideOwner.routes.cleanUpBelowFull()
     await expect(t.insideOwner.routes.cleanedUp()).resolves.toBeUndefined()
     vi.restoreAllMocks()
   }, 120_000)

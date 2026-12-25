@@ -42,7 +42,7 @@ export interface RemoteRoute {
 
 /**
  * Why an editor connection to a computer cannot be used right now: the fixed reasons of the tunnel
- * (`offline`, `editor_off`, `no_ssh_server`, `host_untrusted`...), and what a sign-in check found after the
+ * (`offline`, `blocked`, `no_ssh_server`, `host_untrusted`...), and what a sign-in check found after the
  * tunnel itself opened (`key_refused`: the computer's SSH server did not accept this computer's key;
  * `ssh_failed`: it failed in another way).
  */

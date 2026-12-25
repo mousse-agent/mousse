@@ -26,7 +26,6 @@ import { NOT_DELIVERED_TEXT } from '../../../../src/mms/bots/chat/BotChatService
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { classifyRoutedMethod } from '../../../../src/shared/bridge/routed'
 import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
-import { NET_LOCAL_METHODS } from '../../../../src/shared/net/local'
 import { BOTS_FOR_DEVICE_METHODS, BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
 import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
@@ -332,9 +331,6 @@ describe('who changes it', () => {
       expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain(method)
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
-    // The device switch is a Devices limit: local to this computer, never routed, not callable by a device.
-    expect(NET_LOCAL_METHODS).toContain('bridge.policy')
-    expect(classifyRoutedMethod('bridge.policy')).toMatchObject({ kind: 'local' })
     expect(classifyRoutedMethod('settings.set')).toMatchObject({ kind: 'local' })
     // Whether a bot takes offered messages is this computer's alone: no device sets it, at any bot access.
     expect(BOT_METHODS['bots.devices.offers'].level).toBe('local')

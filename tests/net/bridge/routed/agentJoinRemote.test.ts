@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { PlannedSettleNotice } from '../../../../src/mms/orchestrator/settleNotices'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -25,7 +24,6 @@ import { cleanupAll, cleanups, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let repo: string
 let owner: ReadingAdapter
 let seq = 0
@@ -67,7 +65,6 @@ const portOf = (): RemoteComputersPort => callerOrch().remoteComputers
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
   git(path, 'commit', '-q', '--allow-empty', '-m', 'root')
@@ -88,7 +85,6 @@ beforeEach(() => {
   const pi = piAdapter(() => 'answer')
   owner = new ReadingAdapter(pi.driver, pi.capabilities, () => 'Built with it.')
   t.owner.orchestrator.setHarness(testHarness({ adapters: [owner], profileHome: t.owner.getProfileHomeDir() }))
-  policy.set(t.callerNode, { blocked: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
   delivered = []
   vi.spyOn(callerOrch(), 'executeTurn').mockResolvedValue({ message: '', actions: [] })
   const queue = callerOrch().queueSettleNotice.bind(t.caller.orchestrator)
@@ -172,16 +168,11 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(owner.prompts).toHaveLength(1)
   }, 60_000)
 
-  it.each([
-    ['its own mode', 'ask', 'accept_edits', 'accept_edits', 'ask'],
-    // The agent is in full access here, and that computer lets this one's agents edit at most.
-    ['that computer\'s limit for this device', 'full', 'accept_edits', 'full', 'accept_edits']
-  ] as const)('never joins a reply looser than %s', async (_what, mode, limit, reply, runs) => {
-    policy.set(t.callerNode, { maxPermissionMode: limit })
-    const w = await working({ mode, reply })
+  it('never joins a reply looser than its own mode', async () => {
+    const w = await working({ mode: 'ask', reply: 'accept_edits' })
     const sent = await w.send({ content: 'do more' })
     expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'ceiling_exceeded' })
-    await ranNext(w, sent, runs)
+    await ranNext(w, sent, 'ask')
   }, 60_000)
 
   it('a computer from before this is sent the message as always, and it waits there', async () => {

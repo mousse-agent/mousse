@@ -125,17 +125,17 @@ it('refuses oversized Send before effects but allows Not now', async () => {
   expect(answer).toHaveBeenCalledTimes(1)
 }, 60_000)
 
-// Bot calls do not follow "Work on threads" (#2093), only the block: it is refused before the bot is asked anything.
-it('keeps a block ahead of preflight for Send and Not now', async () => {
+// Off is refused before the bot is asked anything.
+it('keeps Off ahead of preflight for Send and Not now', async () => {
   let checked = 0
   check = () => { checked++ }
   answer.mockClear()
-  await t.policy({ blocked: true })
+  t.may('off')
   try {
-    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'policy_denied' })
+    for (const choice of ['send', 'not_now']) await expect(rpcAnswer(choice)).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'off' } })
     expect(checked).toBe(0)
     expect(answer).not.toHaveBeenCalled()
-  } finally { await t.policy({ blocked: false }) }
+  } finally { t.may('full') }
 }, 60_000)
 
 it('keeps a failure after preflight uncertain', async () => {

@@ -94,26 +94,21 @@ function requireAnswer(
   })
 }
 
-const stops = (running: Running | undefined): boolean =>
-  typeof running === 'object' && running.then === 'stop'
-
-/** Removing a device, and what becomes of the turns it runs here. */
+/** Removing a device, whose turns here stop. */
 export interface DeviceRemoval {
   node: NodeId
   running?: Running
-  /** Its turns stop whatever `running` says. */
-  stopRuns?: boolean
   /** The removal itself. It calls `ask` right before the device is served nothing more: a turn may have begun since. */
   remove: (ask: () => void) => Promise<unknown>
 }
 
 /**
- * Removes a device the way `running` says (`Running`), and takes away what it leaves here (`cleanUpDevice`). Also when
+ * Removes a device, asking first about what it runs here when `running` says so, and takes away what it leaves here (`cleanUpDevice`). Also when
  * the removal has started and could not finish: the device is served nothing from then on.
  */
 export async function removeDevice(
   services: MmsProfileServices,
-  { node, running, stopRuns = stops(running), remove }: DeviceRemoval
+  { node, running, remove }: DeviceRemoval
 ): Promise<void> {
   const nodes = pairingsOf(services, node)
   const ask = (): void => {
@@ -132,6 +127,6 @@ export async function removeDevice(
   await cleanUp()
 
   async function cleanUp(): Promise<void> {
-    for (const each of nodes) await cleanUpDevice(services, each, { runs: stopRuns })
+    for (const each of nodes) await cleanUpDevice(services, each, { runs: true })
   }
 }

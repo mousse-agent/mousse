@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
 import { newId } from '../../../../src/shared/net'
+import { letThem } from '../../../access/people'
 import type { BridgeDispatchInput } from '../../../../src/shared/bridge'
 import { routedOwner } from '../routed/routedFixture'
 import { callerHub, cleanup } from './fixture'
@@ -56,18 +57,17 @@ it('recovers a lost post-effect response after the caller restarts, by asking fo
 
 it('holds a request to what the device may do there, denies invalid local DTOs before effects, and keeps no result once the pairing is removed', async () => {
   const { f, link, hub } = await pair()
-  f.policy.set(f.callerNode, { work: false })
+  letThem(f.people, f.callerNode, 'read')
   expect(
     await executeBridgeHubLocal(hub(), 'bridge.hub.threads', { target: f.targetNode })
-  // Thread lists carry the answering daemon's list version (#819), so a window can drop an older one.
-  ).toEqual({ threads: [], version: { epoch: expect.any(String), seq: expect.any(Number) } })
+  ).toEqual({ threads: [] })
   await expect(
     executeBridgeHubLocal(hub(), 'bridge.hub.send', {
       ref: { nodeId: f.targetNode, entityId: 'thread' },
       content: 'deny',
       options: { id: newId('rpc') }
     })
-  ).rejects.toMatchObject({ code: 'policy_denied', details: { reason: 'work_off' } })
+  ).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'read_only' } })
   await expect(
     executeBridgeHubLocal(hub(), 'bridge.hub.threads', {
       target: f.targetNode,

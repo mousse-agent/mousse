@@ -1,4 +1,4 @@
-import type { RunningAnswer, RunningWork } from '../../../../shared/bridge/workRunning'
+import type { RunningWork } from '../../../../shared/bridge/workRunning'
 import { Modal } from '../../ui/Modal'
 
 /** A removal the computer has not made yet, because the device's threads still run there. */
@@ -6,11 +6,11 @@ export interface RunningAsk {
   /** The device that started them. */
   name: string
   work: RunningWork
-  /** What the person picked; nothing for Cancel, and nothing has changed then. */
-  onChoose: (choice?: RunningAnswer['then']) => void
+  /** Whether to remove it; nothing has changed when not. */
+  onChoose: (remove: boolean) => void
 }
 
-/** What becomes of the threads a device runs here when it is removed. */
+/** Asks before a device is removed whose threads still run here: they stop with it. */
 export function RunningDialog({ ask: { name, work, onChoose } }: { ask: RunningAsk }) {
   const one = work.count === 1
   const it = one ? 'it' : 'them'
@@ -20,20 +20,17 @@ export function RunningDialog({ ask: { name, work, onChoose } }: { ask: RunningA
     <Modal
       open
       title={`${name} is working here`}
-      onClose={() => onChoose()}
+      onClose={() => onChoose(false)}
       footer={
         <>
-          <button type="button" className={button} onClick={() => onChoose()}>
+          <button type="button" className={button} onClick={() => onChoose(false)}>
             Cancel
-          </button>
-          <button type="button" className={button} data-action="finish" onClick={() => onChoose('finish')}>
-            Let {it} finish
           </button>
           <button
             type="button"
             className={`${button} danger-fill`}
             data-action="stop"
-            onClick={() => onChoose('stop')}
+            onClick={() => onChoose(true)}
           >
             Stop {it} and remove
           </button>
@@ -42,7 +39,7 @@ export function RunningDialog({ ask: { name, work, onChoose } }: { ask: RunningA
     >
       <div className="devices-dialog" data-mousse-decision="">
         <p>
-          {which} from {name} {one ? 'is' : 'are'} still running. Stop {it}, or remove {name} and let {it} finish?
+          {which} from {name} {one ? 'is' : 'are'} still running. Removing {name} stops {it}.
         </p>
       </div>
     </Modal>

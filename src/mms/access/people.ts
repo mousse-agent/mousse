@@ -163,7 +163,6 @@ export class PeopleHost {
     try {
       await removeDevice(this.services, {
         node,
-        stopRuns: true,
         remove: (ask) => netEngine.removeDevice(node, () => (this.requireMine(caller), ask()))
       })
     } catch (error) {

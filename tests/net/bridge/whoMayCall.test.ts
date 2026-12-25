@@ -6,13 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
 import type { NodeInviteInput } from '../../../src/mms/net/enrollment/service'
 import { FileKeyStore, NetIdentityService } from '../../../src/mms/net/identity'
-import { NetDatabase } from '../../../src/mms/net/store/database'
-import { SqliteNodePolicy } from '../../../src/mms/net/store/nodePolicy'
 import { encodeEnvelope, parseProtocolJson } from '../../../src/mms/net/sync/codec'
+import { NetDatabase } from '../../../src/mms/net/store/database'
 import { systemClock } from '../../../src/mms/net/clock'
 import type { Clock, StreamAuthority } from '../../../src/mms/net/contracts'
 import { type BlobId, newId, type NodeCapability, type NodeDelegation, type NodeId, type Roster, type Signed, type StoredRecord } from '../../../src/shared/net'
-import type { BridgeNodePolicy } from '../../../src/shared/net/local'
+import { letThem, mine } from '../../access/people'
 import type { Device } from '../../../src/renderer/lib/netDevices'
 import { carriesOwnStreams, ownStream } from '../streamAuthority'
 
@@ -31,7 +30,6 @@ function service(options: Partial<ConstructorParameters<typeof NetService>[0]> =
   cleanups.push(() => net.shutdown())
   return net
 }
-const body = (value: unknown) => (value ?? {}) as Record<string, unknown>
 
 /** An authority that listens, and the helpers to enroll devices into its set. */
 async function authority(options: Partial<ConstructorParameters<typeof NetService>[0]> = {}) {
@@ -42,6 +40,7 @@ async function authority(options: Partial<ConstructorParameters<typeof NetServic
   const join = async (invite: string, name: string) => {
     const device = service()
     const joined = (await device.request('bridge.join', { invite, name })) as { node: NodeId }
+    mine(a.runtime().people, joined.node)
     await vi.waitFor(
       () => expect(a.status().peers).toContainEqual({ node: joined.node, state: 'open' }),
       { timeout: 10_000 }
@@ -68,8 +67,6 @@ describe('which devices work on threads', () => {
       .db.database.prepare('DELETE FROM net_enrollment_kinds WHERE node=?')
       .run(legacy.node)
     expect((await device(legacy.node)).kind).toBe('unknown')
-    // Only the authority's record makes a device a phone: one with no record stays at the computer default.
-    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('accept_edits')
     const grant = { node: legacy.node, caps: ['read', 'chat', 'write', 'settings'] }
     await expect(a.request('bridge.setCaps', grant)).rejects.toMatchObject({ code: 'forbidden' })
     expect((await device(legacy.node)).caps).not.toContain('settings')
@@ -80,15 +77,12 @@ describe('which devices work on threads', () => {
     ).rejects.toMatchObject({ code: 'forbidden' })
     await a.request('bridge.setKind', { node: legacy.node, kind: 'computer' })
     expect((await device(legacy.node)).kind).toBe('computer')
-    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('accept_edits')
     await a.request('bridge.setCaps', grant)
     expect((await device(legacy.node)).caps).toContain('settings')
 
     // Saying it is a phone takes the grant back, and keeps it from coming back.
     await a.request('bridge.setKind', { node: legacy.node, kind: 'phone' })
     expect(await device(legacy.node)).toMatchObject({ kind: 'phone' })
-    // With no saved limit, a device recorded as a phone reads at the phone default.
-    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('full')
     expect((await device(legacy.node)).caps).not.toContain('settings')
     await expect(a.request('bridge.setCaps', grant)).rejects.toMatchObject({ code: 'forbidden' })
     // This computer's own kind is not the owner's to change, and unknown ids are refused.
@@ -262,7 +256,7 @@ describe('a re-signed delegation and a fast authority clock', () => {
   })
 })
 
-describe('blocking a device on a computer', () => {
+describe('a device whose person is Off here', () => {
   function sharedStream(a: NetService, b: NetService) {
     const self = a.runtime().identity.self()!
     const descriptor = ownStream(self.node, self.user, b.runtime().identity.self()!.node)
@@ -305,12 +299,10 @@ describe('blocking a device on a computer', () => {
       .session(a.runtime().identity.self()!.node)
       .rpc(method, {}, { id, ...(idem ? { idem } : {}), deadlineMs: 5000 })
 
-  it('refuses a blocked device on its next call, its stored results, and the phone API, until unblocked', async () => {
+  it('is refused on its next call, its stored results, and the phone API, until they have Full', async () => {
     const { a, join } = await authority()
     const laptop = await join(await inviteText(a), 'laptop')
     const rpc = a.runtime().rpc
-    // A routed method is answered only while the owner's switch is on (it is off by default).
-    await a.request('bridge.workOnThreads', { enabled: true })
     for (const method of ['threads.list', 'routed.threads.list'])
       rpc.register({
         method,
@@ -330,8 +322,7 @@ describe('blocking a device on a computer', () => {
     const written = newId('rpc')
     expect(await call(laptop.net, a, 'threads.rename', 'write-1', written)).toEqual({ effects: 1 })
 
-    const blocked = body(await a.request('bridge.policy', { node: laptop.node, blocked: true }))
-    expect((blocked.policy as BridgeNodePolicy).blocked).toBe(true)
+    letThem(a.runtime().people, laptop.node, 'off')
     await expect(call(laptop.net, a, 'threads.list')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(laptop.net, a, 'routed.threads.list')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(laptop.net, a, 'threads.rename', 'write-2')).rejects.toMatchObject({
@@ -355,11 +346,10 @@ describe('blocking a device on a computer', () => {
     ).toMatchObject({ v: 1 })
     const row = (await a.request('bridge.nodes', {})) as { nodes: Device[] }
     expect(row.nodes.find((entry) => entry.node === laptop.node)).toMatchObject({
-      revoked: false,
-      policy: { blocked: true }
+      revoked: false
     })
 
-    await a.request('bridge.policy', { node: laptop.node, blocked: false })
+    letThem(a.runtime().people, laptop.node, 'full')
     expect(await call(laptop.net, a, 'threads.list')).toEqual({ method: 'threads.list' })
     expect(
       await laptop.net
@@ -368,7 +358,7 @@ describe('blocking a device on a computer', () => {
     ).toEqual({ effects: 1 })
   }, 60_000)
 
-  it('closes the open subscription of a blocked device and refuses a new one, until unblocked', async () => {
+  it('has its open subscription closed and a new one refused, until they have Full', async () => {
     const { a, join } = await authority()
     const laptop = await join(await inviteText(a), 'laptop')
     const stream = sharedStream(a, laptop.net)
@@ -385,7 +375,7 @@ describe('blocking a device on a computer', () => {
     await stream.append(1)
     await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(1))
 
-    await a.request('bridge.policy', { node: laptop.node, blocked: true })
+    letThem(a.runtime().people, laptop.node, 'off')
     await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('forbidden'))
     await stream.append(2)
     expect(received).toHaveBeenCalledTimes(1)
@@ -402,7 +392,7 @@ describe('blocking a device on a computer', () => {
     // Only that stream was refused: the connection, and what rides on it, stays up.
     expect(session().state()).toBe('open')
 
-    await a.request('bridge.policy', { node: laptop.node, blocked: false })
+    letThem(a.runtime().people, laptop.node, 'full')
     const resumed = vi.fn()
     const next = session().subscribe(stream.id, {
       onRecord: resumed,
@@ -411,11 +401,11 @@ describe('blocking a device on a computer', () => {
       onError: vi.fn()
     })
     cleanups.push(() => next.close())
-    // It picks up from where it was: the record it missed while blocked arrives.
+    // It picks up from where it was: the record it missed while Off arrives.
     await vi.waitFor(() => expect(resumed).toHaveBeenCalled())
   }, 60_000)
 
-  it('refuses a blocked device appends and blob downloads, and serves them again after Unblock', async () => {
+  it('is refused appends and blob downloads, and served them again with Full', async () => {
     const authorityStub: StreamAuthority = {
       canRead: () => true,
       append: () => ({ kind: 'stored', epoch: 1, seq: 1, recvTs: Date.now() }),
@@ -475,63 +465,13 @@ describe('blocking a device on a computer', () => {
     expect(await write()).toMatchObject({ epoch: 1, seq: 1 })
     expect(Buffer.from(await session().getBlob(stream.id, blob)).equals(bytes)).toBe(true)
 
-    await a.request('bridge.policy', { node: laptop.node, blocked: true })
+    letThem(a.runtime().people, laptop.node, 'off')
     await expect(write()).rejects.toMatchObject({ code: 'forbidden' })
     await expect(session().getBlob(stream.id, blob)).rejects.toMatchObject({ code: 'forbidden' })
     expect(session().state()).toBe('open')
 
-    await a.request('bridge.policy', { node: laptop.node, blocked: false })
+    letThem(a.runtime().people, laptop.node, 'full')
     expect(await write()).toMatchObject({ epoch: 1, seq: 1 })
     expect(Buffer.from(await session().getBlob(stream.id, blob)).equals(bytes)).toBe(true)
   }, 60_000)
-})
-
-describe('net_node_policy', () => {
-  it('keeps limits across a restart and tells a listener only after the row is stored', () => {
-    const profileDir = directory('net-policy-store-')
-    const node = newId('node')
-    let db = new NetDatabase({ profileDir })
-    let policy = new SqliteNodePolicy(db, systemClock)
-    expect(policy.get(node)).toMatchObject({
-      blocked: false,
-      maxPermissionMode: 'accept_edits',
-      terminal: false,
-      editor: false
-    })
-    const seen: boolean[] = []
-    policy.onChange((event) => seen.push(policy.isBlocked(event.node)))
-    policy.set(node, { blocked: true, terminal: true })
-    expect(seen).toEqual([true])
-    // A change inside a failing transaction is not reported and not kept.
-    expect(() =>
-      db.transaction(() => {
-        policy.set(node, { blocked: false })
-        throw new Error('rolled back')
-      })
-    ).toThrow('rolled back')
-    expect(seen).toEqual([true])
-    expect(policy.isBlocked(node)).toBe(true)
-    db.close()
-
-    db = new NetDatabase({ profileDir })
-    cleanups.push(() => db.close())
-    policy = new SqliteNodePolicy(db, systemClock)
-    // The settings are kept as they were; what applies while blocked is nothing.
-    expect(policy.saved(node)).toMatchObject({ blocked: true, terminal: true })
-    expect(policy.get(node)).toMatchObject({
-      blocked: true,
-      terminal: false,
-      editor: false,
-      work: false,
-      bots: 'off',
-      agentReach: 'none',
-      maxPermissionMode: 'ask'
-    })
-    expect(policy.isBlocked(node)).toBe(true)
-    // A mode this build does not know reads as the strictest one.
-    db.database
-      .prepare("UPDATE net_node_policy SET max_permission_mode='root' WHERE node=?")
-      .run(node)
-    expect(policy.get(node).maxPermissionMode).toBe('ask')
-  })
 })

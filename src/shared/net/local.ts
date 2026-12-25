@@ -499,7 +499,7 @@ export interface EditorSshStatus {
 /**
  * `net.editor.probe { node }`: whether an editor connection to that computer can be opened now. It opens one
  * and closes it at once, so what a refusal says is what the editor's own connection would meet, in the fixed
- * words of the tunnel (`editor_off`, `no_ssh_server`...). Nothing else is sent through it.
+ * words of the tunnel (`blocked`, `no_ssh_server`...). Nothing else is sent through it.
  */
 export type EditorProbeResult =
   | { ok: true; path: TunnelPath; transport?: string }

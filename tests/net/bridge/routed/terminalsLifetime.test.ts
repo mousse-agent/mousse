@@ -1,5 +1,5 @@
 /**
- * How long a device's terminal lives on the owner, and who can see it: Net or Bridge turned off, a block that lands
+ * How long a device's terminal lives on the owner, and who can see it: Net or Bridge turned off, Off that lands
  * while a shell is starting, and what the owner's own windows are told.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
 import { cleanupAll } from './routerFixture'
 import { fakeShells } from './terminalFixture'
+import { letThem } from '../../../access/people'
 import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
@@ -56,7 +57,6 @@ describe('turning Net or Bridge off', () => {
   it('ends every device shell, writes its close row, and leaves a true count behind', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
     const first = await another(o)
     await another(o)
     expect(o.routes.terminals.count(o.f.callerNode)).toBe(2)
@@ -73,7 +73,7 @@ describe('turning Net or Bridge off', () => {
     const again = new OwnerRoutes({
       services: o.f.mms,
       rpc: { register: () => undefined, methods: () => [], dispatch: async () => null, authorizedMethod: () => undefined },
-      policy: o.policy,
+      people: o.f.people,
       audit: o.audit,
       track: (work) => work
     })
@@ -82,23 +82,22 @@ describe('turning Net or Bridge off', () => {
   }, 240_000)
 })
 
-describe('a block that lands while a shell is starting', () => {
-  it('stops the shell as it appears, refuses the call, and never hands it back after Unblock', async () => {
+describe('Off that lands while a shell is starting', () => {
+  it('stops the shell as it appears, refuses the call, and never hands it back once they have Full again', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources, () => {
-      // The owner blocks the device while its shell is being made.
-      o.policy.set(o.f.callerNode, { blocked: true })
+      // The owner turns the device's person Off while its shell is being made.
+      letThem(o.f.people, o.f.callerNode, 'off')
     })
-    o.policy.set(o.f.callerNode, { terminal: true })
     const t = folderThread(o)
     const handle = vi.spyOn(o.f.targetRpc.methodInfo(routedNetMethod('pty.create'))!, 'handle')
-    // A blocked device gets no answer, not even this refusal: only that the outcome is not known.
+    // Somebody who is Off gets no answer, not even this refusal: only that the outcome is not known.
     await expect(create(o, t.id)).rejects.toMatchObject({ code: 'outcome_uncertain' })
     expect(await handle.mock.results[0].value).toMatchObject({ ok: false, error: { code: 'terminal_ended' } })
     expect(spawned[0].pty.killed).toBe(true)
     expect(closes(o)).toEqual([expect.objectContaining({ outcome: expect.stringMatching(/^blocked;/) })])
     expect(o.routes.terminals.count(o.f.callerNode)).toBe(0)
-    o.policy.set(o.f.callerNode, { blocked: false })
+    letThem(o.f.people, o.f.callerNode, 'full')
     expect(o.routes.terminals.heldBy(o.f.callerNode)).toEqual([])
     expect((await o.ok('pty.list', { threadId: t.id })).ptys).toEqual([])
   }, 240_000)

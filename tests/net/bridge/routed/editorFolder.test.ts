@@ -74,7 +74,6 @@ const expected = (path: string) => (windows ? `/${path.replaceAll('\\', '/')}` :
 describe('the folder an editor opens for a thread', () => {
   it('is refused, not answered with the project’s folder, while the thread’s worktree is not ready', async () => {
     const o = await routedOwner()
-    o.policy.set(o.f.callerNode, { editor: true })
     const primary = repo()
     const project = o.f.mms.projects.openProject(primary)
 
@@ -118,7 +117,6 @@ describe('the folder an editor opens for a thread', () => {
 
   it('takes no path, folder or other key from the caller', async () => {
     const o = await routedOwner()
-    o.policy.set(o.f.callerNode, { editor: true })
     const primary = repo()
     const project = o.f.mms.projects.openProject(primary)
     const t = o.thread('Asked', project.id, primary)

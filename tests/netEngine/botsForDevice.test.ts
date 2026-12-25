@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { BotDeviceAccess, BotDevicesView, BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
+import { give, own } from '../access/people'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
 import { readView } from './watchedView'
 
@@ -123,30 +124,7 @@ describe('a bot on every device', () => {
     expect(await again.opens(ids.Shared)).toBe(true)
   }, 90_000)
 
-  it('a device an earlier version kept from every bot is taken out of their lists once, and from then on only the lists say', async () => {
-    const { owner, ids } = await ownerWith('off-owner', { Old: { mode: 'this_computer' }, Every: { mode: 'every_device' }, New: { mode: 'this_computer' } })
-    const laptop = await computer('off-laptop')
-    const { node, host, opens } = await pair(owner, laptop)
-    const all = async () => [await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]
-    owner.mms.botDeviceAccess.set(ids.Old, { mode: 'chosen', nodes: [node] })
-    const policy = owner.mms.net.runtime().policy
-    policy.set(node, { maxPermissionMode: 'full' })
-    // As that version stored it.
-    owner.mms.net.runtime().db.database.prepare("UPDATE net_node_policy SET bots='off' WHERE node=?").run(node)
-    expect(policy.get(node).bots).toBe('off')
-    await expect(opens(ids.Every)).rejects.toMatchObject({ code: 'forbidden' })
-
-    await fabric.restartEngine(owner)
-    await fabric.connect(laptop, host)
-    expect(policy.botsOff()).toEqual([])
-    expect(policy.get(node)).toMatchObject({ bots: 'full', maxPermissionMode: 'full', blocked: false })
-    expect(on(await forDevice(owner, node))).toEqual([])
-    expect(await all()).toEqual([false, false, false])
-    expect(on(await setFor(owner, node, [ids.New]))).toEqual([ids.New])
-    expect(await all()).toEqual([false, false, true])
-  }, 90_000)
-
-  it('refuses a bot or a device that is not there, and a blocked device, with nothing saved', async () => {
+  it('refuses a bot or a device that is not there, and a device that is Off, with nothing saved', async () => {
     const { owner, ids } = await ownerWith('refuse-owner', { Shared: { mode: 'every_device' } })
     const { node } = await pair(owner, await computer('refuse-laptop'))
     const stored = () => readFileSync(owner.mms.botDeviceAccess.path, 'utf8')
@@ -154,7 +132,7 @@ describe('a bot on every device', () => {
     await expect(setFor(owner, node, [ids.Shared, 'bot-ffffffffffff'])).rejects.toMatchObject({ code: 'bot_not_found' })
     await expect(setFor(owner, newId('node') as NodeId, [ids.Shared])).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(forDevice(owner, newId('node') as NodeId)).rejects.toMatchObject({ code: 'invalid_params' })
-    await owner.dispatch('bridge.policy', { node, blocked: true }, true)
+    give(owner, node, 'off')
     await expect(setFor(owner, node, [ids.Shared])).rejects.toMatchObject({ code: 'conflict' })
     expect(on(await forDevice(owner, node))).toEqual([])
     expect(stored()).toBe(before)
@@ -220,25 +198,24 @@ describe('a bot on every device', () => {
     expect(reach.canReach(ids.Picked, laptop.node)).toBe(false)
   }, 60_000)
 
-  it('a device blocked while its own change of a bot\'s devices runs saves nothing from then on', async () => {
+  it('a device turned Off while its own change of a bot\'s devices runs saves nothing from then on', async () => {
     const { owner, ids } = await ownerWith('race-owner', { Shared: { mode: 'every_device' } })
     const laptop = await computer('race-laptop'.padEnd(23, '-'))
     const { node, host } = await pair(owner, laptop)
     const tablet = await pair(owner, await computer('race-tablet'.padEnd(23, '-')))
-    await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'full' }, true)
     const read = owner.mms.botReach!.devices
     let whenBlocked: unknown
     const ran = vi.spyOn(owner.mms.botDeviceAccess, 'set')
-    // The owner blocks it while its call reads the devices.
+    // The owner turns it Off while its call reads the devices.
     vi.spyOn(owner.mms.botReach!, 'devices').mockImplementation(async (prefer) => {
       if (prefer === node && !whenBlocked) {
-        owner.mms.net.runtime().policy.set(node, { blocked: true })
+        give(owner, node, 'off')
         whenBlocked = storedFor(owner, ids.Shared)
       }
       return read(prefer)
     })
     await laptop.mms.netEngine.client(host).rpc('bots.devices.set', { botId: ids.Shared, access: { mode: 'every_device', except: [tablet.node] } }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 10_000 }).catch(() => undefined)
-    // It was let in and ran: the block found it at work.
+    // It was let in and ran: that found it at work.
     expect(whenBlocked).toBeDefined()
     expect(ran).toHaveBeenCalledTimes(1)
     expect(storedFor(owner, ids.Shared)).toEqual(whenBlocked)
@@ -249,7 +226,6 @@ describe('a bot on every device', () => {
     const laptop = await computer('asleep-laptop'.padEnd(23, '-'))
     const { node, host } = await pair(owner, laptop)
     await setFor(owner, node, [ids.Shared, ids.Picked])
-    await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'full' }, true)
     const call = (method: string, params: Record<string, unknown>) => laptop.mms.netEngine.client(host).rpc(method, params, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 10_000 }) as Promise<Record<string, unknown>>
     const data = Buffer.from('notes')
     const staged: string[] = []
@@ -285,11 +261,9 @@ describe('a bot on every device', () => {
     const { owner, ids } = await ownerWith('held-owner', { Shared: { mode: 'every_device' } })
     const laptop = await pair(owner, await computer('held-laptop'))
     const tablet = await rosterDevice(owner, 'held-tablet')
-    const policy = owner.mms.net.runtime().policy
     const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
-    // Full brings them Full control of the bots too: as the service asks it at such a change; asked again later,
-    // nothing having changed.
-    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
+    // As the service asks it when somebody changes; asked again later, nothing having changed.
+    for (const node of [laptop.node, tablet]) own(owner, node)
     const asked = withdraw.mock.calls.at(-1)![0]
     const mode = (node: NodeId) => owner.mms.scheduled.permissionRequestNow({ permissionMode: 'full', permissionCeiling: 'full', heldTo: { botId: ids.Shared, node, limit: 'full' } })
     expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])

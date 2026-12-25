@@ -15,7 +15,7 @@ const ASKS: ReadonlySet<string> = new Set(['bridge.revoke', 'netEngine.remove'])
 
 /**
  * The requests of the page: one at a time, its last failure in plain words, and everything read again after each.
- * `asking`: a change of a device that waits for what becomes of the threads it runs here (`RunningDialog`). It is asked
+ * `asking`: a removal that waits for a yes about the threads the device runs here (`RunningDialog`). It is asked
  * again when another one runs by the time it is answered.
  */
 export function usePageRequests(
@@ -41,12 +41,12 @@ export function usePageRequests(
           } catch (cause) {
             const work = runningWorkOf(cause)
             if (!work) throw cause
-            const then = await new Promise<Parameters<RunningAsk['onChoose']>[0]>((onChoose) =>
+            const yes = await new Promise<boolean>((onChoose) =>
               setAsking({ name: names.current(String(params.node)), work, onChoose })
             )
             setAsking(undefined)
-            if (!then) return undefined
-            running = { then, runs: work.runs }
+            if (!yes) return undefined
+            running = { runs: work.runs }
           }
         }
       } catch (cause) {

@@ -2494,7 +2494,7 @@ export class NetService {
    * computer: that computer decides what its far end is. The computer's public SSH host keys come back over
    * Net and are pinned in Mousse's own `known_hosts` before the stream is handed over, so the editor's `ssh`
    * never asks anyone to trust a key. Rejects with a `TunnelError` whose `reason` is one of the fixed words
-   * (`editor_off`, `blocked`, `no_ssh_server`...), or with the error of the editor settings when the key
+   * (`blocked`, `no_ssh_server`...), or with the error of the editor settings when the key
    * cannot be pinned (the tunnel is closed then).
    */
   async openEditorTunnel(

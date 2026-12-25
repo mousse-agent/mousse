@@ -64,32 +64,6 @@ describe('one owning computer per automation', () => {
     expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: unreadable.id })).toBe('ask')
   }, 60_000)
 
-  it('never lets another computer give an automation a schedule that runs above its limit', async () => {
-    const cron = { kind: 'cron', expr: '* * * * *' }
-    // The owner's own window: no device limit applies to a person there.
-    const ownerDispatch = (method: string, params: unknown) => dispatchMethod(
-      { mms: t.owner, connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set(), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => t.owner.protocolSequence() },
-      method,
-      params
-    )
-    // A manual one that is on, in Full access: a clock would make it run in Full access every minute.
-    const manualFull = t.owner.scheduled.createJob({ name: 'Manual full', prompt: 'x', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full' })
-    const refused = await t.refused(t.dispatch('scheduled.update', { id: t.qualified(manualFull.id), patch: { schedule: cron } }))
-    expect(refused.code).toBe('permission_mode_above_ceiling')
-    expect(t.owner.scheduled.getJob(manualFull.id)).toMatchObject({ schedule: { kind: 'manual' }, nextRunAt: null })
-    // A finished one, given a new schedule.
-    const finished = t.owner.scheduled.createJob({ name: 'Finished full', prompt: 'x', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full' })
-    t.owner.scheduled.updateJob(finished.id, { state: 'completed', nextRunAt: null })
-    expect((await t.refused(t.dispatch('scheduled.update', { id: t.qualified(finished.id), patch: { schedule: cron } }))).code).toBe('permission_mode_above_ceiling')
-    expect(t.owner.scheduled.getJob(finished.id)).toMatchObject({ schedule: { kind: 'manual' }, state: 'completed', nextRunAt: null })
-    // The same edits by a person on the owner are allowed.
-    expect((await ownerDispatch('scheduled.update', { id: manualFull.id, patch: { schedule: cron } })).job).toMatchObject({ schedule: cron, enabled: true, nextRunAt: expect.any(String) })
-    expect((await ownerDispatch('scheduled.update', { id: finished.id, patch: { schedule: cron } })).job).toMatchObject({ schedule: cron, state: 'scheduled', nextRunAt: expect.any(String) })
-    // A job within the limit takes a clock from the other computer.
-    const { job: within } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Clock within') })
-    expect((await t.dispatch('scheduled.update', { id: within.id, patch: { schedule: cron } })).job).toMatchObject({ schedule: cron, nextRunAt: expect.any(String) })
-  }, 60_000)
-
   it('never reaches a private thread through the pull request an automation wakes on', async () => {
     const secret = t.owner.threads.createThread('Secret PR', undefined, undefined, { started: true, localOnly: true })
     t.owner.threads.updateThreadMeta(secret.id, { pullRequest: { number: 77, url: 'https://example.com/pr/77', host: 'example.com', nameWithOwner: 'o/r', headRefName: 'f', baseRefName: 'main', headRepository: null, isCrossRepository: false, linkedAt: new Date().toISOString() } }, { touch: false })
@@ -179,7 +153,7 @@ describe('Keep and Resend on another computer’s automation', () => {
     }
   }, 60_000)
 
-  it('the owner answers neither for an automation it does not share, and holds Resend to this computer’s limit', async () => {
+  it('the owner answers neither for an automation it does not share', async () => {
     const secret = t.owner.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
     const expiresAt = new Date(Date.now() + 86_400_000).toISOString()
     const hidden = t.owner.scheduled.createJob({ name: 'Private', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: secret.id }, expiresAt })
@@ -187,20 +161,13 @@ describe('Keep and Resend on another computer’s automation', () => {
     expect(t.owner.scheduled.getJob(hidden.id)?.expiresAt).toBe(expiresAt)
     const privateRequest = deliveredRequest('Private hook', { threadId: secret.id })
     expect((await t.refused(t.dispatch('automations.request.resend', { jobId: t.qualified(privateRequest.id), occurrenceId: privateRequest.occurrenceId }))).code).toBe('job_not_found')
-    // A person on the owner made it in Full access; this computer may run Auto-accept edits at most.
-    const full = deliveredRequest('Full hook', { permissionMode: 'full', permissionCeiling: 'full' })
-    expect((await t.refused(t.dispatch('automations.request.resend', { jobId: t.qualified(full.id), occurrenceId: full.occurrenceId }))).code).toBe('permission_mode_above_ceiling')
-    for (const id of [privateRequest.id, full.id]) expect(t.owner.scheduled.listWebhookDeliveries(id).some((row) => row.resentFrom)).toBe(false)
+    expect(t.owner.scheduled.listWebhookDeliveries(privateRequest.id).some((row) => row.resentFrom)).toBe(false)
   }, 60_000)
 
-  it('Keep on an ended automation that would run again holds it to this computer’s limit; moving an end not yet come is only a date', async () => {
+  it('Keep on an ended automation runs it again; moving an end not yet come is only a date', async () => {
     const addedBy = t.thread('Added in full')
     const weekly = { kind: 'cron', expr: '0 3 * * 1' }
     const past = new Date(Date.now() - 60_000).toISOString()
-    // A person on the owner let it run in Full access; this computer may run Auto-accept edits at most.
-    const ended = t.owner.scheduled.createJob({ name: 'Ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'full', permissionCeiling: 'full' })
-    expect((await t.refused(t.dispatch('automations.keep', { jobId: t.qualified(ended.id) }))).code).toBe('permission_mode_above_ceiling')
-    expect(t.owner.scheduled.getJob(ended.id)?.expiresAt).toBe(past)
     const future = new Date(Date.now() + 86_400_000).toISOString()
     const running = t.owner.scheduled.createJob({ name: 'Not ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: future, permissionMode: 'full', permissionCeiling: 'full' })
     await t.dispatch('automations.keep', { jobId: t.qualified(running.id) })
