@@ -1,20 +1,30 @@
 import { expect, it, vi } from 'vitest'
 
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }, { term: 'Cloud', soundsLike: [] }, { term: 'Tailscale', soundsLike: [] }] })
+  currentSpeechPreferences: () => ({ vocabulary: [
+    { term: 'Mousse', soundsLike: ['moose'] }, { term: 'Cloud', soundsLike: [] }, { term: 'Tailscale', soundsLike: [] }
+  ] })
 }))
-const { voiceNames, writeVoiceNames } = await import('../src/renderer/voice/voiceNames')
+const { writeVoiceNames, writeVoiceWords } = await import('../src/renderer/voice/voiceNames')
 
-it("learned names come after the person's own and never take a spelling or a name from them", () => {
-  const own = [{ term: 'Mousse', soundsLike: ['moose'] }, { term: 'Cloud', soundsLike: [] }, { term: 'Tailscale', soundsLike: [] }]
-  expect(voiceNames()).toEqual(own)
-  expect(voiceNames([
-    { term: 'Claude', soundsLike: ['cloud', 'clod'] },
-    { term: 'Musa', soundsLike: ['Moose'] }
-  ])).toEqual([...own, { term: 'Claude', soundsLike: ['clod'] }, { term: 'Musa', soundsLike: [] }])
+const learned = [
+  { term: 'Supabase', soundsLike: ['Superbass'] },
+  { term: 'Claude', soundsLike: ['cloud.', 'clod'] },
+  { term: 'Musa', soundsLike: ['Moose!'] },
+  { term: 'IT', soundsLike: ['eye tea'] }
+]
+
+it.each([
+  ['the spelling it was learned from', 'Ask clod about Superbass and eye tea.', 'Ask Claude about Supabase and IT.'],
+  ['none that only sounds the same, as a listed one does', 'Put Superbase behind Tailskill.', 'Put Superbase behind Tailscale.'],
+  ['none that differs in capitals only', 'Is it supabase?', 'Is it supabase?'],
+  ['no name or spelling of the own list', 'Move moose to Cloud.', 'Move Mousse to Cloud.']
+])('a learned name replaces %s', (_which, heard, written) => {
+  expect(writeVoiceNames(heard, learned)).toBe(written)
 })
 
-it('a learned name replaces only the spelling it was learned from, a listed one also names that sound the same', () => {
-  const learned = [{ term: 'Supabase', soundsLike: ['Superbass'] }]
-  expect(writeVoiceNames('Put Superbass and Superbase behind Tailskill.', learned)).toBe('Put Supabase and Superbase behind Tailscale.')
+it('a name half settled in the words so far stays open until the rest is there', () => {
+  expect(writeVoiceWords({ settled: 'Ask Tail', open: ' Skill now' })).toEqual({ settled: 'Ask Tail', open: 'scale now' })
+  expect(writeVoiceWords({ settled: 'My moose', open: ' is on' })).toEqual({ settled: 'My Mousse', open: ' is on' })
+  expect(writeVoiceWords({ settled: 'Ask Tail Skill', open: ' now' })).toEqual({ settled: 'Ask Tailscale', open: ' now' })
 })
