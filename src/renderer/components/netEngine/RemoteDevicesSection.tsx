@@ -9,6 +9,7 @@ import {
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
 import type { Running } from '../../../shared/bridge/workRunning'
+import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
   dismissDevicesWrite,
   retryDevicesWrite,
@@ -154,7 +155,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     ask?: Pick<Cut, 'title' | 'line'>
   ) => {
     // Lowering a device's access, or removing it, while its threads run there asks what becomes of them first.
-    const does = ({ policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
+    const does = ({ let: undefined, policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
     const send = (confirmed: boolean, running: Running | undefined = does && 'ask') =>
       void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
         onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
@@ -204,11 +205,14 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
       // A removal already started there: Remove again only finishes it.
       row.removing ? undefined : { title: `Remove ${row.name} from ${name}?`, line: `${name} and ${row.name} can’t use each other any more.` }
     )
-  // The cards ask for the same two things as on this computer's own page; here they are sent to that computer.
-  const send = async ({ params }: PageCall): Promise<boolean> => {
+  // The cards ask for the same things as on this computer's own page; here they are sent to that computer.
+  const send = async ({ method, params }: PageCall): Promise<boolean> => {
     const { node: _node, blocked, ...fields } = params
     if (!row) return false
-    if (typeof blocked === 'boolean')
+    if (method === 'netEngine.access.let') {
+      const access = fields.access as AccessPresetFields
+      change(`${prefix}let`, 'devices.let', { device, access, revision: row.revision }, { kind: 'let', device, access }, 'Let in')
+    } else if (typeof blocked === 'boolean')
       change(`${prefix}block`, 'devices.block', { device, blocked, revision: row.revision }, { kind: 'block', device, blocked }, 'Turn off')
     else setPolicy(fields as RemoteDevicePolicyChange)
     return true
