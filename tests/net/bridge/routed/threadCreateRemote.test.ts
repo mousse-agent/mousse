@@ -86,7 +86,7 @@ afterEach(() => {
 function standInForTurns(target = t.owner): void {
   handedToTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
   vi.spyOn(target.orchestrator as unknown as Loose, 'executeTurn').mockImplementation(((input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
-    handedToTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
+    handedToTurn({ input, agent: opts.agent })) as never)
 }
 
 /**
@@ -129,17 +129,18 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(far).toBeDefined()
     expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: `mousse://thread/${t.owner.computer.id()}:${far!.id}`, firstMessage: 'sent', runId: expect.any(String), replayed: false })
     // There: in the project that is the same repository, recorded as started by this agent, and held to the launcher's Auto.
-    expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'auto', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'auto' } } })
+    expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'auto', startedFrom: { node: t.callerNode, agent: { thread: thread.id } } })
     expect(far!.createdByThreadId).toBeUndefined()
     expect(out.body).toMatchObject({ permissionMode: 'auto' })
+    // Made with its mode, never changed to it after.
+    expect(far!.settingsRevision ?? 0).toBe(0)
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
-    // The first message runs there as the agent's: source mcp, the sender stored, in the launcher's mode.
+    // The first message runs there as the agent's: source mcp, the sender stored.
     const run = t.owner.runEngine.getRun(out.body.runId)!
     expect(run).toMatchObject({ threadId: far!.id, source: 'mcp', outcome: { sentByAgent: true } })
     await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled())
     const handed = handedToTurn.mock.calls.at(-1)![0] as Loose
-    expect(handed.permissionMode).toBe('auto')
     expect(handed.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: runId } })
     expect(String(handed.input.content)).toContain('Run the tests on Linux.')
     // Here: the launch is recorded for the tools that follow it, and the launcher's note is a chip naming the thread there.
@@ -174,21 +175,19 @@ describe('thread_create on another computer (issue #1160)', () => {
   it('a launch cut off after the create is finished after a restart, on the same thread, sending its first message once', async () => {
     standInForTurns()
     const { thread, create } = await caller()
-    // The link goes as the thread is set up: the create went through, nothing after it did.
+    // The thread is made, and the launch is held before its first message is sent.
     const port = portOf()
     const real = port.call.bind(port)
     vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
       if (method === 'providers.snapshots') return { snapshots: [snapshot({ models: { entries: [model('opus')], source: 'live' } })] }
-      if (method === 'threads.setModel') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
+      if (method === 'orchestrator.send') throw new DomainRpcError('owner_work_paused', 'Held by the test.')
       return real(node, method, params, options)
     })
     const selection = { instanceId: 'claude', model: 'opus', effort: 'high' }
     const request = { computer: t.node, message: 'Build it.', clientRequestId: 'cut-1', ...selection }
-    const out = await create(request)
+    await create(request)
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
-    // The thread exists there, so it is returned; its first message is not confirmed, never "failed" or "sent".
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain', model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
@@ -213,7 +212,8 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     allowed = true
     await fresh.pass()
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'launched', firstMessageState: 'sent', remoteThreadId: far!.id, remoteMode: 'auto' })
+    // That agent has no Auto there, so the thread got the nearest stricter mode.
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'launched', firstMessageState: 'sent', remoteThreadId: far!.id, remoteMode: 'accept_edits' })
     expect(t.owner.threads.getThread(far!.id)?.modelOverride).toMatchObject(selection)
     expect(notes).toEqual([key])
     expect(launchedBy(thread.id)).toHaveLength(1)
@@ -221,7 +221,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     // The agent's retry learns the finished launch; another pass sends nothing again.
     await fresh.pass()
     const again = await create(request)
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true, model: selection })
+    expect(again.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'sent', replayed: true, model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     fresh.close()
     launchesOf().start()
@@ -420,8 +420,6 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(out.body).toMatchObject({ permissionMode: expected, firstMessage: 'sent' })
       expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: expected })
       await sendersThere(chat.id, 1)
-      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
-      expect(handed?.[0]).toMatchObject({ permissionMode: expected })
     } finally {
       t.owner.settings.set({ permissions } as never)
     }

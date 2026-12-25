@@ -119,7 +119,7 @@ describe('the starter decides', () => {
 
   const thread = (name: string) => {
     const { id } = pc.mms.threads.createThread(name)
-    pc.mms.orchestrator.setThreadPermissionMode(id, 'full')
+    pc.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     return id
   }
   const send = (threadId: string, content: string, starter: Starter) =>

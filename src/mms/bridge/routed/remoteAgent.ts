@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
-import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, LOOSER_THREAD, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
@@ -91,9 +91,8 @@ export function parseRoutedAgentBot(value: unknown): { id: string; name: string;
 
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'model'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
-  'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
   'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY],
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
@@ -158,7 +157,6 @@ export class RemoteAgentCalls {
       if (!MARKED_KEYS[method]!.includes(key))
         throw new DomainRpcError('invalid_params', `An agent's ${method} from another computer does not take ${key}.`)
     const { services } = this.deps
-    // The most the sender may do here: what it runs in.
     const mode = call.mark.mode
     if (method === 'threads.create') return this.create(params, call, mode)
     if (method === 'thread.fork') return this.fork(params, call, mode)
@@ -169,16 +167,6 @@ export class RemoteAgentCalls {
     switch (method) {
       case 'threads.setModel':
         return call.asPerson(method, params)
-      case 'threads.setPermissionMode': {
-        const wanted = params.mode
-        if (!isPermissionMode(wanted)) throw new DomainRpcError('invalid_params', 'mode is not a permission mode.')
-        // Never above the mode the sender may use, nor above the one the thread was held to when an agent of that device
-        // started it, nor (on any other thread) above the mode the thread has now: an agent only narrows.
-        const ceiling = narrowPermissionMode(mode, thread.startedFrom?.node === call.node && thread.startedFrom.agent ? thread.startedFrom.agent.mode : services.orchestrator.threadPermissionMode(threadId))
-        if (isStricter(ceiling, wanted))
-          throw new DomainRpcError('agent_mode_above_thread', `An agent on another computer may set this thread to ${ceiling} at most.`, { ceiling })
-        return call.asPerson(method, params)
-      }
       case 'orchestrator.send':
       case 'queue.enqueue': {
         const content = String(params.content)
@@ -244,10 +232,8 @@ export class RemoteAgentCalls {
         switch (result.status) {
           case 'accepted':
             return { ok: true, ignored: false, runId }
-          case 'ceiling_exceeded':
-            throw new DomainRpcError('ceiling_exceeded', `The run works in ${result.targetMode}, looser than the agent that sent this (${result.callerMode}).`, { callerMode: result.callerMode, targetMode: result.targetMode })
           case 'rejected':
-            throw new DomainRpcError(result.reason, `The steer was refused: ${result.reason}.`)
+            throw new DomainRpcError(result.reason, result.reason === 'ceiling_exceeded' ? LOOSER_THREAD : `The steer was refused: ${result.reason}.`)
           default:
             return { ok: false, ignored: true, reason: result.reason, runId }
         }
@@ -284,33 +270,28 @@ export class RemoteAgentCalls {
   }
 
   /**
-   * A thread an agent on the device starts: held at once, with the thread, to the sender's mode, and marked as started
-   * by that agent (`startedFrom.agent`), so a launch cut off after this call has already left a thread no wider than
-   * its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With `subagent: true` the thread
+   * A thread an agent on the device starts: in the sender's mode from its first write, and marked as started by that
+   * agent (`startedFrom.agent`), so a launch cut off after this call has already left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With `subagent: true` the thread
    * is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`); with `readOnly: true` too, that
    * subagent is held read-only here (`MmsRemoteBackend.createThread`).
    */
   private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode): Promise<unknown> {
     if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
-    if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
     if (params.readOnly !== undefined && typeof params.readOnly !== 'boolean') throw new DomainRpcError('invalid_params', 'readOnly must be true or false.')
     // Read-only is a kind of subagent: a thread an agent hands off is never asked to be held read-only.
     if (params.readOnly === true && params.subagent !== true) throw new DomainRpcError('invalid_params', 'readOnly is for a subagent: send subagent: true with it.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    const { subagent, inheritDefault, readOnly, ...create } = params
-    const threadMode = inheritDefault
-      ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
-      : mode
+    const { subagent, readOnly, ...create } = params
     return call.createThread(create, {
-      agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
-      permissionMode: threadMode,
+      agent: { thread: call.mark.thread, title, ...(subagent === true ? { subagent: true as const } : {}) },
+      permissionMode: mode,
       ...(readOnly === true ? { readOnly: true as const } : {})
     })
   }
 
   /**
    * A fork an agent on the device makes of a thread here (`thread_fork`): a new thread, so held as a thread it starts
-   * is (`create`): recorded as started by that agent, and held to the sender's mode and to the source thread's own.
+   * is (`create`): recorded as started by that agent, in the stricter of the sender's mode and the source thread's own.
    * The source is only read: any thread here this computer shares with the device may be forked, as any thread may be
    * read. A retry with the same request answers the same fork.
    */
@@ -329,7 +310,7 @@ export class RemoteAgentCalls {
         atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
         ...(typeof params.title === 'string' ? { title: params.title } : {}),
         clientRequestId: this.requestKey(call, params, 'clientRequestId'),
-        // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
+        // The fork thread is written with its starter and its mode, before the fork is committed or shown, so no
         // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
         remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }
       })

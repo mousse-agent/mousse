@@ -31,7 +31,6 @@ class FakeComputer implements RemoteComputersPort {
   /** Refuses the method with this code. */
   refuse: Record<string, string> = {}
   /** The most this computer lets the caller's device set. */
-  limit = 'accept_edits'
   /** What its model picker offers (`providers.snapshots`). */
   snapshots: Json[] = []
   /** Whether it takes calls marked as an agent's; false is a computer from before the mark. */
@@ -79,11 +78,9 @@ class FakeComputer implements RemoteComputersPort {
     if (this.refuse[method]) throw new DomainRpcError(this.refuse[method], `Studio Mac refused ${method}.`)
     switch (method) {
       case 'threads.create':
-        return { thread: { id: this.createdId ?? `far-thread-${++this.threads}` } }
+        return { thread: { id: this.createdId ?? `far-thread-${++this.threads}`, permissionMode: (params[ROUTED_AGENT_KEY] as { mode?: PermissionMode } | undefined)?.mode } }
       case 'composer.options':
         return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits' } }
-      case 'threads.setPermissionMode':
-      case 'threads.setModel':
       case 'threads.archive':
       case 'threads.setExpiry':
         return {}
@@ -143,13 +140,13 @@ describe('remote subagents (issue #469)', () => {
     { parent: 'full' }, { parent: 'accept_edits' }, { parent: 'full', workspace: 'shared' }
   ] as Array<{ parent: PermissionMode; workspace?: 'shared' }>)('the mode there is the parent\'s: $parent $workspace', async ({ parent: mode, workspace }) => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
-    d.orch.setThreadPermissionMode(parent.id, mode)
+    d.store.updateThreadMeta(parent.id, { permissionMode: mode })
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac tester', workspace ? { workspace, role: 'research' } : {})
     }
     await say('go')
     expect(out.started).toMatchObject({ title: 'Mac tester', computer: 'Studio Mac' })
-    expect(mac.calls.find((call) => call.method === 'threads.setPermissionMode')!.params.mode).toBe(mode)
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params[ROUTED_AGENT_KEY]).toMatchObject({ mode })
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
   })
@@ -174,24 +171,26 @@ describe('remote subagents (issue #469)', () => {
   it('keeps the selected model and effort when remote setup is retried', async () => {
     const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
     mac.snapshots = [snapshot({ models: { entries: [model('opus', { capabilities: { efforts: ['high'], images: false } })], source: 'live' } })]
-    mac.refuse['threads.setModel'] = 'computer_offline'
+    mac.refuse['threads.create'] = 'computer_offline'
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac reviewer', { instanceId: 'claude', model: 'opus', effort: 'high' })
     }
     await say('go')
     const mark = mac.calls.find((call) => call.method === 'threads.create')?.params[ROUTED_AGENT_KEY]
     expect(mark).toMatchObject({ thread: parent.id })
-    const params = { threadId: 'far-thread-1', model: { instanceId: 'claude', model: 'opus', effort: 'high' }, [ROUTED_AGENT_KEY]: mark }
-    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params])
+    const creates = () => mac.calls.filter((call) => call.method === 'threads.create')
+    expect(creates()).toHaveLength(1)
+    expect(creates()[0]!.params.model).toEqual({ instanceId: 'claude', model: 'opus', effort: 'high' })
     expect(mac.methods()).not.toContain('orchestrator.send')
     const { delegationId } = out.started
     expect(d.engine.remoteSubagents.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
     expect(d.engine.delegations.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
 
-    delete mac.refuse['threads.setModel']
+    delete mac.refuse['threads.create']
     await service.launch(delegationId)
-    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params, params])
-    expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
+    // The same request under the same key: a create that had gone through is not made twice.
+    expect(creates()).toHaveLength(2)
+    expect(creates()[1]).toEqual(creates()[0])
     expect(mac.methods()).toContain('orchestrator.send')
   })
 

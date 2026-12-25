@@ -147,7 +147,7 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     const thread = (name: string, mode: PermissionMode = 'full') => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      d.orch.setThreadPermissionMode(made.id, mode)
+      d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made
     }
     const agent = thread('Orchestrator')

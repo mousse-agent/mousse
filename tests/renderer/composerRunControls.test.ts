@@ -34,7 +34,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, instanceId: id === 'claude-subscription' ? 'claude' : id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; connect?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; agent?: string; open?: boolean; readOnly?: boolean; connect?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -58,7 +58,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onContextOpenChange: vi.fn()
     },
     onAttachClick: vi.fn(),
-    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling } : {}), onSelect: onPermission } })
+    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
   return { onModelMenuOpenChange, onModelSelect, onPermission, onConnectAi }

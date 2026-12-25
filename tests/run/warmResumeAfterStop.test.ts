@@ -176,10 +176,10 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     let open!: () => void
     claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     const a = carry('A')
-    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 3, 'the first note to be pushed')
     const b = carry('B')
-    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 4, 'the second note to be pushed')
     // Pushed is not read: neither row is marked read yet.
     expect([taken(a), taken(b)]).toEqual([false, false])

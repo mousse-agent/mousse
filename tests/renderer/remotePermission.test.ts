@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { permissionChoice } from '../../src/renderer/components/ComposerPermissionPicker'
+import { modeOnModel, offeredModes } from '../../src/renderer/components/ComposerPermissionPicker'
 import { readComputerModels } from '../../src/renderer/lib/computerModels'
 import { pickerProviders } from '../../src/renderer/lib/providerSnapshots'
 import { remotePermissionMode } from '../../src/renderer/lib/remoteComputers'
@@ -16,14 +16,14 @@ import type { PermissionLimits, PermissionMode } from '../../src/shared/permissi
 
 describe('the permission mode a thread of another computer runs in', () => {
   it('is the thread\'s own mode, or that computer\'s default, never this computer\'s', () => {
-    expect(remotePermissionMode({ threadMode: 'accept_edits', permission: { defaultMode: 'full' } })).toBe('accept_edits')
-    expect(remotePermissionMode({ permission: { defaultMode: 'full' } })).toBe('full')
-    expect(remotePermissionMode({ permission: { defaultMode: 'ask' } })).toBe('ask')
+    expect(remotePermissionMode('accept_edits', { defaultMode: 'full' })).toBe('accept_edits')
+    expect(remotePermissionMode(undefined, { defaultMode: 'full' })).toBe('full')
+    expect(remotePermissionMode(undefined, { defaultMode: 'ask' })).toBe('ask')
   })
 
   it('shows the strictest mode until that computer\'s rules are known, never a looser one than will run', () => {
-    expect(remotePermissionMode({})).toBe('ask')
-    expect(remotePermissionMode({ threadMode: 'full' })).toBe('full')
+    expect(remotePermissionMode(undefined, undefined)).toBe('ask')
+    expect(remotePermissionMode('full', undefined)).toBe('full')
   })
 })
 
@@ -70,25 +70,29 @@ describe('the modes the picker offers for an agent of another computer', () => {
     const sent = JSON.parse(JSON.stringify({ providers: await harness.llmProviders({ kind: 'device' }), defaultModel: null }))
     ;(globalThis as { window?: unknown }).window = { mousse: { platformRequest: { request: async () => sent } } }
     const [listing] = pickerProviders(undefined, (await readComputerModels(`nod_${driver}_${running.length}` as never)).providers)
-    return { sent, choice: permissionChoice({ mode, agent: listing!.label, caps: listing!.caps, limits: listing!.permissionLimits }) }
+    const agent = { caps: listing!.caps, limits: listing!.permissionLimits }
+    return { sent, starts: modeOnModel(mode, listing), offered: offeredModes({ mode, settled: false, ...agent }), forks: offeredModes({ mode, settled: true, ...agent }) }
   }
 
-  it('offers Auto on an agent there with an auto mode, and shows a thread there set to Auto as Auto', async () => {
-    const { choice } = await menu('claude', { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, undefined, 'auto')
-    expect(choice.offered).toEqual(['ask', 'accept_edits', 'auto', 'full'])
-    expect(choice).toMatchObject({ selected: 'auto', shown: 'auto' })
+  it('offers Auto on an agent there with an auto mode, and a chat there set to Auto starts in it', async () => {
+    expect(await menu('claude', { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, undefined, 'auto'))
+      .toMatchObject({ offered: ['ask', 'accept_edits', 'auto', 'full'], starts: 'auto' })
   })
 
   it('leaves Auto out on an agent there without one, or whose settings there turn it off', async () => {
-    expect((await menu('claude', CLAUDE_CODE_CAPS)).choice.offered).toEqual(['ask', 'accept_edits', 'full'])
+    expect((await menu('claude', CLAUDE_CODE_CAPS)).offered).toEqual(['ask', 'accept_edits', 'full'])
     const off = { unavailable: { auto: CLAUDE_AUTO_MODE_DISABLED } }
-    expect((await menu('claude', { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, off)).choice.offered).toEqual(['ask', 'accept_edits', 'full'])
+    expect((await menu('claude', { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, off)).offered).toEqual(['ask', 'accept_edits', 'full'])
   })
 
-  it('says how an agent there runs a mode it cannot hold, as it does for an agent here', async () => {
-    expect((await menu('codex', CODEX_CAPS, CODEX_PERMISSION_LIMITS)).choice)
-      .toMatchObject({ offered: ['ask', 'accept_edits', 'full'], shown: 'ask', reason: CODEX_PERMISSION_LIMITS.unavailable!.accept_edits })
-    expect((await menu('cursor', CURSOR_CAPS)).choice).toMatchObject({ offered: ['full'], approvesItself: true })
+  it('offers only what the agent has, and a chat set to a mode it lacks starts in the nearest stricter one, never a looser one', async () => {
+    expect(await menu('codex', CODEX_CAPS, CODEX_PERMISSION_LIMITS)).toMatchObject({ offered: ['ask', 'full'], starts: 'ask' })
+    expect(await menu('cursor', CURSOR_CAPS)).toMatchObject({ offered: ['full'], starts: 'accept_edits' })
+  })
+
+  it('offers a started thread the other modes to fork into', async () => {
+    expect(await menu('claude', { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, undefined, 'ask'))
+      .toMatchObject({ forks: ['accept_edits', 'auto', 'full'] })
   })
 
   it('sends only what the menu needs of what the agent can do', async () => {
@@ -99,6 +103,6 @@ describe('the modes the picker offers for an agent of another computer', () => {
 
   it('offers no Auto for a computer that does not say, as an older one does not', () => {
     const [listing] = pickerProviders(undefined, [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'm', label: 'M' }] }])
-    expect(permissionChoice({ mode: 'accept_edits', agent: 'Claude Code', caps: listing!.caps, limits: listing!.permissionLimits }).offered).toEqual(['ask', 'accept_edits', 'full'])
+    expect(offeredModes({ mode: 'accept_edits', settled: false, caps: listing!.caps, limits: listing!.permissionLimits })).toEqual(['ask', 'accept_edits', 'full'])
   })
 })

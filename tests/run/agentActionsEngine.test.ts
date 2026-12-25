@@ -138,33 +138,18 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
   }
 
   describe('steer', () => {
-    it('is refused for a run that has not bound its turn yet, and for a run bound to a looser mode than the sender\'s, inside the transaction', async () => {
+    it('is refused for a run that has not bound its turn yet, inside the transaction, and the same id may be used once it has', async () => {
       fx = delegationFixture()
       const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'start', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       fx.engine.markStarting(sent.runId)
-      // Starting: no binding, so no mode to compare with. Unknown is never "strictest".
-      for (const ceiling of ['ask', 'full'] as const) {
-        const result = await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: `steer-${ceiling}`, runId: sent.runId, actor: actor(), ceiling })
-        expect(result, ceiling).toMatchObject({ status: 'rejected', reason: 'steer_target_not_ready' })
-      }
+      const steer = () => fx!.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: 'steer-1', runId: sent.runId, actor: actor() })
+      expect(await steer()).toMatchObject({ status: 'rejected', reason: 'steer_target_not_ready' })
+      expect(agentEvents('target')).toEqual([])
+      expect(fx.store.getReceipt('steer-1')).toBeNull()
       fx.engine.markRunning(sent.runId)
       bindTo(sent.runId, 'full')
-      const tooStrict = await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: 'steer-ask', runId: sent.runId, actor: actor(), ceiling: 'ask' })
-      expect(tooStrict).toMatchObject({ status: 'rejected', reason: 'ceiling_exceeded' })
-      // Without a ceiling the sender reads as the strictest mode.
-      const none = await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: 'steer-none', runId: sent.runId, actor: actor() })
-      expect(none).toMatchObject({ status: 'rejected', reason: 'ceiling_exceeded' })
-      expect(agentEvents('target')).toEqual([])
-      // Nothing was stored for a refused command: the same id may be used once the run is bound.
-      expect(fx.store.getReceipt('steer-ask')).toBeNull()
-      const ok = await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: 'steer-ask', runId: sent.runId, actor: actor(), ceiling: 'full' })
-      expect(ok).toMatchObject({ status: 'accepted' })
-      // A run bound to a stricter mode than the sender's, or to the same one, takes the steer.
-      const strict = await fx.runningRun('strict')
-      bindTo(strict.runId, 'ask')
-      for (const ceiling of ['ask', 'accept_edits', 'full'] as const)
-        expect(await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'strict', clientRequestId: `steer-strict-${ceiling}`, runId: strict.runId, actor: actor(), ceiling }), ceiling).toMatchObject({ status: 'accepted' })
+      expect(await steer()).toMatchObject({ status: 'accepted' })
     })
 
     it('a steer of a stale run, or of a paused one, is ignored without an agent.action event', async () => {
