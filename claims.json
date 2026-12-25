@@ -254,6 +254,19 @@
       "expiresAt": "2026-12-25T19:02:08.915Z"
     },
     {
+      "task": "speech-settings-other-computers",
+      "session": "pc-edd4ed-31d462",
+      "machine": "pc-edd4ed",
+      "branch": "speech-settings-other-computers",
+      "paths": [
+        "src/renderer/speech",
+        "src/renderer/speechModels",
+        "tests/renderer/speechOtherComputer.test.ts"
+      ],
+      "claimedAt": "2026-12-25T19:30:57.161Z",
+      "expiresAt": "2026-12-25T21:30:57.161Z"
+    },
+    {
       "task": "start-service-first",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
