@@ -41,6 +41,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/host.ts',
   'tests/fixtures/native-tabs/input.ts',
   'tests/fixtures/native-tabs/main.ts',
+  'tests/fixtures/native-tabs/phoneView.ts',
   'tests/fixtures/native-tabs/takeover.ts',
   'tests/fixtures/preload-isolation-electron.ts',
   'tests/fixtures/profile-footer/main.ts',

@@ -178,6 +178,7 @@ import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
+import type { GroupBotPresence } from '../shared/groups'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -1242,6 +1243,7 @@ export class MmsProfileServices {
       // By hand (#673): each ready entry's models that can hold a bot here, named by the entry, with their reasoning levels,
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
+      suggestedModel: () => botModels.suggested(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
       images: { options: () => botImages.options() },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
@@ -1429,6 +1431,7 @@ export class MmsProfileServices {
     }
     // `/secform` for a bot, from a window here or on another device (`bots.secrets.*`), kept in the profile's secret store.
     this.personalBots?.service.setSecretShares(() => this.secretShares)
+    this.personalBots?.service.setSecretRequests(() => this.secretRequests)
     // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
     this.personalBots?.tellings.setQuiet((botId) => {
       const marks = this.botMarks.get(botId)
@@ -2006,6 +2009,7 @@ export class MmsProfileServices {
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
+      if (reason === 'list') this.groupBotRunner?.wake()
     })
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
@@ -2045,8 +2049,10 @@ export class MmsProfileServices {
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account)
     })
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
+      offGroups()
       managedHosted.dispose()
     })
     // Hosted Groups are created only through the chat Group client (D3d).
@@ -4306,9 +4312,15 @@ export class MmsProfileServices {
   }
 
   private groupBotBridge?: GroupBotBridge
+  private groupBotRunner?: GroupBotRunner
   /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
     await this.groupBotBridge?.note(binding)
+  }
+
+  /** Which Group bots this computer answers for can be reached now. */
+  groupBotPresence(): GroupBotPresence[] {
+    return this.groupBotRunner?.presence() ?? []
   }
 
   private startGroupBotBridge(): void {
@@ -4339,8 +4351,23 @@ export class MmsProfileServices {
     )
     this.groupBotBridge = bridge
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
+    // A hint: a window that shows the bots asks for their presence again.
+    const onPresence = () =>
+      this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.botPresence', profileId: this.profileId } }
+      })
+    const answers = (botId: string) => {
+      try {
+        const bot = store.registry(botId)
+        return !!bot && !bot.deletedAt && !bot.pausedReason
+      } catch {
+        return false
+      }
+    }
     const start = () => {
-      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
+      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message), answers, onPresence })
+      this.groupBotRunner = runner
       void runner.start()
       return runner
     }
@@ -4349,8 +4376,14 @@ export class MmsProfileServices {
     const off = this.groupBotBindings.onChange(() => {
       runner.stop()
       runner = start()
+      // One no longer bound says nothing by itself.
+      onPresence()
     })
+    // A bot paused, resumed or deleted.
+    const onBot = () => runner.tell()
+    engine.events.on('changed', onBot)
     this.platform.onDispose(() => {
+      engine.events.off('changed', onBot)
       off()
       runner.stop()
     })

@@ -86,6 +86,92 @@ jobs:
       - name: Build application and CLI
         run: npm run build
 
+  devices:
+    # Two computers that pair, remove and find each other through the real network helper (mousse-net at
+    # native/net-helper/ENGINE_COMMIT). Every other job uses the fake one of tests/netEngine/fakeHelper.ts. A pull
+    # request or push runs it only when it changes files that networking uses.
+    name: Devices with the real network helper
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request is checked out merged into its base, so the commit before is what it changes.
+          fetch-depth: 2
+      - name: Look for networking changes
+        id: devices
+        env:
+          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' }}
+        run: |
+          echo "engine=$(cat native/net-helper/ENGINE_COMMIT)" >> "$GITHUB_OUTPUT"
+          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
+            native/net-helper src/mms/netEngine src/shared/netEngine src/mms/net src/shared/net src/mms/bridge \
+            tests/netEngine tests/net/bridge/routed .github/workflows/ci.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing that networking uses changed."
+          fi
+      - if: steps.devices.outputs.run
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - if: steps.devices.outputs.run
+        run: npm ci
+      - if: steps.devices.outputs.run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mousse-agent/mousse-net
+          ref: ${{ steps.devices.outputs.engine }}
+          path: native/net-helper/source
+          persist-credentials: false
+      - if: steps.devices.outputs.run
+        id: helper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/net-helper/target/checks
+          key: net-helper-checks-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ steps.devices.outputs.engine }}
+      # A debug build: a release helper never dials loopback, where the two computers of a test listen.
+      - name: Build the network helper and its SSH test server
+        if: steps.devices.outputs.run && steps.helper.outputs.cache-hit != 'true'
+        working-directory: native/net-helper/source
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native/net-helper/target/cargo
+        run: |
+          # The helper links libdbus. Ubuntu's mirrors fail now and then: a few tries, as in the full suite.
+          for attempt in 1 2 3 4; do
+            sudo apt-get update --error-on=any && sudo apt-get install --yes --no-install-recommends libdbus-1-dev && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked -p mousse-helper --bin mousse-helper --example test-sshd
+          mkdir -p ../target/checks
+          cp ../target/cargo/debug/mousse-helper ../target/cargo/debug/examples/test-sshd ../target/checks
+      - name: Run the device tests
+        if: steps.devices.outputs.run
+        env:
+          MOUSSE_NET_HELPER: ${{ github.workspace }}/native/net-helper/target/checks/mousse-helper
+          MOUSSE_CHECK_TEST_SSHD: ${{ github.workspace }}/native/net-helper/target/checks/test-sshd
+          MOUSSE_CHECK_SSH_ROUTES: ${{ github.workspace }}/native/net-helper/source/tools/app-check/ssh-routes.mjs
+          # As in the full suite below.
+          RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
+        run: >-
+          npx vitest run --maxWorkers=2 $RETRY
+          tests/netEngine/checks
+          tests/netEngine/botsForDevice.test.ts
+          tests/netEngine/confirmedLink.test.ts
+          tests/netEngine/deviceNames.test.ts
+          tests/netEngine/deviceOffOn.test.ts
+          tests/netEngine/grantRoles.test.ts
+          tests/netEngine/letInAgain.test.ts
+          tests/netEngine/linkEnds.test.ts
+          tests/netEngine/linkTries.test.ts
+          tests/netEngine/startOverRoutes.test.ts
+
   # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
   # "Testing scope"). This job runs the full suite on a hosted runner, started by hand
   # or by the nightly and stable release workflows. The suite is split across five

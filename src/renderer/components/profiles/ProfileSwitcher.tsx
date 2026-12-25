@@ -56,8 +56,11 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const plusAccount = usePlusAccount()
   // With networking off on a fresh install, Sign in shows too: it turns networking on first.
   const withPlus = plusAccount.available || plusAccount.offline
-  const withAccount = withPlus
-  const signedIn = withPlus && plusLinked(plusAccount.plus)
+  // While the service does not say who is signed in, the button keeps the account last known (its menu has none then),
+  // and never offers Sign in: without one it shows the profile alone.
+  const shownAccount = plusAccount.plus ?? plusAccount.last
+  const withAccount = withPlus || !!plusAccount.last
+  const signedIn = withAccount && plusLinked(shownAccount)
   // A sign-in stops waiting at its code's expiry, as in Settings, without waiting for the helper to say so.
   const linkExpiresAt = withPlus && !signedIn && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
   const [, setExpiryTick] = useState(0)
@@ -67,11 +70,11 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     return () => clearTimeout(timer)
   }, [linkExpiresAt])
   const plusPending = linkExpiresAt !== undefined && (linkExpiresAt === 0 || linkExpiresAt > Date.now())
-  const accountName = plusAccountName(plusAccount.plus)
+  const accountName = plusAccountName(shownAccount)
   const accountPending = plusPending
   const sidebarMenuStyle = useFloatingPosition({
     open: open && !rail, anchorRef: triggerRef, contentRef: menuRef, placement: 'above-start', matchAnchorWidth: true,
-    deps: [profiles.length, error, withAccount, signedIn]
+    deps: [profiles.length, error, withPlus, signedIn]
   })
   // On the rail the menu sits beside the avatar, bottom edges aligned, placed before the first paint.
   const railMenuStyle = usePinnedPopover({ open: open && rail, anchorRef: triggerRef, contentRef: menuRef, maxHeight: 560, side: 'right' })
@@ -341,7 +344,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     </span>
   )
   /** The signed-in account's picture, else the profile's: the same with the sidebar open and closed. */
-  const picture = signedIn ? <PlusAvatar plus={plusAccount.plus} /> : avatar(selected)
+  const picture = signedIn ? <PlusAvatar plus={shownAccount} /> : avatar(selected)
 
   // Mousse Plus sits at the top of Devices, above what this device needs first.
   const openAccount = () => {
@@ -427,8 +430,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     </button>
   </div>
 
-  const menu = open && <div ref={menuRef} className={`profile-menu${withAccount ? ' profile-menu-wide' : ''}${rail ? ' profile-menu-rail' : ''}`}
-    style={menuStyle} role="menu" aria-label={withAccount ? 'Account and profiles' : 'Profiles'}>
+  const menu = open && <div ref={menuRef} className={`profile-menu${withPlus ? ' profile-menu-wide' : ''}${rail ? ' profile-menu-rail' : ''}`}
+    style={menuStyle} role="menu" aria-label={withPlus ? 'Account and profiles' : 'Profiles'}>
     <div className="profile-menu-columns">
       {accountColumn}
       {profileColumn}

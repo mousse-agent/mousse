@@ -2,7 +2,6 @@ import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } fro
 import type {
   AddInstanceInput,
   AddPreview,
-  ComputerSignIn,
   ComputerSignInState,
   BinaryFingerprint,
   BindPolicy,
@@ -536,11 +535,11 @@ export interface HarnessInstances {
   /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
   addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
   /**
-   * For each agent that can run on this computer's own sign-in (`HarnessDriver.computerSignIn`): whether it is
-   * installed and signed in here, whatever entries the profile has. Asked now, each time: it starts the agents, so
-   * only a page that shows the answer calls it. Nothing is added or recorded.
+   * Whether the user's own copy of `driver` is installed and signed in on this computer (`HarnessDriver.computerSignIn`),
+   * whatever entries the profile has; `unknown` for an agent without that check. Asked now, each time: it starts the
+   * agent, so only a page that shows the answer calls it. Nothing is added or recorded.
    */
-  computerSignIns(): Promise<ComputerSignIn[]>
+  computerSignIns(driver: HarnessDriverKind): Promise<ComputerSignInState>
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -1168,7 +1167,7 @@ export class Harness implements HarnessGateway {
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
       addPreview: (input) => this.addPreview(input),
-      computerSignIns: () => this.computerSignIns(),
+      computerSignIns: (driver) => this.computerSignIns(driver),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -3134,7 +3133,8 @@ export class Harness implements HarnessGateway {
         canSignOut: Boolean(runtime.signOut) && (auth.state === 'signed_in' || auth.state === 'expired') && (this.ownsSignIn(record) || auth.ownedByMousse === true),
         ...(runtime.signIn && auth.canSignIn ? { canSignIn: true } : {}),
         ...(runtime.adoptApiKey ? { canTakeKey: true } : {}),
-        ...(auth.credential ? { credential: auth.credential } : {})
+        ...(auth.credential ? { credential: auth.credential } : {}),
+        ...(auth.billedByUse ? { billedByUse: true as const } : {})
       },
       ...(update ? { update } : {}),
       ...(rollback ? { rollback } : {}),
@@ -3537,25 +3537,22 @@ export class Harness implements HarnessGateway {
     return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
   }
 
-  private async computerSignIns(): Promise<ComputerSignIn[]> {
+  private async computerSignIns(kind: HarnessDriverKind): Promise<ComputerSignInState> {
+    const driver = this.drivers.get(kind)
+    if (!driver?.computerSignIn) return 'unknown'
     await this.currentSearchPath(true)
-    const checks = [...this.drivers.values()].map(async (driver): Promise<ComputerSignIn[]> => {
-      if (!driver.computerSignIn) return []
-      const enforced = telemetryEnforced(driver, driver.decodeConfig(undefined), undefined)
-      const env = instanceEnv({
-        instanceId: driver.kind,
-        driver: driver.kind,
-        configRevision: 0,
-        searchPath: this.searchPath,
-        ...(enforced?.env ? { enforced: enforced.env } : {}),
-        ...(enforced?.args ? { enforcedArgs: enforced.args } : {})
-      })
-      const findBinary = () => findOnPath(driver.binaryNames, { env: env.env, searchPath: env.searchPath })
-      const signal = AbortSignal.timeout(this.options.probeTimeouts?.authMs ?? PROBE_TIMEOUTS.authMs)
-      const state = await driver.computerSignIn({ env, findBinary, signal }).catch((): ComputerSignInState => 'unknown')
-      return [{ driver: driver.kind, state }]
+    const enforced = telemetryEnforced(driver, driver.decodeConfig(undefined), undefined)
+    const env = instanceEnv({
+      instanceId: kind,
+      driver: kind,
+      configRevision: 0,
+      searchPath: this.searchPath,
+      ...(enforced?.env ? { enforced: enforced.env } : {}),
+      ...(enforced?.args ? { enforcedArgs: enforced.args } : {})
     })
-    return (await Promise.all(checks)).flat()
+    const findBinary = () => findOnPath(driver.binaryNames, { env: env.env, searchPath: env.searchPath })
+    const signal = AbortSignal.timeout(this.options.probeTimeouts?.authMs ?? PROBE_TIMEOUTS.authMs)
+    return driver.computerSignIn({ env, findBinary, signal }).catch(() => 'unknown')
   }
 
   /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */

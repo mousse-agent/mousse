@@ -53,6 +53,11 @@ function neverWritten(error: unknown): boolean {
   return error.message === 'Not connected' || error.message === 'Connection closed before hello'
 }
 
+/** Whether the service gave a request no answer at all: it never reached it, or the connection or the wait for it ended. */
+export function leftUnanswered(error: unknown): boolean {
+  return neverWritten(error) || transportFailure(error) !== undefined
+}
+
 /** A disconnected send has an unknown outcome; it must never invite blind replay. */
 export function guiChatRequestError(error: unknown): AppError {
   // Nothing reached the service: the window keeps the message and sends it again once its connection is open.

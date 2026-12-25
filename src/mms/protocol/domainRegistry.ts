@@ -66,6 +66,11 @@ export interface DomainMethod<T = unknown> {
    * (`refDeclarations.ts`). Required, so a method that forgets them does not compile.
    */
   readonly refs: MethodRefs
+  /**
+   * Its request may be larger than others (`MMS_PROTOCOL_MAX_TEXT_LENGTH`): one that names everyone in a Group. The
+   * connection still bounds it (`MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES`), and `validate` checks what is in it.
+   */
+  readonly largeParams?: true
 }
 
 /** Per-daemon registration. Legacy handlers keep their existing dispatch behavior. */
@@ -125,7 +130,7 @@ export class DomainHandlerRegistry {
     let encoded: string | undefined
     try { encoded = JSON.stringify(params) }
     catch { throw new DomainRpcError('invalid_params', 'Request parameters must be JSON') }
-    if (encoded && Buffer.byteLength(encoded, 'utf8') > MMS_PROTOCOL_MAX_TEXT_LENGTH) throw new DomainRpcError('params_too_large', 'Domain request exceeds its size limit')
+    if (encoded && !entry.largeParams && Buffer.byteLength(encoded, 'utf8') > MMS_PROTOCOL_MAX_TEXT_LENGTH) throw new DomainRpcError('params_too_large', 'Domain request exceeds its size limit')
     if (params && typeof params === 'object' && !Array.isArray(params)) {
       const claimed = (params as Record<string, unknown>).profileId
       if (claimed !== undefined && entry.scope === 'profile' && claimed !== binding?.profileId) {

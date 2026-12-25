@@ -519,7 +519,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.shareId, 256))
       secretsPerson(p)
       break
+    case 'bots.secrets.requests.answer':
+    case 'bots.secrets.requests.useSaved':
+    case 'bots.secrets.requests.decline':
+      ok(text(p.requestId, 256))
+      // The value's own checks run where it is kept, in words that never repeat it.
+      if (method === 'bots.secrets.requests.answer') ok(typeof p.value === 'string' && typeof p.keep === 'string')
+      secretsPerson(p)
+      break
     case 'bots.secrets.list':
+    case 'bots.secrets.requests.list':
       secretsPerson(p)
       break
     case 'bots.questions.skip':
@@ -1846,6 +1855,11 @@ export function remoteBotMethods(options: {
     method('bots.secrets.share', async (p, port) => refusing(() => port.secretsShare(botId(p), { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse }))),
     method('bots.secrets.list', async (p, port) => port.secretsList(botId(p))),
     method('bots.secrets.revoke', async (p, port) => refusing(() => port.secretsRevoke(botId(p), p.shareId as string))),
+    // The secrets it asks for, answered on another device as at a window here (`secretRequestsAnswer`).
+    method('bots.secrets.requests.list', async (p, port) => port.secretRequestsList(botId(p))),
+    method('bots.secrets.requests.answer', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, { value: p.value, keep: p.keep }))),
+    method('bots.secrets.requests.useSaved', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, 'use_saved'))),
+    method('bots.secrets.requests.decline', async (p, port) => refusing(() => port.secretRequestsAnswer(botId(p), p.requestId as string, 'decline'))),
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     // A save made from instructions that changed since is refused as `stale`, before anything changes.

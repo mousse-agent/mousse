@@ -6,6 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The first setup now shows which AI apps are already signed in on this computer, with a Use button for each.
+- A pairing link opened during the first setup now asks which profile joins on top of the page. Before, the question was hidden behind it.
+- Making a bot now takes two steps instead of five. The model is always shown and already picked, and never one on a paid API key unless you pick it. The rest is under More options.
+- With no AI connected, New bot now has a "Connect an AI" button that brings you back to what you typed.
+- Groups from your other devices now show their real names and channels by themselves. Before, each was called something like "Group a1b2c3" until you opened it.
+- A Group no longer says your bot is offline while it answers there. A bot that runs on someone else's computer shows no status, because Mousse cannot see it.
+- Changing a Group, or adding your bot to it, no longer interrupts what you are typing there.
+- Making or revoking a Group invite link no longer interrupts what you are typing, and the link stays on screen.
 - A long message with several quotes in it no longer leaves a blank screen under it after you send it, in threads and in bot chats.
 - The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
 - With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.
@@ -29,10 +37,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - Models on your own server (llama.cpp, Ollama, LM Studio) now offer the thinking levels the server itself gives them, or just Off and On. Long replies can use all the room the chat has left.
+- A model on your own server or an added API that thinks for long now has room left to answer. Before, thinking and answer together were often cut at 8,192 tokens.
+- When a model on your own server or an added API runs out of room before it finishes, the chat now says so. Before, it could just say "Done."
+- Models on Unsloth Studio now show the thinking levels the server offers.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
 - A bot no longer forgets its saved notes and earlier chat for a while after an update or after you change what it may do.
+- A Group can now have any number of people, bots and devices, once its server is updated too. Before, a server stopped at 256 people, 256 bots and 8 devices getting messages live, and a hosted Group at 3 people.
 - With the sidebar closed, your account picture now shows at the bottom left, as it does with the sidebar open. Before, only your profile's first letter showed there.
 - A computer that removed this one while this one was off no longer stays in Devices, and one your Mousse ID refused no longer stays as connected.
 - Voice chat, dictation and read aloud no longer get stuck on a computer you unpaired. Pair it again and your choice comes back; until then this computer goes on with its own downloaded model, or asks you to pick one. When speech fails, the message now says why and where to change it.
@@ -613,7 +625,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Linux, Mousse connects again a few seconds sooner after "Restart to update", when it runs as a service that starts at login.
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.
 - A bot's wake-up at a set time, or news that a thread needs you, no longer waits until the bot has finished its answer to you. When the bot is waiting for your answer, news of a finished command comes at once too.
+- Add provider now has a button for the sign-in this computer already has, for Claude Code, Codex, Antigravity and OpenCode. Before, "Continue with Claude" could use that sign-in without asking.
+- When Mousse opens after an update, it keeps your account and your latest threads on screen and connects by itself, even when that takes a while. Before, it could look signed out, show old threads and wait for a click on Retry.
+- Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
+- A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
+- Mousse now starts faster after an update or a restart when you have long bot chats.
+- When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
+- Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

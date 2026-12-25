@@ -15,6 +15,7 @@ import { BotFace } from '../bots/face/BotFace'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { parseWireBotLook } from './groupBotLooks'
+import { useGroupBotStatus } from './groupBotPresence'
 
 export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
   if (bot && look) {
@@ -33,11 +34,7 @@ export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: 
   )
 }
 
-export function groupBotStatus(bot: { online: boolean; inactive?: true }): 'Inactive' | 'Online' | 'Offline' {
-  return bot.inactive ? 'Inactive' : bot.online ? 'Online' : 'Offline'
-}
-
-type Choice = { id: string; name: string; detail: string; look?: BotLook; inactive?: boolean }
+type Choice = { id: string; name: string; detail?: string; look?: BotLook; inactive?: boolean }
 
 function Picker({
   title,
@@ -122,6 +119,7 @@ export function ChannelEditor({
 }) {
   const { group, channel } = view
   const { save, show, busy, online, error } = useGroupsStore()
+  const groupBotStatus = useGroupBotStatus()
   const [name, setName] = useState(creating ? '' : channel.name)
   const [people, setPeople] = useState(creating ? [group.myMemberId] : channel.memberIds)
   const [bots, setBots] = useState(creating ? [] : channel.botIds)
@@ -245,6 +243,7 @@ export function ManageGroup({
   const { group } = view
   const state = useGroupsStore()
   const { busy, online, show, save, error } = state
+  const groupBotStatus = useGroupBotStatus()
   // Each section only where the connection offers its write (Rule 7).
   const canRename = offers(state, 'groups.rename', group.groupId)
   const canRetain = offers(state, 'groups.policy.set', group.groupId)

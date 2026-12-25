@@ -363,6 +363,7 @@ export class ProviderAuthService {
           id,
           label: this.getProviderDisplayName(id),
           authType: credential?.type === 'oauth' ? 'oauth' : 'api_key',
+          ...(credential?.type === 'oauth' && this.models.getProvider(id)?.auth.oauth?.isSubscription !== true ? { billedByUse: true as const } : {}),
           source: legacyClaude ? 'unsupported credential; remove' : 'stored'
         } satisfies ConfiguredProvider
       })
@@ -381,7 +382,7 @@ export class ProviderAuthService {
   private toLlmProviderOption(id: string): LlmProviderOption | null {
     const isLocal = this.local.has(id)
     const models = this.models.getModels(id).map((model) => {
-      // A local model's window is the one the server runs it at; unknown is shown as unknown, not as the 4K plan.
+      // A local model's window is the one the server runs it at (0: unknown, shown as unknown).
       const local = isLocal ? this.local.facts(id, model.id) : undefined
       const voice = isLocal ? this.local.voiceAbility(id, model.id) : undefined
       const reasoning = local?.reasoning
@@ -394,7 +395,7 @@ export class ProviderAuthService {
         ...(efforts && efforts.length > 0 ? { efforts } : {}),
         ...(reasoning ? { defaultEffort: reasoning.default, ...(reasoning.levels.off ? {} : { thinkingOff: false as const }) } : {}),
         ...(model.input.includes('image') ? { images: true as const } : {}),
-        ...(model.contextWindow > 0 && !(local && !local.loadedWindow && !local.windowOverride) ? { contextWindow: model.contextWindow } : {}),
+        ...(model.contextWindow > 0 ? { contextWindow: model.contextWindow } : {}),
         ...(voice && voice !== UNSAID_VOICE_ABILITY && (voice.listen || voice.speak) ? { speech: true as const } : {}),
         ...(local ? { local } : {})
       }

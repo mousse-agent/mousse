@@ -304,6 +304,9 @@ function plusError(error: unknown, texts: Record<string, string> = PLUS_TEXT): N
   return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code, ...(local ? { local } : {}) } })
 }
 
+/** `live`: Plus tells every change from now on. `seq` moved: the account's Groups are not what was last listed. */
+export type GroupsHeard = { live: boolean; seq?: number }
+
 /**
  * Mousse Plus and "Remove on all my hosts" for one profile (Phase 4, M16 and M17): what the helper says on
  * `plus.*` and `removal.*`, kept so `netEngine.status` answers at once, and the calls the window makes. The
@@ -317,6 +320,9 @@ export class EnginePlus {
   private linkGeneration = 0
   private linkIdentity?: string
   private readonly linkListeners = new Set<(gen: number, linked: boolean, account?: string) => void>()
+  private readonly groupsListeners = new Set<(heard: GroupsHeard) => void>()
+  /** The last word of the stream. It can come before the read that says who is signed in. */
+  private groupsHeard?: GroupsHeard
   private signingOut = false
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
@@ -355,6 +361,17 @@ export class EnginePlus {
     }
   }
 
+  /**
+   * What the helper's stream from Plus says of this account's Groups: whether it is live, and a number that changes
+   * with them. A helper from before the stream says nothing.
+   */
+  onGroups(listener: (heard: GroupsHeard) => void): () => void {
+    this.groupsListeners.add(listener)
+    return () => {
+      this.groupsListeners.delete(listener)
+    }
+  }
+
   private bumpLink(linked: boolean, account?: string): void {
     this.linkGeneration++
     this.linkIdentity = linked ? (account ?? 'linked') : 'unlinked'
@@ -363,6 +380,18 @@ export class EnginePlus {
         listener(this.linkGeneration, linked, account)
       } catch {
         // One listener cannot block other link observers.
+      }
+    }
+    if (linked && this.groupsHeard) this.tellGroups(this.groupsHeard)
+  }
+
+  private tellGroups(heard: GroupsHeard): void {
+    this.groupsHeard = heard
+    for (const listener of [...this.groupsListeners]) {
+      try {
+        listener(heard)
+      } catch {
+        // One listener's failure never keeps the others from hearing.
       }
     }
   }
@@ -376,6 +405,7 @@ export class EnginePlus {
     this.statusRevision++
     this.linkGeneration++
     this.linkIdentity = undefined
+    this.groupsHeard = undefined
     this.relay = undefined
     this.origin = undefined
     this.codeRejected = false
@@ -516,6 +546,7 @@ export class EnginePlus {
         if (event.state === 'unlinked') {
           this.revoked = !this.signingOut && event.already_unlinked === true
           this.linkIdentity = undefined
+          this.groupsHeard = undefined
           this.status({ configured: this.plus?.configured, state: 'unlinked' })
         }
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
@@ -528,6 +559,8 @@ export class EnginePlus {
         return
       case 'plus.profile':
         return this.showProfile(event)
+      case 'plus.groups':
+        return this.tellGroups({ live: event.state === 'connected', seq: num(event.seq) })
       case 'plus.relay': {
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)

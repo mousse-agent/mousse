@@ -23,6 +23,7 @@ const mode = params.get('view') ?? 'channel'
 document.documentElement.dataset.theme = params.get('theme') ?? 'dark'
 const api = atlas()
 api.other.name = 'Studio'
+if (mode === 'bots') for (const bot of api.group.bots) bot.online = false
 api.online = () => mode !== 'offline' && mode !== 'join-offline'
 const joining = [
   'join',
@@ -52,6 +53,8 @@ Object.assign(window, {
   mousse: {
     platformRequest: {
       async request(method: string) {
+        if (method === 'groups.bots.bindings.list' && mode === 'bots')
+          return { bindings: [], presence: [{ groupId: 'atlas', botId: 'notes', online: params.get('online') !== '0' }] }
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
@@ -70,6 +73,7 @@ const panels: Record<string, Panel> = {
   access: 'access',
   offline: 'channel',
   requests: 'group',
+  bots: 'group',
   'invite-settings': 'group'
 }
 useChatsStore.getState().activate('preview')
@@ -149,6 +153,8 @@ await useGroupsStore.getState().connect('preview', api)
 await useChatsStore
   .getState()
   .openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
+// As the server reports bots: none online. Notes is answered here (&online=0: its connection is lost).
+if (mode === 'bots') useGroupsStore.setState({ botOps: true })
 if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')
 
 createRoot(document.getElementById('root')!).render(

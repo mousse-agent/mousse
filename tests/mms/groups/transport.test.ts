@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { command } from '../../../src/mms/groups/pipe'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import type { GroupSend } from '../../../src/shared/groups'
 
@@ -49,6 +50,93 @@ function setup() {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+const inParts = frame({ re: 1, result: { version: 2, capabilities: ['groups.info', 'groups.list', 'groups.reply.parts'] } })
+/** A Group far larger than one 256 KiB frame, and than the 256 people and bots a Group once had. */
+function crowd() {
+  const id = (kind: string, n: number) => kind + n.toString(16).padStart(31, '0')
+  const people = Array.from({ length: 5000 }, (_, n) => ({ memberId: id('a', n), name: `Person "${n}" 😀`, role: n ? 'member' : 'owner' }))
+  const bots = Array.from({ length: 3000 }, (_, n) => ({ botId: id('b', n), name: `Bot ${n}`, ownerMemberId: id('a', n), online: false }))
+  return {
+    groupId: send.groupId, name: 'Atlas', revision: '8000', myMemberId: people[0].memberId, role: 'owner',
+    membersCanAddChannels: true, membersCanInvite: true, retentionDays: 0,
+    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0 }], members: people, bots
+  }
+}
+function pieces(re: number, value: unknown, size = 100_000) {
+  const text = JSON.stringify(value)
+  return Array.from({ length: Math.ceil(text.length / size) }, (_, n) =>
+    frame({ re, part: text.slice(n * size, (n + 1) * size), n, more: (n + 1) * size < text.length })
+  )
+}
+
+describe('a reply too large for one frame', () => {
+  async function asked() {
+    const made = setup()
+    const info = made.groups.call('groups.info', { groupId: send.groupId })
+    made.child.receive(inParts)
+    await vi.waitFor(() => expect(made.child.requests).toHaveLength(2))
+    return { ...made, info }
+  }
+
+  it('gives every person and bot of a large Group, and the next request still works', async () => {
+    const { child, groups, info } = await asked()
+    expect(child.requests).toEqual([
+      { id: 1, op: 'hello', input: { version: 2 } },
+      { id: 2, op: 'groups.info', input: { groupId: send.groupId }, parts: true }
+    ])
+    const large = crowd()
+    const frames = pieces(2, large)
+    expect(frames.length).toBeGreaterThan(5)
+    child.receive(Buffer.concat(frames))
+    await expect(info).resolves.toEqual(large)
+    const next = groups.call('groups.list', {})
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await expect(next).resolves.toEqual(page)
+    await groups.close()
+  })
+
+  it.each([
+    ['a piece of another request', () => [frame({ re: 3, part: '{', n: 0, more: true })]],
+    ['a missing piece', () => pieces(2, crowd()).toSpliced(1, 1)],
+    ['a piece that came twice', () => pieces(2, crowd()).flatMap((piece, n) => (n === 1 ? [piece, piece] : [piece]))],
+    ['pieces with no number', () => [frame({ re: 2, part: JSON.stringify(crowd()), more: false })]],
+    ['an error after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, error: 'limit' })]],
+    ['a plain reply after the first piece', () => [pieces(2, crowd())[0], frame({ re: 2, result: { ...crowd(), members: crowd().members.slice(0, 1), bots: [] } })]],
+    ['an empty piece', () => [frame({ re: 2, part: '', n: 0, more: true })]]
+  ])('never shows part of a Group: %s', async (_what, frames) => {
+    const { child, groups, info } = await asked()
+    child.receive(Buffer.concat(frames()))
+    await expect(info).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('is refused when the text without a missing piece is still a valid, smaller Group', async () => {
+    const { child, groups, info } = await asked()
+    const members = Array.from({ length: 3000 }, (_, n) => ({ memberId: n.toString(16).padStart(32, '0'), name: 'Someone', role: 'member' }))
+    const large = { ...crowd(), myMemberId: members[0].memberId, role: 'member', members, bots: [] }
+    // Every person takes the same room, so pieces cut at a multiple of it line up.
+    const size = 1000 * (JSON.stringify(members[0]).length + 1)
+    const text = JSON.stringify(large)
+    const without = text.slice(0, size) + text.slice(2 * size)
+    expect(JSON.parse(without).members).toHaveLength(2000)
+    child.receive(Buffer.concat(pieces(2, large, size).toSpliced(1, 1)))
+    await expect(info).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
+
+  it('is refused from a client that never offered parts', async () => {
+    const { child, groups } = setup()
+    const list = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, part: '{"groups":[]}', n: 0, more: false }))
+    await expect(list).rejects.toMatchObject({ code: 'unavailable' })
+    await groups.close()
+  })
 })
 
 describe('profile child transport', () => {
@@ -100,6 +188,76 @@ describe('profile child transport', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
+  })
+  it('sends a save for a whole large Group in pieces the client can join', async () => {
+    const child = new Child()
+    const sizes: number[] = []
+    // Several frames may come in one write.
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+          sizes.push(bytes.readUInt32BE(at))
+          child.requests.push(JSON.parse(bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()))
+        }
+        done()
+      }
+    })
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    const id = (n: number) => n.toString(16).padStart(32, '0')
+    // Two-unit characters at every offset, so some piece would end inside one.
+    const input = {
+      groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
+      memberIds: Array.from({ length: 60_000 }, (_, n) => id(n)), botIds: Array.from({ length: 5000 }, (_, n) => id(n))
+    }
+    // More than the network helper's own frame takes as well (1 MiB).
+    expect(JSON.stringify(input).length).toBeGreaterThan(2 * 1024 * 1024)
+    const save = groups.call('groups.channels.create', input)
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.channels.create', 'groups.request.parts'] } }))
+    await vi.waitFor(() => expect(child.requests.length).toBeGreaterThan(2))
+    const pieces = child.requests.slice(1) as { id: number; op: string; part: string; n: number; more: boolean }[]
+    expect(pieces.every((piece) => piece.id === 2 && piece.op === 'groups.channels.create')).toBe(true)
+    expect(pieces.map((piece) => piece.n)).toEqual(pieces.map((_, n) => n))
+    expect(pieces.map((piece) => piece.more)).toEqual([...pieces.slice(1).map(() => true), false])
+    expect(JSON.parse(pieces.map((piece) => piece.part).join(''))).toEqual(input)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(262144)
+    const saved = { revision: '2', channelId: send.channelId }
+    child.receive(frame({ re: 2, result: saved }))
+    await expect(save).resolves.toEqual(saved)
+    await groups.close()
+  })
+  it('never ends a piece inside a character', () => {
+    for (const pad of ['', 'a']) {
+      const text = pad + '😀'.repeat(200_000)
+      const bytes = Buffer.from(command(1, 'x', { text }, { requestParts: true }))
+      let joined = ''
+      for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+        const raw = bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()
+        expect(raw).not.toMatch(/\\ud[89a-f]/)
+        joined += JSON.parse(raw).part
+      }
+      expect(JSON.parse(joined)).toEqual({ text })
+    }
+  })
+  it('refuses a request too large for the client alone, and the ones around it go on', async () => {
+    const child = new Child()
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    const before = groups.call('groups.list', {})
+    const id = (n: number) => n.toString(16).padStart(32, '0')
+    const large = groups.call('groups.channels.create', {
+      groupId: send.groupId, opId: 'save', expectedRevision: '1', name: 'Everyone',
+      memberIds: Array.from({ length: 8000 }, (_, n) => id(n)), botIds: []
+    })
+    const after = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.channels.create'] } }))
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await expect(before).resolves.toEqual(page)
+    await expect(large).rejects.toMatchObject({ code: 'limit', unsent: true })
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 4, result: page }))
+    await expect(after).resolves.toEqual(page)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
   })
   it('rejects a coalesced reply for a send that has not been dispatched', async () => {
     const { child, groups } = setup()

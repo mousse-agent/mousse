@@ -560,8 +560,8 @@
     "security": "6f4539c345ae2836"
   },
   "providers.instances.computerSignIns": {
-    "version": 1,
-    "digest": "e1b2634dfa7c5469",
+    "version": 2,
+    "digest": "cdb439cba389f818",
     "security": "2455464eaace895f"
   },
   "providers.instances.configure": {

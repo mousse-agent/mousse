@@ -333,7 +333,7 @@ describe('Group bot ops: review fixes', () => {
       expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
   })
 
-  it('accepts bot lists up to the client limit of 256', () => {
+  it('accepts bot lists of any length', () => {
     const bots = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         botId: i.toString(16).padStart(32, '0'),
@@ -341,13 +341,13 @@ describe('Group bot ops: review fixes', () => {
       }))
     expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(65) })).toBe(true)
     expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(256) })).toBe(true)
-    expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(257) })).toBe(false)
+    expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(2570) })).toBe(true)
     const pending = (n: number) => bots(n).map((b) => ({ ...b, ownerMemberId: memberId }))
     expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(256) })).toBe(
       true
     )
-    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(257) })).toBe(
-      false
+    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(2570) })).toBe(
+      true
     )
   })
 
