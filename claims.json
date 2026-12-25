@@ -14,6 +14,19 @@
       "expiresAt": "2026-12-24T13:12:10.598Z"
     },
     {
+      "task": "bot-setup-steps",
+      "session": "pc-0db3bc-edb274",
+      "machine": "pc-0db3bc",
+      "branch": "bot-setup-steps",
+      "paths": [
+        "src/renderer/components/bots/NewBotDialog.tsx",
+        "src/renderer/stores/botsStore.ts",
+        "src/mms/bots/model"
+      ],
+      "claimedAt": "2026-12-25T08:28:37.583Z",
+      "expiresAt": "2026-12-25T10:28:37.583Z"
+    },
+    {
       "task": "bots-start-quick",
       "session": "pc-0db3bc-4624d8",
       "machine": "pc-0db3bc",
