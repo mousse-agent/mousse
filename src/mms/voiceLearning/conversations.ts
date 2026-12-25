@@ -103,7 +103,7 @@ export function oneDay(conversations: readonly Conversation[], since: string, th
   let chars = 0
   const over = all.findIndex((said) => (chars += said.text.length) > DAY_CHARS)
   // Said at the same instant goes together: the time reached must not pass over one left behind.
-  const last = over < 0 ? undefined : (all.slice(0, over).findLast((said) => said.at < all[over]!.at) ?? all[over]!)
+  const last = over < 0 ? undefined : (all.slice(0, over).filter((said) => said.at < all[over]!.at).at(-1) ?? all[over]!)
   const reached = last?.at ?? through
   const exchanges: LearningExchange[] = []
   const latest = new Map<number, { index: number; exchange: LearningExchange }>()
