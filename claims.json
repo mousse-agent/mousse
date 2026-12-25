@@ -128,21 +128,6 @@
       "expiresAt": "2026-12-25T08:24:59.679Z"
     },
     {
-      "task": "pictures-stay",
-      "session": "pc-0db3bc-986cbc",
-      "machine": "pc-0db3bc",
-      "branch": "pictures-stay",
-      "paths": [
-        "src/renderer/lib/remotePictures.ts",
-        "src/renderer/lib/pictureLoad.ts",
-        "src/renderer/chat/components/agent-elements/remote-reply-images.ts",
-        "native/net-helper/ENGINE_COMMIT",
-        "src/mms/netEngine/helper/appChannel.ts"
-      ],
-      "claimedAt": "2026-12-24T10:44:07.698Z",
-      "expiresAt": "2026-12-24T21:09:55.581Z"
-    },
-    {
       "task": "queue-images-after-start",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
@@ -215,20 +200,6 @@
       ],
       "claimedAt": "2026-12-24T23:19:53.941Z",
       "expiresAt": "2026-12-25T01:19:53.941Z"
-    },
-    {
-      "task": "voice-desktop-speech",
-      "session": "pc-edd4ed-9e46d3",
-      "machine": "pc-edd4ed",
-      "branch": "mousse/voice-desktop-speech-prewarm-fix",
-      "paths": [
-        "src/renderer/dictation/localEngine.ts",
-        "src/renderer/readAloud/localEngine.ts",
-        "src/mms/bridge/remote/speech.ts",
-        "src/mms/netEngine/session/host.ts"
-      ],
-      "claimedAt": "2026-12-25T19:08:10.988Z",
-      "expiresAt": "2026-12-25T21:08:10.988Z"
     },
     {
       "task": "voice-journal-read-ahead",
