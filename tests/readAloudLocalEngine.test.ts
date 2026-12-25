@@ -333,10 +333,56 @@ describe('how long a voice stays loaded', () => {
     await vi.advanceTimersByTimeAsync(10 * MINUTE)
     expect(engines.map((entry) => entry.terminated)).toEqual([0])
     endAgain()
-    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1)
     expect(engines[0].terminated).toBe(0)
-    await vi.advanceTimersByTimeAsync(MINUTE + 1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(engines[0].terminated).toBe(1)
+  })
+
+  /** A voice chat's reply that stays open, on a voice that cannot stop a segment it computes. */
+  const reply = (controller: AbortController) =>
+    engine.speakWithLocalStream('supertonic-3', (async function* () {
+      yield { text: SHORT }
+      await new Promise(() => undefined)
+    })(), { signal: controller.signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1, pause: new PauseGate(), onLevels: () => undefined })
+
+  it('starts again on a fresh, warmed voice when voice chat ends in the middle of a sentence, so the next one never waits for that', async () => {
+    const end = engine.holdLocalEngine('supertonic-3')
+    await answerAll()
+    const stop = new AbortController()
+    const spoken = reply(stop)
+    await flush()
+    const old = engines.filter((entry) => entry.speakRequests().some((request) => request.text !== 'Hi.'))
+    expect(old).toHaveLength(1)
+    stop.abort()
+    await spoken
+    expect(old[0].terminated).toBe(0)
+    end()
+    expect(old[0].terminated).toBe(1)
+    const live = engines.filter((entry) => !entry.terminated)
+    expect(live.every((entry) => entry.speakRequests()[0]?.text === 'Hi.')).toBe(true)
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1)
+    expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 0))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 1))
+  })
+
+  it('keeps the voice when a reply was interrupted but the voice has read on since', async () => {
+    const end = engine.holdLocalEngine('supertonic-3')
+    await answerAll()
+    const stop = new AbortController()
+    const spoken = reply(stop)
+    await flush()
+    stop.abort()
+    await spoken
+    const next = new AbortController()
+    const after = reply(next)
+    await answerAll()
+    next.abort()
+    await after
+    end()
+    expect(engines.map((entry) => entry.terminated)).toEqual(engines.map(() => 0))
   })
 
   it('is five minutes after the last warm-up from a phone', async () => {

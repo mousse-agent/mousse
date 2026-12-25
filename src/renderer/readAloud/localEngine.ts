@@ -18,7 +18,13 @@ const LOOKAHEAD_SEGMENTS = 8
 const IDLE_DISPOSE_MS = 5 * 60_000
 const WARM_UP_TEXT = 'Hi.'
 
-let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>> } | null = null
+let pool: {
+  model: LocalTtsModel
+  workers: TtsWorker[]
+  leases: Map<TtsWorker, Set<object>>
+  /** Workers that may still compute a segment nobody wants, by its request, kept because another read or voice chat holds them. */
+  stopped: Map<TtsWorker, number>
+} | null = null
 let disposing = false
 let lastRequestId = 0
 let activeSessions = 0
@@ -65,7 +71,7 @@ function createPoolWorker(model: LocalTtsModel): TtsWorker {
 
 function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsWorker[] {
   if (pool && pool.model.id !== model.id) disposeLocalEngine('Reading stopped because another voice model started')
-  pool ??= { model, workers: [], leases: new Map() }
+  pool ??= { model, workers: [], leases: new Map(), stopped: new Map() }
   const size = Math.min(runsNatively(model) ? NATIVE_POOL_SIZE : (model.maxWorkers ?? POOL_SIZE), segments)
   while (pool.workers.length < size) pool.workers.push(createPoolWorker(model))
   const workers = pool.workers.slice(0, size)
@@ -79,17 +85,25 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
 
 function releaseWorkers(lease: object, workers: readonly TtsWorker[], inFlight: ReadonlyMap<number, { worker: TtsWorker }>): void {
   const current = disposing ? null : pool
-  for (const worker of workers) current?.leases.get(worker)?.delete(lease)
   for (const [id, { worker }] of inFlight) {
-    const index = current ? current.workers.indexOf(worker) : -1
-    if (current && index >= 0 && !worker.cancelsInPlace && !current.leases.get(worker)?.size) {
-      current.leases.delete(worker)
-      worker.terminate()
-      current.workers[index] = createPoolWorker(current.model)
-    } else {
-      send(worker, { type: 'cancel', id })
-    }
+    send(worker, { type: 'cancel', id })
+    if (!worker.cancelsInPlace) current?.stopped.set(worker, Math.max(id, current.stopped.get(worker) ?? 0))
   }
+  for (const worker of workers) {
+    const index = current ? current.workers.indexOf(worker) : -1
+    if (!current || index < 0) continue
+    current.leases.get(worker)?.delete(lease)
+    // The last one to leave: whoever comes next must not wait for a segment nobody wants.
+    if (current.leases.get(worker)?.size || !current.stopped.delete(worker)) continue
+    current.leases.delete(worker)
+    worker.terminate()
+    current.workers[index] = createPoolWorker(current.model)
+  }
+}
+
+/** Has `worker` load its model, by voicing a word nobody hears. */
+function warmUp(worker: TtsWorker, model: LocalTtsModel, voice: string | undefined): void {
+  send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
 }
 
 function cancelIdleDispose(): void {
@@ -113,14 +127,14 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
   activeSessions++
   const lease = {}
   const workers = ensurePool(model, Infinity, lease)
-  for (const worker of workers) {
-    send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
-  }
+  for (const worker of workers) warmUp(worker, model, voice)
   let released = false
   return () => {
     if (released) return
     released = true
     releaseWorkers(lease, workers, new Map())
+    // One that took the place of a busy worker has no model loaded yet.
+    if (pool?.model.id === model.id) for (const worker of pool.workers) if (!workers.includes(worker)) warmUp(worker, model, voice)
     activeSessions--
     if (activeSessions === 0 && pool) scheduleIdleDispose()
   }
@@ -136,9 +150,7 @@ export function warmLocalEngine(modelId: LocalTtsModelId, voice?: string): void 
   if (pool?.model.id !== model.id) {
     const lease = {}
     const workers = ensurePool(model, Infinity, lease)
-    for (const worker of workers) {
-      send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
-    }
+    for (const worker of workers) warmUp(worker, model, voice)
     releaseWorkers(lease, workers, new Map())
   }
   scheduleIdleDispose()
@@ -306,6 +318,8 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
       if (!request) return
       inFlight.delete(message.id)
       busy.delete(request.worker)
+      // It works in order, so it is done with whatever was asked before this and stopped.
+      if (message.id > (pool?.stopped.get(request.worker) ?? Infinity)) pool?.stopped.delete(request.worker)
       if (message.type === 'error') {
         settle(new Error(message.message))
         return
