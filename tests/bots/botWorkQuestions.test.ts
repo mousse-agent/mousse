@@ -32,7 +32,7 @@ import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_WORK_ASKED_TEXT } from '../../src/shared/bots/personal/questions'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
 import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
-import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import { remoteBotMessage, remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { NodeId } from '../../src/shared/net/ids'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
@@ -206,10 +206,13 @@ describe('work that asks', () => {
     const PHONE = `nod_${'7'.repeat(26)}` as NodeId
     const from = (node: NodeId) => ({ limit: 'full' as const, node })
     const whose = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
+    /** As the other computer's call reaches this one. */
+    const remotely = (node: NodeId, method: string, params: Record<string, unknown>) =>
+      Promise.resolve(remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'full' } as never).find((entry) => entry.method === method)!.handle({ botId, ...params }, { caller: { node, user: 'owner' } } as never))
     const answers: Array<[string, (asked: Awaited<ReturnType<typeof workThatAsks>>, node: NodeId) => Promise<unknown>]> = [
-      ['a tap', ({ questionId }, node) => f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: `tap-${node}`, from: from(node) })],
+      ['a tap', ({ questionId }, node) => remotely(node, 'bots.questions.answer', { questionId, choice: 'Flat B', clientRequestId: `tap-${node}` })],
       ['a reply in their words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
-      ['Skip', ({ questionId }, node) => f.bots.service.skipQuestion({ botId, questionId, from: from(node) })]
+      ['Skip', ({ questionId }, node) => remotely(node, 'bots.questions.skip', { questionId })]
     ]
 
     it.each(answers)('%s from another computer, also while its turn is still ending and over a restart', async (_how, answer) => {

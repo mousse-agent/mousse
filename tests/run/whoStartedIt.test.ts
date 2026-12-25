@@ -25,7 +25,7 @@ import { writeTriggerPayload } from '../../src/mms/scheduled/webhookFiles'
 import { commonStarter, readStarter, type Starter } from '../../src/shared/accessByPerson'
 import { providerResponse } from '../fixtures/agent-platform/agent-runtime-policy/helpers'
 import { installExactDefinitionRuntime } from '../fixtures/agent-platform/exactDefinitionRuntime'
-import { botFixture, createBot, finish, start, type BotFixture } from '../bots/botFixture'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -434,6 +434,18 @@ describe('work with several causes', () => {
     ['nothing', [], 'unknown']
   ] as Array<[string, Starter[], Starter]>)('from %s', (_from, starters, expected) => {
     expect(commonStarter(starters)).toBe(expected)
+  })
+
+  it.each([
+    ['a tag and a turn of two starters', { starter: 'unknown' }, 'unknown'],
+    ['a tag and a turn of one', { starter: PHONE }, PHONE],
+    ['a thread on another computer', { device: { limit: 'full', node: LAPTOP } }, LAPTOP],
+    ['a thread there that a third computer also wrote in', { device: { limit: 'full', node: LAPTOP, checkedWriters: [PHONE] } }, 'unknown']
+  ] as Array<[string, object, Starter]>)('the bot turn for a message of %s', async (_from, said, expected) => {
+    const { f, botId } = await botWorld('local')
+    await f.bots.threadMessage(botId, 'thread-1', { message: 'Which branch?', title: 'Fix it', requestKey: 'k1', tagged: true, ...said })
+    await flush()
+    expect(f.store.activationByKey('threadmsg:thread-1:k1')!.trigger.starter).toBe(expected)
   })
 
   it('one wake for notes from two computers is nobody\'s; for two from the same one, it is theirs', () => {
