@@ -1,0 +1,49 @@
+name: Probe click reply
+on:
+  push:
+    branches: [probe-click-reply]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [7099beb69f8dfc4b5acbed387de7fa4e50d0039a, c95069fec92f962a5b525dcd243e615b3a1e9da0]
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      - run: npm ci
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mousse-agent/mousse-net
+          ref: ${{ matrix.engine }}
+          path: native/net-helper/source
+          persist-credentials: false
+      - name: Build the helper
+        working-directory: native/net-helper/source
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native/net-helper/target/cargo
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends libdbus-1-dev
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked -p mousse-helper --bin mousse-helper
+      - name: Repeat the test, three at a time
+        env:
+          MOUSSE_NET_HELPER: ${{ github.workspace }}/native/net-helper/target/cargo/debug/mousse-helper
+        run: |
+          one() { npx vitest run tests/netEngine/checks/botRouter.test.ts -t "never resends a click" > "out-$1.txt" 2>&1 && echo pass || { echo FAIL; grep -aE "Error:|botRouter.test.ts:[0-9]+" "out-$1.txt" | head -6; }; }
+          end=$((SECONDS + 900)); n=0
+          while [ $SECONDS -lt $end ] && [ $n -lt 45 ]; do
+            for i in 1 2 3; do n=$((n + 1)); one $n & done; wait
+          done | tee all.txt
+          echo "RESULT ${{ matrix.engine }}: $(grep -c '^pass' all.txt) passed, $(grep -c '^FAIL' all.txt) failed"
