@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "ask-review-fixes",
+      "session": "pc-0db3bc-2c62ba",
+      "machine": "pc-0db3bc",
+      "branch": "ask-review-fixes",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/shared/agentMessageWords.ts",
+        "src/renderer/chat/adapters/mousseToUI.ts"
+      ],
+      "claimedAt": "2026-12-25T11:54:12.034Z",
+      "expiresAt": "2026-12-25T13:54:12.034Z"
+    },
+    {
       "task": "bot-device-key",
       "session": "pc-0db3bc-d4bd25",
       "machine": "pc-0db3bc",
