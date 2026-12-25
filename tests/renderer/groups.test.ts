@@ -429,7 +429,7 @@ it.each([
   ['unsupported', 'Could not open this channel.', false],
   ['update_required', 'This Group needs a newer version of Mousse.', false]
 ] as const)(
-  'keeps a Group listed when opening a channel fails with %s, explains why, and auto-retries only transient errors',
+  'keeps a Group listed when opening a channel fails with %s, explains why, and opens it at the next word only when that can help',
   async (code, expectedMessage, shouldRetry) => {
     vi.useFakeTimers()
     try {
@@ -449,7 +449,11 @@ it.each([
       expect(state().error).toBe(expectedMessage)
       expect(state().error).not.toBe('Could not open this channel. Refresh Groups.')
 
-      await vi.advanceTimersByTimeAsync(2000)
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(state().resumeOwed('back')).toBe(shouldRetry)
+      expect(state().resumeOwed('back')).toBe(false)
+      await vi.advanceTimersByTimeAsync(0)
       if (shouldRetry) {
         expect(spy).toHaveBeenCalledTimes(2)
         expect(state().view?.channel.channelId).toBe('design')
@@ -465,9 +469,8 @@ it.each([
   }
 )
 
-it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good view, and dedupes in-flight opens', async () => {
+it('owes a failed open until a word, not while hidden, keeps the last good view, and dedupes in-flight opens', async () => {
   vi.useFakeTimers()
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
   const docTarget = new EventTarget()
   let isHidden = false
   const fakeDoc = Object.defineProperty(docTarget, 'hidden', {
@@ -496,41 +499,37 @@ it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good 
     held.reject(Object.assign(new Error('rate_limited'), { code: 'rate_limited', retryAfterMs: 5000 }))
     await Promise.all([firstOpen, secondOpen])
 
-    // Last good view stays on screen while retrying, and server retryAfterMs is honored.
+    // The last good view stays on screen, and nothing is asked again by time.
     expect(state().view).toEqual(goodView)
     expect(state().channelError?.message).toBe('The Group server is busy right now.')
-    expect(state().channelRetrying).toBe(true)
+    expect(state().channelRetrying).toBe(false)
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(detailSpy).toHaveBeenCalledTimes(1)
 
     detailSpy.mockImplementationOnce(origDetail)
-    await vi.advanceTimersByTimeAsync(4999)
-    expect(detailSpy).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
+    expect(state().resumeOwed('answer')).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
     expect(detailSpy).toHaveBeenCalledTimes(2)
     expect(state().channelError).toBeNull()
     expect(state().view?.channel.channelId).toBe('design')
 
-    // While hidden, scheduled retries pause instead of hammering the server, and resume when visible.
+    // While hidden a word is not acted on; coming back is one.
     detailSpy.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'busy' }))
-    isHidden = true
     await state().open('atlas', 'design')
-    expect(state().channelRetrying).toBe(false)
-    await vi.advanceTimersByTimeAsync(30000)
+    isHidden = true
+    fakeDoc.dispatchEvent(new Event('visibilitychange'))
+    expect(state().resumeOwed('list')).toBe(false)
     expect(detailSpy).toHaveBeenCalledTimes(3)
 
     detailSpy.mockImplementationOnce(origDetail)
     isHidden = false
     fakeDoc.dispatchEvent(new Event('visibilitychange'))
-    expect(state().channelRetrying).toBe(true)
-    // Jitter with Math.random() === 1 extends 1500ms base by +25% (to 1875ms).
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(detailSpy).toHaveBeenCalledTimes(3)
-    await vi.advanceTimersByTimeAsync(375)
+    await vi.advanceTimersByTimeAsync(0)
     expect(detailSpy).toHaveBeenCalledTimes(4)
     expect(state().channelError).toBeNull()
   } finally {
     if (hadDocument) Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true })
     else delete (globalThis as { document?: unknown }).document
-    randomSpy.mockRestore()
     state().activate(null)
     vi.useRealTimers()
   }

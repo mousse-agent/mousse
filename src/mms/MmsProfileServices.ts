@@ -2006,6 +2006,7 @@ export class MmsProfileServices {
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
+      if (reason === 'list') this.groupBotRunner?.wake()
     })
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
@@ -2045,8 +2046,10 @@ export class MmsProfileServices {
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account)
     })
+    const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
       offLinkChange()
+      offGroups()
       managedHosted.dispose()
     })
     // Hosted Groups are created only through the chat Group client (D3d).
@@ -4306,6 +4309,7 @@ export class MmsProfileServices {
   }
 
   private groupBotBridge?: GroupBotBridge
+  private groupBotRunner?: GroupBotRunner
   /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
     await this.groupBotBridge?.note(binding)
@@ -4341,6 +4345,7 @@ export class MmsProfileServices {
     store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
+      this.groupBotRunner = runner
       void runner.start()
       return runner
     }

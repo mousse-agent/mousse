@@ -77,7 +77,8 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'relist' | 'call'> &
+  Partial<Pick<GroupService, 'mayWorkNow'>>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -165,20 +166,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 }
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
-const SYNC_RETRY_BASE_MS = 30_000
-const SYNC_RETRY_MAX_MS = 600_000
-const SYNC_DEBOUNCE_MS = 10_000
-/** Windows ask every 30 seconds, each at its own time: one answer serves those that ask within this. */
-const SYNC_SHARED_MS = 25_000
-/** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
-const RECHECK_FIRST_MS = 65_000
-const RECHECK_MAX_MS = 3_600_000
-/**
- * Another device said its Groups changed. Plus lists a new one only once its host settled it, which it does every 15
- * seconds: the waits between the looks, half a minute in all. A Group that showed does not end them, as the device may
- * have spoken of two.
- */
-const HEARD_MS = [500, 3_500, 5_000, 5_000, 6_000, 10_000]
+/** How long one create waits for Plus to prepare the Group before it answers `pending`. */
+const SETUP_WAIT_MS = 10_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -259,16 +248,13 @@ export class ManagedHosted {
   private readonly hidden = new Set<string>()
   /** The Spaces the last discovery listed, and those made here since: the windows know of them. */
   private told?: Set<string>
-  private recheckTimer?: NodeJS.Timeout
-  private recheckWait = RECHECK_FIRST_MS
-  private heardTimer?: NodeJS.Timeout
 
   /**
    * What the window lists. The client lists a Group as discovered when this device has not joined it, and also while
    * the node refuses a joined one for a moment. Until Plus has let devices enroll, an unjoined one can only be refused
    * (its key was saved by a build that listed Groups without asking), so it is hidden, never erased: that key joins
    * once enrollment is on. One this device is known to have joined stays. A build before this one kept no such note,
-   * so a hidden Group is looked at again until the client lists it as this device's own.
+   * so a hidden Group is looked at again whenever Plus says that something changed.
    */
   private offered(groups: GroupSummary[]): GroupSummary[] {
     let journal: Journal | undefined
@@ -290,7 +276,6 @@ export class ManagedHosted {
         return true
       }
       this.hidden.add(space)
-      this.recheckLater()
       return false
     })
   }
@@ -304,20 +289,15 @@ export class ManagedHosted {
     const known = this.told ?? new Set([...this.spaces.values(), ...(this.load().joined ?? [])])
     const fresh = active.filter((space) => !known.has(space) || this.hidden.has(space))
     this.told = new Set(complete ? active : [...known, ...active])
+    for (const space of active) this.made.delete(space)
     for (const space of fresh) this.hidden.delete(space)
     if (fresh.length || pruned) this.child.relist()
-  }
-
-  private recheckLater() {
-    if (this.recheckTimer || this.disposed) return
-    this.recheckTimer = setTimeout(() => void this.recheck(), this.recheckWait)
-    this.recheckTimer.unref?.()
-    this.recheckWait = Math.min(this.recheckWait * 4, RECHECK_MAX_MS)
   }
 
   /** Reads the list without a window; the windows read theirs again only when it shows a Group that was hidden. */
   private async recheck() {
     const before = [...this.hidden]
+    if (!before.length) return
     try {
       let cursor: string | undefined
       do {
@@ -325,12 +305,10 @@ export class ManagedHosted {
         cursor = page.next
       } while (cursor && !this.disposed)
     } catch {
-      /* looked at again later */
+      /* looked at again at the next change */
     }
     // A Group missing from this list says nothing: the client also leaves one out when access changes as it reads.
     if (before.some((space) => !this.hidden.has(space))) this.child.stale()
-    this.recheckTimer = undefined
-    if (this.hidden.size) this.recheckLater()
   }
 
   private write(next: Journal) {
@@ -406,7 +384,11 @@ export class ManagedHosted {
     const ended = () => {
       if (this.clearRun === run) this.clearRun = undefined
     }
-    run.then(ended, ended)
+    run.then(() => {
+      ended()
+      // Whose Groups these are is known again: whoever could not be told asks now.
+      if (turn === this.clears && !this.disposed) this.child.relist()
+    }, ended)
     return run
   }
 
@@ -421,25 +403,15 @@ export class ManagedHosted {
   }
 
   private timer?: NodeJS.Timeout
-  private syncTimer?: NodeJS.Timeout
-  private syncBackoff = 0
   private syncInFlight?: Promise<HostedSyncResult>
   private syncInFlightGen?: number
-  private syncLastAttemptAt = 0
   private syncLast?: Promise<HostedSyncResult>
-  private sharedTimer?: NodeJS.Timeout
   private disposed = false
-  /** The wait before the next try after a failed scheduled fetch: 30 s, doubling, at most 10 minutes. */
-  private backoff = 0
   dispose() {
     this.disposed = true
+    for (const wake of [...this.waiting]) wake()
     clearTimeout(this.timer)
     this.timer = undefined
-    clearTimeout(this.syncTimer)
-    this.syncTimer = undefined
-    clearTimeout(this.recheckTimer)
-    clearTimeout(this.sharedTimer)
-    clearTimeout(this.heardTimer)
   }
 
   /**
@@ -477,7 +449,6 @@ export class ManagedHosted {
 
   private schedule(expires: number | undefined) {
     if (expires === undefined) return this.arm(undefined)
-    this.backoff = 0
     this.arm(Math.max(expires - Date.now() - 60_000, 30_000))
   }
 
@@ -489,15 +460,18 @@ export class ManagedHosted {
     this.timer.unref?.()
   }
 
+  /** The keys could not be fetched or handed over: that is done when Plus is next heard of, never by time. */
+  private keysOwed = false
   private retryLater(): false {
-    this.backoff = Math.min(this.backoff ? this.backoff * 2 : 30_000, 600_000)
-    this.arm(this.backoff)
+    this.keysOwed = true
+    this.arm(undefined)
     return false
   }
 
-  /** A failed fetch tries again with backoff; nothing re-arms after dispose, even when it ends mid-fetch. */
+  /** Before the keys expire, or owed. Nothing re-arms after dispose, even when it ends mid-fetch. */
   private async scheduledRefresh() {
     this.timer = undefined
+    this.keysOwed = false
     let current: PlusIssuers
     try {
       current = await this.issuers!()
@@ -556,36 +530,98 @@ export class ManagedHosted {
       throw new SpacesTransportError('stale_generation')
   }
 
-  private clearSyncRetry() {
-    clearTimeout(this.syncTimer)
-    this.syncTimer = undefined
-    this.syncBackoff = 0
+  /** Plus tells every change of this account's Groups while this is true. */
+  private live = false
+  /** The number Plus last gave the account's Groups, and the one that was current when the last whole list began. */
+  private heardSeq?: number
+  private listedSeq?: number
+  /** No list succeeded for this account yet, or a later one failed. */
+  private owed = true
+  private catchingUp = false
+  /** Counts what Plus said, also when the number was the same: it is there again. */
+  private words = 0
+
+  /**
+   * What the stream from Plus says. Groups are listed once for each new number, also for one that moved while this
+   * computer was away: it is the first thing said after connecting. A list that failed is owed until the next word.
+   */
+  heardFromPlus({ live, seq }: { live: boolean; seq?: number }): void {
+    if (this.disposed) return
+    this.live = live
+    if (seq !== undefined) this.heardSeq = seq
+    for (const wake of [...this.waiting]) wake()
+    if (!live) return
+    this.words++
+    // One that is being made here may be able to go on now, or to open, also when no Group is new.
+    const making = this.unfinished()
+    void this.catchUp().then(() => {
+      if (making && !this.disposed) this.child.relist()
+    })
   }
 
-  private scheduleSyncRetry(gen: number) {
-    clearTimeout(this.syncTimer)
-    this.syncTimer = undefined
-    if (this.disposed || !this.transport.linked() || this.currentGen() !== gen) return
-    this.syncBackoff = Math.min(
-      this.syncBackoff ? this.syncBackoff * 2 : SYNC_RETRY_BASE_MS,
-      SYNC_RETRY_MAX_MS
-    )
-    this.syncTimer = setTimeout(() => {
-      this.syncTimer = undefined
-      if (this.disposed || !this.transport.linked() || this.currentGen() !== gen) return
-      void this.sync()
-    }, this.syncBackoff)
-    this.syncTimer.unref?.()
+  private readonly waiting = new Set<() => void>()
+
+  /** Whether Plus gave the account's Groups another number than `seq`, waiting for it until then at most. */
+  private async wordAfter(seq: number | undefined, until: number): Promise<boolean> {
+    const left = until - Date.now()
+    if (this.live && !this.disposed && this.heardSeq === seq && left > 0) {
+      let wake = () => undefined as void
+      const word = new Promise<void>((resolve) => (wake = resolve))
+      const limit = setTimeout(wake, left)
+      this.waiting.add(wake)
+      await word
+      clearTimeout(limit)
+      this.waiting.delete(wake)
+    }
+    return this.live && !this.disposed && this.heardSeq !== seq
   }
 
-  /** Debounced, single-flight discovery trigger for directory refreshes. Never throws. */
+  /** The Spaces made here that Plus did not list yet: they can't be opened before. */
+  private readonly made = new Set<string>()
+
+  /** A creation of this computer that is not known to be done or over, or whose Group Plus does not list yet. */
+  private unfinished(): boolean {
+    if (this.made.size) return true
+    try {
+      return Object.values(this.load().creations).some(({ state }) => state !== 'created' && state !== 'failed')
+    } catch {
+      return false
+    }
+  }
+
+  private behind(): boolean {
+    return this.owed || (this.heardSeq !== undefined && this.heardSeq !== this.listedSeq)
+  }
+
+  private async catchUp(): Promise<void> {
+    if (this.catchingUp) return
+    this.catchingUp = true
+    try {
+      while (!this.disposed && this.transport.linked() && this.behind()) {
+        // One that began before this word may have missed what it is about.
+        if (this.syncInFlight) {
+          await this.syncInFlight.catch(() => undefined)
+          continue
+        }
+        const words = this.words
+        const { synced } = await this.sync()
+        await this.recheck()
+        // One that failed waits for the next word, unless that came meanwhile.
+        if (!synced && words === this.words) return
+      }
+    } finally {
+      this.catchingUp = false
+    }
+  }
+
+  /**
+   * A window opened or came back. Plus is asked only when there is something it could not tell: while its stream is
+   * live and nothing is owed, what is listed is all there is.
+   */
   requestSync(): void {
     if (this.disposed || !this.transport.linked()) return
-    const gen = this.currentGen()
-    if (this.syncInFlight && this.syncInFlightGen === gen) return
-    const now = Date.now()
-    if (this.syncLastAttemptAt && now - this.syncLastAttemptAt < SYNC_DEBOUNCE_MS) return
-    void this.sync().catch(() => undefined)
+    if (this.live) return void this.catchUp()
+    void this.sync().then(() => this.recheck())
   }
 
   /**
@@ -612,39 +648,30 @@ export class ManagedHosted {
     this.moved?.()
   }
 
-  /** Another device of this Mousse ID made, joined, left or deleted a Group: Plus is asked a few times. */
-  heard(attempt = 0): void {
-    clearTimeout(this.heardTimer)
-    const gen = this.currentGen()
-    if (this.disposed || attempt >= HEARD_MS.length) return
-    this.heardTimer = setTimeout(() => {
-      if (this.disposed || this.currentGen() !== gen || !this.transport.linked()) return
-      this.heard(attempt + 1)
-      void this.sync()
-    }, HEARD_MS[attempt])
-    this.heardTimer.unref?.()
+  /**
+   * Another device of this Mousse ID made, joined, left or deleted a Group. Plus says so too, to each device by itself;
+   * without its stream this is the only word of it, and Plus is asked once.
+   */
+  heard(): void {
+    if (this.live) return
+    this.requestSync()
   }
 
-  /**
-   * What a window on screen asks for again and again: the last discovery while it is recent, whoever asked for it. Plus
-   * is then asked once that is over, not only when the window asks next: what changed meanwhile would wait twice.
-   */
+  /** What a window that opened or came back asks for: the last list while Plus tells every change, else a new one. */
   syncShared(): Promise<HostedSyncResult> {
-    const left = this.syncLastAttemptAt + SYNC_SHARED_MS - Date.now()
-    if (!this.syncLast || left <= 0) return this.sync()
-    clearTimeout(this.sharedTimer)
-    this.sharedTimer = setTimeout(() => {
-      if (this.syncLastAttemptAt + SYNC_SHARED_MS <= Date.now()) void this.sync()
-    }, left)
-    this.sharedTimer.unref?.()
-    return this.syncLast
+    if (this.live && !this.behind() && this.syncLast) return this.syncLast
+    return this.sync()
   }
 
   /** Called by `EnginePlus.onLinkChange`: clears on unlink/account switch and syncs discovery when linked. */
   async onLinkChanged(gen: number, linked: boolean, account?: string): Promise<void> {
     if (this.disposed || this.currentGen() !== gen) return
-    this.clearSyncRetry()
-    this.syncLastAttemptAt = 0
+    // The numbers belong to one account, and a new helper starts its stream anew.
+    this.live = false
+    this.heardSeq = this.listedSeq = this.syncLast = undefined
+    this.owed = true
+    this.made.clear()
+    for (const wake of [...this.waiting]) wake()
     if (!linked) {
       this.account = undefined
       await this.leaveAccount().catch(() => undefined)
@@ -690,19 +717,25 @@ export class ManagedHosted {
   /**
    * Read-only discovery from paged `POST /v1/spaces/list` (bounded page limit + cursor cycle guard + `linkGeneration`
    * fence). Syncs only `state === 'active'` entries to `groups.hosted.sync` without generating keys or logging in.
-   * Deduplicates concurrent calls for the same generation and retries failed/unsynced attempts with bounded backoff.
+   * Concurrent calls for the same generation share one. One that failed is owed: it runs at the next word from Plus, or
+   * when a window opens or comes back, never on a timer.
    */
   sync(): Promise<HostedSyncResult> {
     if (this.disposed) return Promise.resolve({ synced: false, active: 0, pruned: 0, stale: true })
     if (!this.transport.linked()) return Promise.resolve({ synced: false, active: 0, pruned: 0 })
     const gen = this.currentGen()
     if (this.syncInFlight && this.syncInFlightGen === gen) return this.syncInFlight
-    this.syncLastAttemptAt = Date.now()
+    const seq = this.heardSeq
     const run = this.runSync(gen)
-      .then(({ result, retry }) => {
+      .then((result) => {
         if (this.disposed || this.currentGen() !== gen) return result
-        if (result.synced) this.clearSyncRetry()
-        else if (retry && this.transport.linked()) this.scheduleSyncRetry(gen)
+        this.owed = !result.synced
+        if (result.synced) {
+          this.listedSeq = seq
+          // Plus answers, for this account: a pass that could not be had before may be had now.
+          if (this.keysOwed) void this.scheduledRefresh()
+          this.child.mayWorkNow?.()
+        }
         return result
       })
       .finally(() => {
@@ -717,36 +750,29 @@ export class ManagedHosted {
     return run
   }
 
-  private async runSync(gen: number): Promise<{ result: HostedSyncResult; retry: boolean }> {
-    const stale = (): { result: HostedSyncResult; retry: boolean } => ({
-      result: { synced: false, active: 0, pruned: 0, stale: true },
-      retry: false
-    })
-    const failed = (retry: boolean): { result: HostedSyncResult; retry: boolean } => ({
-      result: { synced: false, active: 0, pruned: 0 },
-      retry
-    })
+  private async runSync(gen: number): Promise<HostedSyncResult> {
+    const stale = (): HostedSyncResult => ({ synced: false, active: 0, pruned: 0, stale: true })
+    const failed = (): HostedSyncResult => ({ synced: false, active: 0, pruned: 0 })
     if (this.disposed || this.currentGen() !== gen) return stale()
-    if (!this.transport.linked()) return failed(false)
+    if (!this.transport.linked()) return failed()
     try {
       await this.settle()
     } catch {
       if (this.disposed || this.currentGen() !== gen) return stale()
-      return failed(true)
+      return failed()
     }
     const available = await this.availability().catch((): HostedAvailability => 'hosted_unsupported')
     if (this.disposed || this.currentGen() !== gen) return stale()
-    if (available === 'hosted_not_ready') return failed(true)
-    if (available !== 'ready') return failed(false)
+    if (available !== 'ready') return failed()
     let capabilities: string[]
     try {
       capabilities = await this.child.listed()
     } catch {
       if (this.disposed || this.currentGen() !== gen) return stale()
-      return failed(true)
+      return failed()
     }
     if (this.disposed || this.currentGen() !== gen) return stale()
-    if (!capabilities.includes('groups.hosted.sync')) return failed(false)
+    if (!capabilities.includes('groups.hosted.sync')) return failed()
 
     type DiscoveredSpace = {
       spaceId: string
@@ -772,12 +798,12 @@ export class ManagedHosted {
         reply = await this.transport.post('list', encodeCbor(request))
       } catch {
         if (this.disposed || this.currentGen() !== gen) return stale()
-        return failed(true)
+        return failed()
       }
       if (this.disposed || this.currentGen() !== gen) return stale()
       const body = map(reply)
       const items = body?.get(1)
-      if (reply.status !== 200 || !body || !Array.isArray(items)) return failed(true)
+      if (reply.status !== 200 || !body || !Array.isArray(items)) return failed()
       // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
       if (page === 0) {
         if (body.get(3) !== 1) {
@@ -787,7 +813,7 @@ export class ManagedHosted {
         try {
           if (!this.load().enrollment) this.write({ ...this.load(), enrollment: true })
         } catch {
-          return failed(true)
+          return failed()
         }
       }
       for (const entry of items) {
@@ -833,17 +859,10 @@ export class ManagedHosted {
       })
       const pruned = typeof result.pruned === 'number' ? result.pruned : 0
       if (!this.disposed && this.currentGen() === gen) this.tell([...active.keys()], pruned, complete)
-      return {
-        result: {
-          synced: true,
-          active: typeof result.active === 'number' ? result.active : active.size,
-          pruned
-        },
-        retry: false
-      }
+      return { synced: true, active: typeof result.active === 'number' ? result.active : active.size, pruned }
     } catch {
       if (this.disposed || this.currentGen() !== gen) return stale()
-      return failed(true)
+      return failed()
     }
   }
 
@@ -1224,8 +1243,10 @@ export class ManagedHosted {
       return { state: 'pending' }
     }
     this.save(opId, { ...draft, state: 'reserved', devicePublicKey, spaceId })
-    for (const delay of [0, 250, 750, 1500]) {
-      if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+    // Plus can sign the pass once its host prepared the Group, and then says that something changed.
+    const until = Date.now() + SETUP_WAIT_MS
+    for (;;) {
+      const heard = this.heardSeq
       try {
         await this.supply({
           purpose: state === 'active' ? 'open' : 'initialize',
@@ -1236,12 +1257,11 @@ export class ManagedHosted {
         if (result) return result
       } catch (error) {
         const code = (error as { code?: string })?.code
-        if (state === 'reserved' && (code === 'conflict' || code === 'pass_required'))
-          continue
-        throw error
+        if (state !== 'reserved' || (code !== 'conflict' && code !== 'pass_required')) throw error
       }
+      // Not said in time, or by a Plus that can't say: the window goes on with it at the next word.
+      if (!(await this.wordAfter(heard, until))) return { state: 'pending' }
     }
-    return { state: 'pending' }
   }
 
   private lookup(opId: string) {
@@ -1261,6 +1281,7 @@ export class ManagedHosted {
       return
     this.save(opId, { ...creation, state: 'created', groupId, channelId })
     this.told?.add(creation.spaceId)
+    this.made.add(creation.spaceId)
     this.moved?.()
     return { state: 'created', groupId, channelId }
   }

@@ -260,7 +260,7 @@ it('shows Accept ownership? prompt to the successor and accepts with a frozen op
   })
 })
 
-it('reads a lost offer reply back by status, never resends, and polls without a request loop', async () => {
+it('reads a lost offer reply back by status, never resends, and asks once per word', async () => {
   const bridge = makeBridge({
     role: 'owner',
     capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
@@ -294,7 +294,7 @@ it('reads a lost offer reply back by status, never resends, and polls without a 
   expect(bridge.offer).toHaveBeenCalledTimes(1)
 })
 
-it('keeps polling an open offer after Group info closes, so an acceptance is submitted in time', async () => {
+it('looks at an open offer at each word after Group info closes, so an acceptance is submitted in time, and never by time', async () => {
   const bridge = makeBridge({
     role: 'owner',
     capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
@@ -309,24 +309,62 @@ it('keeps polling an open offer after Group info closes, so an acceptance is sub
     state: 'offered'
   }
   bridge.offer.mockResolvedValueOnce(offered)
-  bridge.status.mockResolvedValue({ ...offered, state: 'committed' })
+  bridge.status.mockResolvedValue(offered)
   await mountGroup()
   await click('Transfer ownership…')
   await click('Transfer to Sam')
   const opId = bridge.offer.mock.calls[0][0].opId
   await act(async () => useGroupsStore.getState().show('chat'))
   expect(find('Check status')).toBeUndefined()
+  const word = () =>
+    act(async () => {
+      useGroupsStore.getState().bumpTransferSignal()
+      await new Promise((r) => setTimeout(r, 20))
+    })
   await act(async () => {
     await new Promise((r) => setTimeout(r, 3200))
   })
-  expect(bridge.status).toHaveBeenCalledWith({ groupId: 'atlas', opId })
-  const calls = bridge.status.mock.calls.length
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 3200))
-  })
-  // Committed: the watch stops.
-  expect(bridge.status.mock.calls.length).toBe(calls)
+  expect(bridge.status).not.toHaveBeenCalled()
+  // The successor's acceptance is a message in the Group.
+  await word()
+  expect(bridge.status.mock.calls).toEqual([[{ groupId: 'atlas', opId }]])
+  // One that comes while the answer to the last look is on its way is not missed.
+  const answer = Promise.withResolvers<typeof offered>()
+  bridge.status.mockReturnValueOnce(answer.promise)
+  await word()
+  await word()
+  expect(bridge.status).toHaveBeenCalledTimes(2)
+  bridge.status.mockResolvedValue({ ...offered, state: 'committed' })
+  await act(async () => answer.resolve(offered))
+  expect(bridge.status).toHaveBeenCalledTimes(3)
+  // Committed: it is not looked at any more.
+  await word()
+  expect(bridge.status).toHaveBeenCalledTimes(3)
 }, 15000)
+
+it('looks at an offer once when its time is over', async () => {
+  const bridge = makeBridge({ role: 'owner', capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS] })
+  const offered = {
+    opId: 'live',
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() - 500,
+    state: 'offered'
+  }
+  bridge.offer.mockResolvedValueOnce(offered)
+  bridge.status.mockResolvedValue({ ...offered, state: 'expired' })
+  await mountGroup()
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
+  await act(async () => useGroupsStore.getState().show('chat'))
+  expect(bridge.status).not.toHaveBeenCalled()
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 1300))
+  })
+  expect(bridge.status).toHaveBeenCalledTimes(1)
+})
 
 it('lets the owner start a fresh offer when the child never journaled the first one', async () => {
   const bridge = makeBridge({

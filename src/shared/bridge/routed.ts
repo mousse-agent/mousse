@@ -1712,6 +1712,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
   },
   {
+    methods: ['groups.away'],
+    reason: 'A local window says whether anyone can see it, which is about its own connection only.'
+  },
+  {
     methods: ['groups.watch', 'groups.unwatch'],
     reason: 'Live Group updates are sent on the connection of a local window only; a window of another computer is never subscribed.'
   },

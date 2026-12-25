@@ -156,7 +156,6 @@ const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
   'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
-const RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 24000]
 const MAX_RETRY_DELAY_MS = 60_000
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
@@ -169,12 +168,6 @@ function retryAfterMsOf(error: unknown): number | undefined {
   if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0)
     return Math.min(Math.ceil(secs * 1000), MAX_RETRY_DELAY_MS)
   return undefined
-}
-
-function retryDelayMs(attempt: number, serverDelayMs?: number): number {
-  const base = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]
-  const jittered = Math.round(base * (0.75 + Math.random() * 0.5))
-  return Math.min(Math.max(jittered, serverDelayMs ?? 0), MAX_RETRY_DELAY_MS)
 }
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
@@ -245,7 +238,7 @@ function uniqueIds(ids: string[]) {
 }
 
 /** The list row of a Group whose details were read. */
-const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
+export const summaryOf = (info: GroupInfo, hosted?: true): GroupSummary => ({
   groupId: info.groupId,
   name: info.name,
   revision: info.revision,
@@ -492,7 +485,7 @@ export type MemberBotPort = {
 /** Transient cross-member bot status kept across Group refreshes within one session. */
 export type MemberBotNotice = { registeredBotId?: string; approvedNotice?: string }
 
-interface GroupsState {
+export interface GroupsState {
   departure: Departure | null
   startDeparture(view: GroupView, kind: 'leave' | 'delete'): void
   closeDeparture(): void
@@ -521,6 +514,12 @@ interface GroupsState {
   transfer: TransferPort | null
   transferSignal: number
   bumpTransferSignal(): void
+  /** Counts how often MMS said that this profile's Groups changed. */
+  words: number
+  /** Counts what of that can lift a refusal: the list of Groups changed, or the live connection is back. */
+  openings: number
+  /** Channels without live updates until their Group's server is updated, by Group. */
+  notLive: ReadonlyMap<string, ReadonlySet<string>>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -584,6 +583,11 @@ interface GroupsState {
    * False when it could not be read now: whoever asked asks again.
    */
   relist(): Promise<boolean>
+  /**
+   * Does a read that failed once more, if one did. `answer`: a request of this profile worked; `list`: the list of Groups
+   * changed; `back`: the connection or the person is back.
+   */
+  resumeOwed(word: 'answer' | 'list' | 'back'): boolean
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
   show(panel: Panel): void
@@ -606,6 +610,9 @@ const initial = {
   devices: null,
   transfer: null,
   transferSignal: 0,
+  words: 0,
+  openings: 0,
+  notLive: new Map(),
   creation: null,
   chat: null,
   edits: null,
@@ -645,41 +652,65 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // Ownership transfer requests frozen with their opId until settled (Rule 4).
   const transferOffers = new Map<string, Readonly<TransferOfferInput>>()
   const transferAccepts = new Map<string, Readonly<TransferAcceptInput>>()
-  // Unsettled offers are polled here, not in Group info, so a successor's 60-second acceptance is submitted
-  // even while the panel is closed.
-  const offerWatches = new Map<string, ReturnType<typeof setInterval>>()
+  // Unsettled offers are followed here, not in Group info, so a successor's 60-second acceptance is submitted even while
+  // the panel is closed. The acceptance is a message in the Group, so each one there has the offer looked at, and so
+  // does its own end.
+  const offerWatches = new Map<string, { opId: string; look: () => void; end?: ReturnType<typeof setTimeout> }>()
   function unwatchOffer(groupId: string) {
-    const timer = offerWatches.get(groupId)
-    if (timer !== undefined) clearInterval(timer)
+    clearTimeout(offerWatches.get(groupId)?.end)
     offerWatches.delete(groupId)
   }
-  function watchOffer(view: GroupView, opId: string) {
+  // A look on its way answers everyone who asks meanwhile; asked during it, it is taken once more.
+  const offerLooks = new Map<string, { answer: Promise<TransferOfferResult>; again: boolean }>()
+  function lookAtOffer(transfer: NonNullable<GroupsState['transfer']>, groupId: string, opId: string): Promise<TransferOfferResult> {
+    const key = groupId + '/' + opId
+    const running = offerLooks.get(key)
+    if (running) {
+      running.again = true
+      return running.answer
+    }
+    const ask = async (): Promise<TransferOfferResult> => {
+      for (;;) {
+        look.again = false
+        const result = await transfer.status({ groupId, opId })
+        if (!look.again || result.state !== 'offered') return result
+      }
+    }
+    const look = { again: false } as { answer: Promise<TransferOfferResult>; again: boolean }
+    offerLooks.set(key, look)
+    look.answer = ask().finally(() => offerLooks.delete(key))
+    return look.answer
+  }
+  function watchOffer(view: GroupView, opId: string, expires?: number) {
     const groupId = view.group.groupId
     unwatchOffer(groupId)
-    const timer = setInterval(() => {
+    const look = () => {
       void get()
         .transferStatus(view, opId)
         .then(
           (result) => {
             if (result.state === 'offered') return
-            get().bumpTransferSignal()
+            set((s) => ({ transferSignal: s.transferSignal + 1 }))
             if (result.state === 'committed') void get().refresh()
           },
           (error) => {
             if (settled(codeOf(error))) unwatchOffer(groupId)
           }
         )
-    }, 3000)
-    offerWatches.set(groupId, timer)
+    }
+    // Nobody says that time ran out. Once, a moment after it did.
+    const end = expires === undefined ? undefined : setTimeout(look, Math.min(Math.max(expires - Date.now(), 0) + 1000, 2 ** 31 - 1))
+    offerWatches.set(groupId, { opId, look, end })
   }
   let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
   // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
   let listing: number | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let retryAttempt = 0
-  let pendingRetry: { target: Target; list: boolean; retryAfterMs?: number } | null = null
+  // A read that failed is owed: it is done once when something says that it may work now, never by time.
+  let owedRead: { target: Target; list: boolean; refused: boolean; owner: number; nav: number } | null = null
+  // The read before this one failed too, also after such a word.
+  let failedBefore = false
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
   let relists = 0
@@ -693,66 +724,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     visibilityListener = undefined
   }
   function clearRetry() {
-    if (retryTimer !== undefined) clearTimeout(retryTimer)
-    retryTimer = undefined
-    pendingRetry = null
+    owedRead = null
     removeVisibilityListener()
   }
   function resetRetry() {
     clearRetry()
-    retryAttempt = 0
+    failedBefore = false
   }
-  function scheduleRetry(target: Target, list: boolean, retryAfterMs?: number) {
+  function owe(target: Target, list: boolean, refused = false) {
     clearRetry()
-    if (retryAttempt >= RETRY_DELAYS_MS.length || !api?.online()) {
-      set({ channelRetrying: false })
-      return
-    }
-    const owner = session
-    const nav = navigation
-    if (pageHidden()) {
-      pendingRetry = { target, list, retryAfterMs }
-      set({ channelRetrying: false })
-      if (typeof document !== 'undefined') {
-        visibilityListener = () => {
-          if (pageHidden()) return
-          const waiting = pendingRetry
-          removeVisibilityListener()
-          pendingRetry = null
-          if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
-          scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
-        }
-        document.addEventListener('visibilitychange', visibilityListener)
-      }
-      return
-    }
-    const delay = retryDelayMs(retryAttempt++, retryAfterMs)
-    set({ channelRetrying: true })
-    retryTimer = setTimeout(() => {
-      retryTimer = undefined
-      if (owner !== session || nav !== navigation || !api) return
-      if (!api.online()) {
-        set({ channelRetrying: false })
-        return
-      }
-      if (pageHidden()) {
-        pendingRetry = { target, list }
-        set({ channelRetrying: false })
-        if (typeof document !== 'undefined') {
-          visibilityListener = () => {
-            if (pageHidden()) return
-            const waiting = pendingRetry
-            removeVisibilityListener()
-            pendingRetry = null
-            if (!waiting || owner !== session || nav !== navigation || !api?.online()) return
-            scheduleRetry(waiting.target, waiting.list, waiting.retryAfterMs)
-          }
-          document.addEventListener('visibilitychange', visibilityListener)
-        }
-        return
-      }
-      void load(target, list, true, true)
-    }, delay)
+    owedRead = { target, list, refused, owner: session, nav: navigation }
+    if (typeof document === 'undefined') return
+    visibilityListener = () => void get().resumeOwed('back')
+    document.addEventListener('visibilitychange', visibilityListener)
   }
   // Remember only opaque navigation IDs, never rosters or messages.
   const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
@@ -790,7 +774,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     api = null
     transferOffers.clear()
     transferAccepts.clear()
-    for (const timer of offerWatches.values()) clearInterval(timer)
+    for (const { end } of offerWatches.values()) clearTimeout(end)
     offerWatches.clear()
   }
   // Automatic navigation retires the old channel's writes just like a click.
@@ -894,7 +878,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     function failedRead(error: unknown, listFailed = true, close = false) {
       const code = codeOf(error)
       const refused = lostAccess(code)
-      const last = retryAttempt >= RETRY_DELAYS_MS.length
+      const last = failedBefore
       const kept = close || !current() ? null : target
       if (kept && refused) get().chat?.forgetGroupHistory(kept.groupId)
       if (kept && last && refused && get().chat?.switched()) return redirect(null, get().groups)
@@ -919,7 +903,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelRetrying: false,
         ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
-      if (kept && failure.retryable) scheduleRetry(kept, true, retryAfterMs)
+      if (kept && failure.retryable) owe(kept, true, refused)
     }
     let groups = get().groups
     let unanswered: { error: unknown; row: GroupSummary } | undefined
@@ -1092,7 +1076,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         channelRetrying: false,
         error: failure.message
       })
-      if (failure.retryable) scheduleRetry(target, false, retryAfterMs)
+      if (failure.retryable) owe(target, false)
     }
   }
   return {
@@ -1561,6 +1545,17 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       await load(target, true)
     },
+    resumeOwed(word) {
+      const owed = owedRead
+      if (!owed || pageHidden() || !api?.online()) return false
+      if (owed.owner !== session || owed.nav !== navigation) return clearRetry(), false
+      // Another request that worked says nothing about access.
+      if (owed.refused && word === 'answer') return false
+      clearRetry()
+      failedBefore = true
+      void load(owed.target, owed.list, true, true)
+      return true
+    },
     async relist() {
       const port = api
       const owner = session
@@ -1780,7 +1775,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ devices: devices ?? null })
     },
     bumpTransferSignal() {
-      set((s) => ({ transferSignal: s.transferSignal + 1 }))
+      for (const offer of [...offerWatches.values()]) offer.look()
+      // The look says so itself when the offer shown came to something.
+      const shown = get().view?.group.groupId
+      if (shown === undefined || !offerWatches.has(shown)) set((s) => ({ transferSignal: s.transferSignal + 1 }))
     },
     async transferOffer(view, successorMemberId) {
       const transfer = get().transfer
@@ -1800,7 +1798,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       try {
         const result = await transfer.offer({ ...request })
         if (result.state === 'committed' || result.state === 'expired') transferOffers.delete(key)
-        else if (started === session) watchOffer(view, request.opId)
+        else if (started === session) watchOffer(view, request.opId, result.expires)
         return result
       } catch (error) {
         if (settled(codeOf(error)) && transferOffers.get(key) === request) transferOffers.delete(key)
@@ -1814,7 +1812,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const started = session
       let result: TransferOfferResult
       try {
-        result = await transfer.status({ groupId: view.group.groupId, opId })
+        result = await lookAtOffer(transfer, view.group.groupId, opId)
       } catch (error) {
         // The child never journaled this offer (it failed before the write): nothing to read back, so the
         // owner may start a new offer with a fresh opId. The old opId is never resent.

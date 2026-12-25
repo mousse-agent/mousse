@@ -222,6 +222,7 @@ import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
+import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -249,6 +250,8 @@ import type {
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
+
+const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update', 'groups.bots.bindings.set'])
 
 
 export interface GuiIpcServices {
@@ -330,6 +333,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
+  'groups.away',
   'groups.cached',
   ...HOSTED_GROUP_METHODS,
   ...NET_LOCAL_METHODS,
@@ -694,7 +698,8 @@ export function registerGuiIpc(
       try { encoded = JSON.stringify(params ?? null) } catch {
         throw new PlatformRequestError('platform_invalid_params', 'Platform parameters must be JSON')
       }
-      if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
+      // Who a channel or a bot is for grows with the Group. The connection to the service has its own limit.
+      if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
       const askedFor = guiMms.getWindowBinding()?.profileId
@@ -705,6 +710,7 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
+        if (method.startsWith('groups.')) value = await wholeGroupReply(value, (input) => guiMms.request(GROUP_REPLY_PART, input))
       }
       // The profile button's account, for the next start. A window's first request binds it; one that changed profile
       // while this was asked is not noted.
