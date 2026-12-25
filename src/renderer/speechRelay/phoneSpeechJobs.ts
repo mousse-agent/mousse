@@ -72,7 +72,8 @@ export interface PhoneSpeechDeps {
   setReduceNoise?(reduceNoise: boolean): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
-  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void): Promise<ListeningDictation>
+  /** `names`: the owner speaks, whose own vocabulary is used. */
+  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
     modelId: LocalTtsModelId,
@@ -450,7 +451,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords))
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true))
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }

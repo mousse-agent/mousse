@@ -197,14 +197,15 @@ async function handlePhoneSpeech(
   method: string,
   params: Record<string, unknown>,
   context: RpcContext,
-  isComputer: (node: string) => boolean
+  isComputer: (node: string) => boolean,
+  isOwners: (node: string) => boolean
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
   const { node } = context.caller
   const options: SpeechSubmitOptions = {
     signal: context.signal,
     progress: (data) => context.progress(data),
-    from: { node, computer: isComputer(node) }
+    from: { node, computer: isComputer(node), ...(isOwners(node) ? { owner: true as const } : {}) }
   }
   const submit = (
     op: Parameters<SpeechRelay['submit']>[0],
@@ -225,7 +226,10 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
     case PHONE_SPEECH_METHODS.listen:
-      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, options)
+      // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params) }, {
+        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {})
+      })
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {
@@ -250,10 +254,12 @@ async function handlePhoneSpeech(
  * The phone speech RPC methods, deny-default like the rest of the remote surface. `isComputer` is false
  * only for a device known to be a phone; without it every caller counts as a computer, so the window
  * never sends a request on (see `SpeechJobCaller`).
+ * `isOwners`: whether the device is one of this computer's owner's; without it none is.
  */
 export function phoneSpeechMethods(
   relay: SpeechRelay,
-  isComputer: (node: string) => boolean = () => true
+  isComputer: (node: string) => boolean = () => true,
+  isOwners: (node: string) => boolean = () => false
 ): Array<RpcMethod & { validate(params: unknown): unknown }> {
   return (
     Object.keys(PHONE_SPEECH_CAPABILITIES) as Array<keyof typeof PHONE_SPEECH_CAPABILITIES>
@@ -262,6 +268,6 @@ export function phoneSpeechMethods(
     ...PHONE_SPEECH_CAPABILITIES[method],
     validate: (params) => validatePhoneSpeechParams(method, params),
     handle: (params, context) =>
-      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer)
+      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer, isOwners)
   }))
 }
