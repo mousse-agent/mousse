@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
 - An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
+- Settings, Speech can show another of your computers again: pick it at the top to see and change the models, voice and speed it uses itself.
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
 - A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
@@ -43,6 +44,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
+- Starting voice chat again within five minutes no longer waits for the voice to load.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - Starting voice chat on another device no longer cuts off words being written down on this computer with another speech model.
 - A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
