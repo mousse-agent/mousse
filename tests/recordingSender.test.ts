@@ -177,6 +177,8 @@ describe('a recording sent while it is made', () => {
     recording.cancel()
     expect(there.calls).toHaveLength(sent)
     expect(shown).toEqual(['1'])
+    // Asked for after all, it is sent anew.
+    expect(await recording.finish()).toBe('1 2')
   })
 
   it('sends the sound of a long recording in pieces a call can carry', async () => {

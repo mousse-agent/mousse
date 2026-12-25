@@ -86,6 +86,7 @@ export class RecordingSender {
   cancel(): void {
     const { upload, stop } = this.current
     if (stop.signal.aborted) return
+    this.current.failed = true
     stop.abort()
     this.wake()
     void this.port.call('speech.upload', { upload, at: 0, data: '', cancel: true }, {}).catch(() => undefined)
