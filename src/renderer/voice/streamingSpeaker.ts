@@ -17,6 +17,11 @@ import type { SpokenSentence } from './unheard'
 
 export interface StreamingSpeaker {
   append: (markdown: string, kind?: 'text' | 'tool' | 'synthetic') => void
+  /**
+   * The message being read says `markdown` now, in place of all of it given since it began here. What the voice was not
+   * given yet of the old words is dropped. False, with nothing kept, when the new ones do not begin with what it was given.
+   */
+  rewrite: (markdown: string) => boolean
   setHighlightKey?: (key: string | null) => void
   finish: () => void
   abort: () => void
@@ -448,6 +453,18 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       }
       markdown += delta
       read(delta)
+    },
+    rewrite: (next) => {
+      if (finished || session.signal.aborted) return false
+      const text = markdownToSpeechSentences(safeStreamingSlice(next.slice(blockStart)), {
+        english: lockedEnglish, capabilities, previousSpokenText: lastHumanProse, listContinues
+      }).map((sentence) => sentence.text).join(' ')
+      const goesOn = next.slice(0, blockStart) === markdown.slice(0, blockStart) && text.startsWith(emittedText)
+      markdown = goesOn ? next : ''
+      parsedTo = 0
+      if (goesOn) read(next)
+      else blockStart = 0
+      return goesOn
     },
     setHighlightKey: (nextKey) => {
       activeHighlightKey = nextKey
