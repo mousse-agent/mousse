@@ -300,7 +300,7 @@ function InfoPanel({
           view={view}
           localBots={localBots}
           online={online}
-          onChanged={() => void state.refresh()}
+          onChanged={state.reread}
         />
       )}
       <SettingsGroup title={'People · ' + members.length}>
@@ -342,7 +342,7 @@ function InfoPanel({
 export function GroupWorkspace() {
   const {
     view, panel, show, error, channelError, channelRetrying, online, chat,
-    profile, botOps, botLook, refresh, target, groups, open
+    profile, botOps, botLook, refresh, reread, target, groups, open
   } = useGroupsStore()
   const storeBots = useBotsStore((s) => s.bots)
   const localBots = useMemo(
@@ -432,11 +432,11 @@ export function GroupWorkspace() {
       error={error}
       channelError={channelError}
       channelRetrying={channelRetrying}
-      onRetry={() => void open(view.group.groupId, view.channel.channelId, panel)}
+      onRetry={() => void reread()}
       online={online}
       chat={chat}
       botLook={botLook}
-      refresh={refresh}
+      reread={reread}
       localBots={localBots}
       bindings={bindings}
       botLooks={botLooks}
@@ -456,7 +456,7 @@ function GroupWorkspaceContent({
   online,
   chat,
   botLook,
-  refresh,
+  reread,
   localBots,
   bindings,
   botLooks
@@ -472,12 +472,12 @@ function GroupWorkspaceContent({
   online: boolean
   chat: ReturnType<typeof useGroupsStore.getState>['chat']
   botLook: boolean
-  refresh: () => Promise<void>
+  reread: () => Promise<void>
   localBots: readonly { id: string; name: string; look?: BotLook }[]
   bindings: ReturnType<typeof useGroupBotBindings>
   botLooks: ReadonlyMap<string, BotLook>
 }) {
-  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, refresh)
+  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, reread)
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'

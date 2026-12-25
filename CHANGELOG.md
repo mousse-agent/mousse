@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Changing a Group, or adding your bot to it, no longer interrupts what you are typing there.
 - A long message with several quotes in it no longer leaves a blank screen under it after you send it, in threads and in bot chats.
 - The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
 - With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.
