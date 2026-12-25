@@ -41,7 +41,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const write = (text: string, id: string, node?: string) => f.bots.service.chatSend({ botId, text, clientRequestId: id, ...(node ? { from: { limit: 'full', node } } : {}) })
+const write = (text: string, id: string, node?: string) => f.bots.service.chatSend({ botId, text, clientRequestId: id, ...(node ? { from: { node } } : {}) })
 const running = () => f.store.laneActivations(botId, 'chat', ['running'])
 
 /** The turn that answers the owner's message. */

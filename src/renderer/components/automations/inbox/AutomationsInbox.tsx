@@ -3,7 +3,7 @@
 // or Manage, Edit details or the drafts. Keys: j/k, Enter, e, u, 1–4, / and ?.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { openForPerson, type InboxRun } from '../../../../shared/automationInbox'
-import type { AutomationItem } from '../../../../shared/automations'
+import { pausedText, type AutomationItem } from '../../../../shared/automations'
 import { useCommand } from '../../../commands/commandRegistry'
 import { ChevronRight, CircleAlert, LayoutGrid, Loader2, Search, Undo2, X } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
@@ -425,7 +425,7 @@ function EmptyCard({ automation, now, viewerZone }: { automation: AutomationItem
     <div className="inbox-empty-card" data-testid="inbox-empty-card" data-paused={automation.paused || undefined}>
       <div className="inbox-empty-text">
         <strong>{automation.name}</strong>
-        <span title={whenColumn(automation, now)}>{automation.paused ? 'Paused' : automation.next ? `Next run ${ownedWhenText(automation.next.at, now, automation.computer, viewerZone)}` : whenColumn(automation, now)}</span>
+        <span title={whenColumn(automation, now)}>{automation.paused ? pausedText(automation) : automation.next ? `Next run ${ownedWhenText(automation.next.at, now, automation.computer, viewerZone)}` : whenColumn(automation, now)}</span>
       </div>
       <button type="button" className="inbox-text-btn muted" title="Edit details" onClick={() => openEdit(automation.id)}>Edit</button>
       <button

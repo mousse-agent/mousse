@@ -114,7 +114,7 @@ export interface SpeechRemotePeersPort {
 
 const CHANGE_IT = 'choose another model in Settings, Speech'
 /** Refusals about the access to threads there, which speech on that computer needs too. */
-const THREAD_ACCESS = new Set(['capability', 'setting_off', 'work_off', 'blocked', 'not_connected'])
+const THREAD_ACCESS = new Set(['capability', 'off', 'read_only', 'blocked', 'not_connected'])
 
 /** The computer is not one of the owner's devices any more. */
 function noLongerPaired(node: NodeId): DomainRpcError {

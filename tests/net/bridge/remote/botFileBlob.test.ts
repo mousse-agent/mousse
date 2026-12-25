@@ -16,7 +16,7 @@ import type { RpcCaller } from '../../../../src/mms/net/contracts'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { createBotReach } from '../../../../src/mms/bridge/remote/botReach'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
-import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
+import { BotPrivacyStore } from '../../../../src/mms/bots/definitions/BotSwitchStore'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost, type BotFileRead } from '../../../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
@@ -33,13 +33,12 @@ const picture = Buffer.concat([PNG, Buffer.alloc(3 * engineLimits().blobChunkByt
 
 let dir: string
 let f: BotFixture
-let store: BotDeviceAccessStore
+let store: BotPrivacyStore
 let off: Set<string>
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'bot-file-blob-'))
-  store = new BotDeviceAccessStore(dir)
-  store.snapshot([], [])
-  f = botFixture({ deviceAccess: store })
+  store = new BotPrivacyStore(dir)
+  f = botFixture({ privacy: store })
   off = new Set()
 })
 afterEach(() => {
@@ -52,19 +51,15 @@ async function owner(options: { reply?: string } = {}) {
   const device = newId('node') as NodeId
   const node = newId('node') as NodeId
   const { botId } = await createBot(f, { name: 'Penny', reply: options.reply ?? 'Hello.' })
-  store.set(botId, { mode: 'chosen', nodes: [device] })
   const reach = createBotReach({
-    access: (id) => store.get(id).access,
-    choices: () => store.choices(),
-    level: (who) => (off.has(who) ? 'off' : 'full'),
+    privacy: store,
+    full: (who) => !off.has(who),
     devices: () => [device],
-    owned: () => ({ devices: [device], complete: true }),
     changes: [(listener) => store.onChange(listener)]
   })
   const methods = remoteBotMethods({
     bots: () => f.bots.service,
-    reach: { ...reach, devices: async () => [] } as BotReachPort,
-    deviceLimit: () => 'full'
+    reach: { ...reach, devices: async () => [] } as BotReachPort
   })
   // The Bridge's `botFile` over what it reads: the dispatcher's method rows and the profile's bots.
   const bridge = Object.assign(
@@ -88,6 +83,7 @@ async function owner(options: { reply?: string } = {}) {
   const reads: BotFileRead[] = []
   new EngineHost(link.inbound, {
     gate: () => undefined,
+    allowed: () => ({ level: 'full', isMe: true }),
     check: () => undefined,
     caller: () => ({ node: device, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -122,7 +118,7 @@ describe('a bot file read whole', () => {
     writeFileSync(join(o.folder, 'a.txt'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
     await expect(o.session.getBotFile(o.botId, 'a.txt')).rejects.toMatchObject({ code: 'conflict' })
     writeFileSync(join(o.folder, 'b.png'), picture)
-    store.set(o.botId, { mode: 'this_computer' })
+    store.set(o.botId, true)
     await expect(o.session.getBotFile(o.botId, 'b.png')).rejects.toMatchObject({
       code: 'stream_unknown'
     })
@@ -194,6 +190,7 @@ function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void 
     } as never,
     {
       gate: () => undefined,
+      allowed: () => ({ level: 'full', isMe: true }),
       caller: () => ({}) as never,
       name: () => 'Owner',
       botFile: async () => read

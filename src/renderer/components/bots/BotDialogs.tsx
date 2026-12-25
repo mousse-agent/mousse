@@ -106,7 +106,7 @@ function FullTrustDialog({ bot }: { bot: BotSummary }) {
 
 /**
  * Moves a bot from its current computer to another paired computer, after choosing the destination and confirming.
- * Offline computers and computers without Full bot access stay visible and disabled with their reason.
+ * Offline computers and computers without Full stay visible and disabled with their reason.
  */
 function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget?: string }) {
   const busy = useBotsStore((s) => s.busy)
@@ -149,7 +149,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
     </div>
     <p className="bot-dialog-text">
       {noneReady
-        ? 'No other computer that gives this one Full control is online. Set it in Settings → Devices on the computer the bot should move to.'
+        ? 'No other computer that gives this one Full is online. Set it in Settings → Devices on the computer the bot should move to.'
         : `Its chat, memory, open items, files, permissions, schedules and reminders move to ${destinationLabel}. Active work stops and the copy on ${sourceLabel} is removed once the move finishes.`}
     </p>
     {error && <p role="alert" className="chat-error">{error}</p>}

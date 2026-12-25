@@ -74,7 +74,7 @@ const ERROR_TEXT: Record<RemoteUpdateError, string> = {
   download_failed: 'Download failed',
   install_failed: "Didn't install",
   expired: 'Timed out',
-  forbidden: 'Needs Full control there',
+  forbidden: 'Needs Full there',
   cancelled: 'Cancelled',
   unknown_job: 'Its update request was lost'
 }

@@ -449,7 +449,7 @@ export interface ForkThreadRequest {
 export interface ForkRemoteAgent {
   node: string
   agent: { thread: string; title: string }
-  /** The sender's mode narrowed to the limit this computer set for its device. */
+  /** The sender's mode. */
   mode: PermissionMode
 }
 

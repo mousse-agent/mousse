@@ -256,7 +256,7 @@ function startTapping() {
       if (answer?.ok) {
         const status = answer.result
         const taps = [
-          ...(status.approvals ?? []).map((approval) => ['netEngine.approve', { request: approval.request, yes: true }]),
+          ...(status.approvals ?? []).map((approval) => ['netEngine.approve', { request: approval.request, yes: true, whose: 'me' }]),
           ...(status.devices ?? []).flatMap((device) =>
             (device.relay?.offered ?? []).map((destination) => ['netEngine.relay.allow', { node: device.node, destination }])
           ),
@@ -309,7 +309,7 @@ async function pair(owner, caller) {
   // Every invitation names the way its device may come in over: third reaches the others only through the relay once
   // it leaves the LAN, the rest share the LAN.
   const invite = await sessions[owner].must('netEngine.invite', { way: caller === 'third' ? 'relay' : 'lan' })
-  const joined = await sessions[caller].call('netEngine.join', { ticket: invite.uri }, { timeoutMs: 120_000 })
+  const joined = await sessions[caller].call('netEngine.join', { ticket: invite.uri, whose: 'me' }, { timeoutMs: 120_000 })
   if (!joined.ok) throw new Error(`${caller} could not join ${owner}: ${joined.code} ${joined.message}`)
   await readIds()
   const both = await until(async () => (await kindOf(owner, caller)) === 'online' && (await kindOf(caller, owner)) === 'online', 60_000, 250)

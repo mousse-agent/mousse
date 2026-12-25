@@ -19,14 +19,12 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
 import { cleanups, cleanupAll, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 /** The caller's own repository, and the owner's (a separate checkout with a changed file). */
 let here: string
 let there: { path: string; projectId: string }
@@ -61,7 +59,6 @@ const nameOf = (): string => portOf().computers()!.find((entry) => entry.node ==
 
 beforeAll(async () => {
   t = await linked()
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   here = repo('here.txt', 'here\n')
   writeFileSync(join(here, 'here.txt'), 'here, changed\n')
   const path = repo('notes.txt', 'one\n')
@@ -82,7 +79,6 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
-  policy.set(t.callerNode, { work: true })
 })
 
 /** A thread on the caller with a live run in Build mode, and its agent's tools. */
@@ -162,11 +158,11 @@ describe('git_status and git_diff on a thread of another computer (#2202)', () =
   it('follows that computer\'s access for this device, as its Git panel does, and names it offline', async () => {
     const { tool } = await caller()
     const id = t.qualified(personThread().id)
-    policy.set(t.callerNode, { work: false })
+    t.may('off')
     const denied = await tool('git_status', { threadId: id })
     expect(denied).toMatchObject({ isError: true, body: { code: 'computer_not_shared', computer: nameOf() } })
     expect(denied.text).not.toContain('notes.txt')
-    policy.set(t.callerNode, { work: true })
+    t.may('full')
 
     const status = t.statusIs('offline')
     try {

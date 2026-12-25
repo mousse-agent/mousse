@@ -1,4 +1,4 @@
-import { cleanDeviceName } from '../../../shared/bridge/editorAsk'
+import { cleanDeviceName } from '../../../shared/bridge/deviceName'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 

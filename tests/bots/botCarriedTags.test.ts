@@ -74,15 +74,13 @@ function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, hidden: new Map(), closed: new Set<string>() } as Computer
   names.set(c.node, name)
   c.f = botFixture({
-    deviceLimit: () => 'accept_edits',
     deviceName: (node) => names.get(node),
     offerAccess: { open: (botId) => !c.closed.has(botId) }
   })
   let caller = ''
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => 'full', canReach: (botId: string) => !c.hidden.get(botId)?.has(caller) }
+    reach: { canReach: (botId: string) => !c.hidden.get(botId)?.has(caller) }
   }).map((method) => ({ ...method, handle: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.handle(value, context) }, authorize: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.authorize?.(value, context) } }) as RpcMethod)
   return c
 }

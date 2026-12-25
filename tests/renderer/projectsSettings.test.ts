@@ -8,6 +8,7 @@ import { ProjectsSettings } from '../../src/renderer/components/settings/Project
 import { dismissToast, ToastHost } from '../../src/renderer/components/ui/Toast'
 import { openProjectSettings, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { describePermissionMode, PERMISSION_MODES } from '../../src/shared/permissionMode'
 import type { Project } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -114,6 +115,19 @@ const click = (target: Element | null | undefined) => act(async () => { (target 
 const buttonNamed = (within: ParentNode, text: string) =>
   [...within.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === text)
 const lastDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
+
+it('offers every permission mode for a project on another computer', async () => {
+  const there: Project = { id: 'nod_b:one', node: 'nod_b', name: 'There', order: 0, path: '/p/there', createdAt: '', repositories: [] }
+  const { host, close } = await showProjects([there], there.id, { platformRequest: { request: vi.fn(async () => ({})) } })
+  try {
+    await click(host.querySelector('[role="combobox"][aria-label="Default permission mode"]'))
+    const options = [...document.querySelectorAll('[role="option"]')]
+    expect(options.map((option) => option.textContent?.trim())).toEqual(['Inherit', ...PERMISSION_MODES.map(describePermissionMode)])
+    expect(options.filter((option) => option.getAttribute('aria-disabled') === 'true')).toEqual([])
+  } finally {
+    close()
+  }
+})
 
 it('adds a checkout to the project without changing its first folder', async () => {
   const first: Project = { id: '652b2863-7759-4529-ab46-8dba0579d866', name: 'Mousse', order: 0, path: '/p/Mousse', createdAt: '', repositories: [] }

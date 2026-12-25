@@ -43,8 +43,8 @@ export interface RemoteWakeThreadsDeps {
   maxRetryMs?: number
 }
 
-/** Refusals that make the thread unreachable: that computer will not answer this one, or agents here may not work there. */
-const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_allowed', 'computer_not_used', 'computer_needs_update', 'outside_agent_reach', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
+/** Refusals that make the thread unreachable: that computer will not answer this one. */
+const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_used', 'computer_needs_update', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
 /** Refusals that say the thread is gone there (deleted, or made private): the wakes on it end so. */
 const GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
 const DEFAULT_SLICE_MS = 10 * 60_000

@@ -44,6 +44,7 @@ import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
 import { adapterDriver, testHarness } from '../../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../../src/shared/bots/personal/definition'
 import { VendorAdapter, callTool } from '../../run/appToolVendorFixture'
+import { give } from '../../access/people'
 import { Fabric, codeOf, type Computer } from './harness'
 import { ownedTemp } from '../../support/tmp'
 import { WebPictures } from '../../../src/mms/webPictures/WebPictures'
@@ -65,7 +66,7 @@ describe('a window’s calls about a bot of another computer', () => {
    */
   const reachAgain = async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeUndefined(), { timeout: 30_000 })
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(keeper, false)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
   }
   const refused = async (call: Promise<unknown>): Promise<{ code?: string; details?: any }> => {
@@ -108,7 +109,7 @@ describe('a window’s calls about a bot of another computer', () => {
     dispatchMethod(
       {
         mms: viewer.mms,
-        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } },
+        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u' } },
         globalSequence: () => 0
       },
       method,
@@ -129,8 +130,7 @@ describe('a window’s calls about a bot of another computer', () => {
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     vi.spyOn(viewer.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Server keeper', description: 'keeper', clientRequestId: 'router-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    owner.mms.botPrivacy.set(keeper, false)
     q = qualifyId(ownerOnViewer, keeper)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
   }, 300_000)
@@ -152,7 +152,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const mine = (await viewer.mms.personalBots!.service.create({ look: { colour: 'red', accessory: 'hat' }, name: 'Local one', description: 'local', clientRequestId: 'router-local-1' })).bot.id
     const from = fabric.crossed.length
     expect((await viewer.dispatch('bots.get', { botId: mine })).summary).toMatchObject({ id: mine, name: 'Local one' })
-    expect(await refused(viewer.dispatch('bots.devices.offers', { botId: q, open: false }))).toMatchObject({ code: 'not_available_remotely' })
+    expect(await refused(viewer.dispatch('bots.offers.set', { botId: q, open: false }))).toMatchObject({ code: 'not_available_remotely' })
     expect(sent(from)).toEqual([])
     // And a row the owner does offer goes there.
     expect((await viewer.dispatch('bots.get', { botId: q })).summary.id).toBe(q)
@@ -248,13 +248,6 @@ describe('a window’s calls about a bot of another computer', () => {
     }
     expect(store.chainHold(hold.holdId)?.status).toBe('held')
     store.dropChainHolds(keeper)
-  }, 60_000)
-
-  it('passes on the owner’s refusal of a row above the viewer’s bot level, and nothing changes there', async () => {
-    // A device starts at Use: it chats with the owner's bots, and sets none of them up.
-    const no = await refused(viewer.dispatch('bots.personal.pause', { botId: q }))
-    expect(no).toMatchObject({ code: 'computer_forbidden', details: { reason: 'bots_full_needed', node: ownerOnViewer } })
-    expect(owner.mms.personalBots!.service.get(keeper).summary.paused).toBeFalsy()
   }, 60_000)
 
   it('streams a shown chat to the windows while one shows it, and closes the stream when the last lets go', async () => {
@@ -363,8 +356,6 @@ describe('a window’s calls about a bot of another computer', () => {
       const initial = await view()
       expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
       expect(initial.frame.data === data).toBe(true)
-      expect(initial.frame.control).toBeUndefined()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
       const { frame } = await view()
       const target = { botId: q, tabId, documentVersion: frame.documentVersion }
       const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
@@ -395,7 +386,6 @@ describe('a window’s calls about a bot of another computer', () => {
       capture.mockRestore()
       list.mockRestore()
       host.controls.reconcile([])
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
     }
   }, 60_000)
 
@@ -518,10 +508,6 @@ describe('a window’s calls about a bot of another computer', () => {
     })).toBe(true)
     const params = { botId: q, change: { add: { path: folder, scope: 'folder', access: 'read' } }, askId }
     const method = 'bots.fileAccess.set'
-    expect(await refused(viewer.dispatch(method, { ...params, expectedRevision: 0 }))).toMatchObject({
-      code: 'computer_forbidden', details: { reason: 'bots_full_needed' }
-    })
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
     const apply = vi.spyOn(service, 'fileAccessSet')
     try {
       const revision = (await viewer.dispatch('bots.fileAccess.get', { botId: q })).setting.revision
@@ -565,8 +551,6 @@ describe('a window’s calls about a bot of another computer', () => {
     } finally {
       fabric.decide = undefined
       apply.mockRestore()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
-      await vi.waitFor(() => expect(registry().levelOn(ownerOnViewer)).toBe('use'), { timeout: 20_000 })
     }
   }, 120_000)
 
@@ -599,7 +583,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(ownerChat()).not.toContain('while away')
     const live = await viewer.dispatch('bots.chat.list', { botId: q })
     expect(live.stale).toBeUndefined()
-    expect((await viewer.dispatch('bots.remote.list', {})).bots[0].lives).toEqual({ node: ownerOnViewer, name: expect.any(String) })
+    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).bots[0].lives).toEqual({ node: ownerOnViewer, name: expect.any(String) }), { timeout: 10_000 })
   }, 120_000)
 
   it('answers a chat read from the copy when the owner is connected but does not answer in time', async () => {
@@ -744,7 +728,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: missing })))).toBe('missing')
 
     // Taking the bot out of this device's reach hides it, including files it has already read.
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(keeper, true)
     try {
       const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
       expect(pictureFailure(refusal)).toBe('missing')
@@ -840,7 +824,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(pictureFailure(await refused(read('https://evil.example/leak?k=1')))).toBe('missing')
     expect(fetched).toEqual([tower, 'https://inside.example/a.png'])
 
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(keeper, true)
     try {
       expect(pictureFailure(await refused(read(tower)))).toBe('missing')
     } finally {
@@ -1000,17 +984,17 @@ describe('a window’s calls about a bot of another computer', () => {
 
   it('refuses the bytes of a send for a bot the device no longer reaches, and holds none of them', async () => {
     const other = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Disk keeper', description: 'disks', clientRequestId: 'router-bot-2' })).bot.id
-    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(other, false)
     const session = await viewer.mms.bridge.router.client.reach(ownerOnViewer)
     const bytes = png(300 * 1024, 4)
     const manifest = { botId: other, send: `snd_${'6'.repeat(32)}`, items: [{ size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` }] }
     const open = async () => (await session.rpc('bots.send.open', manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })) as { items: Array<{ stage: string; received: number }> }
     const { stage } = (await open()).items[0]!
     // The device is left out of the bot's Devices: its bytes go nowhere.
-    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(other, true)
     expect(await refused(session.putStaged!(stage, 0, bytes))).toMatchObject({ code: 'stream_unknown' })
     // Back in reach, the send holds nothing of them.
-    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(other, false)
     expect((await open()).items[0]!.received).toBe(0)
   }, 60_000)
 
@@ -1161,7 +1145,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(from)).toEqual([])
 
     // Taken off the bot there, this device is told the folder is not there, not what is in it.
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(keeper, true)
     try {
       const refusal = await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))
       // Refused there, or already dropped here: either way, not there.
@@ -1248,8 +1232,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
     const draft = bots.save(definition)
     bots.publish(definition.id, draft.draftHash)
     bots.approve(definition.id, botManifestDigest(definition.permissions))
-    owner.mms.botDeviceAccess.set(definition.id, { mode: 'chosen', nodes: [callerOnOwner] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    owner.mms.botPrivacy.set(definition.id, false)
 
     const path = join(viewer.home, 'screenshot.jpg')
     writeFileSync(path, jpg)

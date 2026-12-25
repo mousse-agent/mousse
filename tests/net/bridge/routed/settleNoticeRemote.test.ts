@@ -23,7 +23,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { PlannedSettleNotice, SettleNotices } from '../../../../src/mms/orchestrator/settleNotices'
 import type { RunEngine } from '../../../../src/mms/run/RunEngine'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
@@ -32,7 +31,6 @@ import { cleanups, cleanupAll, holdTurn, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let repo: { path: string }
 let seq = 0
 /** Every notice Mousse handed to a sender on the caller, in order. */
@@ -61,7 +59,6 @@ function restartWatches(): SettleNotices {
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
   git(path, 'commit', '-q', '--allow-empty', '-m', 'root')
@@ -80,7 +77,6 @@ afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
   delivered = []
-  policy.set(t.callerNode, { blocked: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
 })
 
 /** Each notice handed to a sender here is recorded, then queued as usual. */

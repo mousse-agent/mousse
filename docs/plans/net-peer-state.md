@@ -40,7 +40,7 @@ These replace anything below, and in the older account design, that says otherwi
   - Paired computers tell each other their Tailscale, public and tunnel addresses, and use them by themselves: turning a way on at both ends is all it takes. An address a device no longer names goes; one the owner typed stays. A way off on either computer is off the page of both.
 - **D9. Devices pair once more after this update, and only after this one.** The old records are not carried over. The app says so in one sentence and shows what to do; devices on Mousse ID come back by signing in. From then on the stored format has a version, and every later update carries it over.
 - **D10. A state nobody can reach is not built.** Every state on the page has a way in and a way out that a person can take.
-- **D11. Pairing never asks about bots.**
+- **D11. Pairing never asks about bots.** The lists of devices per bot below were replaced by `docs/plans/access-by-person.md`: a bot is private or it isn't.
   - Letting a device in asks one thing: its access. It starts with the bots whose owner chose "All my devices", and no others.
   - A bot says who may use it: only this computer (the start), all my devices (devices paired later too), or chosen devices. New bot asks it once, in one row.
   - A device's card shows its bots as one row ("None", "2 of 5", "All"). It opens one list with a switch per bot, so sharing a bot never takes a visit to each bot's settings. Both places change the same list. What a device may do with its bots follows its access: chat with them, or with Full control also set them up. There is no second setting that could say something else.

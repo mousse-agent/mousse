@@ -74,7 +74,7 @@ const SAVE_MS = 60 * 60_000
 /** After a failed match the other computer is asked again no sooner than this. */
 const MATCH_RETRY_MS = 60_000
 /** Codes a computer answers when it blocked this one or turned sharing off. */
-const DENIED: ReadonlySet<string> = new Set(['forbidden', 'computer_forbidden', 'policy_denied', 'revoked'])
+const DENIED: ReadonlySet<string> = new Set(['forbidden', 'computer_forbidden', 'revoked'])
 
 interface Computer {
   node: NodeId

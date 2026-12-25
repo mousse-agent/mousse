@@ -204,11 +204,11 @@ describe('work that asks', () => {
   describe('goes on as whoever answered it', () => {
     const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
     const PHONE = `nod_${'7'.repeat(26)}` as NodeId
-    const from = (node: NodeId) => ({ limit: 'full' as const, node })
+    const from = (node: NodeId) => ({ node })
     const whose = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
     /** As the other computer's call reaches this one. */
     const remotely = (node: NodeId, method: string, params: Record<string, unknown>) =>
-      Promise.resolve(remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'full' } as never).find((entry) => entry.method === method)!.handle({ botId, ...params }, { caller: { node, user: 'owner' } } as never))
+      Promise.resolve(remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === method)!.handle({ botId, ...params }, { caller: { node, user: 'owner' } } as never))
     const answers: Array<[string, (asked: Awaited<ReturnType<typeof workThatAsks>>, node: NodeId) => Promise<unknown>]> = [
       ['a tap', ({ questionId }, node) => remotely(node, 'bots.questions.answer', { questionId, choice: 'Flat B', clientRequestId: `tap-${node}` })],
       ['a reply in their words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
@@ -266,7 +266,7 @@ describe('work that asks', () => {
     const minor = await ask({ ...FLATS, choices: ['Flat A', 'Flat B'], wait: false, ifNoAnswer: 'default', default: 'Flat A', after: 30 })
     const other = await ask({ question: 'Which day?', choices: ['Friday', 'Saturday'] })
     await endTurn(work)
-    if (how === 'Skip') await remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'full' } as never).find((entry) => entry.method === 'bots.questions.skip')!.handle({ botId, questionId: minor }, { caller: { node: LAPTOP, user: 'owner' } } as never)
+    if (how === 'Skip') await remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === 'bots.questions.skip')!.handle({ botId, questionId: minor }, { caller: { node: LAPTOP, user: 'owner' } } as never)
     else {
       f.clock.now += 31 * 60_000
       await f.bots.deliverDueReminders()

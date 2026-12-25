@@ -230,7 +230,7 @@ describe('a quick action in a chat that runs on another computer', () => {
       thread: applied.ok ? { ...created, ...(setup.model ? { modelOverride: setup.model } : {}), ...(setup.permissionMode ? { permissionMode: setup.permissionMode } : {}), settingsRevision: 3 } : created
     }))
     const request = vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
-      ? { providers: [], defaultModel: null, permission: { defaultMode: 'full', limit: 'accept_edits' } }
+      ? { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits' } }
       : new Promise(() => undefined))
     const stubbed = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse
     stubbed.threads.applySettings = applySettings
@@ -256,13 +256,13 @@ describe('a quick action in a chat that runs on another computer', () => {
     }))
   })
 
-  it("without a pick, binds the send to that computer's default within what it lets this device have", async () => {
+  it("without a pick, binds the send to that computer's default", async () => {
     const mousse = newChatThere({})
 
     await executeQuickAction(action, 'default')
 
     expect(mousse.applySettings).not.toHaveBeenCalled()
-    // Not this computer's Full access: the studio's, held to Accept edits for this device.
+    // Not this computer's Full access: the studio's own default.
     expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
       expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
     }))

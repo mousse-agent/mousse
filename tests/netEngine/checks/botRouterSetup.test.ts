@@ -17,11 +17,11 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
-import { accessPreset } from '../../../src/shared/net/accessPresets'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../src/shared/bots/personal/manifest'
 import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import { keepUsage, usageStore } from '../../../src/mms/usage/UsageStore'
+import { give } from '../../access/people'
 import { Fabric, codeOf, type Computer } from './harness'
 
 describe('setting up a bot of another computer from a window', () => {
@@ -58,8 +58,7 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.model.choices', { node: ownerOnViewer }],
     ['bots.model.setImage', { botId, pick: null }],
     ['bots.model.setSlots', { botId, slots: { work: null } }],
-    ['bots.devices.get', { botId }],
-    ['bots.devices.set', { botId, access: { mode: 'this_computer' } }],
+    ['bots.private.set', { botId, private: true }],
     ['bots.create', { node: ownerOnViewer, look: LOOK, description: 'Made from the viewer', clientRequestId: 'setup-use-create' }],
     ['bots.delete', { botId }],
     ['bots.chat.clear', { botId }],
@@ -80,17 +79,14 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.asks.answer', { botId, askId: 'esc_00000000-0000-4000-8000-000000000000', answer: 'not_now' }],
     ['bots.memory.export', { botId, dir: join(tmpdir(), `mousse-no-such-folder-${process.pid}`) }]
   ]
-  /** The viewer's access here, from which its bot level follows (`botLevelOf`). */
-  const level = async (fields: Record<string, unknown>) => {
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, ...fields }, true)
-  }
+  const level = (level: 'off' | 'read' | 'full') => give(owner, viewerOnOwner, level)
   const reconnect = () => vi.waitFor(async () => {
     await fabric.connect(viewer, ownerOnViewer)
     await viewer.dispatch('bots.get', { botId: q })
   }, { timeout: 60_000 })
-  /** Full control there, once the viewer has learned it (Lives on offers the owner). */
+  /** Full there, once the viewer has learned it (Lives on offers the owner). */
   const atFull = async () => {
-    await level({ ...accessPreset('full').fields })
+    level('full')
     await reconnect()
     await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toHaveLength(1), { timeout: 30_000 })
   }
@@ -105,31 +101,30 @@ describe('setting up a bot of another computer from a window', () => {
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     vi.spyOn(viewer.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     keeper = (await service().create({ look: LOOK, name: 'Server keeper', description: 'keeper', clientRequestId: 'setup-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(keeper, false)
     q = qualifyId(ownerOnViewer, keeper)
-    // Everything of Full control but Full access itself: at Use.
-    await level({ ...accessPreset('full').fields, maxPermissionMode: 'auto' })
     await reconnect()
     await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
-  it('at Use, every setup row is the owner’s refusal and nothing changes there; Lives on lists no computer', async () => {
-    const before = { summary: service().get(keeper).summary, access: owner.mms.botDeviceAccess.get(keeper).access, bots: service().list().bots.length, runs: service().get(keeper).runs.length }
+  it('at Read-only, every setup row is the owner’s refusal and nothing changes there; Lives on lists no computer', async () => {
+    level('read')
+    const before = { summary: service().get(keeper).summary, private: owner.mms.botPrivacy.private(keeper), bots: service().list().bots.length, runs: service().get(keeper).runs.length }
     const ran = [vi.spyOn(service(), 'chatClear'), vi.spyOn(service(), 'memoryWipe'), vi.spyOn(service(), 'reset'), vi.spyOn(service(), 'modelCustomSet')]
     for (const [method, params] of setupCalls(q)) {
       const no = await refused(viewer.dispatch(method, params))
-      expect(no, method).toMatchObject({ code: 'computer_forbidden', details: { reason: 'bots_full_needed', node: ownerOnViewer } })
+      expect(no, method).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only', node: ownerOnViewer } })
     }
     expect(service().get(keeper).summary).toMatchObject({ name: before.summary.name, description: before.summary.description })
     expect(service().get(keeper).summary.paused).toBeFalsy()
-    expect(owner.mms.botDeviceAccess.get(keeper).access).toEqual(before.access)
+    expect(owner.mms.botPrivacy.private(keeper)).toBe(before.private)
     expect(service().list().bots).toHaveLength(before.bots)
     expect(service().get(keeper).runs).toHaveLength(before.runs)
     for (const spy of ran) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore() }
     // Allow everything is a setup row too.
     expect(await refused(viewer.dispatch('bots.permissions.set', { botId: q, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true })))
-      .toMatchObject({ details: { reason: 'bots_full_needed' } })
+      .toMatchObject({ details: { reason: 'read_only' } })
     const listed = await viewer.dispatch('bots.remote.list', {})
     expect(listed.computers).toEqual([])
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.level).toBeUndefined()
@@ -137,11 +132,11 @@ describe('setting up a bot of another computer from a window', () => {
 
   it('at Full, each setup row runs on the bot’s computer, the viewer always reaches it, and a bot made there is deleted from here', async () => {
     const asked = vi.spyOn((viewer.mms.bridge.remoteBots as unknown as { options: { client: Pick<RoutedClient, 'callBot'> } }).options.client, 'callBot')
-    await level({ maxPermissionMode: 'full' })
+    await atFull()
     // The viewer learns its level there from its bots feed, and Lives on offers that computer.
     await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String), models: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
-    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
+    expect(listed.bots.map((bot: { id: string }) => bot.id)).toContain(q)
     // The bots did not ask for it: the feed carried it.
     expect(asked.mock.calls.filter(([, method]) => method === 'bridge.access.mine')).toEqual([])
     asked.mockRestore()
@@ -163,30 +158,25 @@ describe('setting up a bot of another computer from a window', () => {
     expect(choices.computers.map((computer: { id: string }) => computer.id)).toEqual(['this_computer'])
     expect(await viewer.dispatch('bots.model.setImage', { botId: q, pick: null })).toMatchObject({ bot: { id: q } })
 
-    // Which devices reach it: the viewer is marked as the device in hand, and is never left out.
-    // The owner opened no connection to the viewer here: the viewer, which is calling, is listed all the same.
-    const devices = await viewer.dispatch('bots.devices.get', { botId: q })
-    expect(devices.access).toEqual({ mode: 'chosen', nodes: [viewerOnOwner] })
-    expect(devices.devices.find((device: { node: string }) => device.node === viewerOnOwner)).toMatchObject({ caller: true })
-    const set = await viewer.dispatch('bots.devices.set', { botId: q, access: { mode: 'this_computer' } })
-    expect(set.access).toEqual({ mode: 'chosen', nodes: [viewerOnOwner] })
-    expect(owner.mms.botDeviceAccess.get(keeper).access).toEqual({ mode: 'chosen', nodes: [viewerOnOwner] })
-
     // A new bot made there from here: it lives there, the viewer reaches it, and it is deleted from here.
     const made = await viewer.dispatch('bots.create', { node: ownerOnViewer, look: LOOK, description: 'Made from the viewer', clientRequestId: 'setup-full-create' })
     const madeId = String(made.bot.id)
     expect(madeId.startsWith(`${ownerOnViewer}:`)).toBe(true)
     const local = madeId.slice(ownerOnViewer.length + 1)
     expect(service().get(local).summary.description).toBe('Made from the viewer')
-    expect(owner.mms.botDeviceAccess.get(local).access).toEqual({ mode: 'chosen', nodes: [viewerOnOwner] })
+    expect(owner.mms.botPrivacy.private(local)).toBe(false)
     expect(viewer.mms.personalBots!.service.list().bots.some((bot) => bot.description === 'Made from the viewer')).toBe(false)
+    // Made private from here, it is seen there alone: this computer finds it no more. Its own computer shows it again.
+    await viewer.dispatch('bots.private.set', { botId: madeId, private: true })
+    expect(service().get(local).summary.private).toBe(true)
+    expect(await refused(viewer.dispatch('bots.get', { botId: madeId }))).toMatchObject({ code: 'stream_unknown' })
+    await owner.dispatch('bots.private.set', { botId: local, private: false }, true)
     await viewer.dispatch('bots.delete', { botId: madeId })
     expect(() => service().get(local)).toThrow()
   }, 180_000)
 
-  it('at Full with "Work on threads" off there, a change of that computer’s models reaches the window on its bots feed, and nothing of it at Use', async () => {
+  it('at Full, a change of that computer’s models reaches the window on its bots feed, and nothing of it at Read-only', async () => {
     await atFull()
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
     const revision = async (): Promise<string | undefined> =>
       (await viewer.dispatch('bots.remote.list', {})).computers.find((computer: { node: string }) => computer.node === ownerOnViewer)?.models
     const listedThere = vi.spyOn(owner.mms.harness!, 'listedLlmProviders')
@@ -200,18 +190,17 @@ describe('setting up a bot of another computer from a window', () => {
       await vi.waitFor(async () => expect(await revision()).not.toBe(before), { timeout: 30_000 })
       // The windows were told to read the list again, which carries it.
       expect(viewer.events.slice(events).some((event) => event.type === 'bots.changed' && (event.data as { remote?: boolean }).remote === true)).toBe(true)
-      // At Use the feed says nothing of that computer's models.
-      await level({ maxPermissionMode: 'auto' })
+      // At Read-only nothing says anything of that computer's models.
+      level('read')
       await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([]), { timeout: 30_000 })
       expect(viewer.mms.bridge.remoteBots.computers().find((computer) => computer.node === ownerOnViewer)?.models).toBeUndefined()
     } finally {
       listedThere.mockRestore()
       owner.mms.settings.set({})
-      await owner.dispatch('netEngine.workOnThreads', { enabled: true }, true)
     }
   }, 180_000)
 
-  it('at Full, the bot’s header follows a Talk saved there, to another entry or another model of it, and a first reading kept after the chat opened; at Use, the usage without the rows', async () => {
+  it('at Full, the bot’s header follows a Talk saved there, to another entry or another model of it, and a first reading kept after the chat opened', async () => {
     await atFull()
     const bots = owner.mms.personalBots!
     const was = bots.ownerSlots(keeper)
@@ -247,24 +236,6 @@ describe('setting up a bot of another computer from a window', () => {
       bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-b', model: 'model-b2' } })
       await vi.waitFor(() => expect(told().at(-1)?.rows).not.toBe(second), { timeout: 30_000 })
       expect(told().at(-1)).toMatchObject({ rows: expect.any(String), usage: { provider: 'zai', limits: [{ label: '5-hour', left: 80 }] } })
-      const atFullRows = new Set(told().map((event) => event.rows))
-      // At Use the window still hears the usage, and its row no longer carries the rows' revision; a rows change there
-      // tells it nothing new of them.
-      await viewer.dispatch('bots.focus', { botId: q, focused: false })
-      await level({ maxPermissionMode: 'auto' })
-      await reconnect()
-      const atUse = viewer.events.length
-      await viewer.dispatch('bots.focus', { botId: q, focused: true })
-      const heard = () => viewer.events.slice(atUse).filter((event) => event.type === 'bots.usage' && (event.data as { botId?: string }).botId === q).map((event) => event.data as { usage: any; rows?: string })
-      await vi.waitFor(() => {
-        expect(heard().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'zai' })
-        expect(heard().at(-1)?.rows).toBeUndefined()
-      }, { timeout: 30_000 })
-      bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-b', model: 'model-b' } })
-      bots.setImagePick(keeper, null)
-      await new Promise((resolve) => setTimeout(resolve, 1_000))
-      expect(heard().at(-1)?.rows).toBeUndefined()
-      expect(heard().every((event) => atFullRows.has(event.rows) || event.rows === undefined)).toBe(true)
     } finally {
       await viewer.dispatch('bots.focus', { botId: q, focused: false })
       bots.setOwnerSlots(keeper, was)
@@ -274,15 +245,12 @@ describe('setting up a bot of another computer from a window', () => {
     }
   }, 180_000)
 
-  it('lowered to Work on threads it can no longer set the bot up; with Full control it may turn on Allow everything', async () => {
-    await level({ ...accessPreset('work').fields })
-    await reconnect()
+  it('lowered to Read-only it can no longer set the bot up; with Full it may turn on Allow everything', async () => {
+    level('read')
     const no = await refused(viewer.dispatch('bots.permissions.set', { botId: q, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true }))
-    // In the owner's own words, naming the computer and what it takes, not a generic refusal.
-    expect(no).toMatchObject({ code: 'computer_forbidden', details: { reason: 'bots_full_needed' } })
-    expect(no.message).toMatch(/lets this device use its bots, not set them up\. That needs Full control there\.$/)
+    expect(no).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only' } })
     expect(service().get(keeper).fullTrust).not.toBe(true)
-    await level({ ...accessPreset('full').fields })
+    level('full')
     await reconnect()
     await viewer.dispatch('bots.permissions.set', { botId: q, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true })
     expect(service().get(keeper).fullTrust).toBe(true)
@@ -367,52 +335,23 @@ describe('setting up a bot of another computer from a window', () => {
     expect(service().get(keeper).runs).toHaveLength(before)
   }, 120_000)
 
-  it('a device that is not the owner’s, or one more than a bot takes, is refused before anything runs there', async () => {
-    await atFull()
-    const stranger = newId('node')
-    const many = Array.from({ length: 64 }, () => newId('node'))
-    const before = { bots: service().list().bots.length, access: owner.mms.botDeviceAccess.get(keeper).access }
-    const create = (nodes: string[], key: string) => viewer.dispatch('bots.create', { node: ownerOnViewer, look: LOOK, description: 'Reaches a stranger', clientRequestId: key, access: { mode: 'chosen', nodes } })
-    const set = (nodes: string[]) => viewer.dispatch('bots.devices.set', { botId: q, access: { mode: 'chosen', nodes } })
-    for (const [what, call, says] of [
-      ['create, not on the account', () => create([stranger], 'setup-stranger'), 'no longer on your account'],
-      ['create, 64 and the viewer', () => create(many, 'setup-many'), 'up to 64'],
-      ['devices.set, not on the account', () => set([stranger]), 'no longer on your account'],
-      ['devices.set, 64 and the viewer', () => set(many), 'up to 64']
-    ] as const) {
-      const no = await refused(call())
-      // A plain refusal of the request: never "it may have run".
-      expect(no.code, what).toBe('invalid_params')
-      expect(no.message, what).toContain(says)
-    }
-    // A kind of choice that computer does not know, as an older Mousse refuses "All my devices": a sentence, no code.
-    const access = { mode: 'later_kind' }
-    for (const call of [
-      () => viewer.dispatch('bots.create', { node: ownerOnViewer, look: LOOK, description: 'Not made', clientRequestId: 'setup-later', access }),
-      () => viewer.dispatch('bots.devices.set', { botId: q, access })
-    ]) expect((await refused(call())).message).toMatch(/^.+ doesn't know this choice of devices\. Update Mousse there, or pick the devices one by one\.$/)
-    expect(service().list().bots).toHaveLength(before.bots)
-    expect(owner.mms.botDeviceAccess.get(keeper).access).toEqual(before.access)
-  }, 60_000)
-
   it.each([
-    ['Use', { maxPermissionMode: 'auto' }, { maxPermissionMode: 'full' }],
-    ['off', { blocked: true }, { blocked: false }]
-  ])('lowered from Full to %s, the computer leaves Lives on and the window hears of it, with no bot of it listed', async (_name, fields, undo) => {
+    ['Read-only', 'read'],
+    ['Off', 'off']
+  ] as const)('lowered from Full to %s, the computer leaves Lives on and the window hears of it, with no bot of it listed', async (_name, lowered) => {
     await atFull()
     // No bot there reaches the viewer: only Lives on changes.
-    const access = owner.mms.botDeviceAccess.get(keeper).access
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'this_computer' })
+    owner.mms.botPrivacy.set(keeper, true)
     try {
       await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).bots.some((bot: { id: string }) => bot.id === q)).toBe(false), { timeout: 30_000 })
       expect((await viewer.dispatch('bots.remote.list', {})).computers).toHaveLength(1)
       const heardFrom = viewer.events.length
-      await level(fields)
+      level(lowered)
       await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([]), { timeout: 30_000 })
       await vi.waitFor(() => expect(viewer.events.slice(heardFrom).some((event) => event.type === 'bots.changed' && (event.data as { remote?: unknown }).remote === true)).toBe(true), { timeout: 10_000 })
     } finally {
-      await level(undo)
-      owner.mms.botDeviceAccess.set(keeper, access)
+      level('full')
+      owner.mms.botPrivacy.set(keeper, false)
     }
   }, 120_000)
 })

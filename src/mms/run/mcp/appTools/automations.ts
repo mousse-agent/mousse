@@ -1,6 +1,5 @@
 import { AutomationDraftError, type AutomationDrafts, type AutomationEditor, type DraftAuthor } from '../../../automations/AutomationDrafts'
 import { RunReportError } from '../../../automations/AutomationRuns'
-import { deviceToSave, type SavedDevice } from '../../../../shared/bots/personal/definition'
 import type { Starter } from '../../../../shared/accessByPerson'
 import type { RunEngine } from '../../RunEngine'
 import type { InboxRun } from '../../../../shared/automationInbox'
@@ -18,8 +17,6 @@ export interface AutomationToolHost {
   botOf(threadId: string): string | undefined
   /** The bot activation a thread belongs to, for a bot's scheduled run. */
   activationOf?(threadId: string): string | undefined
-  /** A device limit inherited by this turn and by changes it makes to a bot schedule. */
-  deviceOf?(activationId: string): SavedDevice | undefined
   /** Whether nothing from outside has reached the thread's bot turn (`BotEngine.ownerBegan`), or it is no bot's thread. */
   ownerBegan?(threadId: string): boolean
   /** Saves only a bot schedule cursor, through its engine and bot store. */
@@ -99,10 +96,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
   /** Who edits: a bot (its own drafts and schedules), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
     const botId = tools.botOf(ctx.caller.threadId)
-    if (botId) {
-      const activationId = tools.activationOf?.(ctx.caller.threadId)
-      return { starter: starterOf(ctx), botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined, ownerBegan: tools.ownerBegan?.(ctx.caller.threadId) === true }
-    }
+    if (botId) return { starter: starterOf(ctx), botId, ownerBegan: tools.ownerBegan?.(ctx.caller.threadId) === true }
     return { starter: starterOf(ctx), threadId: ctx.caller.threadId, permissionMode: ctx.turn.permissionMode }
   }
   const run = (ctx: ToolCallContext, act: (tools: AutomationToolHost) => unknown, find: (threadId: string) => AutomationToolHost | undefined = reach): ToolOutcome => {

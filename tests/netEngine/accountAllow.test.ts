@@ -7,9 +7,9 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { accessPreset, accessPresetOf } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
+import { GRANT_ROLE } from '../../src/mms/netEngine/roles'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -70,7 +70,7 @@ const settle = async () => {
 async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
   const calls: string[] = []
   const port: AccountPort = {
-    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${accessPresetOf(access)}`),
+    place: (identity, whose) => void calls.push(`place ${identity.slice(0, 4)} ${JSON.stringify(whose)}`)
   }
   const h = helper({
     'account.status': ACTIVE,
@@ -114,13 +114,13 @@ describe('the card', () => {
 })
 
 describe('the answers', () => {
-  it('Allow saves the level, lets the phone in as no owner, and clears the answered card', async () => {
+  it('Allow says whose the phone is, lets the phone in as no owner, and clears the answered card', async () => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
-    await account.answer(REQUEST, 'allow', accessPreset('full').fields)
+    await account.answer(REQUEST, 'allow', 'me')
     expect(calls).toEqual([
-      `saveLevel aaaa full`,
-      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`,
+      'place aaaa "me"',
+      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: GRANT_ROLE })}`,
     ])
     expect(account.approvals()).toEqual([])
   })
@@ -128,7 +128,7 @@ describe('the answers', () => {
   it.each([
     ['not_now', { request: REQUEST, yes: false }],
     ['block', { request: REQUEST, yes: false, deny: true }]
-  ] as const)('%s sends %j and saves no level', async (choice, fields) => {
+  ] as const)('%s sends %j and places nobody', async (choice, fields) => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, choice)
@@ -143,7 +143,7 @@ describe('the answers', () => {
   ])('%s reads "%s"', async (code, words, cardStays) => {
     const { account, h } = await setup({ 'approval.answer': helperError(code) })
     h.emit({ ev: 'approval', ...CARD })
-    await expect(account.answer(REQUEST, 'allow', accessPreset('work').fields)).rejects.toMatchObject({
+    await expect(account.answer(REQUEST, 'allow', 'me')).rejects.toMatchObject({
       message: words,
       details: { reason: code }
     })
@@ -272,7 +272,7 @@ describe('waiting phones and their level', () => {
 })
 
 describe('the registered handlers', () => {
-  it('netEngine.account.answer needs a choice, and access with allow', async () => {
+  it('netEngine.account.answer needs a choice, and with allow takes only a person', async () => {
     const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
     const registry = { register: (m: { method: string }) => methods.set(m.method, m as never) }
     const { account, h, calls } = await setup()
@@ -281,28 +281,20 @@ describe('the registered handlers', () => {
     registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)
     const answer = methods.get('netEngine.account.answer')!
     expect(() => answer.validate({ request: REQUEST, choice: 'maybe' })).toThrow()
-    expect(() => answer.validate({ request: REQUEST, choice: 'allow' })).toThrow()
-    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', access: accessPreset('work').fields }), {
+    expect(() => answer.validate({ request: REQUEST, choice: 'allow', whose: { name: 'Kim', level: 'owner' } })).toThrow()
+    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', whose: { name: 'Kim', level: 'read' } }), {
       profileId: 'p1'
     })
-    expect(calls.at(-1)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`)
+    expect(calls.at(-1)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: GRANT_ROLE })}`)
   })
 })
 
 describe('the row an allowed phone gets (pairing)', () => {
-  /** EnginePairing over a stubbed store and helper: what reconciling the helper's grants writes, and the levels saved. */
-  async function reconcile(
-    grants: Json[],
-    reserved: Record<string, string> = {},
-    saveFails = false,
-    /** Nodes with a saved level (the store's `net_node_policy`); a reservation alone is not one. */
-    saved = new Set<string>(),
-    members?: Json[]
-  ) {
+  /** EnginePairing over a stubbed store and helper: the rows reconciling the helper's grants writes. */
+  async function reconcile(grants: Json[], reserved: Record<string, string> = {}, members?: Json[]) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
     const rows: Array<{ localId: string; endpoint: string; grant: string; name?: string }> = []
-    const levels: Array<[string, string]> = []
-    const order: string[] = []
+    const placed: string[] = []
     const peers = {
       holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
@@ -313,7 +305,6 @@ describe('the row an allowed phone gets (pairing)', () => {
       reserved: (key: string | undefined) => (key ? reserved[key] : undefined),
       pendingAccess: (key: string) => (reserved[key] ??= `node-reserved-${key.slice(0, 12)}`),
       add: (row: { endpoint: string; grant: string }, reservedFor?: string) => {
-        order.push('row')
         const added = { ...row, localId: (reservedFor && reserved[reservedFor]) || `node-${rows.length + 1}` }
         rows.push(added)
         return added
@@ -328,20 +319,14 @@ describe('the row an allowed phone gets (pairing)', () => {
     const pairing = new EnginePairing({
       peers,
       helper: () => helper,
-      applyAccess: (node: string, access: { work: boolean; terminal: boolean }) => {
-        if (saveFails) throw new Error('disk full')
-        saved.add(node)
-        order.push('level')
-        levels.push([node, access.terminal ? 'full' : access.work ? 'work' : 'view'])
-      },
-      levelSaved: (node: string) => saved.has(node),
+      place: (node: string) => void placed.push(node),
       followRole: async () => undefined,
       changed: () => undefined
     } as never)
     await pairing.reconcileGrants()
     // The account phone's card is the account module's: the pairing keeps none.
     pairing.event({ ev: 'approval', ...CARD })
-    return { rows, levels, order, approvals: pairing.pendingApprovals() }
+    return { rows, placed, approvals: pairing.pendingApprovals() }
   }
 
   it('is named by the label the account lists, else by what the device is, never by its system text', async () => {
@@ -349,8 +334,6 @@ describe('the row an allowed phone gets (pairing)', () => {
     const { rows } = await reconcile(
       [grant(1, 'c1', 'Windows x64'), grant(2, 'c2', 'Windows x64'), grant(3, 'p1', 'Android arm64')],
       {},
-      false,
-      new Set(),
       [
         { identity: 'c1', kind: 'computer', label: ' LAPTOP-7\n' },
         { identity: 'c2', kind: 'computer' },
@@ -360,44 +343,12 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(rows.map((row) => row.name)).toEqual(['LAPTOP-7', 'Windows PC', 'Android phone'])
   })
 
-  it('takes the id its Allow saved the level under', async () => {
-    const { rows, levels, approvals } = await reconcile(
-      [{ grant: 7, identity: ID, source: 'account', role: 'work', name: 'Android' }],
-      { [`account:${ID}`]: 'node-picked' },
-      false,
-      new Set(['node-picked'])
-    )
-    expect(rows.map((row) => row.localId)).toEqual(['node-picked'])
-    // The level was saved at Allow; nothing overwrites it here.
-    expect(levels).toEqual([])
-    expect(approvals).toEqual([])
-  })
-
-  it('recovers a shared Allow from its grant role', async () => {
-    const { rows, levels, order } = await reconcile([{ grant: 8, identity: ID, source: 'account', role: 'owner', name: 'Android' }])
-    expect(levels).toEqual([[rows[0]!.localId, 'full']])
-    // Saved before the row exists: it never serves at the default level.
-    expect(order).toEqual(['level', 'row'])
-  })
-
-  it('a retry on the same store after a failed or cut-short level write still writes View before the row', async () => {
-    const grants = [{ grant: 9, identity: ID, source: 'account', role: 'view', name: 'Android' }]
-    const reserved: Record<string, string> = {}
-    const saved = new Set<string>()
-    // The write fails after the reservation is made (or the process stops between the two).
-    const first = await reconcile(grants, reserved, true, saved)
-    expect(first.rows).toEqual([])
-    expect(reserved[`account:${ID}`]).toBeDefined()
-    // The next reconciliation sees the reservation but no saved level: it writes View first.
-    const second = await reconcile(grants, reserved, false, saved)
-    expect(second.levels).toEqual([[reserved[`account:${ID}`], 'view']])
-    expect(second.order).toEqual(['level', 'row'])
-    expect(second.rows.map((row) => row.localId)).toEqual([reserved[`account:${ID}`]])
-  })
-
-  it('a View grant whose level cannot be saved gets no row (never the default Work); the next reconciliation retries', async () => {
-    const { rows } = await reconcile([{ grant: 9, identity: ID, source: 'account', role: 'view', name: 'Android' }], {}, true)
-    expect(rows).toEqual([])
+  it.each(['view', 'work', 'owner'])('takes the id its Allow was answered under, and its role (%s) says nothing of whose it is', async (role) => {
+    const grants = [{ grant: 7, identity: ID, source: 'account', role, name: 'Android' }]
+    const allowed = await reconcile(grants, { [`account:${ID}`]: 'node-picked' })
+    expect(allowed.rows.map((row) => row.localId)).toEqual(['node-picked'])
+    expect(allowed.approvals).toEqual([])
+    expect([allowed.placed, (await reconcile(grants)).placed]).toEqual([[], []])
   })
 })
 

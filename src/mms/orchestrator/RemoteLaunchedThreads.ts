@@ -12,7 +12,6 @@ import type { ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
-import { agentReachChange, agentReachOf, agentReachText } from '../../shared/bridge/deviceLimit'
 
 /**
  * The thread tools on a thread of another of the user's computers (issue #1160): `thread_read`, `thread_wait`,
@@ -175,17 +174,6 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
     }
     case 'computer_outdated':
       return new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${computer}: it is too old for ${what} from an agent on this computer.`, computer)
-    case 'agent_reach': {
-      // That computer's person decided it, for this device: told with the level it keeps for this one and where that is
-      // changed. It holds until that person changes it, which nothing tells this computer, so a later turn may ask again.
-      const { reach, level } = agentReachOf((error as { details?: unknown }).details, message)
-      return new RemoteThreadRefusal(
-        'outside_agent_reach',
-        `${what[0]!.toUpperCase()}${what.slice(1)} was refused: ${agentReachText(computer, reach, level)}. Nothing was changed. Tell the user. ${agentReachChange(computer, 'All threads')}. They can change it at any time: try again when they say so, or once in a later turn.`,
-        computer,
-        { reach, ...(level ? { level } : {}) }
-      )
-    }
     case 'thread_not_found':
       if (options.known === false)
         return new RemoteThreadRefusal('remote_thread_not_found', `${computer} has no thread by that id that it shares with this computer: it may be private there, deleted, or on another of the user's computers.`, computer)
@@ -442,9 +430,15 @@ export class RemoteLaunchedThreads {
 
   // ------------------------------------------------------------------ reading
 
-  /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
+  /**
+   * `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). Somebody who may
+   * only read there gets no events, and is told which views they do get.
+   */
   async events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }> {
-    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread', { known: Boolean(target.record) })
+    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread', { known: Boolean(target.record) }).catch((error: unknown) => {
+      if (!(error instanceof RemoteThreadRefusal) || (error.details as { reason?: unknown } | undefined)?.reason !== 'read_only') throw error
+      throw new RemoteThreadRefusal(error.code, `You can only read messages on ${target.computer}: use view messages, recent or summary.`, target.computer, { reason: 'read_only' })
+    })
     const events = isRecord(value) && Array.isArray(value.events) ? (value.events as ThreadEvent[]) : []
     const maxSeq = isRecord(value) && typeof value.maxSeq === 'number' ? value.maxSeq : events.at(-1)?.seq ?? page.afterSeq
     return { events, maxSeq }
@@ -698,7 +692,7 @@ export class RemoteLaunchedThreads {
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the steer. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
       if (code === 'run_not_found') return { status: 'ignored', reason: 'run_not_found', ...(runId ? { runId } : {}) }
       // A refusal of that computer about the run or the thread (a looser run, a question waiting) keeps its own code and details.
-      if (error instanceof DomainRpcError && !isUnreachedCode(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
+      if (error instanceof DomainRpcError && !isUnreachedCode(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
         throw new RemoteThreadRefusal(code, error.message, target.computer, isRecord(error.details) ? error.details : undefined)
       throw remoteReachRefusal(error, target.computer, 'the steer', { known: Boolean(target.record) })
     }
@@ -777,7 +771,7 @@ export class RemoteLaunchedThreads {
 
   /**
    * `thread_fork` of a thread there: a marked `thread.fork` (`ROUTED_AGENT_FORK_SINCE`). That computer makes the fork, records
-   * it as started by the calling agent and holds it to its "agents may work here" setting and its limit for this computer.
+   * it as started by the calling agent and holds it to that agent's mode.
    * A computer from before the marked fork is refused here as outdated, before anything is sent: an agent's fork is never
    * sent as a person's. One `idem` per request, so a retry never forks twice there; a call the link dropped is `uncertain`.
    */
@@ -785,7 +779,7 @@ export class RemoteLaunchedThreads {
     target: Omit<RemoteTarget, 'ok'>,
     input: { atRunOrdinal?: number | 'latest_stable'; title?: string; clientRequestId: string },
     options: { idem: string; mark: RoutedAgentMark }
-  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; limit?: string; replayed: boolean } | RemoteUncertain> {
+  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
     const what = 'the fork'
     let result: unknown
     try {
@@ -816,7 +810,6 @@ export class RemoteLaunchedThreads {
       remoteThreadId: done.threadId,
       ...(typeof done.transferId === 'string' ? { transferId: done.transferId } : {}),
       ...(typeof done.permissionMode === 'string' ? { permissionMode: done.permissionMode } : {}),
-      ...(typeof done.limit === 'string' ? { limit: done.limit } : {}),
       replayed: done.replayed === true
     }
   }

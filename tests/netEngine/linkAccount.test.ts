@@ -12,7 +12,9 @@ import type { ComputerId } from '../../src/shared/ref'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { give, personHere } from '../access/people'
 import { eventually as waitFor, type Computer } from './checks/harness'
+import { give, personHere } from '../access/people'
 import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -38,16 +40,16 @@ describe('a hand-made pairing the account lists too', () => {
     owner.fake!.emit({ ev: 'account' })
   }
 
-  it('keeps serving the device under the account grant, at the access its owner gave it', async () => {
+  it('keeps serving the device under the account grant, as the same person\'s', async () => {
     const owner = await computer(fabric, 'keep-owner'),
       caller = await computer(fabric, 'keep-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
-    owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, callerOnOwner, 'full')
     takeOver(owner, caller, 9401)
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9401'))
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
     expect(device(owner, callerOnOwner)?.automaticComputer).toBeUndefined()
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: 'Kim', level: 'full' })
     await fabric.restartHelper(caller)
     await fabric.connect(caller, ownerOnCaller)
     expect(await caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })).toBeTruthy()
@@ -103,7 +105,7 @@ describe('a hand-made pairing the account lists too', () => {
     const owner = await computer(fabric, 'off-owner'),
       caller = await computer(fabric, 'off-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
-    owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, callerOnOwner, 'full')
     takeOver(owner, caller, 9405)
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9405'))
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
@@ -118,7 +120,7 @@ describe('a hand-made pairing the account lists too', () => {
       expect(row?.grant).not.toBe('9405')
       expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: caller.endpoint, grant: Number(row!.grant) })])
     })
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+    expect(personHere(owner, callerOnOwner)).toMatchObject({ name: 'Kim', level: 'full' })
     await fabric.connect(caller, ownerOnCaller)
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
   }, 60_000)
@@ -165,7 +167,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
       phone = await computer(fabric, `${name}-phone`)
     const { callerOnOwner: node } = await fabric.pair(owner, phone, { back: false })
     peersOf(owner).update(node, { deviceKind: 'phone' })
-    owner.mms.net.runtime().policy.set(node, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, node, 'full')
     const members = [{ identity: phone.endpoint, kind: 'client', platform: 'android', endpoint: 'e1' }]
     owner.fake!.answer('account.status', () => ({ state: 'active', account: 'ab', epoch: 1, sequence: 1 }))
     owner.fake!.answer('account.devices', () => ({ members }))
@@ -177,7 +179,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
       await eventually(() => expect(stored(owner, node)?.grant).toBe(String(grant)))
       return grant
     }
-    /** It is let in under a grant of the pairing's own, at the access its owner gave it. */
+    /** It is let in under a grant of the pairing's own, as the same person\'s. */
     const byHand = (last: number) =>
       eventually(() => {
         const row = stored(owner, node)
@@ -186,7 +188,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
         expect(row?.accountGrant).toBeUndefined()
         expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: phone.endpoint, grant: Number(row!.grant) })])
         expect(Number(row!.grant)).not.toBe(last)
-        expect(owner.mms.net.runtime().policy.get(node)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+        expect(personHere(owner, node)).toMatchObject({ name: 'Kim', level: 'full' })
       })
     return { owner, phone, node, members, allow, byHand }
   }

@@ -38,7 +38,6 @@ const KIND_OF_CODE: Readonly<Record<string, ComputerFailureKind>> = {
   computer_not_shared: 'denied',
   computer_slow: 'no_answer',
   computer_forbidden: 'denied',
-  computer_not_allowed: 'denied',
   computer_outdated: 'update',
   computer_needs_update: 'update',
   computer_not_used: 'not_used',
@@ -163,7 +162,6 @@ const COMPUTER_WAIT_CODES: ReadonlySet<string> = new Set([
   'computer_outdated',
   'computer_forbidden',
   'computer_not_shared',
-  'computer_not_allowed',
   'not_available_remotely'
 ])
 
