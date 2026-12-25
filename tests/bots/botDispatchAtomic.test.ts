@@ -57,7 +57,7 @@ describe('bot dispatch (sendWithStart)', () => {
     return path
   }
 
-  const command = (clientRequestId = 'act-1:d1') => ({ kind: 'send' as const, threadId: 'bot-thread', clientRequestId, source: 'bot' })
+  const command = (clientRequestId = 'act-1:d1') => ({ kind: 'send' as const, starter: 'local', threadId: 'bot-thread', clientRequestId, source: 'bot' })
   const payloadFor = (runId: string): BotTurnPayload => ({ kind: 'bot', runId, threadId: 'bot-thread', activationId: 'act-1', dispatchN: 1 })
 
   it('writes the run, its receipt and its turn.start together, with a payload that has no input', async () => {
@@ -157,7 +157,7 @@ describe('bot dispatch (sendWithStart)', () => {
     it('the same boot restarts an ordinary queued send (positive control)', async () => {
       const profile = home()
       const newer = open(profile)
-      const sent = await newer.engine.dispatch({ kind: 'send', threadId: 'plain', clientRequestId: 'plain-1', source: 'gui' })
+      const sent = await newer.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'plain', clientRequestId: 'plain-1', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('rejected')
       newer.outbox.enqueue({ threadId: 'plain', runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: 'plain', input: { content: 'hello', mode: 'agent' } } })
       newer.db.close()

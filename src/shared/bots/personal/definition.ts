@@ -1,5 +1,6 @@
 import type { ScheduledMissedRuns, TellMe } from '../../types'
 import type { NeutralTool } from '../../harness/tools'
+import type { Starter } from '../../accessByPerson'
 import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
 import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
@@ -364,7 +365,8 @@ export interface BotIssuedFor {
   recover?: true
 }
 
-export type BotActivationTrigger =
+/** `starter`: who started it. */
+export type BotActivationTrigger = { starter: Starter } & (
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
    * sent it and which turn in a row without the owner it is. `fast`: a notice that starts before others that wait (a
@@ -389,6 +391,7 @@ export type BotActivationTrigger =
    * the slot exists, else on the Work row.
    */
   | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; model?: BotWorkModelName; slot?: string }
+)
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */
 export interface BotWorkModelName {

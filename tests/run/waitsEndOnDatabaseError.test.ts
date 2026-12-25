@@ -81,7 +81,7 @@ describe('a wait whose database read fails', () => {
   })
 
   it('a sent note is waited for and the database closes: the wait ends with the reason', async () => {
-    const { row } = postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'sender', senderRunId: 'sender-run', senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'hello', attention: 'needed', hops: 1 }, 't')
+    const { row } = postNote(f.engine, 'note-1', { kind: 'agent_note', senderThreadId: 'sender', senderRunId: 'sender-run', senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'hello', attention: 'needed', hops: 1 }, 't', 'local')
     const ended = endOf(noteDelivery(f.engine, { threadId: 't', inboxId: row.inboxId, attention: 'needed', strategy: () => null, signal: new AbortController().signal, waitMs: 60_000 }))
     f.db.close()
     expect(await ended).toBe('failed: Profile database is closed.')
@@ -108,7 +108,7 @@ describe('a second profile goes away while one of its threads is waited on', () 
     const profile = host.manager.create({ displayName: 'Second', slug: 'second' })
     const services = await main.getProfileServices(profile.id)
     const thread = services.threads.createThread('Waited on')
-    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'r-1', source: 'gui' })
+    const sent = await services.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'r-1', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     const ended = endOf(services.orchestrator.waitForSetup(thread.id, sent.runId))
     await host[how](profile.id, profile.revision)

@@ -73,7 +73,7 @@ describe('late-turn steer/send during finalizing', () => {
         realSetTurnPhase(threadId, phase, ...rest)
         if (phase === 'completed' && !late) {
           // The composer's steer, as the app sends it.
-          steered = orch.steerThreadOrEnqueue(thread.id, 'late steer', { source: 'gui-steer' })
+          steered = orch.steerThreadOrEnqueue(thread.id, 'late steer', { starter: 'local', source: 'gui-steer' })
           late = orch.send('second', false, { threadId: thread.id })
         }
       }

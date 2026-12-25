@@ -2,6 +2,7 @@ import { canonicalJson, shortHash } from '../integrations/revision'
 import { guardMemoryText } from '../bots/memory/guard'
 import { randomUUID } from 'node:crypto'
 import { narrowerDevice, type BotModelPick, type BotSchedule, type SavedDevice } from '../../shared/bots/personal/definition'
+import { type Starter } from '../../shared/accessByPerson'
 import type { BotTransferScheduleRow } from '../../shared/bots/personal/transfer'
 import { copyPick, isPinned, modelPickProblem } from '../../shared/bots/personal/modelSlots'
 import { parseTellMe, tellMeOf, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe } from '../../shared/types'
@@ -150,7 +151,7 @@ export interface BotScheduleJobs {
   updateJob(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   deleteJob(id: string): boolean
   pauseJob(id: string): ScheduledJob | null
-  resumeJob(id: string): ScheduledJob | null
+  resumeJob(id: string, starter: Starter): ScheduledJob | null
   wake(): void
 }
 
@@ -295,7 +296,7 @@ export class BotScheduleBook {
    * Adds a schedule at least a minute apart
    * and starts from now, so it never runs for times before it existed.
    */
-  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; ownerBegan?: boolean; device?: NonNullable<ScheduledJob['bot']>['device'] } = {}): BotScheduleEntry {
+  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; ownerBegan?: boolean; device?: NonNullable<ScheduledJob['bot']>['device']; starter: Starter }): BotScheduleEntry {
     const ownerAsked = options.ownerAsked === true || (input.say !== undefined && createdBy === 'owner')
     const prompt = schedulePrompt(input)
     // A bot's own schedules repeat; once or on demand is the owner's (the Automations page), and has no end.
@@ -320,6 +321,7 @@ export class BotScheduleBook {
       ...(input.cliName ? { cliName: input.cliName } : {}),
       schedule: jobScheduleOfAny(when),
       threadId: botJobThreadGuard(botId),
+      starter: options.starter,
       // Only the owner picks a model by hand; a bot's own schedule runs on its own rows. The name stays beside the pick,
       // for builds that read only the name. One added for another device keeps that device and its limit (`device`).
       bot: { botId, scheduleId, createdBy, ...(options.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
@@ -338,10 +340,10 @@ export class BotScheduleBook {
   }
 
   /** Pauses or resumes one schedule, as Automations' Pause does; false when the bot has none with that id. */
-  setPaused(botId: string, scheduleId: string, paused: boolean): boolean {
+  setPaused(botId: string, scheduleId: string, paused: boolean, starter: Starter): boolean {
     const entry = this.get(botId, scheduleId)
     if (!entry) return false
-    return Boolean(paused ? this.options.jobs.pauseJob(entry.jobId) : this.options.jobs.resumeJob(entry.jobId))
+    return Boolean(paused ? this.options.jobs.pauseJob(entry.jobId) : this.options.jobs.resumeJob(entry.jobId, starter))
   }
 
   /** Every schedule of a bot goes (its purge). */
@@ -398,6 +400,8 @@ export class BotScheduleBook {
           ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
           schedule: jobSchedule,
           threadId: botJobThreadGuard(botId),
+          // Who started it is kept by the computer it came from; nobody here has edited or resumed it yet.
+          starter: 'unknown',
           bot: {
             botId,
             scheduleId: row.scheduleId,
@@ -426,13 +430,13 @@ export class BotScheduleBook {
    * once a minute; one the owner added may also run once or only when started. A new time starts from now, as a new
    * schedule does.
    */
-  update(job: ScheduledJob, patch: ScheduledJobPatch, editor?: { device?: SavedDevice; ownerBegan?: boolean }): ScheduledJob | null {
+  update(job: ScheduledJob, patch: ScheduledJobPatch, starter: Starter, editor?: { device?: SavedDevice; ownerBegan?: boolean }): ScheduledJob | null {
     if (!job.bot) throw new BotScheduleError('schedule_not_found', 'This is not a bot\'s automation.')
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined || BOT_PATCH_KEYS.has(key)) continue
       throw new BotScheduleError('schedule_locked', 'A bot\'s automation runs as the bot: who does it, where and what it may do stay the bot\'s.')
     }
-    const changes: Partial<ScheduledJob> = {}
+    const changes: Partial<ScheduledJob> = { starter }
     if (patch.prompt !== undefined) {
       const prompt = patch.prompt.trim()
       if (!prompt || prompt.length > 64 * 1024) throw new BotScheduleError('schedule_invalid', 'Each schedule needs something to do.')

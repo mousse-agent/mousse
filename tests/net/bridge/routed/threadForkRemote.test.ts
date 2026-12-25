@@ -44,7 +44,7 @@ afterEach(() => {
 /** A thread on the caller (or `options.thread` again) with a new live run in `auto`, and its agent's tools. */
 async function caller(options: { localOnly?: boolean; thread?: { id: string } } = {}) {
   const thread = options.thread ?? t.caller.threads.createThread(`Caller ${++seq}`, undefined, undefined, { permissionMode: 'auto', ...(options.localOnly ? { localOnly: true } : {}) } as never)
-  const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
+  const sent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `caller-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('caller run not accepted')
   t.caller.runEngine.markStarting(sent.runId)
   t.caller.runEngine.markRunning(sent.runId)
@@ -72,7 +72,7 @@ async function caller(options: { localOnly?: boolean; thread?: { id: string } } 
 /** A thread a person on the owner started, with one finished run, so it can be forked. */
 async function personThread() {
   const thread = t.owner.threads.createThread(`Person ${++seq}`, undefined, undefined, { started: true, permissionMode: 'full' } as never)
-  const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `seed-${seq}`, source: 'gui' })
+  const sent = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `seed-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('send rejected')
   t.owner.runEngine.markStarting(sent.runId)
   t.owner.runEngine.markRunning(sent.runId)

@@ -77,7 +77,7 @@ async function scheduled(by: 'a webhook' | 'its time'): Promise<Turn> {
 
 /** A run of thread `threadId`: `actor`'s message, or the owner's own. */
 async function threadRun(threadId: string, id: string, actor?: AgentActor): Promise<Ran> {
-  const sent = await f.runs.dispatch({ kind: 'send', threadId, clientRequestId: id, source: actor ? 'mcp' : 'gui', ...(actor ? { actor } : {}) })
+  const sent = await f.runs.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: id, source: actor ? 'mcp' : 'gui', ...(actor ? { actor } : {}) })
   if (sent.status !== 'accepted') throw new Error(sent.reason)
   f.runs.markStarting(sent.runId)
   f.runs.markRunning(sent.runId)

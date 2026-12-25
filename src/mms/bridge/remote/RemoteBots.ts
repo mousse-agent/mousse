@@ -1882,7 +1882,7 @@ export function remoteBotMethods(options: {
     }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.settings.undo', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.undoSettings(botId(p), p.messageId as string).message, botId(p), context.caller.node)) })),
-    method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
+    method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice, context.caller.node), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
     method('bots.create', async (p, port, context) => {
@@ -1894,6 +1894,7 @@ export function remoteBotMethods(options: {
       let made: { bot: BotSummary }
       try {
         made = await port.create({
+          starter: context.caller.node,
           look: p.look as BotLook,
           ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}),
           description: p.description as string,
@@ -2019,7 +2020,7 @@ export function remoteBotMethods(options: {
     ),
     method(
       'bots.schedules.setPaused',
-      async (p, port) => remoteBotDetail(port.setSchedulePaused(botId(p), p.scheduleId as string, p.paused as boolean)),
+      async (p, port, context) => remoteBotDetail(port.setSchedulePaused(botId(p), p.scheduleId as string, p.paused as boolean, context.caller.node)),
       first((p, port) => {
         if (!port.get(botId(p)).runs.some((item) => item.id === p.scheduleId)) gone('This schedule')
       })

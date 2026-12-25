@@ -434,7 +434,7 @@ it('an edited schedule withdraws its card before observers see it, tells its run
   const a = f.bots.actions.forWork(t.id)!
   const seen: string[] = []
   f.scheduler.on('updated', () => seen.push(f.bots.actions.forWork(t.id)!.status))
-  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, { prompt: 'Changed instructions' })
+  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, { prompt: 'Changed instructions' }, 'local')
   expect(f.bots.actions.forWork(t.id)).toMatchObject({ status: 'withdrawn', exec_args: null })
   expect(seen).not.toContain('open')
   await flush()
@@ -447,7 +447,7 @@ it.each(['name', 'tellMe'] as const)('changing only %s preserves the approval bi
   await t.call()
   await finish(f, t.run.payload)
   const a = f.bots.actions.forWork(t.id)!
-  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, field === 'name' ? { name: 'New name' } : { tellMe: 'every' })
+  f.book.update(f.scheduler.getJob(t.schedule.jobId)!, field === 'name' ? { name: 'New name' } : { tellMe: 'every' }, 'local')
   await f.bots.actions.reconcile()
   expect(f.bots.actions.forWork(t.id)?.status).toBe('open')
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })

@@ -1,3 +1,5 @@
+import type { Starter } from '../../shared/accessByPerson'
+import { starterOfCaller } from '../protocol/threadVisibility'
 import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '../../shared/automations'
 import { isId } from '../../shared/net'
 import { isKeyName, MAX_KEY_VALUE_BYTES } from '../../shared/automationKeys'
@@ -20,7 +22,7 @@ export interface AutomationsDomain {
    * Keep on an agent-added automation: removes only its end. `limit` is the device limit of another computer that asked;
    * a job that would run again (its end had passed) may not run wider than it.
    */
-  keep(jobId: string, limit?: PermissionMode): ScheduledJob | null
+  keep(jobId: string, starter: Starter, limit?: PermissionMode): ScheduledJob | null
   /**
    * Resend: runs a request automation again with the payload one of its deliveries stored. `limit` is the device limit
    * of another computer that asked (its routed call); the run may not be wider than it.
@@ -30,9 +32,9 @@ export interface AutomationsDomain {
   keys: { list(): string[]; set(name: string, value: string): void }
   /** Drafts: Turn on (the person's creation), Discard, a blank one to set up by hand, and an answered question. */
   drafts: {
-    turnOn(draftId: string): ScheduledJob
+    turnOn(draftId: string, starter: Starter): ScheduledJob
     discard(draftId: string): void
-    blank(projectId?: string): ScheduledJob
+    blank(projectId: string | undefined, starter: Starter): ScheduledJob
     answered(draftId: string): void
     /** The person changed Who on a draft's card. */
     setWho(draftId: string, who: DraftWho): ScheduledJob
@@ -166,7 +168,7 @@ export function registerAutomationMethods(
     async handle(context, params, binding) {
       personOnly(context.connection?.clientType)
       try {
-        return { job: (await bound(binding)).drafts.turnOn(params.draftId as string) }
+        return { job: (await bound(binding)).drafts.turnOn(params.draftId as string, starterOfCaller(context.connection)) }
       } catch (error) {
         return refused(error)
       }
@@ -253,7 +255,7 @@ export function registerAutomationMethods(
     async handle(context, params, binding) {
       personOnly(context.connection?.clientType)
       try {
-        return { job: (await bound(binding)).drafts.blank(params.projectId as string | undefined) }
+        return { job: (await bound(binding)).drafts.blank(params.projectId as string | undefined, starterOfCaller(context.connection)) }
       } catch (error) {
         return refused(error)
       }
@@ -400,7 +402,7 @@ export function registerAutomationMethods(
     async handle(context, params, binding) {
       const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        const job = (await bound(binding)).keep(params.jobId as string, limit)
+        const job = (await bound(binding)).keep(params.jobId as string, starterOfCaller(context.connection), limit)
         if (!job) throw new DomainRpcError('job_not_found', 'This automation is gone.')
         return { job }
       } catch (error) {

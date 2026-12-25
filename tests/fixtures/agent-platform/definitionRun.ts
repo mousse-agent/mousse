@@ -74,6 +74,7 @@ export function runDefinition(
   const pending = orch.runAgentDefinition({
     profileId: snapshot.profileId,
     input: 'inspect',
+    starter: 'local',
     ...rest,
     resolved: snapshot,
     threadId,

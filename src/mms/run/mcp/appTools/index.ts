@@ -264,7 +264,7 @@ export function createAppToolRegistry(input: {
   add('questions', [...shareWakeTools(bots.filter((tool) => QUESTION_TOOLS.includes(tool.name)), askUserTools(host)), answers, ...secretTools(host), ...bugReportTools(host)])
   add('tasks', [...taskTools(host), ...goalTools(host)])
   add('thread', threads.filter((tool) => tool.name !== 'thread_create'))
-  add('schedules', [...(engine ? scheduleTools(host, engine) : []), ...automationTools(host)])
+  add('schedules', [...(engine ? scheduleTools(host, engine) : []), ...automationTools(host, engine)])
   add('skills', skillTools(host))
   add('quickActions', [...quickActionTools(host), ...runningTools(host), ...monitorTools(host), ...pullRequestWatchTools(host)])
   add('devGui', devGuiTools(host))

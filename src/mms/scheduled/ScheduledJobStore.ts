@@ -12,6 +12,7 @@ import {
 } from 'fs'
 import { basename, dirname, join } from 'path'
 import { v4 as uuidv4 } from 'uuid'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import type {
   CreateScheduledJobInput,
   JobSchedule,
@@ -323,6 +324,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
 
   return {
     ...definition,
+    starter: readStarter(definition.starter),
     state: runtime?.state ?? (definition.enabled ? 'scheduled' : 'paused'),
     // Preserve explicit null (e.g. interrupted one-shot) — do not recompute.
     nextRunAt:
@@ -500,7 +502,7 @@ export class ScheduledJobStore {
   /**
    * Adds a job or returns the existing job with the supplied id. A supplied `nextRunAt` sets its first run.
    */
-  createJob(input: CreateScheduledJobInput, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
+  createJob(input: CreateScheduledJobInput & { starter: Starter }, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
     const now = new Date().toISOString()
     // A draft is stored, never enabled and never due: Turn on gives it its first next run.
     const nextRunAt = input.draft ? null : options.nextRunAt !== undefined ? options.nextRunAt : computeNextRun(input.schedule)
@@ -526,6 +528,7 @@ export class ScheduledJobStore {
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,
+      starter: readStarter(input.starter),
       ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
@@ -553,7 +556,8 @@ export class ScheduledJobStore {
 
   /**
    * Edits a job. `options.permissions` works out the job's mode and ceiling from the job as it is stored now, under
-   * the lock, so two edits at once cannot write back a ceiling the other had just lowered.
+   * the lock, so two edits at once cannot write back a ceiling the other had just lowered. An edit somebody makes
+   * carries their `starter`: the job is theirs from then on.
    */
   updateJob(id: string, patch: Partial<ScheduledJob>, options?: { permissions?: (current: ScheduledJob) => JobPermissionEdit }): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
@@ -960,12 +964,13 @@ export class ScheduledJobStore {
     })
   }
 
-  resumeJob(id: string): ScheduledJob | null {
+  /** `starter`: whoever resumes it, whose job it is then; absent when it resumes by itself. */
+  resumeJob(id: string, starter?: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (job.draft) throw new Error(DRAFT_REFUSAL)
-      return this.updateJob(id, resumeFields(job))
+      return this.updateJob(id, { ...resumeFields(job), ...(starter ? { starter } : {}) })
     })
   }
 
@@ -973,12 +978,12 @@ export class ScheduledJobStore {
    * Gives a job `days` more from now. A job that ended because its
    * time ran out starts running again on its schedule; a finished one-time job stays finished.
    */
-  extendJob(id: string, days = 7): ScheduledJob | null {
+  extendJob(id: string, starter: Starter, days = 7): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      return this.updateJob(id, { expiresAt })
+      return this.updateJob(id, { expiresAt, starter })
     })
   }
 
@@ -986,7 +991,7 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
+  keepJob(id: string, starter: Starter, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
@@ -994,7 +999,7 @@ export class ScheduledJobStore {
       // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
       // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
       if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
-      return this.updateJob(id, { expiresAt: undefined })
+      return this.updateJob(id, { expiresAt: undefined, starter })
     })
   }
 

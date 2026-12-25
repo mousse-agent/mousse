@@ -10,18 +10,21 @@ import {
   type GoalTurnOutcome,
   type ThreadGoal
 } from '../../shared/threadGoal'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { Thread } from '../../shared/types'
 
 /** The source of every turn Mousse starts for a goal: the first one (`/goal`) and each next one. */
 export const GOAL_SOURCE = 'goal'
 
-/** A goal turn to queue: the person's goal as their message, or a hidden continue; at most the goal's limit. */
-export type GoalTurn = ({ visible: true; text: string } | { visible: false }) & { permissionMode?: PermissionMode }
+/** A goal turn to queue: the person's goal as their message, or a hidden continue; the goal's starter, at most its limit. */
+export type GoalTurn = ({ visible: true; text: string } | { visible: false }) & { starter: Starter; permissionMode?: PermissionMode }
 
-/** The goal's limit, as a queued turn carries it. */
-const limitOf = (goal: ThreadGoal): { permissionMode?: PermissionMode } =>
-  goal.permissionLimit ? { permissionMode: goal.permissionLimit } : {}
+/** The goal's starter and limit, as a queued turn carries them. */
+const turnOf = (goal: ThreadGoal): { starter: Starter; permissionMode?: PermissionMode } => ({
+  starter: readStarter(goal.starter),
+  ...(goal.permissionLimit ? { permissionMode: goal.permissionLimit } : {})
+})
 
 /** What the goals reach in the thread's owner. */
 export interface ThreadGoalHost {
@@ -87,15 +90,15 @@ export class ThreadGoals {
    * `/goal <text>`: the thread's goal, replacing any other, and its first turn queued. `limit`: set from another
    * computer, whose device may run turns here in at most that mode; every turn of the goal keeps to it.
    */
-  set(threadId: string, text: string, limit?: PermissionMode): ThreadGoal {
+  set(threadId: string, text: string, starter: Starter, limit?: PermissionMode): ThreadGoal {
     const trimmed = text.trim()
     if (!trimmed) throw new GoalError('invalid', 'Say what done looks like: /goal <text>.')
     this.requireThread(threadId)
     this.host.removeQueuedGoalTurns(threadId)
     this.reported.delete(threadId)
-    const goal = newGoal(trimmed, this.host.turnLimit(), this.host.now(), randomUUID(), limit)
+    const goal = newGoal(trimmed, this.host.turnLimit(), this.host.now(), randomUUID(), starter, limit)
     this.host.saveGoal(threadId, goal)
-    this.host.queueGoalTurn(threadId, { visible: true, text: trimmed, ...limitOf(goal) })
+    this.host.queueGoalTurn(threadId, { visible: true, text: trimmed, ...turnOf(goal) })
     return goal
   }
 
@@ -104,13 +107,13 @@ export class ThreadGoals {
    * so that turn runs under the goal and its end decides like any other. Nothing is queued here; a send the window could
    * not make clears the goal again. `limit` as for `set`; the send itself is held to it by its own route.
    */
-  adopt(threadId: string, text: string, limit?: PermissionMode): ThreadGoal {
+  adopt(threadId: string, text: string, starter: Starter, limit?: PermissionMode): ThreadGoal {
     const trimmed = text.trim()
     if (!trimmed) throw new GoalError('invalid', 'Say what done looks like: /goal <text>.')
     this.requireThread(threadId)
     this.host.removeQueuedGoalTurns(threadId)
     this.reported.delete(threadId)
-    const goal = newGoal(trimmed, this.host.turnLimit(), this.host.now(), randomUUID(), limit)
+    const goal = newGoal(trimmed, this.host.turnLimit(), this.host.now(), randomUUID(), starter, limit)
     this.host.saveGoal(threadId, goal)
     return goal
   }
@@ -127,16 +130,16 @@ export class ThreadGoals {
    * Continue: a goal that is not working works again, with a fresh allowance of turns, within `limit` (as for `set`).
    * A working goal is left as it is: Continue starts nothing then.
    */
-  continue(threadId: string, limit?: PermissionMode): ThreadGoal {
+  continue(threadId: string, starter: Starter, limit?: PermissionMode): ThreadGoal {
     this.requireThread(threadId)
     const goal = this.get(threadId)
     if (!goal) throw new GoalError('no_goal', 'This thread has no goal.')
     if (goal.state === 'working') return goal
-    const next = continuedGoal(goal, this.host.turnLimit(), this.host.now(), randomUUID(), limit)
+    const next = continuedGoal(goal, this.host.turnLimit(), this.host.now(), randomUUID(), starter, limit)
     this.host.saveGoal(threadId, next)
     // A turn running now (a person's) is followed by the goal's when it ends; the queue keeps its order. A goal turn
     // already waiting starts within the goal's limit as it is when it starts (the queue reads `permissionLimit`).
-    if (!this.host.goalTurnQueued(threadId)) this.host.queueGoalTurn(threadId, { visible: false, ...limitOf(next) })
+    if (!this.host.goalTurnQueued(threadId)) this.host.queueGoalTurn(threadId, { visible: false, ...turnOf(next) })
     return next
   }
 
@@ -188,7 +191,7 @@ export class ThreadGoals {
       queued: this.host.busy(threadId)
     }, this.host.now())
     if (decision.goal !== goal) this.host.saveGoal(threadId, decision.goal)
-    if (decision.next) this.host.queueGoalTurn(threadId, { visible: false, ...limitOf(decision.goal) })
+    if (decision.next) this.host.queueGoalTurn(threadId, { visible: false, ...turnOf(decision.goal) })
   }
 
   /** Startup: a goal still working was cut off by the restart. It shows as stopped and its queued turn goes. */

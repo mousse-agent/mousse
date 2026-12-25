@@ -12,6 +12,7 @@ import { eventsPass } from '../../src/mms/run/forgetInBatches'
 import { forgetThreadText } from '../../src/mms/run/forgetThreadText'
 import { Inbox } from '../../src/mms/run/Inbox'
 import { RunStore } from '../../src/mms/run/RunStore'
+import type { Starter } from '../../src/shared/accessByPerson'
 
 /**
  * Inputs that change what happens to an event: its type (listed, or not), its size (each side of the threshold), its text
@@ -54,14 +55,14 @@ describe('large run events are stored compressed', () => {
 
   it('a subagent’s long final reply, a wait’s answer, is still found', () => {
     const store = open()
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     store.appendEvent({ threadId: 't', runId: run.runId, type: 'run.result', payload: { text: long('reply') } })
     expect(readRunResultText(store, 't', run.runId)).toBe(long('reply'))
   })
 
   it('a long notice’s deliveries are still counted', () => {
     const inbox = new Inbox(open())
-    const row = inbox.append({ threadId: 't', kind: 'reconcile_notice', payload: { text: long('notice') } })
+    const row = inbox.append({ starter: 'local', threadId: 't', kind: 'reconcile_notice', payload: { text: long('notice') } })
     expect(packed()).toHaveLength(1)
     expect(inbox.pendingCount(row.inboxId, 't')).toBe(1)
     // A write that leaves the status as it was is not a delivery.
@@ -87,9 +88,9 @@ describe('large run events are stored compressed', () => {
       const outbox = new EffectOutbox(store)
       const inbox = new Inbox(store)
       for (const [threadId, word] of [['gone', 'secret'], ['kept', 'other']] as const) {
-        const { runId } = store.createRun({ threadId, source: 'gui' })
+        const { runId } = store.createRun({ starter: 'local', threadId, source: 'gui' })
         outbox.recordDone({ threadId, runId, kind: 'turn.steer', payload: { text: long(word) } })
-        inbox.append({ threadId, kind: 'reconcile_notice', payload: { text: long(word) } })
+        inbox.append({ starter: 'local', threadId, kind: 'reconcile_notice', payload: { text: long(word) } })
       }
       const others = holding('other words')
       expect([holding('secret words'), others, packed().length]).toEqual([3, 3, 6])
@@ -106,8 +107,8 @@ describe('large run events are stored compressed', () => {
     it.each(['a codec this build does not know', 'cut short'])('takes a notice about it out of its parent’s events when that one is %s, and leaves the parent’s own', async (damage) => {
       const store = open()
       const inbox = new Inbox(store)
-      const about = inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', tool: long('secret') } })
-      const own = inbox.append({ threadId: 'parent', kind: 'reconcile_notice', payload: { text: long('other') } })
+      const about = inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', tool: long('secret') } })
+      const own = inbox.append({ starter: 'local', threadId: 'parent', kind: 'reconcile_notice', payload: { text: long('other') } })
       db.database.exec(`UPDATE thread_events SET packed = ${damage === 'cut short' ? 'substr(packed, 1, 40)' : "CAST(x'09' || substr(packed, 2) AS BLOB)"}`)
       await forgetThreadText(store, 'gone')
       const left = rows().filter((row) => row.type === 'inbox.status')
@@ -118,7 +119,7 @@ describe('large run events are stored compressed', () => {
       const store = open()
       const delegations = new Delegations(store, new Inbox(store))
       const task = (childThreadId: string, word: string) => {
-        const childRunId = store.createRun({ threadId: childThreadId, source: 'delegation' }).runId
+        const childRunId = store.createRun({ starter: 'local', threadId: childThreadId, source: 'delegation' }).runId
         const created = delegations.create({ parentThreadId: 'parent', parentRunId: 'run:thread:parent:ordinal:1', childThreadId, childRunId, prompt: 'brief', wake: 'always' })
         return delegations.publish(created, { runStatus: 'completed', runId: childRunId, text: long(word) }).delegationId
       }
@@ -134,7 +135,7 @@ describe('large run events are stored compressed', () => {
 
     it('blanks a compressed event that cannot be read', async () => {
       const store = open()
-      const { runId } = store.createRun({ threadId: 'gone', source: 'gui' })
+      const { runId } = store.createRun({ starter: 'local', threadId: 'gone', source: 'gui' })
       new EffectOutbox(store).recordDone({ threadId: 'gone', runId, kind: 'turn.steer', payload: { text: long('secret') } })
       db.database.prepare("UPDATE thread_events SET packed = substr(packed, 1, 40) WHERE packed IS NOT NULL").run()
       expect(() => store.listEvents('gone')).toThrow()
@@ -146,7 +147,7 @@ describe('large run events are stored compressed', () => {
 
   it('a batch of a delete takes one more large event only while what the events hold fits it', async () => {
     const store = open()
-    const { runId } = store.createRun({ threadId: 'gone', source: 'gui' })
+    const { runId } = store.createRun({ starter: 'local', threadId: 'gone', source: 'gui' })
     for (const word of ['a', 'b', 'c']) new EffectOutbox(store).recordDone({ threadId: 'gone', runId, kind: 'turn.steer', payload: { text: word.repeat(600_000) } })
     const pass = eventsPass(db, 'gone', 'effect.status', 'payload', () => ({ forgotten: true }))
     const batches: number[] = []
@@ -190,6 +191,36 @@ describe('large run events are stored compressed', () => {
       expect(reopen().listEvents('t').map((event) => event.payload)).toEqual(events)
     })
 
+    it('who started a run or a notice: not known for older rows, gone again after going back, and nothing else changes', () => {
+      connect().migrate(RUN_MIGRATIONS.filter((migration) => migration.version <= 42))
+      const raw = (sql: string) => db.database.prepare(sql).all().map(({ starter: _starter, ...row }) => row)
+      const kept = () => [raw('SELECT * FROM runs ORDER BY ordinal'), raw('SELECT * FROM inbox ORDER BY inbox_id')]
+      db.database.prepare("INSERT INTO runs(run_id, thread_id, ordinal, status, source, requested_at) VALUES('run-old', 't', 1, 'completed', 'gui', '2026-12-01')").run()
+      db.database.prepare("INSERT INTO inbox(inbox_id, thread_id, kind, payload, status, created_at) VALUES('note-old', 't', 'reconcile_notice', '{}', 'pending', '2026-12-01')").run()
+
+      const store = reopen()
+      expect(store.getRun('run-old')!.starter).toBe('unknown')
+      expect(new Inbox(store).get('note-old')!.starter).toBe('unknown')
+      const starter = `nod_${'7'.repeat(26)}` as Starter
+      const { runId } = store.createRun({ starter, threadId: 't', source: 'gui' })
+      const { inboxId } = new Inbox(store).append({ starter, threadId: 't', kind: 'reconcile_notice', payload: { text: 'new' } })
+      const again = reopen()
+      expect(again.getRun(runId)!.starter).toBe(starter)
+      expect(new Inbox(again).get(inboxId)!.starter).toBe(starter)
+
+      const before = kept()
+      restoreTextPayloads(db)
+      asBefore()
+      expect(kept()).toEqual(before)
+      for (const table of ['runs', 'inbox'])
+        expect(db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, 'starter')).toBeUndefined()
+
+      const upgraded = reopen()
+      expect(db.userVersion()).toBe(43)
+      expect(upgraded.getRun(runId)!.starter).toBe('unknown')
+      expect(new Inbox(upgraded).get(inboxId)!.starter).toBe('unknown')
+    })
+
     it('going back past a damaged event changes nothing', () => {
       const store = open()
       for (const payload of events) store.appendEvent({ threadId: 't', type: 'effect.status', payload })
@@ -197,7 +228,7 @@ describe('large run events are stored compressed', () => {
       const before = rows()
       expect(() => restoreTextPayloads(db)).toThrow()
       expect(rows()).toEqual(before)
-      expect(db.userVersion()).toBe(42)
+      expect(db.userVersion()).toBe(43)
     })
   })
 })
