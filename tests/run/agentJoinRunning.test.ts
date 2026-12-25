@@ -341,6 +341,13 @@ describe('work an agent sends a thread that is writing a reply', () => {
       expect(w.d.engine.bindingForRun(reply)!.policy.permissionMode).toBe(worker)
       for (const args of [{ content: 'do more' }, { content: 'do more', queue: true }, { content: 'do more', intent: 'note', runId: reply }])
         await expect(w.send(args)).rejects.toThrow('That thread may do more than this one.')
+      // A note that would start a turn is work too; a subagent's to the thread that started it is a report.
+      const sender = w.d.engine.listRuns(w.boss).at(-1)!
+      const note = (from: 'sibling' | 'subagent') => () => w.d.orch.mcpToolHost().admitAgentNote!(w.worker, `note-${from}`, {
+        kind: 'agent_note', senderThreadId: w.boss, senderRunId: sender.runId, senderTitle: null, senderAccess: 'agent', from, text: 'look at this', attention: 'needed'
+      }, { kind: 'agent', threadId: w.boss, runId: sender.runId, toolCallId: 'mcp:t' })
+      expect(note('sibling')).toThrow('That thread may do more than this one.')
+      expect(note('subagent')).not.toThrow()
       await settle()
       expect(w.d.engine.queue.list(w.worker)).toEqual([])
       expect(w.d.engine.listRuns(w.worker).map((run) => run.runId)).toEqual([reply])

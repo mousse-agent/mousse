@@ -199,6 +199,72 @@ describe('a started thread', () => {
 })
 
 describe('threads from before modes were written', () => {
+  it('stop once what waited in a stricter mode than the thread\'s, saying why; results, and what was as loose, stay', async () => {
+    const w = world()
+    const thread = (permissionMode: PermissionMode) => {
+      const { id } = w.d.store.createThread(`In ${permissionMode}`, undefined, undefined, { started: true })
+      w.d.store.updateThreadMeta(id, { permissionMode, modelOverride: agent('claude').model })
+      return id
+    }
+    const notes = (threadId: string) => w.d.orch.getMessages(threadId).filter((message) => message.role === 'system').map((message) => message.content)
+    /** A waiting message as the queue file had it, with a mode of its own. */
+    const waiting = (threadId: string, content: string, permissionMode?: PermissionMode, extra: Record<string, unknown> = {}) => {
+      const { id } = w.d.orch.enqueueForThread(threadId, { content }, { starter: 'local', source: 'gui' })
+      const { payload } = w.d.engine.store.db.statement('SELECT payload FROM queue_messages WHERE message_id = ?').get(id) as { payload: string }
+      w.d.engine.store.db.statement('UPDATE queue_messages SET payload = ? WHERE message_id = ?').run(JSON.stringify({ ...JSON.parse(payload), ...(permissionMode ? { permissionMode } : {}), ...extra }), id)
+      return id
+    }
+    const contents = (threadId: string) => w.d.engine.queue.list(threadId).map((item) => item.content)
+    /** A turn that was bound in `permissionMode`; paused at a usage limit, or ended with a run a restart carries on. */
+    const bound = async (threadId: string, permissionMode: PermissionMode, end: 'paused' | 'continued') => {
+      const sent = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: `bound-${threadId}`, source: 'gui' })
+      if (sent.status !== 'accepted') throw new Error('not accepted')
+      w.d.engine.markStarting(sent.runId)
+      w.d.engine.markRunning(sent.runId)
+      w.d.engine.recordExecutionBinding(sent.runId, {
+        instanceId: 'claude', driver: 'claude', accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'm',
+        policy: { mode: 'default', origin: 'interactive', approvals: 'ask', permissionMode }
+      })
+      if (end === 'paused') {
+        w.d.engine.pauseRun({ runId: sent.runId, pause: { reason: 'usage_limit', until: '2099-01-01T00:00:00.000Z', estimated: true, count: 1, autoResume: false } })
+        return sent.runId
+      }
+      w.d.engine.markTerminal(sent.runId, 'interrupted')
+      return w.d.engine.store.createRun({ starter: 'local', threadId, source: 'restart', outcome: { continuationOf: sent.runId } }).runId
+    }
+    const status = (runId: string) => w.d.engine.getRun(runId)!.status
+
+    const full = thread('full')
+    waiting(full, 'Look only', 'ask')
+    waiting(full, 'Go on', 'full')
+    waiting(full, 'Typed now')
+    waiting(full, 'A result', 'ask', { inboxIds: ['i1'] })
+    const same = thread('ask')
+    waiting(same, 'Look only', 'ask')
+    waiting(same, 'Held to more', 'full')
+    const paused = [thread('full'), thread('ask')]
+    const pausedRuns = [await bound(paused[0]!, 'accept_edits', 'paused'), await bound(paused[1]!, 'ask', 'paused')]
+    const restarted = [thread('full'), thread('ask')]
+    const restartedRuns = [await bound(restarted[0]!, 'ask', 'continued'), await bound(restarted[1]!, 'ask', 'continued')]
+
+    expect(w.d.orch.writeExistingThreadModes(w.root)).not.toBeNull()
+    // The words come back in the note, so nothing a person wrote is lost.
+    expect(contents(full)).toEqual(['Go on', 'Typed now', 'A result'])
+    expect(notes(full)).toEqual(['Not sent: this message was to run in Ask before acting, and this thread runs in Full access. Send it again if you still want it.\n\nLook only'])
+    expect(contents(same)).toEqual(['Look only', 'Held to more'])
+    expect(notes(same)).toEqual([])
+    expect(pausedRuns.map(status)).toEqual(['cancelled', 'paused'])
+    expect(restartedRuns.map(status)).toEqual(['cancelled', 'queued'])
+    expect(notes(paused[0]!)).toEqual(['Stopped: this work ran in Auto-accept edits, and this thread runs in Full access. Send a message to carry on.'])
+    expect(notes(restarted[0]!)).toEqual(['Stopped: this work ran in Ask before acting, and this thread runs in Full access. Send a message to carry on.'])
+    expect([...notes(paused[1]!), ...notes(restarted[1]!)]).toEqual([])
+
+    // Once: a second start looks at nothing.
+    waiting(full, 'Later', 'ask')
+    expect(w.d.orch.writeExistingThreadModes(w.root)).toBeNull()
+    expect(contents(full)).toContain('Later')
+  })
+
   it('get the mode they run in once: the default, what a parent held them to, what their model has; a second start writes nothing', () => {
     const w = world()
     w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'accept_edits' }
