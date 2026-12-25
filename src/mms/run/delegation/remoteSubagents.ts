@@ -218,6 +218,12 @@ export class RemoteSubagentRecords {
       .map(fromRow)
   }
 
+  /** The latest task of the subagent whose thread on `node` is `remoteThreadId`, if a thread here started one there. */
+  getByRemoteThread(node: string, remoteThreadId: string): RemoteSubagentRecord | null {
+    const row = this.store.db.statement('SELECT * FROM remote_subagents WHERE node = ? AND remote_thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(node, remoteThreadId)
+    return row ? fromRow(row) : null
+  }
+
   /** Every task with something left to do on its computer, oldest first. */
   listOpen(): RemoteSubagentRecord[] {
     return this.store.db

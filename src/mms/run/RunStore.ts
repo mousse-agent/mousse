@@ -317,6 +317,12 @@ export class RunStore {
     return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
   }
 
+  /** Who started the thread's first run that got going, not one cancelled before it did; `unknown` for a thread with none. */
+  firstStarterOf(threadId: string): Starter {
+    const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND started_at IS NOT NULL ORDER BY ordinal LIMIT 1').get(threadId)
+    return this.starterOf(first ? String(first.run_id) : undefined)
+  }
+
   /** Somebody else edited the waiting message run `runId` was made for: the run is theirs. One that has started keeps its starter. */
   setQueuedRunStarter(runId: string, starter: Starter): void {
     this.db.statement("UPDATE runs SET starter = ? WHERE run_id = ? AND status = 'queued'").run(starter, runId)

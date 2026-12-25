@@ -43,7 +43,7 @@ export function liveSources(
   return (subject: LiveSubject, reader: NodeId) => {
     switch (subject.kind) {
       case 'lists':
-        return { source: new ListsSource(services as unknown as ListsServices, { models, devices, groups: services.groupsMark }) }
+        return { source: new ListsSource(services as unknown as ListsServices, { models, devices, groups: services.groupsMark, messages: services.orchestrator.parentMessages }) }
       case 'thread':
         return { source: new ThreadSource(services, threads, subject.threadId!) }
       case 'terminal':

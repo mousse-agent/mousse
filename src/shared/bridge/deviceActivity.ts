@@ -137,6 +137,8 @@ const UNDO: Phrase = phrase('Undid a turn', 'undid a turn', 'undid {n} turns')
 const REDO: Phrase = phrase('Redid a turn', 'redid a turn', 'redid {n} turns')
 const REVERT: Phrase = phrase('Reverted code', 'reverted code', 'reverted code {n} times')
 const CONTEXT: Phrase = phrase('Cleared or compacted a thread’s context', 'cleared or compacted a thread’s context', 'cleared or compacted a thread’s context {n} times')
+/** It took the question a thread here asked the one there that started it, or said why nobody answers (`threads.settleParentMessage`). */
+const QUESTION: Phrase = phrase('Said what became of a thread’s question', 'said what became of a thread’s question', 'said what became of {n} questions from threads')
 const HEARD: Phrase = phrase('Stopped a reply read aloud', 'stopped a reply read aloud', 'stopped {n} replies read aloud')
 /** `/goal` and the goal marker's buttons: show, set, continue, stop or clear a thread's goal. */
 const GOAL: Phrase = phrase('Worked on a thread’s goal', 'worked on a thread’s goal', 'worked on thread goals {n} times')
@@ -253,6 +255,7 @@ const PHRASES: Record<string, Phrase> = {
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
   'threads.noteHeard': HEARD,
+  'threads.settleParentMessage': QUESTION,
   'threads.voiceAnswer': ANSWER,
   'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,

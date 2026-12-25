@@ -1,6 +1,7 @@
 import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { isLocalId } from '../../shared/ref'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
@@ -160,7 +161,8 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
       ...start.mark
     }, keys.create)
     const thread = isRecord(created) && isRecord(created.thread) ? created.thread : undefined
-    if (typeof thread?.id !== 'string') throw new DomainRpcError('bad_reply', `${io.computerName} did not say which thread it created.`)
+    // That computer chose it, and it goes into notices here outside any quote: an id and nothing else.
+    if (!isLocalId(thread?.id)) throw new DomainRpcError('bad_reply', `${io.computerName} did not say which thread it created.`)
     if (start.createdMode !== undefined && start.mark[ROUTED_AGENT_KEY] && isPermissionMode(thread.permissionMode))
       createdMode = thread.permissionMode
     if (start.inheritDefault && !createdMode)

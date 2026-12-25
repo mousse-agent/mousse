@@ -30,6 +30,7 @@ import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { Delegations } from '../src/mms/run/Delegations'
 import { Inbox } from '../src/mms/run/Inbox'
 import { ContextTransfers } from '../src/mms/run/handoff/Transfers'
+import { PARENT_MESSAGE_EVENT } from '../src/mms/run/ParentMessages'
 import { forgetThreadText } from '../src/mms/run/forgetThreadText'
 import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
@@ -235,6 +236,8 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
       // `json_extract` over that run's notices at every try).
       inbox.append({ starter: 'local', threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', childRunId: asChild.childRunId, tool: 'secret tool', lacks: 'secret lacks' } })
       db.statement(`INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at) VALUES('inbox:broken', 'keeper', ?, 'child_result', 'secret {broken', 'pending', ?)`).run(asChild.parentRunId, new Date().toISOString())
+      // What it asked the thread on another computer that started it.
+      store.appendEvent({ threadId: 'gone', type: PARENT_MESSAGE_EVENT, payload: { messageId: 'm1', threadId: 'gone', text: 'secret question', state: 'waiting' } })
       // Another thread's, of every kind.
       task('keeper', 'other', 'kept result')
       inbox.append({ starter: 'local', threadId: 'other', kind: 'reconcile_notice', payload: { type: 'note', text: 'kept notice' } })

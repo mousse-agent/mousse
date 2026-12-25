@@ -108,6 +108,14 @@ export interface RoutedRow {
   refs: MethodRefs
 }
 
+/**
+ * A message a thread there keeps for the thread on the calling computer that started it (`message_parent`): its words
+ * while it waits, else null; and what became of it (`taken`, `gone` or `stopped`), which takes it off the caller's lists. Only the
+ * computer it is for is answered (`run/ParentMessages.ts`).
+ */
+export const ROUTED_PARENT_MESSAGE_METHOD = 'threads.parentMessage'
+export const ROUTED_SETTLE_PARENT_MESSAGE_METHOD = 'threads.settleParentMessage'
+
 const FOLDER = ['threadId', 'projectId'] as const
 const GEN = 'expectedJournalGeneration'
 const GIT_READ = ['workspaceGeneration', 'attempt'] as const
@@ -427,6 +435,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // the run that is active or paused now; a thread with a run that is preparing or a message waiting in its queue is
   // never answered idle.
   'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
+  [ROUTED_PARENT_MESSAGE_METHOD]: read('thread', ['threadId', 'messageId'], { keys: 'routed', result: { text: ['text'] } }, { required: ['messageId'] }),
   'activity.get': read('thread', ['threadId'], KEYS),
   'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'], computers: ['subagents[].computer', 'removed[].computer'] } }),
   'threads.backgroundWork': read('thread', ['threadId'], KEYS),
@@ -787,6 +796,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `force` opts into stopping work as part of archiving. A busy thread otherwise refuses Archive.
   // Version 4: `agent` as `orchestrator.send` version 15.
   'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: ROUTED_AGENT_ARCHIVE_SINCE, since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_ARCHIVE_SINCE, force: 3 } }),
+  [ROUTED_SETTLE_PARENT_MESSAGE_METHOD]: chat('thread', ['threadId', 'messageId', 'outcome'], KEYS, { required: ['messageId', 'outcome'] }),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 3: no `discard` any more. Every delete keeps the thread's worktrees as saved work (the worktree list), so

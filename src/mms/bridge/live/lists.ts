@@ -6,7 +6,8 @@ import type {
   ListsProject,
   ListsState,
   ListsStatus,
-  ListsThread
+  ListsThread,
+  WaitingMessage
 } from '../../../shared/bridge/liveLists'
 import type { NodeId } from '../../../shared/net'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
@@ -20,6 +21,7 @@ import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import { phoneBotSummary } from '../remote/RemoteBots'
 import { TurnMarks, type TurnMarksServices } from '../remote/turnMarks'
 import type { GroupsMark } from '../../groups/groupsMark'
+import type { ParentMessages } from '../../run/ParentMessages'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
 
 /** Collects a burst (a send renames, reorders and starts a turn) into one look at what changed. */
@@ -127,19 +129,21 @@ export class ListsSource implements LiveSource {
 
   constructor(
     private readonly services: ListsServices,
-    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'> } = {}
+    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'>; messages?: Pick<ParentMessages, 'waiting' | 'onChange'> } = {}
   ) {}
 
   full(reader: NodeId): ListsState {
     // What changed a moment ago is in the state too, and is known as sent: its removal is told like any other.
     this.flush()
+    const waiting = this.waitingFor(reader)
     return {
       projects: this.projects.value,
       threads: [...this.rows.values()].map((row) => (row.namesBot ? this.forReader(row.thread, reader) : row.thread)),
       bots: this.botsOf(this.bots.value, reader),
       ...(this.models ? { models: this.models } : {}),
       ...(this.devices ? { devices: this.devices } : {}),
-      ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {})
+      ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {}),
+      ...(waiting.length ? { waiting } : {})
     }
   }
 
@@ -203,6 +207,14 @@ export class ListsSource implements LiveSource {
       )
     for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups])
       if (revision) disposers.push(revision.onChange(part('revisions')))
+
+    // Told to the computer it is for and to no other, under a key of its own.
+    if (this.revisions.messages)
+      disposers.push(
+        this.revisions.messages.onChange((node) =>
+          sink.change(`waiting\n${node}`, 'lists.waiting' satisfies ListsChange['type'], new ForReader((reader) => (reader === node ? this.waitingFor(reader) : undefined)))
+        )
+      )
 
     const look = setInterval(() => {
       this.lookAtAll = true
@@ -466,6 +478,11 @@ export class ListsSource implements LiveSource {
   private botsOf(bots: ListsBot[], reader: NodeId): ListsBot[] {
     const hidden = this.services.botReach?.hiddenFor(reader)
     return hidden ? bots.filter((bot) => !hidden(bot.id)) : bots
+  }
+
+  private waitingFor(reader: NodeId): WaitingMessage[] {
+    const see = otherComputersSee(this.services.threads)
+    return (this.revisions.messages?.waiting(reader) ?? []).filter((message) => see(message.threadId))
   }
 
   private lookAtRevisions(): void {
