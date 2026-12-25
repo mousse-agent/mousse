@@ -110,13 +110,22 @@ export function readAnswer(text: string): Claim[] {
   })
 }
 
+/** What may come before a correction without changing it. */
+const LEAD = /^(?:(?:no|nope|sorry|oh|actually|wait|well) )*/
+
 /**
- * Whether the person says outright that `meant` is the word: "I said Mousse", "Mousse, not moose". Another message that
- * merely holds a word like it ("Call Mel" after "Read my mail") does not.
+ * Whether a message of the person's is nothing but the correction: "No, I said Mousse", "Mousse, not moose", or what they
+ * said again with the right word. One that only holds the word, even after "said" or "called", is about something else.
  */
-function corrects(text: string, heard: string, meant: string): boolean {
-  const said = ` ${phrase(text)} `
-  return [`said ${meant}`, `say ${meant}`, `meant ${meant}`, `mean ${meant}`, `should be ${meant}`, `spelled ${meant}`, `called ${meant}`, `not ${heard}`].some((part) => said.includes(` ${part} `))
+function corrects(text: string, said: string, heard: string, meant: string): boolean {
+  const message = phrase(text).replace(LEAD, '')
+  const again = ` ${phrase(said)} `.replaceAll(` ${heard} `, ` ${meant} `).trim()
+  const right = [meant, again]
+  return [
+    again,
+    ...right.flatMap((words) => [`i said ${words}`, `i meant ${words}`, `i mean ${words}`]),
+    ...['', 'i said ', 'i meant ', 'it s ', 'it is '].flatMap((start) => [`${start}${meant} not ${heard}`, `${start}not ${heard} ${meant}`, `${start}not ${heard} but ${meant}`])
+  ].includes(message)
 }
 
 /** Whether a claim is borne out by the exchange it names, and whether the person said so. */
@@ -136,7 +145,7 @@ function proven(claim: Claim, exchanges: readonly LearningExchange[]): { byPerso
     const said = exchange.messages[at]!
     const evidence = exchange.messages[by]!
     if (!said.spoken || said.from !== 'person' || !holds(said.text, heard) || !holds(evidence.text, meant)) return undefined
-    return { byPerson: evidence.from === 'person' && by > at && corrects(evidence.text, heard, meant) }
+    return { byPerson: evidence.from === 'person' && by > at && corrects(evidence.text, said.text, heard, meant) }
   }
   return undefined
 }

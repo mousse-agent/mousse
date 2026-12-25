@@ -44,7 +44,12 @@ describe('what Voice Learning keeps', () => {
   })
 
   it('does not take another message that holds a word like it for a correction', () => {
-    expect(taught(exchange('Read my mail', 'Call Mel'), 'mail', 'Mel').terms).toEqual([])
+    for (const about of ['Call Mel', 'I called Mel yesterday', 'I never said Mel', 'It is Mel', 'I said Mel can wait', 'Did I say Mel?'])
+      expect(taught(exchange('Read my mail', about), 'mail', 'Mel').terms, about).toEqual([])
+  })
+
+  it.each(['I said Mousse', 'No, sorry, I meant Mousse.', 'Mousse, not moose!', 'Not moose, Mousse', 'Open Mousse on my phone', 'I said open Mousse on my phone'])('takes "%s" for a correction', (correction) => {
+    expect(taught(exchange('Open moose on my phone', correction), 'moose', 'Mousse').terms).toEqual([{ term: 'Mousse', soundsLike: ['moose'] }])
   })
 
   it('counts one spoken message once, however many messages around it show the word', () => {
