@@ -54,21 +54,6 @@
       "expiresAt": "2026-12-25T16:26:51.782Z"
     },
     {
-      "task": "desktop-group-alerts",
-      "session": "pc-edd4ed-b4e3ef",
-      "machine": "pc-edd4ed",
-      "branch": "desktop-group-alerts",
-      "paths": [
-        "src/main/notifications/groupAlerts.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/renderer/stores/profileGroups.ts",
-        "src/renderer/stores/chatsStore.ts",
-        "src/renderer/components/settings/NotificationSettingsGroup.tsx"
-      ],
-      "claimedAt": "2026-12-25T19:10:17.235Z",
-      "expiresAt": "2026-12-25T21:10:17.235Z"
-    },
-    {
       "task": "faster-bot-start",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
