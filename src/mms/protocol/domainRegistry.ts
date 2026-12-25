@@ -1,7 +1,6 @@
 import type { HandlerContext } from './handlers'
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH, PROTOCOL_METHODS } from './types'
 import type { ProtocolClientType, ProtocolConnectionEventType } from './types'
-import type { PermissionMode } from '../../shared/permissionMode'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 
 export interface TrustedProfileBinding {
@@ -24,8 +23,7 @@ export interface DomainConnectionContext {
   emitConnectionEvent?: (type: ProtocolConnectionEventType, data: unknown, signal?: AbortSignal) => Promise<void>
   /**
    * Set only on a routed call (`clientType: 'bridge'`): the person on another of the user's
-   * computers. `maxPermissionMode` is the highest mode this computer lets that device run a turn
-   * or a standing rule in (`net_node_policy`), read when the call started.
+   * computers.
    */
   readonly bridgeCaller?: BridgeCaller
 }
@@ -33,9 +31,8 @@ export interface DomainConnectionContext {
 export interface BridgeCaller {
   readonly node: string
   readonly user: string
-  readonly maxPermissionMode: PermissionMode
   /**
-   * This computer gives that device Full control (`accessPresetOf(policy) === 'full'`), read when the call started: it
+   * That device's person has Full here, read when the call started: it
    * has shell access as the owner here, so the folder rules for other computers (hidden, credential, home and Mousse
    * data folders) don't hold its folder picks back.
    */

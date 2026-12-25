@@ -40,7 +40,7 @@ export async function submitBotChat(botId: string, spokenText?: string, onSaved?
 
 /**
  * Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. A bot of another
- * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full bot access
+ * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full
  * there while that computer is reached, and says so here without asking otherwise.
  */
 export async function runBotCommand(botId: string, command: BotCommand): Promise<void> {

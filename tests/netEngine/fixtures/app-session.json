@@ -27,7 +27,11 @@
               "one-way",
               "loopback-tunnel"
             ],
-            "role": "owner"
+            "role": "owner",
+            "access": {
+              "level": "full",
+              "isMe": true
+            }
           }
         }
       ]

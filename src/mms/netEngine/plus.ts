@@ -251,7 +251,7 @@ function relayClass(value: unknown): NetEngineRelayClass | undefined {
   const state = str(c?.state)
   if (!c || (state !== 'funded' && state !== 'paused' && state !== 'unfunded')) return undefined
   const error = str(c.refill_error)
-  const refillError = error === 'unauthorized' ? 'policy_denied' : error === 'unlinked' ? 'revoked' : error
+  const refillError = error === 'unauthorized' ? 'forbidden' : error === 'unlinked' ? 'revoked' : error
   return {
     state,
     bytesLeft: num(c.bytes_left) ?? 0,

@@ -142,7 +142,7 @@ describe("the chat's sandbox card", () => {
   })
 
   it("Repair opens a terminal on the bot's computer with the command typed but not run, and checks again when it ends", async () => {
-    const there = summary('n_ubuntu:inbox', { name: 'Inbox helper', lives: { node: MAC, name: 'Ubuntu box', level: 'full' } })
+    const there = summary('n_ubuntu:inbox', { name: 'Inbox helper', lives: { node: MAC, name: 'Ubuntu box' } })
     fake.sandboxes[there.id] = waiting
     fake.installCommand = COMMAND
     await open(there)

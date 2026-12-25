@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { FileService } from '../src/mms/files/FileService'
 import { GitControlCache, loadGitControl } from '../src/mms/files/gitControl'
 import { isInsidePath, lexicalGuard, type PathGuard } from '../src/mms/files/pathGuard'
-import { PathContainmentError, RoutedGuard, isGitName, realPathOrAncestor, startsPrograms } from '../src/mms/files/routedGuard'
+import { PathContainmentError, RoutedGuard, isGitName, realPathOrAncestor } from '../src/mms/files/routedGuard'
 import { forgetResolvedSensitiveFolders, sensitiveFolderContaining } from '../src/mms/files/sensitiveFolders'
 
 const windows = process.platform === 'win32'
@@ -54,7 +54,7 @@ function fileLink(target: string, path: string): boolean {
   }
 }
 
-const refusal = (code: 'path_outside_folder' | 'path_protected' | 'path_needs_full_access') =>
+const refusal = (code: 'path_outside_folder' | 'path_protected') =>
   expect.objectContaining({ name: 'PathContainmentError', code })
 
 const guard = new RoutedGuard()
@@ -287,25 +287,23 @@ describe('what Git reads from the folder that can run programs', () => {
     await expect(write(guarded, root, 'hooks-alias/pre-commit')).rejects.toEqual(refusal('path_protected'))
   })
 
-  it('refuses the file a repository includes, at any limit, and the order hook first and config second leads nowhere', async () => {
+  it('refuses the file a repository includes, and the order hook first and config second leads nowhere', async () => {
     const { root } = repository()
     // The repository includes a file from its working tree, as monorepos do: relative to .git, so `../`.
     writeFileSync(join(root, 'shared.gitconfig'), '[user]\n  name = shared\n')
     config(root, 'include.path', '../shared.gitconfig')
     config(root, 'includeIf.gitdir:/nowhere/.path', '../later.gitconfig')
     const linked = fileLink(join(root, 'shared.gitconfig'), join(root, 'link.gitconfig'))
-    for (const ceiling of ['ask', 'accept_edits', 'full'] as const) {
-      const guarded = new RoutedGuard({ ceiling, git: new GitControlCache() })
-      // The file that applies, and the one that could apply after a change of folder or branch.
-      for (const path of ['shared.gitconfig', 'later.gitconfig', './sub/../shared.gitconfig'])
-        await expect(write(guarded, root, path), `${ceiling} ${path}`).rejects.toEqual(refusal('path_protected'))
-      // Through a link that leads to it.
-      if (linked)
-        await expect(write(guarded, root, 'link.gitconfig'), `${ceiling} link`).rejects.toEqual(refusal('path_protected'))
-      // The first half of the order trick is an ordinary file, as it must be; the second half, which would make it a hook, is refused.
-      expect((await write(guarded, root, 'scripts/pre-commit')).relative).toBe('scripts/pre-commit')
-      await expect(write(guarded, root, 'shared.gitconfig')).rejects.toEqual(refusal('path_protected'))
-    }
+    const guarded = new RoutedGuard({ git: new GitControlCache() })
+    // The file that applies, and the one that could apply after a change of folder or branch.
+    for (const path of ['shared.gitconfig', 'later.gitconfig', './sub/../shared.gitconfig'])
+      await expect(write(guarded, root, path), path).rejects.toEqual(refusal('path_protected'))
+    // Through a link that leads to it.
+    if (linked)
+      await expect(write(guarded, root, 'link.gitconfig')).rejects.toEqual(refusal('path_protected'))
+    // The first half of the order trick is an ordinary file, as it must be; the second half, which would make it a hook, is refused.
+    expect((await write(guarded, root, 'scripts/pre-commit')).relative).toBe('scripts/pre-commit')
+    await expect(write(guarded, root, 'shared.gitconfig')).rejects.toEqual(refusal('path_protected'))
   })
 
   it("holds to a nested repository's own hooks folder and configuration", async () => {
@@ -357,76 +355,6 @@ describe('what Git reads from the folder that can run programs', () => {
     clock += 10_001
     await counted.prepare(root)
     expect(loads).toBe(2)
-  })
-})
-
-describe('files that start programs by themselves', () => {
-  const programs = [
-    '.claude/settings.json',
-    '.claude/settings.local.json',
-    '.claude/hooks/pre-tool.sh',
-    '.mcp.json',
-    '.cursor/mcp.json',
-    '.cursor/hooks.json',
-    '.codex/config.toml',
-    'opencode.json',
-    '.husky/pre-commit',
-    '.husky/_/husky.sh',
-    'lefthook.yml',
-    'lefthook-local.yaml',
-    '.lefthook/pre-commit/lint.sh',
-    '.pre-commit-config.yaml',
-    '.mousse/workflows/release.json',
-    'packages/app/.claude/settings.json',
-    '.CLAUDE/Settings.JSON',
-    'sub/.Husky/commit-msg'
-  ]
-  const ordinary = [
-    'package.json',
-    'Makefile',
-    '.vscode/tasks.json',
-    '.vscode/settings.json',
-    '.envrc',
-    '.github/workflows/ci.yml',
-    '.gitlab-ci.yml',
-    '.claude/commands/review.md',
-    'CLAUDE.md',
-    'src/app.ts',
-    'docs/husky.md',
-    'lefthook.md',
-    'mcp.json.example'
-  ]
-
-  it('are named by one rule', () => {
-    for (const path of programs) expect(startsPrograms(path), path).toBe(true)
-    for (const path of ordinary) expect(startsPrograms(path), path).toBe(false)
-  })
-
-  it('are refused below Full access and allowed at Full access, from any folder', async () => {
-    const { root } = scratch()
-    for (const folder of ['.claude', '.claude/hooks', '.husky', '.cursor', '.codex', '.lefthook/pre-commit', '.mousse/workflows', 'packages/app/.claude'])
-      mkdirSync(join(root, folder), { recursive: true })
-    for (const ceiling of ['ask', 'accept_edits'] as const) {
-      const limited = new RoutedGuard({ ceiling, git: new GitControlCache() })
-      for (const path of programs)
-        await expect(ready(limited, root, path).then(() => limited.resolve(root, path, 'write')), `${ceiling} ${path}`).rejects.toEqual(
-          refusal('path_needs_full_access')
-        )
-      // They are readable, and ordinary files are writable, at the same limit.
-      expect(limited.resolve(root, '.claude/settings.json', 'read').relative).toBe('.claude/settings.json')
-      for (const path of ordinary) {
-        await ready(limited, root, path)
-        expect(limited.resolve(root, path, 'write').relative, path).toBe(path)
-      }
-    }
-    const full = new RoutedGuard({ ceiling: 'full', git: new GitControlCache() })
-    for (const path of programs) {
-      await ready(full, root, path)
-      // A file system that ignores case names the folder as it has it.
-      expect(full.resolve(root, path, 'write').relative.toLowerCase(), path).toBe(path.toLowerCase())
-    }
-    // Git's own files are refused at every limit, Full access included.
-    await expect(ready(full, root, '.git/hooks/x').then(() => full.resolve(root, '.git/hooks/x', 'write'))).rejects.toEqual(refusal('path_protected'))
   })
 })
 

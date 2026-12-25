@@ -37,19 +37,13 @@ export const TUNNEL_REASONS = [
   'closed',
   /** Mousse Net (or Bridge) is off on the computer that carries the far end. */
   'net_off',
-  /** That computer blocked this device. */
+  /** Whoever has this device may do nothing there. */
   'blocked',
-  /** This device does not hold "Works on threads" there. */
+  /** Whoever has this device doesn't have Full there. */
   'capability',
-  /** The owner's switch for other computers working on its threads is off. */
-  'setting_off',
-  /** "Editor connections from this device" is off there. */
-  'editor_off',
-  /** A `loopback` open: this device may not open terminals there ("Terminal" or "Work on threads" is off for it). */
-  'terminal_off',
   /** A `loopback` open: nothing listens on that port of the other computer's loopback. */
   'no_server',
-  /** The device lost "Works on threads" or was revoked while the tunnel was open. */
+  /** The device was revoked while the tunnel was open. */
   'access_lost',
   /** Nothing listens on that computer's SSH port. */
   'no_ssh_server',
@@ -70,13 +64,11 @@ export type TunnelReason = (typeof TUNNEL_REASONS)[number]
 export const isTunnelReason = (value: unknown): value is TunnelReason =>
   (TUNNEL_REASONS as readonly unknown[]).includes(value)
 
-/** The reasons that answer an editor's open with a refusal, as the caller sees them (a `loopback` open adds its own two). */
+/** The reasons that answer an editor's open with a refusal, as the caller sees them (a `loopback` open adds its own). */
 export const TUNNEL_REFUSALS: readonly TunnelReason[] = [
   'net_off',
   'blocked',
   'capability',
-  'setting_off',
-  'editor_off',
   'no_ssh_server',
   'no_host_key',
   'host_untrusted',
@@ -99,9 +91,6 @@ export const TUNNEL_REASON_TEXT: Readonly<Record<TunnelFailure, string>> = {
   net_off: 'Mousse Net is turned off on the other computer.',
   blocked: 'This computer has no access to the other computer yet. Ask for it in Settings, Devices.',
   capability: 'This computer is not allowed to work on the other computer.',
-  setting_off: 'The other computer is not letting its other computers work on its threads.',
-  editor_off: 'Editor connections from this computer are off on the other computer.',
-  terminal_off: 'The other computer does not let this computer open terminals there.',
   no_server: 'Nothing is listening on that port of the other computer.',
   access_lost: 'This computer lost its access to the other computer.',
   no_ssh_server: 'The other computer has no SSH server running.',

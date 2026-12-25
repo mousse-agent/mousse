@@ -92,7 +92,7 @@ it('a join answered "already paired" changes nothing on either side', async () =
   const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
   const stopApproving = approveAll(owner)
   try {
-    await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+    await caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
   } finally {
     stopApproving()
   }

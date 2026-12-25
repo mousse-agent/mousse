@@ -19,7 +19,7 @@ export function IssueList({ items, busy, onOpen }: { items: readonly IssueItem[]
       </h3>
       <div className="dp-issues-list">
         {shown.map((item) => (
-          <div key={item.id} className={`dp-issue${item.order === 0 ? ' ask' : ''}`} title={item.detail} {...(item.order === 0 ? { 'data-mousse-decision': '' } : {})}>
+          <div key={item.id} className="dp-issue" title={item.detail}>
             <p>
               {item.node ? (
                 <button type="button" className="dp-issue-title" onClick={() => onOpen(item.node!)}>

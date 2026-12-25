@@ -40,7 +40,7 @@ export interface RemoteLaunchRecord {
   instanceId: string | null
   model: string | null
   effort?: string
-  /** The most the thread may run in there, before that computer's limit narrows it: the launcher's own mode. */
+  /** The mode the thread runs in there: the launcher's own. */
   permissionMode: PermissionMode
   /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
   inheritDefault?: true

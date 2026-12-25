@@ -15,7 +15,7 @@ import { AppletStore } from '../../../../src/mms/applets/AppletStore'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { RemoteBotApplets, type RemoteAppletIds } from '../../../../src/mms/bridge/routed/remoteBotApplets'
 import type { AppletReference, AppletSubmission } from '../../../../src/shared/applets'
-import type { BotLevel } from '../../../../src/shared/net/local'
+import type { Level } from '../../../../src/shared/people'
 import { botGate } from '../../../access/botGate'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
 
@@ -50,8 +50,8 @@ describe('an applet of another computer’s bot', () => {
   let store: AppletStore
   /** What each bot's thread published, by thread. */
   let published: Map<string, AppletReference>
-  /** The device's bot level on the bot's computer. */
-  let level: BotLevel
+  /** The level of the device's person on the bot's computer. */
+  let level: Level
   /**
    * Whether the bot's computer can be reached: a call to it is refused at once while it is offline (`online`), and after
    * a short wait while its connection is still coming up (`reachable`), as the routed client's status gate refuses it.
@@ -88,11 +88,11 @@ describe('an applet of another computer’s bot', () => {
         return [published.get(threadId)!]
       }
     })
-    level = 'use'
+    level = 'full'
     online = true
     reachable = true
     // The bot's computer: its bots and the profile's applet store, for a device at `level`.
-    methods = remoteBotMethods({ bots: () => f.bots.service, applets: store, reach: { level: () => level, canReach: () => true } })
+    methods = remoteBotMethods({ bots: () => f.bots.service, applets: store, reach: { canReach: () => true } })
     // This computer: each call goes there, unless that computer is away.
     viewer = new RemoteBotApplets({
       folder,

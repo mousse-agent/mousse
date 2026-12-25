@@ -2,11 +2,11 @@
  * Owner check `phase1b.editor-app` (design §9.2): an editor connection over the engine with v1 networking off. The
  * caller opens it through the same local methods `mousse-cli net ssh-proxy` uses; it rides a `mousse.tunnel` stream
  * to the owner's own `EditorTunnels`, which hand it to the owner's SSH endpoint (here a stand-in that echoes and
- * records). With the device's editor switch off the open is refused `editor_off` and the endpoint serves nothing;
+ * records). For somebody below Full the open is refused `capability` and the endpoint serves nothing;
  * turning the switch off, a block, a removal and turning "Work on threads" off each close an open tunnel with their
  * reason and sweep what the endpoint started for that device.
  *
- * Its controls: `tunnel-ignores-editor` (the refusal skips the editor switch) fails it with `tunnel_without_editor`;
+ * Its controls: `tunnel-ignores-editor` (the refusal skips the level) fails it with `tunnel_without_editor`;
  * `no-reconcile` (engine rights changes leave tunnels open) with `tunnel_outlived_right`.
  * `scripts/net-engine-check.mjs phase1b.editor-app` runs it and prints the marker.
  */
@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import type { NodeId } from '../../../src/shared/net'
 import type { EditorEndpointPort } from '../../../src/mms/net/editor/endpoint/port'
 import { KEY_B } from '../../net/ssh/bed'
+import { give, own } from '../../access/people'
 import { eventually, Fabric, refused, step, type Computer } from './harness'
 
 // Mousse's editor settings must not read the real ssh: the check that `~/.ssh/config` can still be read always passes.
@@ -70,12 +71,12 @@ describe('phase1b.editor-app', () => {
     vi.unstubAllEnvs()
   }, 120_000)
 
-  /** A caller paired with the owner and connected, with its editor switch there as given. */
-  async function caller(name: string, editor: boolean) {
+  /** A caller paired with the owner and connected, its person there with the level given. */
+  async function caller(name: string, level: 'read' | 'full') {
     const computer = await fabric.computer(name)
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, computer)
     await fabric.connect(computer, ownerOnCaller)
-    if (editor) await owner.dispatch('bridge.policy', { node: callerOnOwner, editor: true }, true)
+    give(owner, callerOnOwner, level)
     // The caller's editor settings, with an alias for the owner: the host keys are pinned under it.
     const prepared = await computer.dispatch('net.editor.ssh.prepare', {}, true)
     expect(prepared).toMatchObject({ ok: true })
@@ -85,7 +86,7 @@ describe('phase1b.editor-app', () => {
   const open = (computer: Computer, node: NodeId) => computer.mms.net.openEditorTunnel(node)
 
   it('carries an editor connection with v1 off, to the owner\'s own endpoint, through the local methods', async () => {
-    const one = await caller('one', true)
+    const one = await caller('one', 'full')
     expect(one.computer.mms.net.v1On()).toBe(false)
     await step('tunnel_failed', async () => {
       const opened = await one.computer.dispatch('net.editor.tunnel.open', { node: one.ownerOn }, true)
@@ -107,16 +108,16 @@ describe('phase1b.editor-app', () => {
     tunnel.tunnel.close()
   }, 120_000)
 
-  it('refuses an open with the device\'s editor switch off, and the endpoint serves nothing', async () => {
-    const two = await caller('two', false)
+  it('refuses an open at Read-only, and the endpoint serves nothing', async () => {
+    const two = await caller('two', 'read')
     const before = far.served.length
     const error = await refused('tunnel_without_editor', () => open(two.computer, two.ownerOn))
-    expect(error).toMatchObject({ reason: 'editor_off' })
+    expect(error).toMatchObject({ reason: 'capability' })
     expect(far.served.length).toBe(before)
   }, 120_000)
 
-  it('holds the routed editor rows to the same refusal; the ask to turn the editor on works while it is off', async () => {
-    const four = await caller('four', false)
+  it('holds the routed editor rows to the same refusal', async () => {
+    const four = await caller('four', 'read')
     const row = owner.mms.netEngine.peerRows().find((entry) => entry.localId === four.onOwner)!
     const who = {
       source: 'engine' as const,
@@ -127,32 +128,24 @@ describe('phase1b.editor-app', () => {
     }
     const call = (method: string) => () =>
       owner.mms.netEngine.authorizeEngine(method, who)
-    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'policy_denied' })))
-    expect(call('routed.editor.ask')).not.toThrow()
-    await owner.dispatch('bridge.policy', { node: four.onOwner, editor: true }, true)
+    await step('tunnel_without_editor', () => expect(call('routed.editor.folder')).toThrow(expect.objectContaining({ code: 'forbidden' })))
+    own(owner, four.onOwner)
     expect(call('routed.editor.folder')).not.toThrow()
     // A grant that is not the pairing's live one is refused before any of this.
-    expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.ask', { ...who, grant: 'stale' })).toThrow()
+    expect(() => owner.mms.netEngine.authorizeEngine('routed.editor.folder', { ...who, grant: 'stale' })).toThrow()
   }, 120_000)
 
   it.each([
-    ['the editor switch off', 'editor_off', (node: NodeId) => owner.dispatch('bridge.policy', { node, editor: false }, true)],
-    ['a block', 'blocked', (node: NodeId) => owner.dispatch('bridge.policy', { node, blocked: true }, true)],
-    ['a removal', undefined, (node: NodeId) => owner.dispatch('netEngine.remove', { node }, true)],
-    // The owner's own switch, for every device: with v1 off, the new networking's Devices group has it. It is turned
-    // back on after the case.
-    ['"Work on threads" off', 'setting_off', () => owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)]
+    ['Read-only', 'access_lost', (node: NodeId) => give(owner, node, 'read')],
+    ['Off', 'blocked', (node: NodeId) => give(owner, node, 'off')],
+    ['a removal', undefined, (node: NodeId) => owner.dispatch('netEngine.remove', { node }, true)]
   ] as const)('%s closes an open tunnel and sweeps what the endpoint started for it', async (_what, reason, change) => {
-    const three = await caller(`three-${reason ?? 'removed'}`, true)
+    const three = await caller(`three-${reason ?? 'removed'}`, 'full')
     const { tunnel } = await open(three.computer, three.ownerOn)
     const served = far.served.at(-1)!
     expect(served.node).toBe(three.onOwner)
     const sweeps = far.swept.length
     await change(three.onOwner)
-    if (reason === 'setting_off') {
-      onTestFinished(() => owner.dispatch('netEngine.workOnThreads', { enabled: true }, true))
-      expect((await owner.dispatch('netEngine.status', {}, true)).workOnThreads).toBe(false)
-    }
     await step('tunnel_outlived_right', async () => {
       const why = await Promise.race([tunnel.closed, new Promise((resolve) => setTimeout(() => resolve('open'), 10_000))])
       // A removal closes the pairing's connections as its row goes: the caller hears either first.

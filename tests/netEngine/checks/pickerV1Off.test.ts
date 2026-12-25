@@ -1,6 +1,5 @@
 /**
- * Owner check `phase1a.picker-v1-off`: fresh profiles with no `net.db` and v1 networking off. The owner sets
- * terminal access through `bridge.policy`; the caller lists the owner through the picker's daemon methods
+ * Owner check `phase1a.picker-v1-off`: fresh profiles with no `net.db` and v1 networking off. The caller lists the owner through the picker's daemon methods
  * (`bridge.nodes`), opens a folder there, starts a thread on it and opens a terminal, then does the same again with
  * the clock moved 8 and 40 days.
  *
@@ -72,11 +71,6 @@ describe('phase1a.picker-v1-off', () => {
       return found
     })
     expect(row).toBeTruthy()
-  })
-
-  it('sets terminal access through bridge.policy', async () => {
-    const set = await step(undefined, () => pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, terminal: true }))
-    expect(set.policy.terminal).toBe(true)
   })
 
   it('starts a thread and a terminal on the owner', async () => {

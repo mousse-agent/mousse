@@ -71,7 +71,7 @@ Each gets an automated test.
 7. Work of two people is never mixed into one turn.
 8. Taking a level away ends what that person has going at once: open views and terminals, running turns, queued messages, goals, schedules, and the "Always allow" rules they made.
 9. Everything works without an account.
-10. Every change and every refusal is logged where it arrived: which computer, whose, which thread. Repeated refusals are counted, not written one by one.
+10. Every change and every refusal is logged where it arrived: which computer, whose, which thread. The same refusal again within the hour writes nothing, so nobody can make this computer write at every call. A thread in a project somebody may not see is answered as one that isn't there, and that isn't logged as a refusal.
 
 ## 4. Two questions we keep apart
 
@@ -105,7 +105,7 @@ function gate(node: NodeId, name: string): Person {
   if (!REACHABLE.has(name)) throw refused(person, name)  // not for other computers, at any level
   if (OWNER_ONLY.has(name) ? person.isMe : person.level === 'full') return person
   if (person.level === 'read' && READS.has(name)) return person
-  throw refused(person, name)                            // counts it in the log
+  throw refused(person, name)                            // logs it
 }
 ```
 
@@ -123,7 +123,7 @@ A test walks everything the two networks can open and fails on a name that skipp
 Leaving rows out isn't enough, because rows carry more than they show. Below Full a reader gets one fixed, small set of fields, and the snapshot, the lists, search and live changes all use it:
 
 - **Project:** id, name, order. Not its folder, repository or settings.
-- **Thread:** id, title, project, times, whether it is working, what it says and what is attached. Not its folder, its queue, what waits for approval, secrets, or which bot started it.
+- **Thread:** id, title, project, times, whether it is working, what it says and what is attached. Not its folder, its queue, what waits for approval or was answered, secrets, or which bot started it.
 - **Never:** bots, models, devices, Groups, news about files and the workspace.
 
 **Picked projects** then come down to one question, `sees(person, thread)`, asked where a call names a thread, right after its parameters are checked, and per reader in the lists, search and live changes (`ForReader`), removals included. It is `otherComputersSee`, the check used in eleven places today, with the person added. A subagent follows the thread at the top of its family. If that one can't be found, the thread is hidden; today it shows. "No project" is a line to tick like any project.
@@ -266,7 +266,7 @@ export interface ReaderLists {
 // src/mms/access/PersonAccess.ts
 export interface PersonAccess {
   personOf(node: NodeId): Person
-  /** Throws a refusal and counts it in the log. `network` says which of the two networks the name came over. */
+  /** Throws a refusal and logs it. `network` says which of the two networks the name came over. */
   gate(node: NodeId, name: string, network: 'net' | 'engine'): Person
   sees(person: Person, threadId: string): boolean
   mayStart(starter: Starter): boolean
@@ -321,7 +321,7 @@ All of them are shown on one page: "Whose are these?" Until the owner answers, n
 - A blocked one stays Off. If the switch that lets other devices work here is off, all of them become Off: today it stops their reading too.
 - Any other becomes Read-only. This is the default pairing of today, so most people will see it, and one press on "Mine" gives it Full.
 - Older goals and schedules don't say who made them. One with a device's limit came from another computer: it is paused with a note, and whoever resumes it is its starter. One without counts as unknown: it goes on here, and can't use other computers until I edit or resume it.
-- Queued messages with a limit are few and short-lived. They go back to their sender's thread as not sent.
+- Queued messages with a limit are few and short-lived. Each still runs once, in the stricter mode saved with it, or goes when its sender doesn't have Full any more.
 
 **Size.** The 18 files that hold the machinery today have 3,034 lines. With what goes in the other 58, most of all in `OrchestratorService.ts` and `BotEngine.ts`, and each bot's list of devices, about 3,300 lines go. New code (people and their pages, the starter on every record, the reader's fields and projects, ending access, asking back) is about 1,900. So Mousse should end at least 1,000 lines smaller. These are estimates without the phone app. Each pull request says its own numbers, and after the sixth the sum has to be below today's.
 
@@ -330,7 +330,7 @@ All of them are shown on one page: "Whose are these?" Until the owner answers, n
 - "Work on threads" without a shell, the default level today.
 - Changing the mode in the middle of a thread. Almost every other product allows it, so forking has to be one step. "Always allow" rules in a thread stay.
 - With Read-only: talking to bots, usage, automations, pull request pages, speech, watching the browser. Today's "View and chat" had them.
-- Choosing, per bot, which devices see it. My computers see my bots, and so does anyone with Full. A private bot stays private.
+- Choosing, per bot, which devices see it. My computers see my bots, and so does anyone with Full. A private bot stays private, and one that some device with Full was left out of becomes private.
 - Different access for two of my own computers. A computer I trust less has to be put under another person.
 - A device lowering its own access, and one switch that turns all devices off. Setting people to Off or turning the network off does it.
 - Letting running work finish when access is taken away. It ends.

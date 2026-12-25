@@ -527,7 +527,7 @@ describe('a tunnel carries bytes to the far end and back', () => {
 })
 
 describe('what a tunnel refuses', () => {
-  it.each(['net_off', 'blocked', 'capability', 'setting_off', 'editor_off'] as const)(
+  it.each(['net_off', 'blocked', 'capability'] as const)(
     'refuses with %s, before the far end is touched',
     async (reason) => {
       const t = await bed()

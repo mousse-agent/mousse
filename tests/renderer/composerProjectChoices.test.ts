@@ -644,17 +644,6 @@ describe('a new chat on another computer gets its settings in the same send, or 
     expect(daemon.sentWith()?.[0]).toBe('full')
   })
 
-  it('a remembered mode above what that computer lets this device use shows and runs in that limit', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } } })
-    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask', limit: 'accept_edits' } })
-    // The chip says why it is not Full access.
-    expect(permissionChip()).toMatch(/^Permissions: Auto-accept edits\. .* lets this device use Auto-accept edits at most\./)
-    await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'accept_edits' })
-    expect(daemon.sentWith()?.[0]).toBe('accept_edits')
-  })
-
   it('sets the model and then Ask, each on the revision it last had, and sends in Ask', async () => {
     const daemon = await chatOnOtherComputer({}, { computerDefault: 'full', pick: 'Ask before acting' })
     await send('Fix the parser')

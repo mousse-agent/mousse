@@ -6,11 +6,11 @@ import { useBotsStore } from '../../stores/botsStore'
 
 /**
  * A bot of another computer offers the models that computer has (`bots.model.get`, run there by its qualified id). Its
- * computer pushes its model-list revision (#2412) on its bots feed to a device at Full (`bots.remote.list`'s
- * `computers`), whatever "Work on threads" says there, and with its project list state when threads are shared
+ * computer pushes its model-list revision (#2412) on its bots feed (`bots.remote.list`'s
+ * `computers`), and with its project list state when threads are shared
  * (stage 8 of #2287, `ComputerProjectList.models`): while a view of the bot's models shows here, they are read again when
  * either moves (an entry added, a model or level changed there), when that computer comes online again, and when the bot
- * is reached again after being offline. Its own rows there (`BotTalkRow.rows`, told on its chat stream at Full) read them
+ * is reached again after being offline. Its own rows there (`BotTalkRow.rows`, told on its chat stream) read them
  * again too when one of them changes there, whether or not that computer's model list did.
  * The rows and the models stay the bot's, read and saved on its computer; nothing here reads this computer's providers.
  */
