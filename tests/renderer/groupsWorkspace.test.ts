@@ -6751,10 +6751,12 @@ it('hears of messages before Chats is opened once this profile had Groups, and a
   await show(false)
   expect(watchCalls(request, 'groups.watch')).toHaveLength(1)
   expect(viewed).toHaveBeenLastCalledWith(null)
+  useAppStore.setState({ usageOpen: true })
   await act(async () => clicked!({ groupId: 'atlas', channelId: 'design' }))
   await settle()
   expect(useAppStore.getState().sidebarMode).toBe('chats')
   expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+  expect(useAppStore.getState().usageOpen).toBe(false)
   // Selected behind another page is not on screen.
   expect(viewed).toHaveBeenLastCalledWith(null)
 })

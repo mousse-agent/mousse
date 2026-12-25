@@ -3,6 +3,7 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
 import { useGroupsStore, type Panel } from './groupsStore'
+import { closeRailPages } from '../lib/railPages'
 
 /** How long a bot being opened waits for its messages before it opens without them (see `openingBotId`). */
 export const OPEN_BOT_HOLD_MS = 1000
@@ -58,6 +59,8 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const choice = beginChoice()
     if (!await confirmNavigation() || choice !== selection || groups.groups !== useGroupsStore.getState().groups) return
     useAppStore.getState().setSidebarMode('chats')
+    // A notification can be clicked while Usage, Automations or Settings covers the chats.
+    closeRailPages()
     set({ activeBotId: null, openingBotId: null, botThread: null })
     await groups.open(groupId, channelId, panel)
   },
