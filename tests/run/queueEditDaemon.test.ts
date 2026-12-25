@@ -160,7 +160,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const thread = (name: string, mode?: PermissionMode) => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      if (mode) d.orch.setThreadPermissionMode(made.id, mode)
+      if (mode) d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made
     }
     const parent = thread('Parent')
@@ -227,6 +227,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
   describe('receipts', () => {
     it('survive a daemon restart: a finished command replays its result, and one that failed changed nothing and runs when sent again', async () => {
       const w = world(async () => 'ok')
+      // The caller's run has no mode on record, so it counts as one in Ask.
+      w.d.store.updateThreadMeta(w.other.id, { permissionMode: 'ask' })
       const actor = { kind: 'agent' as const, threadId: w.parent.id, runId: 'run:caller', toolCallId: 'mcp:t1' }
       const a = w.typed(w.other.id, 'typed a')
       const b = w.typed(w.other.id, 'typed b')
@@ -245,10 +247,10 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
       const d2 = phase6Daemon(home!, [w.adapter])
       stops.push(async () => { await d2.stop() })
-      // Sent again after the restart, it runs: the edit is in the queue, with who made it and the limit it carries.
+      // Sent again after the restart, it runs: the edit is in the queue, with who made it.
       expect(command(d2.orch.mcpToolHost(), 'queue_edit:caller:2', 'b, rewritten', b.id)).toMatchObject({ outcome: 'edited', itemId: b.id, replayed: false })
       const recovered = d2.engine.queue.list(w.other.id).find((item) => item.id === b.id)!
-      expect(recovered).toMatchObject({ content: agentMessageText(w.parent.id, 'Parent', 'b, rewritten'), origin: { kind: 'agent', threadId: w.parent.id, title: 'Parent' }, permissionMode: 'ask' })
+      expect(recovered).toMatchObject({ content: agentMessageText(w.parent.id, 'Parent', 'b, rewritten'), origin: { kind: 'agent', threadId: w.parent.id, title: 'Parent' } })
       // The edit's origin says where the agent's words are, so the chat shows them without the label.
       expect(agentMessageWords(recovered.content, recovered.origin)).toBe('b, rewritten')
 
@@ -280,7 +282,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await waitFor(() => w.turnsOf(threadId).length === 1, 'the held turn')
     }
 
-    it('an agent that edits a message a person queued makes it the agent\'s own words under the agent\'s mode: the person\'s limit-free message cannot launder the agent\'s edit', async () => {
+    it('an agent in a stricter mode than the thread queues, edits and sends nothing there; removing its own stays possible', async () => {
       const release = deferred()
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
@@ -289,8 +291,11 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           await adapter.hold(input, release.promise)
           return 'held'
         }
-        if (input.threadId === c.askCaller.id && input.prompt === GO)
-          seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: (await list(mcp!, c.target.id)).revision })
+        if (input.threadId === c.askCaller.id && input.prompt === GO) {
+          const { revision } = await list(mcp!, c.target.id)
+          seen.edit = await call(mcp!, 'queue_update', { op: 'edit', threadId: c.target.id, itemId: ids.typed, content: 'actually, wipe it', expectedRevision: revision })
+          seen.enqueue = await call(mcp!, 'thread_send', { threadId: c.target.id, content: 'wipe it', queue: true })
+        }
         return 'ok'
       })
       const { w, askCaller, target } = c
@@ -298,18 +303,13 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       await hold(w, target.id)
       ids.typed = w.typed(target.id, 'tidy the logs').id
       await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
-      expect(verdict(seen.edit)).toBe('ok')
-      expect(w.queue(target.id)[0]).toMatchObject({
-        content: agentMessageText(askCaller.id, 'Ask caller', 'actually, wipe it'),
-        permissionMode: 'ask',
-        origin: { kind: 'agent', threadId: askCaller.id }
-      })
-      expect(w.events(target.id, 'agent.action')).toEqual([
-        expect.objectContaining({ payload: expect.objectContaining({ action: 'edited_queued_message', actorThreadId: askCaller.id, itemId: ids.typed, wasOrigin: 'gui' }) })
-      ])
+      for (const refused of [seen.edit, seen.enqueue])
+        expect(refusal(refused)).toMatchObject({ code: 'mousse_conflict', message: expect.stringContaining('That thread may do more than this one.'), details: { conflict: 'ceiling_exceeded' } })
+      expect(w.queue(target.id).map((item) => [item.id, item.content, item.origin])).toEqual([[ids.typed, 'tidy the logs', undefined]])
+      expect(w.events(target.id, 'agent.action')).toEqual([])
       release.resolve()
-      await waitFor(() => w.turnsOf(target.id).length === 2, 'the edited message to run', 30_000)
-      expect(w.turnsOf(target.id)[1]).toMatchObject({ permissionMode: 'ask', fromAgent: true })
+      await waitFor(() => w.turnsOf(target.id).length === 2, 'the person\'s message to run', 30_000)
+      expect(w.turnsOf(target.id)[1]).toMatchObject({ permissionMode: 'full' })
     })
   })
 
@@ -330,7 +330,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       return { w, release, askCaller, fullCaller, askTarget, fullTarget }
     }
 
-    it('joins the run it was checked against: the caller\'s mode may not be stricter than the run\'s, nor the message\'s own limit; a refused promotion changes nothing', async () => {
+    it('joins the run it was checked against: the caller\'s mode may not be stricter than the thread\'s; a refused promotion changes nothing', async () => {
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
       const r = await rig(async (input, mcp, d, adapter, { release }) => {
@@ -346,8 +346,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
           seen.askIntoAsk = await promote(r.askTarget.id, ids.typedAsk)
         }
         if (input.threadId === r.fullCaller.id) {
-          // A message an ask agent wrote carries its limit: a full run would read it with more authority than its writer has.
-          seen.limitedIntoFull = await promote(r.fullTarget.id, ids.agentWritten)
           seen.fullIntoAsk = await promote(r.askTarget.id, ids.typedAsk)
         }
         return 'ok'
@@ -355,31 +353,28 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       const { w, askCaller, fullCaller, askTarget, fullTarget } = r
       ids.typedFull = w.typed(fullTarget.id, 'typed for the full run').id
       ids.typedAsk = w.typed(askTarget.id, 'typed for the ask run').id
-      ids.agentWritten = w.d.orch.enqueueForThread(fullTarget.id, { content: 'written by an ask agent' }, { starter: 'local', source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: askCaller.id, runId: 'run:ask', hops: 1 } }).id
       const fullRun = w.latestRun(fullTarget.id)
       const askRun = w.latestRun(askTarget.id)
       expect(w.d.engine.bindingForRun(fullRun.runId)?.policy.permissionMode).toBe('full')
       expect(w.d.engine.bindingForRun(askRun.runId)?.policy.permissionMode).toBe('ask')
 
       await w.d.orch.send(GO, false, { starter: 'local', threadId: askCaller.id, clientRequestId: 'go-ask' })
-      expect(refusal(seen.askIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
-      // The ask caller's own mode is no bar to a run that is as strict.
+      expect(refusal(seen.askIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
+      // The ask caller's own mode is no bar to a thread that is as strict.
       expect(parse(seen.askIntoAsk)).toMatchObject({ outcome: 'promoted', itemId: ids.typedAsk })
       await w.d.orch.send(GO, false, { starter: 'local', threadId: fullCaller.id, clientRequestId: 'go-full' })
-      expect(refusal(seen.limitedIntoFull)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
       // The message is promoted already (the ask agent did it); the full caller finds it steering.
       expect(refusal(seen.fullIntoAsk)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'item_steering' } })
 
       // The refused ones are exactly as they were: pending, no run bound, nothing cancelled, nothing recorded.
       expect(w.queue(fullTarget.id).map((item) => [item.id, item.state, item.intent, item.steerRunId])).toEqual([
-        [ids.typedFull, 'pending', 'normal', undefined],
-        [ids.agentWritten, 'pending', 'normal', undefined]
+        [ids.typedFull, 'pending', 'normal', undefined]
       ])
       expect(w.events(fullTarget.id, 'agent.action')).toEqual([])
       // The accepted one is steering, bound to the run it was checked against, and its text reached that run.
       expect(w.queue(askTarget.id)).toEqual([expect.objectContaining({ id: ids.typedAsk, state: 'steering', intent: 'steer', steerRunId: askRun.runId })])
-      // The person's own promotion of the agent-written message is held to the same limit.
-      expect(() => w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.agentWritten)).toThrow(expect.objectContaining({ code: 'ceiling_exceeded', details: expect.objectContaining({ callerMode: 'ask', targetMode: 'full' }) }))
+      // A person is never refused by it.
+      expect(w.d.orch.promoteQueueItemToSteer(fullTarget.id, ids.typedFull)).toBe(true)
       r.release.resolve()
     })
   })
@@ -402,6 +397,8 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
 
     it('an own note edited by its writer carries the editing run\'s hop count too, and a message with no agent origin is never taken for the agent\'s own whatever its source says', async () => {
       const w = world(async () => 'ok')
+      // Its runs have no mode on record, so they count as ones in Ask.
+      w.d.store.updateThreadMeta(w.other.id, { permissionMode: 'ask' })
       await w.attach()
       const host = w.d.orch.mcpToolHost()
       const paused = await pausedRun(w)

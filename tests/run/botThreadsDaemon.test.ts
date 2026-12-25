@@ -236,11 +236,11 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   // Bot/thread parity: what a thread's agent steers, queues and answers with, the bot does as itself, in the thread's own
   // mode and only with "use your threads" held by its turn.
   const service = (w: ReturnType<typeof world>) => w.d.orch as unknown as {
-    queueCommandAsAgent(threadId: string, command: Record<string, unknown>, options: Record<string, unknown>): { replayed: boolean; item?: { content: string; permissionMode?: PermissionMode; origin?: { kind: string; threadId?: string } } }
-    queueSnapshot(threadId: string): { revision: string; items: Array<{ content: string; permissionMode?: PermissionMode; origin?: { kind: string; threadId?: string } }> }
+    queueCommandAsAgent(threadId: string, command: Record<string, unknown>, options: Record<string, unknown>): { replayed: boolean; item?: { content: string; origin?: { kind: string; threadId?: string } } }
+    queueSnapshot(threadId: string): { revision: string; items: Array<{ content: string; origin?: { kind: string; threadId?: string } }> }
     steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string; reason?: string }>
     answerApprovalAsAgent(threadId: string, requestId: string, answers: Record<string, string>, options: Record<string, unknown>): { ok: boolean; reason?: string }
-    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+    jobMakerMode(caller: { threadId: string; runId: string }): PermissionMode
   }
 
   it('it queues a message in a thread as the bot, in the thread\'s own mode, and steers as itself; a turn that may only read does neither', async () => {
@@ -249,9 +249,9 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const s = service(w)
     // The item as queued (an idle thread takes it at once).
     const { item } = s.queueCommandAsAgent(target.id, { op: 'enqueue', content: 'Then run the tests.', mode: 'agent', expectedRevision: s.queueSnapshot(target.id).revision }, { clientRequestId: `queue_enqueue:${w.chat.id}:q1`, actor: w.actor })
-    // Labelled as the bot's words, from its chat thread, with no mode narrower than the thread's own (Full access stands for it).
+    // Labelled as the bot's words, from its chat thread.
     expect(item!.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-    expect(item).toMatchObject({ permissionMode: 'full', origin: { kind: 'agent', threadId: w.chat.id } })
+    expect(item).toMatchObject({ origin: { kind: 'agent', threadId: w.chat.id } })
     // A steer goes through to the engine as the bot's (no `bot_thread` refusal): here there is no such run to steer.
     const steered = await s.steerRunAsAgent(target.id, 'run-none', 'Use staging.', { clientRequestId: `thread_steer:${w.chat.id}:s1`, actor: w.actor })
     expect(steered.reason).not.toBe('bot_thread')
@@ -262,7 +262,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       expect(await s.steerRunAsAgent(waiting.id, 'run-none', 'Use staging.', { clientRequestId: `${tool}:${w.chat.id}:w1`, actor: w.actor, tool })).toEqual({ status: 'rejected', reason: 'questions_pending' })
     expect(w.orch.questions.listPendingForThread(waiting.id)).toHaveLength(1)
     // Its scheduled jobs run in Full access; a turn that may not act gets Ask.
-    expect(s.scheduledCreatorLimits({ threadId: w.chat.id, runId: w.actor.runId })).toEqual({ permissionCeiling: 'full' })
+    expect(s.jobMakerMode({ threadId: w.chat.id, runId: w.actor.runId })).toBe('full')
 
     const reader = world({ held: BOT_THREAD_READ_TOOLS })
     const other = reader.d.store.createThread('Target', reader.project.id)
@@ -298,7 +298,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
 
   it('the jobs it makes from a turn that may not act run in Ask', () => {
     const notOwner = world({ owner: null })
-    expect(service(notOwner).scheduledCreatorLimits({ threadId: notOwner.chat.id, runId: notOwner.actor.runId })).toEqual({ permissionCeiling: 'ask' })
+    expect(service(notOwner).jobMakerMode({ threadId: notOwner.chat.id, runId: notOwner.actor.runId })).toBe('ask')
   })
 
   it('a turn that is not the bot\'s registered one starts nothing', async () => {
@@ -314,7 +314,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
     const w = world({ script: (input) => (input.threadId === busy && !input.prompt.includes('Please also check') ? held : 'done') })
     const target = w.d.store.createThread('Busy', w.project.id)
-    w.d.orch.setThreadPermissionMode(target.id, 'full')
+    w.d.store.updateThreadMeta(target.id, { permissionMode: 'full' })
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')

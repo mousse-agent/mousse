@@ -196,6 +196,7 @@ import type {
   OrchestratorSendInput,
   OrchestratorSteerResult,
   PermissionMode,
+  ThreadForkOptions,
   ScheduledJobPatch,
   ScheduledSettingsUpdate,
   ScheduledWebhookDeliveryLog,
@@ -3301,9 +3302,9 @@ export function registerGuiIpc(
     ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
     ...(opts?.rememberedChoices === true && !opts.node ? { rememberedChoices: true } : {}),
-    // The model and mode the composer shows; another computer's create takes neither, so they are set there afterwards.
-    ...(opts?.model && !opts.node ? { model: opts.model } : {}),
-    ...(typeof opts?.permissionMode === 'string' && !opts.node ? { permissionMode: opts.permissionMode } : {}),
+    // The model and mode the composer shows.
+    ...(opts?.model ? { model: opts.model } : {}),
+    ...(typeof opts?.permissionMode === 'string' ? { permissionMode: opts.permissionMode } : {}),
     // Which of them the person picked, so only those are remembered for the project.
     ...(Array.isArray(opts?.picked) && opts.picked.length && !opts.node ? { picked: opts.picked } : {}),
     // A chat created for a message being sent is listed at once; a chat on another computer is listed when its message arrives.
@@ -3438,8 +3439,8 @@ export function registerGuiIpc(
   })
 
   // `/fork`: the same fork agents make with `thread_fork`, after the thread's latest finished turn. Fork on a turn
-  // passes that turn's run: the fork starts after it, from the code it left.
-  registerHandler('threads:fork', async (event, threadId: string, options?: { atRunId?: string }) => {
+  // passes that turn's run: the fork starts after it, from the code it left. "Fork in <mode>" names the fork's mode.
+  registerHandler('threads:fork', async (event, threadId: string, options?: ThreadForkOptions) => {
     assertCanSelectThread(event.sender.id)
     const atRunId = typeof options?.atRunId === 'string' && options.atRunId ? options.atRunId : undefined
     const run = atRunId ? (await guiMms.request<{ run: { ordinal: number; threadId: string } }>('runs.get', { threadId, runId: atRunId })).run : undefined
@@ -3448,6 +3449,8 @@ export function registerGuiIpc(
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: run ? run.ordinal : 'latest_stable',
+      ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options?.model ? { model: options.model } : {}),
       clientRequestId: randomUUID()
     })
     if (isQualifiedId(threadId)) {
@@ -3556,41 +3559,21 @@ export function registerGuiIpc(
     }
   })
   /**
-   * Gives a new chat's thread the model and then the permission mode its composer showed, each only while the thread's
-   * settings revision is still the one the window last had (`ifRevision`): the one `threads.create` returned, then the one
-   * each set returned. Nothing is retried. Any refusal (a change made elsewhere meanwhile, a computer too old to take
-   * `ifRevision`, any other failure) stops it and answers with the code and the thread as it now is, so the window shows
-   * what the thread really has and sends nothing.
+   * Gives a new chat's thread the model its composer showed, only while the thread's settings revision is still the one
+   * the window last had (`ifRevision`). Nothing is retried. Any refusal answers with the code and the thread as it now
+   * is, so the window shows what the thread really has and sends nothing.
    */
-  registerHandler('threads:applySettings', async (_e, threadId: string, settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode }, ifRevision: number) => {
-    let revision = ifRevision
-    let thread: { settingsRevision?: number } | undefined
-    const set = async (method: 'threads.setModel' | 'threads.setPermissionMode', params: Record<string, unknown>) => {
-      const res = await guiMms.request<{ thread: { settingsRevision?: number }; threads?: unknown[] }>(method, { threadId, ...params, ifRevision: revision })
-      if (Array.isArray(res.threads)) broadcast('threads:updated', threadListPayload(res))
-      // A computer that took `ifRevision` answers with the new revision; without it, the next set can't be conditional.
-      if (typeof res.thread?.settingsRevision !== 'number') throw Object.assign(new Error('The computer did not say which revision it applied.'), { code: 'computer_outdated' })
-      thread = res.thread
-      revision = res.thread.settingsRevision
-    }
+  registerHandler('threads:applyModel', async (_e, threadId: string, model: NonNullable<ThreadForkOptions['model']>, ifRevision: number) => {
     try {
-      if (settings.model) await set('threads.setModel', { model: settings.model })
-      if (settings.permissionMode) await set('threads.setPermissionMode', { mode: settings.permissionMode })
-      return { ok: true, ...(thread ? { thread } : {}) }
+      const res = await guiMms.request<{ thread: { settingsRevision?: number }; threads?: unknown[] }>('threads.setModel', { threadId, model, ifRevision })
+      if (Array.isArray(res.threads)) broadcast('threads:updated', threadListPayload(res))
+      return { ok: true, thread: res.thread }
     } catch (error) {
       const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : 'failed'
       let current: unknown
       try { current = (await guiMms.request<{ thread: unknown }>('threads.get', { threadId })).thread } catch { current = undefined }
       return { ok: false, code, message: error instanceof Error ? error.message : String(error), ...(current ? { thread: current } : {}) }
     }
-  })
-  registerHandler('threads:setPermissionMode', async (_e, threadId: string, mode: PermissionMode) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
-      'threads.setPermissionMode',
-      { threadId, mode }
-    )
-    broadcastIfRouted([threadId], res)
-    return res.thread
   })
   registerHandler('threads:setExpiry', async (_e, threadId: string, expiresAt: string | null, stopsRun?: boolean) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(

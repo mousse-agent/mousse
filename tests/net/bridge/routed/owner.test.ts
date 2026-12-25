@@ -133,10 +133,6 @@ describe('reads and refusals', () => {
       })
     })
 
-    expect(
-      (await ok('threads.setPermissionMode', { threadId: t.id, mode: 'ask' })).thread
-    ).toMatchObject({ permissionMode: 'ask' })
-
     // The refusal is a completed request: a retry with the same key gets the same refusal and runs nothing again.
     const rows = audit.recent(100, f.callerNode).length
     expect(await call('queue.reorder', asked, key)).toEqual(stale)
@@ -146,15 +142,6 @@ describe('reads and refusals', () => {
       .get(key) as { state: string; result: string }
     expect(stored.state).toBe('completed')
     expect(JSON.parse(stored.result)).toMatchObject({ ok: false, error: { code: 'revision_mismatch' } })
-    // The mode change the person made is on the thread's record with the computer that made it.
-    const events = f.mms.runEngine.store.db
-      .statement(
-        "SELECT payload FROM thread_events WHERE thread_id = ? AND type = 'thread.permission_mode'"
-      )
-      .all(t.id) as Array<{ payload: string }>
-    expect(events.map((row) => JSON.parse(row.payload))).toEqual([
-      expect.objectContaining({ to: 'ask', node: f.callerNode })
-    ])
   }, 60_000)
 
   it("refuses a model id with the effort glued on, with the owner's words, and changes nothing", async () => {

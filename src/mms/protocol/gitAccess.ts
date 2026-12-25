@@ -99,7 +99,6 @@ export const GIT_ACCESS = {
   'threads.voiceAnswer': 'none',
   'threads.setModel': 'none',
   'threads.setWorktreeEnabled': 'owned',
-  'threads.setPermissionMode': 'none',
   'threads.setExpiry': 'none',
   'threads.approvalRules': 'none',
   'threads.senders': 'none',

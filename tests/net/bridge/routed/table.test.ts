@@ -247,14 +247,14 @@ describe('the routed method table', () => {
       if (!row.stageable) expect(row.keys, method).not.toContain(ROUTED_STAGED_KEY)
   })
 
-  it('marks an agent\'s call on the seven rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
+  it('marks an agent\'s call on the six rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
     // Rows only an agent calls take the mark always, on a row of its own: an owner without it has no such row. The read
     // of a held message (#2045) and an agent's schedule_list there.
     const agentOnly = Object.entries(ROUTED_METHODS).filter(([, row]) => row.required?.includes(ROUTED_AGENT_KEY)).map(([method]) => method).sort()
     expect(agentOnly).toEqual([ROUTED_HELD_SEND_METHOD, 'scheduled.list'].sort())
     expect(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']).toBe(ROUTED_METHODS['scheduled.list'].version)
     const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && !agentOnly.includes(method)).map(([method]) => method)
-    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the seven: an owner without them
+    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the six: an owner without them
     // still takes a subagent's marked calls.
     expect(marked.filter((method) => method !== 'threads.archive' && method !== 'thread.fork' && ROUTED_AGENT_SCHEDULE_METHODS[method] === undefined).sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([
@@ -270,8 +270,7 @@ describe('the routed method table', () => {
       'thread.fork',
       'threads.archive',
       'threads.create',
-      'threads.setModel',
-      'threads.setPermissionMode'
+      'threads.setModel'
     ])
     for (const method of marked) {
       const row = ROUTED_METHODS[method]

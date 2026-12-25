@@ -4,6 +4,7 @@ import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
+import type { ScheduledJobPlace } from '../../../../shared/jobMode'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
@@ -287,8 +288,6 @@ export type AgentRunCommandResult =
   /** The run is not the thread's active run (it ended, or never ran): nothing was changed. `runStatus` is the named run's own status. */
   | { status: 'ignored'; reason: string; runId?: string; activeRunId: string | null; runStatus?: string }
   | { status: 'rejected'; reason: string }
-  /** A steer joins a run that is already running under a looser permission mode than the caller's own. */
-  | { status: 'ceiling_exceeded'; callerMode: PermissionMode; targetMode: PermissionMode }
 
 /**
  * What archiving or unarchiving a thread for a personal bot did (`thread_archive`): `changed` is false when the thread
@@ -428,11 +427,9 @@ export interface AgentScheduleHost {
    * message the agent can act on; returns the model as the profile stores it and the thread a worktree names.
    */
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
-  /**
-   * What a job created or changed by this caller may run in: the permission mode its run is bound to, whoever started
-   * it.
-   */
-  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+  /** The mode the caller works in: a job it makes gets it, and one that may do more takes no change or start from it (`refusal`). */
+  callerMode(caller: { threadId: string; runId: string }): PermissionMode
+  refusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined
   create(input: CreateScheduledJobInput & { starter: Starter }): ScheduledJob
   /** `starter`: who the change is from; the job is theirs from then on. */
   update(id: string, patch: Partial<ScheduledJob> & { starter: Starter }): ScheduledJob | null
@@ -613,8 +610,8 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   showAgentAction?(target: { threadId: string }, actor: AgentActor, summary: string, options?: { notice?: boolean }): void
   /**
-   * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
-   * the caller's permission mode when that is stricter than the thread's. With `joinRunning` it goes into the reply that
+   * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, and
+   * refused when that thread may do more than the caller's. With `joinRunning` it goes into the reply that
    * runs there at its next safe point, or goes first in the queue when it may not (`AgentSendResult.notJoined`); `false`:
    * first in the queue; left out, at its back. A retry with the same `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).

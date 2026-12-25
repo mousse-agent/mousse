@@ -37,7 +37,7 @@ import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
-import { isPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
+import { isPermissionMode, normalizePermissionMode, permissionModeSettled, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
 import { isLifecycleIdentity } from '../lifecycle/ResourceLifecycleStore'
 import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
@@ -160,7 +160,7 @@ import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadReco
 import { resolveEditorFolder } from '../workspace/editorFolder'
 import type { NodeId } from '../../shared/net/ids'
 import { scheduledJobOptionsDepsFrom, validateScheduledJobOptions, type ScheduledJobOptionsDeps } from '../scheduled/validateJobOptions'
-import { isExecutableJobEdit, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
+import { opensThreads } from '../../shared/jobMode'
 import { ScheduledWebhookError } from '../scheduled/ScheduledJobService'
 import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { BotScheduleError } from '../scheduled/botJobs'
@@ -255,6 +255,8 @@ export interface HandlerContext {
   ownerToken?: string
   /** Set by the routing layer after it verifies an agent's call. */
   routedAgent?: true
+  /** The mode a thread it makes has when the call names none (`threads.create`): its agent's own, or the project's default. */
+  newThreadMode?: PermissionMode
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
   emitEvent?: (type: ProtocolEventType, data: unknown, threadId?: string) => void
@@ -384,6 +386,17 @@ function namedModel(ctx: HandlerContext, model: unknown, projectId: string | und
   return override
 }
 
+/**
+ * A mode a person picks for a new thread or a fork. Whether its model has it is checked where the thread is made
+ * (`HarnessGateway.requirePermissionMode`).
+ */
+function namedMode(ctx: HandlerContext, raw: unknown): PermissionMode | undefined {
+  if (raw === undefined) return undefined
+  const mode = asString(raw, 'permissionMode', 32)
+  if (!isPermissionMode(mode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
+  return mode
+}
+
 async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnType<typeof asThreadAnsweredAs>>) {
   const definition = () => {
     const bot = ctx.mms.threadAnswerBot(answer.botId)
@@ -437,8 +450,11 @@ function refuseStaleRevision(ctx: HandlerContext, threadId: string, ifRevision: 
  * `thread_settings_changed` and the current values; nothing runs. Synchronous: the engine runs it again inside its admission,
  * under the thread's lock, right before the run is committed. The guarantee comes from what the turn is then given: it
  * is pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
+ *
+ * A thread that hasn't started (`permissionModeSettled`) has no mode to compare: this message chooses it (`chosenMode`),
+ * and the send writes it to the thread once the message is admitted. `picked`: it isn't the one the thread would have had.
  */
-function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown): { permissionMode: PermissionMode; model?: ModelOverride } {
+function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown): { permissionMode: PermissionMode; chosenMode?: PermissionMode; picked?: boolean; model?: ModelOverride } {
   if (!isObject(raw)) throw new DomainRpcError('invalid_params', 'expect must be an object')
   rejectUnknownKeys(raw, ['model', 'permissionMode', 'settingsRevision'])
   const mode = asString(raw.permissionMode, 'expect.permissionMode', 32)
@@ -459,7 +475,8 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown):
   const thread = ctx.mms.threads.threadOnDisk(threadId)
   if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
   const settings = ctx.mms.settings.get()
-  const runsIn = thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
+  const chosenMode = permissionModeSettled(thread) ? undefined : mode
+  const runsIn = chosenMode ?? thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
   const runsOnRaw = thread.modelOverride ?? lastUsedChatModel(settings)
   const runsOn = runsOnRaw ? storedSelection(ctx, runsOnRaw) : undefined
   const currentRevision = thread.settingsRevision ?? 0
@@ -474,7 +491,10 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown):
       permissionMode: runsIn,
       ...(runsOn ? { modelOverride: runsOn } : {})
     })
-  return { permissionMode: mode, ...(runsOn ? { model: runsOn } : {}) }
+  if (chosenMode) ctx.mms.orchestrator.requirePermissionMode(threadId, runsOn, chosenMode)
+  const given = thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
+  const picked = chosenMode !== undefined && chosenMode !== (ctx.mms.harness?.fitPermissionMode(runsOn?.instanceId, given) ?? given)
+  return { permissionMode: mode, ...(chosenMode ? { chosenMode } : {}), ...(picked ? { picked } : {}), ...(runsOn ? { model: runsOn } : {}) }
 }
 
 /** Which of a new thread's named values the person picked (`threads.create` `picked`), from a list of field names. */
@@ -744,7 +764,7 @@ async function prepareChatInput(ctx: HandlerContext, threadId: string, input: Or
   if (!bridge || !ctx.connection) return buildSendInput(input.content, input.mode, input.images)
   // A workflow typed on a thread runs under that thread's mode (#338).
   const prepared = await bridge.prepare(threadId, { ...input, requestId: asOptionalString(raw.requestId, 64) }, isPerson(ctx.connection) ? 'gui' : 'cli',
-    starterOfCaller(ctx.connection), ctx.mms.orchestrator.workflowPermissionMode(threadId))
+    starterOfCaller(ctx.connection))
   if (prepared.workflowInvocationId) {
     // A /workflow command typed on another computer is refused (the receipt written while preparing has no effects);
     // the owner's own windows run it.
@@ -2213,15 +2233,8 @@ async function withWebhookRefusals<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A refusal of a job's permission fields reaches the caller as a readable error. */
-function withPermissionRefusals<T>(run: () => T): T {
-  try {
-    return run()
-  } catch (error) {
-    if (error instanceof JobPermissionRefused) throw jobRefused(error.message)
-    throw error
-  }
-}
+/** Why a job that runs in a thread takes no mode of its own (`opensThreads`). */
+const THREAD_JOB_MODE = "A job in a thread runs in the thread's permission mode."
 
 /**
  * A thread-event trigger as the daemon stores it: the thread must have a pull request linked (its number is read from
@@ -2444,38 +2457,36 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   }
   // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
   // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
-  const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
-  if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
-  const creatorDevice = ctx.connection?.bridgeCaller
+  const pickedMode = namedMode(ctx, p.permissionMode)
   const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
   // A window uses the project's choices. Agent and CLI creates keep the values they name or the profile defaults.
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
   const project = projectId ? ctx.mms.projects.getProject(projectId) : undefined
   const remembered = rememberedChoiceFor(ctx.connection, project, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
   const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
+  // either: then the thread has no model of its own, and the composer offers the first ready one.
+  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
+  const model = botAnswer?.model ?? namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  // A mode the person picked is refused when the model doesn't have it. A default gives the nearest stricter one it has.
+  if (pickedMode) ctx.mms.harness?.requirePermissionMode(model?.instanceId, pickedMode, projectPath)
+  const projectMode = project?.threadDefaults?.permissionMode
+  const defaultMode = ctx.newThreadMode ?? (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode)
+  const mode = pickedMode ?? (defaultMode && (ctx.mms.harness?.fitPermissionMode(model?.instanceId, defaultMode, projectPath) ?? defaultMode))
   reservation?.check()
-  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
+  const thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
     id: reservation?.id,
     worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly: localOnly || incognito, expiresAt, expiryStopsRun,
     ...(incognito ? { incognito } : {}),
     ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
-    ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
+    ...(botAnswer ? { answeredAs: botAnswer.answeredAs } : {}),
+    ...(model ? { modelOverride: model } : {}),
+    ...(mode ? { permissionMode: mode } : {})
   })
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
-  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
-  // either: then the thread has no model of its own, and the composer offers the first ready one.
-  const lastUsed = ctx.mms.providerInstances.normalize(lastUsedChatModel(ctx.mms.settings.get()))
-  const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-  if (model && !botAnswer?.model) {
-    thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
-  }
-  const projectMode = project?.threadDefaults?.permissionMode
-  const defaultMode = ctx.connection?.clientType === 'gui' && !creatorDevice && isPermissionMode(projectMode) ? projectMode : undefined
-  const mode = namedMode ?? defaultMode ?? remembered.permissionMode
-  if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice?.node)
   // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
-  if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
+  if (namedThreadModel && !ctx.routedAgent && !sameSelection(namedThreadModel, lastUsed)) {
     ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
     ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
   }
@@ -2485,7 +2496,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const named: NewThreadChoice = {
     ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
     ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
-    ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
+    ...(pickedMode && picked.has('permissionMode') ? { permissionMode: pickedMode } : {})
   }
   if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
   const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
@@ -3766,6 +3777,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       let override: ModelOverride | undefined
       if (model !== undefined && model !== null) override = namedModel(ctx, model, ctx.mms.threads.getThread(threadId)?.projectId)
       const ifRevision = refuseStaleRevision(ctx, threadId, p.ifRevision)
+      // A thread that hasn't started chooses its mode again; one that has keeps it, on a model that has it.
+      const target = ctx.mms.threads.getThread(threadId)!
+      if (permissionModeSettled(target)) ctx.mms.orchestrator.requirePermissionMode(threadId, override, ctx.mms.orchestrator.threadPermissionMode(threadId))
       const next = ctx.mms.orchestrator.setThreadModelOverride(threadId, override, ifRevision !== undefined ? { ifRevision } : {})
       if (next && !ctx.routedAgent) {
         // The global default keeps the instance, so later default turns resolve the same agent.
@@ -3848,21 +3862,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw error
       })
       if (enabled && thread.worktreeEnabled && ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) prepareShownNewThread(ctx, threadId)
-      const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
-      ctx.emitEvent?.('threads.updated', { threads })
-      return { thread, threads: listedThreadsFor(ctx, threads), version }
-    }
-    case 'threads.setPermissionMode': {
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'mode', 'ifRevision'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const mode = asString(p.mode, 'mode', 32)
-      if (!isPermissionMode(mode)) throw new DomainRpcError('invalid_params', `mode must be one of ${PERMISSION_MODES.join(', ')}`)
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const ifRevision = refuseStaleRevision(ctx, threadId, p.ifRevision)
-      // Applies from the next turn; a running turn and a pending question are not touched.
-      const thread = ctx.mms.orchestrator.setThreadPermissionMode(threadId, mode, ctx.connection?.bridgeCaller?.node, ifRevision !== undefined ? { ifRevision } : {})
-      rememberPick(ctx, threadId, { permissionMode: mode })
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
@@ -3996,6 +3995,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           throw new DomainRpcError('first_send_unbound', 'Update Mousse to send the first message in this chat.', { threadId, update: true })
       }
       const bound = p.expect === undefined ? undefined : boundTurnSettings(ctx, threadId, p.expect)
+      if (bound?.picked && bound.chosenMode) rememberPick(ctx, threadId, { permissionMode: bound.chosenMode })
       // Before the send: a send may answer only once its turn has run, and the thread shows in the sidebar from the click.
       showWrittenThread(ctx, threadId)
       return queueItemForClient(await ctx.mms.orchestrator.send(input, false, {
@@ -4007,9 +4007,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(fromLocalWindow(ctx) && awaitMode !== 'ack' ? { fromComposer: true as const } : {}),
         ...(steer ? { steer: true, steerRunId } : {}),
         actor: questionAnswerer(ctx),
-        // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
+        // A bound send runs on the model and in the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
-        ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect) }, ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
+        ...(bound ? { refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect) }, ...(bound.chosenMode ? { chosenMode: bound.chosenMode } : {}), ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
         ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
@@ -4048,7 +4048,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId, starterOfCaller(ctx.connection))
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, turnSenderOf(ctx), spoken ? true : undefined), runId)
+        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, turnSenderOf(ctx), spoken ? true : undefined), runId)
         noteSentFrom(ctx, threadId)
         showWrittenThread(ctx, threadId)
         return response
@@ -4216,7 +4216,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.fork': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat'])
+      rejectUnknownKeys(p, ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', 'permissionMode', 'model'])
       const sourceThreadId = asString(p.sourceThreadId, 'sourceThreadId', 256)
       const atRunOrdinal = p.atRunOrdinal === 'latest_stable'
         ? 'latest_stable' as const
@@ -4232,7 +4232,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw new DomainRpcError('invalid_params', 'An incognito chat can only be forked from a Mousse window on its own computer')
       // A side chat lives in its parent's panel; a side chat has no panel of its own to hold one.
       if (sideChat && isSideChatThread(source)) throw new DomainRpcError('invalid_params', 'A side chat cannot have side chats of its own.')
-      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, ...(sideChat ? { sideChat } : {}) }))
+      const permissionMode = namedMode(ctx, p.permissionMode)
+      const model = p.model === undefined ? undefined : namedModel(ctx, p.model, source.projectId)
+      const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({
+        sourceThreadId, atRunOrdinal, title, clientRequestId,
+        ...(sideChat ? { sideChat } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(model ? { model } : {})
+      }))
       if (!forked.replayed) ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
       return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed }
     }
@@ -4347,7 +4354,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const itemId = asString(p.itemId, 'itemId', 256)
       const expectedRevision = asOptionalString(p.expectedRevision, 64)
       const expectedRunId = asOptionalString(p.expectedRunId, 256)
-      // A message an agent wrote keeps the mode limit it carries: a run that runs looser than that limit refuses it.
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       // A refusal says why in plain words, with its stable code (`personSteerRefusal`).
@@ -4900,18 +4906,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const input = { ...parsed, threadEvent, ...(threadEvent && !parsed.threadId && !parsed.createThread ? { threadId: threadEvent.threadId } : {}) }
       // The selection is stored as the profile resolves it; a `worktree` workspace names the thread that owns it.
       const checked = checkJobOptions(ctx, input)
-      // The job's ceiling is the mode its creator holds now (the target thread's, else the profile's). It comes
-      // from the daemon, never from the request, and the job's own mode may not exceed it.
-      const permissionCeiling = ctx.mms.orchestrator.scheduledCreatorCeiling(checked.threadId ?? input.threadId)
-      const tooWide = permissionAboveCeiling(input.permissionMode, permissionCeiling)
-      if (tooWide) throw jobRefused(tooWide)
-      const job = withPermissionRefusals(() => ctx.mms.scheduled.createJob({
+      if (input.permissionMode && !opensThreads({ ...input, bot: undefined, threadId: checked.threadId ?? input.threadId })) throw jobRefused(THREAD_JOB_MODE)
+      const job = ctx.mms.scheduled.createJob({
         ...input,
-        permissionCeiling,
         starter: starterOfCaller(ctx.connection),
         ...(checked.selection ? { selection: checked.selection } : {}),
         ...(checked.threadId ? { threadId: checked.threadId } : {})
-      }))
+      })
       // Its pull request is read from now on (a Notify watch on the thread serves it as it is).
       if (threadEvent) ctx.mms.syncThreadEventWatch(threadEvent.threadId)
       return { job, jobs: ctx.mms.scheduled.listJobs() }
@@ -4952,19 +4953,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const touchesOptions = ['selection', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
       const checked = touchesOptions ? checkJobOptions(ctx, merged) : {}
-      // An edit never raises the job's ceiling above what the editor holds now. The person editing here may raise it
-      // to their own mode by choosing a mode on purpose (see `permissionsAfterEdit`). It is worked out inside the store's
-      // lock, against the job as stored at that moment, so two edits at once cannot undo each other's lowering.
-      const executable = isExecutableJobEdit(patch)
-      const threadAfter = (current: ScheduledJob) => checked.threadId ?? (patch.threadId === undefined ? current.threadId : patch.threadId ?? undefined)
-      const permissions = (current: ScheduledJob) => permissionsAfterEdit({
-        stored: current,
-        editor: ctx.mms.orchestrator.scheduledCreatorCeiling(threadAfter(current)),
-        patchMode: patch.permissionMode,
-        executable,
-        canRaise: true
-      })
-      const job = withPermissionRefusals(() => ctx.mms.scheduled.updateJob(id, {
+      if (patch.permissionMode && !opensThreads({ ...merged, bot: undefined, threadId: checked.threadId ?? merged.threadId })) throw jobRefused(THREAD_JOB_MODE)
+      const job = ctx.mms.scheduled.updateJob(id, {
         // Turning it off alone leaves it whose it was.
         ...(patch.enabled === false && Object.keys(patch).length === 1 ? {} : { starter: starterOfCaller(ctx.connection) }),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -4977,6 +4967,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
         ...(patch.agent !== undefined ? { agent: patch.agent === null ? undefined : patch.agent } : {}),
         ...(patch.workspace !== undefined ? { workspace: patch.workspace === null ? undefined : patch.workspace } : {}),
+        ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
         ...(patch.tellMe !== undefined ? { tellMe: patch.tellMe } : {}),
         ...(patch.keys !== undefined ? { keys: patch.keys?.length ? patch.keys : undefined } : {}),
         ...(patch.threadEvent && wakesOn ? { trigger: { ...existing.trigger, threadEvent: { ...wakesOn, events: patch.threadEvent.events } } } : {}),
@@ -4990,7 +4981,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
                 }
               }
             : {})
-      }, { permissions }))
+      })
       // A draft edited by hand: Turn on reads its problems again.
       if (job?.draft) ctx.mms.automationDrafts?.recheck(id)
       return { job: job?.draft ? ctx.mms.scheduled.getJob(id) ?? job : job, jobs: ctx.mms.scheduled.listJobs() }

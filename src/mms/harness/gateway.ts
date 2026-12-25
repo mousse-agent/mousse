@@ -80,9 +80,9 @@ import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } fr
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
 import {
   effectivePermissionMode,
+  missingPermissionMode,
   normalizePermissionMode,
   supportedPermissionModes,
-  type EffectivePermissionMode,
   type PermissionLimits,
   type PermissionMode
 } from '../../shared/permissionMode'
@@ -216,11 +216,15 @@ export interface HarnessGateway {
    */
   botSandbox(instanceId: string): BotSandboxSupport | undefined
   /**
-   * The permission mode `bind` would record for a thread asking for `requested` (the mode itself, a
-   * stricter fallback with the reason, or a refusal). Reads, binds nothing; used to tell the agent
-   * about a change before the turn is admitted.
+   * Refuses (`permission_mode_unenforceable`) a mode the instance doesn't have now, read as a turn reads it. An unknown
+   * instance refuses nothing here: its turn says what is wrong with it.
    */
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void
+  /**
+   * The mode itself, or the nearest stricter one the instance has: for a mode nobody named for this model (a default, or
+   * the mode of the thread that starts a subagent). With none stricter the mode stays, and its turn is refused.
+   */
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode
   /**
    * Whether the instance can enforce `policy` now (its live caps, the model's spend facts, and
    * whether its runtime holds a bot authority), as turn admission will decide: the bot editor's
@@ -357,9 +361,8 @@ export interface BindInput {
   /** Shorthand for `policy.approvals`. */
   approvals?: RunPolicy['approvals']
   /**
-   * The permission mode the thread asks for (its own, narrowed by its lineage's ceiling). The
-   * binding records the mode the instance can enforce: this one, the nearest stricter one, or the
-   * bind is refused with `permission_mode_unenforceable`. Absent reads as the profile default.
+   * The permission mode the turn runs in: its thread's. An instance that cannot enforce exactly it is refused with
+   * `permission_mode_unenforceable`. Absent reads as the profile default.
    */
   permissionMode?: PermissionMode
   /** The turn's working directory, where project settings that limit the modes are read from. */
@@ -1386,8 +1389,7 @@ export class Harness implements HarnessGateway {
     // The attempt runs on the caps of this moment, whatever the runtime reports meanwhile.
     const caps = record ? this.recordCaps(record) : resolved.caps
     const requested = normalizePermissionMode(input.permissionMode)
-    const { effective, supported } = this.resolvePermissionMode(record, caps, requested, input.cwd ?? undefined)
-    if (effective.refused) throw harnessAppError(permissionModeRefusal(effective.reason, supported, resolved.instanceId))
+    this.refuseMissingMode(record, caps, requested, resolved.instanceId, input.cwd ?? undefined)
     const binary = record ? this.probes.get(record.instanceId)?.lastGood?.fingerprint : undefined
     // The model is fixed here: a runtime that resolves `default` itself runs the bound model on
     // dispatch, retry and recovery, whatever its listing says by then.
@@ -1401,9 +1403,8 @@ export class Harness implements HarnessGateway {
       ...input.policy,
       // A caller's own approvals policy (a definition's, a bot's) wins; otherwise Full access is the
       // agent approving its own tools and every other mode asks.
-      approvals: input.policy?.approvals ?? input.approvals ?? (effective.mode === 'full' ? 'grants' : 'ask'),
-      permissionMode: effective.mode,
-      ...(effective.mode !== requested ? { requestedPermissionMode: requested } : {}),
+      approvals: input.policy?.approvals ?? input.approvals ?? (requested === 'full' ? 'grants' : 'ask'),
+      permissionMode: requested,
       origin: input.origin ?? 'interactive'
     })
     const binding: ExecutionBinding = {
@@ -2152,21 +2153,30 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  /**
-   * The mode a turn asking for `requested` runs in on this instance: the modes it supports come from
-   * its tool control and from what limits them right now (read at this moment, never cached with the
-   * runtime facts, so an edit to the user's Claude settings applies to the next turn).
-   */
-  private resolvePermissionMode(record: InstanceRecord | undefined, caps: HarnessCaps, requested: PermissionMode, cwd?: string): { effective: EffectivePermissionMode; supported: PermissionMode[] } {
-    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
-    const supported = supportedPermissionModes(caps, limits)
-    const agent = record ? this.displayName(record) : 'This provider'
-    return { effective: effectivePermissionMode(requested, supported, { agent, ...(limits ? { limits } : {}) }), supported }
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void {
+    const record = this.modeRecord(instanceId)
+    if (record) this.refuseMissingMode(record, this.recordCaps(record), mode, record.instanceId, cwd ?? undefined)
   }
 
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode {
-    const record = this.recordOrUndefined(resolved.instanceId)
-    return this.resolvePermissionMode(record, record ? this.recordCaps(record) : resolved.caps, requested, cwd ?? undefined).effective
+  /**
+   * A model without the mode is refused, never run in another one. The modes it has come from its tool control and from
+   * what limits them right now (never cached with the runtime facts, so an edit to the user's Claude settings applies to
+   * the next turn).
+   */
+  private refuseMissingMode(record: InstanceRecord | undefined, caps: HarnessCaps, mode: PermissionMode, instanceId: string, cwd?: string): void {
+    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
+    const supported = supportedPermissionModes(caps, limits)
+    if (!supported.includes(mode))
+      throw harnessAppError(permissionModeRefusal(missingPermissionMode(record ? this.displayName(record) : 'This provider', mode, supported, limits), supported, instanceId))
+  }
+
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode {
+    const record = this.modeRecord(instanceId)
+    return record ? effectivePermissionMode(mode, supportedPermissionModes(this.recordCaps(record), this.permissionLimitsOf(record, cwd ?? undefined))).mode ?? mode : mode
+  }
+
+  private modeRecord(instanceId: string | undefined): InstanceRecord | undefined {
+    return instanceId ? this.recordOrUndefined(this.movedTarget(instanceId) ?? instanceId) : undefined
   }
 
   /** What limits the instance's permission modes right now; a runtime that reports nothing is unlimited. */
@@ -2866,7 +2876,7 @@ export class Harness implements HarnessGateway {
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
       const { toolControl, autoPermissionMode } = this.recordCaps(record)
       const limits = this.permissionLimitsOf(record)
-      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
+      const listed = { ...visible, models, instanceId, modes: supportedPermissionModes({ toolControl, autoPermissionMode }, limits), caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }
