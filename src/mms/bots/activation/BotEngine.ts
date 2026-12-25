@@ -13345,6 +13345,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async threadMessageElsewhere(node: string, botId: string, threadId: string, starter: Starter, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
     const port = this.host.otherComputersBots?.(starter)
+    const stays = port?.stays?.(node)
+    if (stays) throw stays
     const bot = port?.list().bots.find((row) => row.node === node && row.botId === botId)
     if (!port?.threadMessage || !bot) throw new OtherComputerBotRefusal('bot_not_shared', "That bot isn't shared with this computer, or its computer can't be reached from here. Nothing was sent.")
     const messageId = requestedMessageId(`thread:${threadId}`, input.requestKey)

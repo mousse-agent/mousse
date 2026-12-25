@@ -97,7 +97,13 @@ describe('what arrives at a third computer', () => {
     await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-me1 the thread', mode: 'agent', clientRequestId: `send-${++n}` })
     await heard('tell-me1')
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me1.'), { timeout: 15_000 })
-    expect(arrived).not.toContain('tell-sam1')
+    // A tag of Beta in the thread's message, passed on by its agent.
+    const chip = botTag(qualifyId(macOnPc, beta), 'Beta')
+    await laptop.dispatch('orchestrator.send', { threadId: qualifyId(pcOnLaptop, theirs), content: `${chip} tell-sam5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
+    expect((await heard('tell-sam5')).text).toContain('Start this from a thread on laptop')
+    await pc.dispatch('orchestrator.send', { threadId: mine, content: `${chip} tell-me5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
+    await vi.waitFor(() => expect(arrived).toContain('Said for tell-me5.'), { timeout: 15_000 })
+    expect(arrived).not.toMatch(/tell-sam[15]/)
   }, 60_000)
 
   it('from a bot: the owner’s message, and nothing of Sam’s', async () => {
