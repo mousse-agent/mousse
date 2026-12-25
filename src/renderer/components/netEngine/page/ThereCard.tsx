@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { ArrowUp, Info, Trash2, Unlink } from '../../../lib/icons'
-import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import { DetailsBox, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
@@ -48,6 +47,7 @@ function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereB
 /** The right side: the device, in its own shape, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({
   view,
+  mine,
   box,
   onBox,
   update,
@@ -57,6 +57,8 @@ export function ThereCard({
   onUndoSetup
 }: {
   view: DeviceView
+  /** One of the owner's own. */
+  mine: boolean
   box?: ThereBox
   onBox: (box: ThereBox | undefined) => void
   /** Update, beside a version that is behind. */
@@ -116,22 +118,7 @@ export function ThereCard({
       }
     >
       <SideName name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
-      {!phone && !unmet && <Uses view={view} />}
+      {!phone && !unmet && <Uses view={view} mine={mine} />}
     </Side>
   )
 }
-
-/** The right side of a device that isn't let in yet: only what it said about itself. */
-export const AskingDevice = ({ ask }: { ask: DeviceAsk }) => (
-  <Side id="there" label={ask.name} shape={ask.phone ? 'phone' : undefined}>
-    <SideName name={ask.name} mark={ask.kind === 'account' && <FromAccount />} sub={ask.platform ?? 'Not let in yet'} />
-    <div className="dp-said">
-      {ask.shortId && (
-        <p title="It shows the same one, so you can tell it’s yours.">
-          <span className="dp-muted">ID</span> <code>{ask.shortId}</code>
-        </p>
-      )}
-      <p className="dp-muted">{ask.kind === 'account' ? 'It signed in with your Mousse ID.' : 'It used a code or link from this computer.'}</p>
-    </div>
-  </Side>
-)

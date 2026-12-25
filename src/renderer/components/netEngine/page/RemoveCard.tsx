@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
+import { useEnds } from '../../../lib/people'
 import { ExternalLink } from '../../../lib/icons'
 import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
@@ -22,6 +23,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
   const [hosts, setHosts] = useState<Array<NetEngineRemovalHost & { grant: number }>>([])
   const [also, setAlso] = useState(true)
   const identity = !!page.status?.identity
+  const ends = useEnds(view.fromAccount ? undefined : { device: node, remove: true })
   useEffect(() => {
     if (!hand || !identity) return
     let live = true
@@ -72,6 +74,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
         {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'} To use it again, pair it
         again.
       </p>
+      {ends && <p>{ends}</p>}
       {hosts.length > 0 && (
         <label className="dp-tick">
           <Checkbox checked={also} onChange={(event) => setAlso(event.target.checked)} />
@@ -82,7 +85,7 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
         <button type="button" className="settings-btn" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(remove)}>
+        <button type="button" className="settings-btn danger-fill" disabled={page.busy || ends === undefined} onClick={deliberate(remove)}>
           Remove
         </button>
       </div>

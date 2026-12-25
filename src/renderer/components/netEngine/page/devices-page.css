@@ -63,7 +63,8 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
 
 /* Every card is this one surface. */
 .dp-surface,
-.dp-group,
+.dp .pp,
+.dp-ask,
 .dp-id,
 .dp-panel,
 .dp-remove,
@@ -76,7 +77,7 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   background: var(--dp-sheen), var(--dp-face);
 }
 
-:is(.dp-surface, .dp-group, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-remote-work, .dp-issues-list, .dp-banner, .dp-pop)::after {
+:is(.dp-surface, .pp, .dp-ask, .dp-id, .dp-panel, .dp-remove, .dp-links, .dp-remote-work, .dp-issues-list, .dp-banner, .dp-pop)::after {
   content: '';
   position: absolute;
   inset: 0;

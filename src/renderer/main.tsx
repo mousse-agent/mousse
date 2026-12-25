@@ -12,8 +12,7 @@ import { AppTooltip } from './components/AppTooltip'
 import { SpeechHost } from './speechModels/SpeechHost'
 import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
 import { EditorAskHost } from './components/EditorAskPrompt'
-import { AccountAllowHost } from './components/netEngine/AccountAllowHost'
-import { AccessAskHost } from './components/netEngine/AccessAskHost'
+import { AskHost } from './components/netEngine/AskHost'
 import { InviteAskOpener } from './components/netEngine/inviteAsks'
 import { OnboardingHost } from './components/onboarding/Onboarding'
 import { startFaceFrameStore } from './components/bots/face/faceRenderer'
@@ -75,10 +74,8 @@ function Root() {
       {profileReady && <SpeechHost />}
       {profileReady && <PhoneSpeechHost />}
       {profileReady && <EditorAskHost />}
-      {/* A computer this one uses asks to use this one too: the Allow prompt, wherever the window is (Settings too). */}
-      {profileReady && <AccessAskHost />}
-      {/* A phone on the Mousse ID account waits for Allow on this computer: the same card, wherever the window is. */}
-      {profileReady && <AccountAllowHost />}
+      {/* A phone on the Mousse ID waits for a yes, or somebody asks for more here: wherever the window is, Settings too. */}
+      {profileReady && <AskHost />}
       {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
       {profileReady && <InviteAskOpener />}
       {profileReady && <OnboardingHost />}

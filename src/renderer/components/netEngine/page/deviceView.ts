@@ -1,24 +1,19 @@
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import { linkState, type DeviceLink, type LinkState } from '../../../../shared/netEngine/deviceState'
 import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../../shared/netEngine/local'
-import type { BridgeNodePolicy } from '../../../../shared/net/local'
+import type { Level } from '../../../../shared/people'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { needsLook } from './diagnostics'
+import { levelThere } from './levelThere'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
 import { pairWays, type PairWay } from './pairWays'
 import { platformWord, shortVersion, versionStep } from './versions'
 
-/** Whether this computer can use the device. */
-export type OutSide = 'on' | 'never'
-/** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
-export type InSide = 'on' | 'blocked' | 'never'
+/** Whether one of the two can use the other. */
+export type Usable = 'on' | 'never'
 
-function outSide(there: NonNullable<DeviceAccess['there']>): OutSide {
-  const level = there.kind === 'level' ? there.level : there.kind === 'offline' || there.kind === 'reading' ? there.last : undefined
-  return level === 'none' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
-}
-
-const inSide = ({ level, kept }: DeviceAccess['here']): InSide => (level !== 'none' ? 'on' : kept ? 'blocked' : 'never')
+const outSide = (there: NonNullable<DeviceAccess['there']>): Usable =>
+  levelThere(there) === 'off' || (there.kind === 'unavailable' && there.why === 'one_way') ? 'never' : 'on'
 
 /** One device as the page shows it, worked out from its pairing every time and never stored. */
 export interface DeviceView {
@@ -43,11 +38,10 @@ export interface DeviceView {
   shortId?: string
   /** It came with the owner's Mousse ID. */
   fromAccount: boolean
-  /** Whether it can use this computer, and what for. */
-  inside: InSide
-  policy?: BridgeNodePolicy
+  /** Whether it can use this computer. What for is said by whose it is (`people.ts`). */
+  inside: Usable
   /** Whether this computer can use it; undefined for a phone, which nothing can be used on. */
-  outside?: OutSide
+  outside?: Usable
   online: boolean
   line: PairLine
   fix?: PairFix
@@ -88,7 +82,6 @@ export function engineView(
   const ways = pairWays(device, status)
   const state = linkState(device, !ways.length && !!device.waysOff?.length)
   const phone = device.deviceKind === 'phone'
-  const policy = row?.policy ?? device.routePolicy
   const version = versionOf(row, device.name, current)
   const line = pairLine(device, state, ways, { lastSeenAt: row?.lastSeenAt, now })
   const fix = pairFix(device, state, version.behind)
@@ -104,8 +97,7 @@ export function engineView(
     ...version,
     ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
-    inside: inSide(device.access.here),
-    ...(policy ? { policy } : {}),
+    inside: (device.access.here.level as Level) === 'off' ? 'never' : 'on',
     ...(device.access.there ? { outside: outSide(device.access.there) } : {}),
     online: state.kind === 'connected',
     line: fix ? { tone: 'warn', text: fix.title, detail: fix.text } : line,
@@ -157,8 +149,7 @@ export function legacyView(
     ...(platform ? { platform } : {}),
     ...versionOf(device, device.name, current),
     fromAccount: false,
-    inside: device.policy?.blocked ? 'blocked' : 'on',
-    ...(device.policy ? { policy: device.policy } : {}),
+    inside: 'on',
     ...(phone ? {} : { outside: 'on' as const }),
     online,
     line,

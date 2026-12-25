@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
+import type { PeopleView } from '../../../../shared/people'
 import type { PlatformRequestMethod } from '../../../../shared/platform'
 
 /** One request the page makes, as `platformRequest.request` takes it. */
@@ -11,6 +12,8 @@ export interface PageCall {
 /** What the page's parts share: its requests, and moving around it. */
 export interface PageApi {
   status?: NetEngineStatus
+  /** Whose the devices are; undefined until it was read. */
+  people?: PeopleView
   /** This computer's own version, and "Linux". */
   current?: string
   platform: string

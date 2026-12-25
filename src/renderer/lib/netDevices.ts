@@ -302,8 +302,12 @@ export function connectionState(device: Pick<Device, 'connection'>): DeviceConne
   return device.connection === 'connected' || device.connection === 'held' ? device.connection : 'not_connected'
 }
 
-/** The held devices, each with which side this computer is on: it made the link (`maker`) or joined through it. */
-export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'maker' | 'joiner' }> {
+/** A device that waits for Allow, and which side this computer is on: it made the link (`maker`) or joined through it. */
+export interface HeldDevice {
+  device: Device
+  side: 'maker' | 'joiner'
+}
+export function heldDevices(devices: Device[]): HeldDevice[] {
   return devices
     .filter((device) => !device.self && !device.revoked && device.connection === 'held')
     // Only a computer that joined holds the one that keeps the list.

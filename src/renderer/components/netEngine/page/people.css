@@ -1,0 +1,321 @@
+/* Whose a device is and what they may do here: the question "Whose is it?" wherever it is asked, and the people of
+   Settings → Devices, one row each. */
+
+/* ---------- The question ---------- */
+/* The question, and beside or under it the answers to it. */
+.who-box,
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.who-box > :is(p, fieldset, .who:has(.who-projects)),
+.who > :is(.who-line, .who-full, .who-projects) {
+  flex-basis: 100%;
+}
+
+.who-projects {
+  min-width: 0;
+}
+
+/* Nothing is chosen yet: no choice looks turned down. */
+:is(.who, .pp-row) .settings-seg:not(:has(.on)) button:not(:disabled) {
+  opacity: 0.85;
+}
+
+.who-line,
+.who-names,
+.who-projects-head,
+.who-actions,
+.ask-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.who-line {
+  gap: 6px 12px;
+}
+
+:is(.dp, .modal-body) .who-full {
+  margin: 0;
+  color: var(--warning);
+}
+
+.who-muted {
+  color: var(--text-secondary);
+}
+
+.settings-input.who-name,
+.settings-input.who-find {
+  width: 168px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  font-size: 12.5px;
+}
+
+.settings-input.who-find {
+  width: 120px;
+  height: 24px;
+  margin-left: auto;
+}
+
+.who-known {
+  height: 26px;
+  max-width: 100%;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who-known:hover:not(:disabled) {
+  background: var(--ui-selected-fill);
+}
+
+.who-known:focus-visible,
+.pp-who:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.who-ticks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 0 14px;
+  width: 100%;
+  /* Seven lines and a half: what is cut off says that there is more. */
+  max-height: 195px;
+  overflow-y: auto;
+}
+
+.who-projects-head {
+  width: 100%;
+}
+
+.who-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 26px;
+}
+
+.who-tick > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who-actions {
+  flex: 1 0 auto;
+  align-self: end;
+  justify-content: flex-end;
+}
+
+.who-ends {
+  margin-right: auto;
+  color: var(--text-primary);
+}
+
+/* ---------- A device that waits for a yes ---------- */
+:is(.dp, .modal-body) .ask-title {
+  margin: 0;
+  gap: 2px 8px;
+}
+
+.ask-title b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ask-title > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.ask-also {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ask-also legend {
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.dp-ask {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+}
+
+/* ---------- The people ---------- */
+.dp .pp {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.pp > li + li {
+  border-top: 1px solid var(--ui-line);
+}
+
+.pp > li.off :is(.pp-who, .dp-pills) {
+  opacity: 0.55;
+}
+
+.pp-row {
+  display: flex;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 42px;
+  padding: 5px 10px 5px 5px;
+}
+
+.pp-who {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  width: 172px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--dp-move);
+}
+
+.pp-who:hover {
+  background-color: var(--ui-hover);
+}
+
+.pp-who > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-who :is(b, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-who b {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+}
+
+.pp-who small {
+  font-size: var(--dp-tiny);
+  line-height: 15px;
+  color: var(--text-secondary);
+}
+
+.pp-who > svg {
+  flex: none;
+  color: var(--text-secondary);
+  opacity: 0;
+  transition: rotate var(--dp-move), opacity var(--dp-move);
+}
+
+.pp-who:is(:hover, :focus-visible, [aria-expanded='true']) > svg {
+  opacity: 1;
+}
+
+.pp-who[aria-expanded='true'] > svg {
+  rotate: 180deg;
+}
+
+.pp-head {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.dp .pp-head + .pp {
+  margin-top: 4px;
+}
+
+.pp-new {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-width: 0;
+}
+
+.pp-panel,
+.pp-place {
+  position: relative;
+  padding: 2px 13px 11px;
+}
+
+.pp-panel > :is(.who-projects, .who-full, .who-actions, p, ul, .dp-rules) {
+  flex: none;
+  width: 100%;
+}
+
+.pp-tools {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  right: 14px;
+}
+
+.pp-panel .dp-text {
+  margin-left: 4px;
+}
+
+.pp-move {
+  position: relative;
+}
+
+.pp-move .dp-pop {
+  width: min(372px, 84cqi);
+}
+
+.pp-move .pp-place {
+  padding: 0;
+}
+
+@container devices (max-width: 560px) {
+  .pp-row {
+    flex-wrap: wrap;
+  }
+
+  .pp-who {
+    flex: 1 1 100%;
+    width: auto;
+  }
+
+  .pp-row:has(> .pp-new) {
+    flex-wrap: nowrap;
+  }
+
+  /* Under the name, which begins after the icon. */
+  .pp-new > small {
+    padding-left: 31px;
+  }
+}

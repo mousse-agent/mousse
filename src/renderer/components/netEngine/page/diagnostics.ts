@@ -1,21 +1,23 @@
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import type { NetEngineDirectMiss } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
-import { levelName } from './accessWords'
+import { LEVEL_WORDS } from '../../../lib/people'
+import { levelThere } from './levelThere'
+import type { Level } from '../../../../shared/people'
 import type { DeviceView } from './deviceView'
 import type { PairWay } from './pairWays'
 
 /** Both ways of a device's access, each case as the page knows it (`deviceAccess`). */
 function accessLines({ there, here }: DeviceAccess): string[] {
-  const said = (level: Parameters<typeof levelName>[0] | undefined) => (level ? levelName(level) : 'not known')
+  const said = (level: Level | undefined) => (level ? LEVEL_WORDS[level] : 'not known')
   return [
     ...(there
       ? [
-          `This computer on it: ${there.kind === 'level' ? said(there.level) : there.kind === 'reading' || there.kind === 'offline' ? `${there.kind}, last ${said(there.last)}` : there.kind === 'off' ? 'no computer works there' : there.why}` +
-            (there.ask.state === 'none' ? '' : `, asked for ${levelName(there.ask.level)}: ${there.ask.state}`)
+          `This computer on it: ${there.kind === 'unavailable' ? there.why : `${there.kind === 'level' ? '' : `${there.kind}, last `}${said(levelThere(there))}`}` +
+            (there.ask.state === 'none' ? '' : `, asked for ${said(there.ask.level as Level)}: ${there.ask.state}`)
         ]
       : []),
-    `It on this computer: ${said(here.level)}${here.kept ? ` (kept: ${said(here.kept)})` : ''}`
+    `It on this computer: ${said(here.level as Level)}`
   ]
 }
 

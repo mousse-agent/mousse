@@ -7,6 +7,7 @@ import {
   type DeviceRulesCleared,
   type DeviceRuleView
 } from '../../../../shared/bridge/deviceActivity'
+import type { PersonActivityEntry } from '../../../../shared/people'
 import { formatAgo } from '../../../lib/formatAgo'
 import { Copy, X } from '../../../lib/icons'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
@@ -34,17 +35,20 @@ function Panel({ title, onClose, children }: { title: string; onClose: () => voi
 
 const REFRESH_MS = 10_000
 
-/** What the device did on this computer lately, and what it may run without asking. */
-export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: () => void }) {
+/** How an entry of the list is told (`PersonActivityEntry`): on which of the devices, and how often it was refused again. */
+type Entry = DeviceActivity['entries'][number] & Partial<PersonActivityEntry>
+
+/** What somebody's devices did on this computer lately in one line, what they did in a list, and what they may run without asking. */
+export function Activity({ person, deviceName }: { person: string; /** The device's name, where there is more than one. */ deviceName: (device: string) => string | undefined }) {
   const page = usePage()
-  const { node, name } = view
-  const [activity, setActivity] = useState<DeviceActivity | null>()
+  const [activity, setActivity] = useState<Omit<DeviceActivity, 'entries'> & { entries: Entry[] } | null>()
+  const [listed, setListed] = useState(false)
   const load = useCallback(
     () =>
       window.mousse.platformRequest
-        .request<DeviceActivity>('bridge.activity', { node })
+        .request<DeviceActivity>('bridge.activity', { person })
         .catch(() => null),
-    [node]
+    [person]
   )
   useEffect(() => {
     let live = true
@@ -58,7 +62,7 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
   }, [load])
   const clear = async (rule?: DeviceRuleView) => {
     const answer = (await page.act('bridge.clearDeviceRules', {
-      node,
+      person,
       ...(rule ? { threadId: rule.threadId, ruleId: rule.rule.id } : {})
     })) as DeviceRulesCleared | undefined
     if (answer?.rules) setActivity((held) => held && { ...held, rules: answer.rules })
@@ -67,73 +71,76 @@ export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: ()
     void openThread(threadId).then(() => {
       if (isThreadShownOrOpening(threadId)) useAppStore.getState().setSettingsOpen(false)
     })
-  const did = activity && describeDeviceActivity(activity.counts)
-  const extra = activity && [
+  if (activity === undefined) return null
+  if (!activity) return <p className="dp-muted">What was done here can’t be read right now.</p>
+  const did = describeDeviceActivity(activity.counts)
+  const extra = [
     activity.uncertain ? `${activity.uncertain} may not have finished` : '',
-    activity.refused ? `${activity.refused} refused` : ''
+    activity.refused ? `${activity.refused} refused` : '',
+    activity.reads.calls ? `${formatBytes(activity.reads.bytes)} read` : ''
   ].filter(Boolean)
+  const more = activity.entries.length > 0 || activity.rules.length > 0
   return (
-    <Panel title={`What ${name} did here`} onClose={onClose}>
-      {activity === undefined ? null : !activity ? (
-        <p className="dp-muted">This can’t be read right now.</p>
-      ) : (
-        <>
-          <p className="dp-muted">
-            {did ? `Last 7 days: ${did}` : 'It changed nothing here in the last 7 days'}
-            {extra?.length ? ` (${extra.join(', ')})` : ''}.
-          </p>
-          {activity.entries.length > 0 && (
-            <ul className="dp-activity">
-              {activity.entries.map((entry, index) => (
-                <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
-                  <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
-                  <span>
-                    {describeActivityEntry(entry)}
-                    {entry.actor === 'agent' && ' by an agent'}
-                    {entry.thread && (
-                      <>
-                        {' in '}
-                        <ThreadName id={entry.thread.id} name={entry.thread.name} onOpen={show} />
-                      </>
-                    )}
-                    {entry.project?.name && `, project ${entry.project.name}`}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {activity.reads.calls > 0 && (
-            <p className="dp-muted">
-              It read from this computer {activity.reads.calls === 1 ? 'once' : `${activity.reads.calls} times`} ({formatBytes(activity.reads.bytes)}) in the last day.
-            </p>
-          )}
-          {activity.rules.length > 0 && (
-            <div className="dp-rules">
-              <div className="dp-panel-head">
-                <b>Runs without asking</b>
-                <TextButton disabled={page.busy} title="It asks again next time" onClick={() => void clear()}>
-                  Clear all
-                </TextButton>
-              </div>
-              {activity.rules.map((rule) => (
-                <div key={`${rule.threadId}/${rule.rule.id}`} className="dp-line">
-                  <span className="dp-rule">
-                    <code>{rule.rule.summary || rule.rule.permissionKey}</code>
-                    <span className="dp-muted">
+    <>
+      <p className="dp-muted">
+        Last 7 days: {did || 'nothing changed here'}
+        {extra.length ? ` (${extra.join(', ')})` : ''}
+        {more && (
+          <TextButton onClick={() => setListed(!listed)}>
+            {listed ? 'Hide' : 'Show'}
+          </TextButton>
+        )}
+      </p>
+      {listed && activity.entries.length > 0 && (
+        <ul className="dp-activity">
+          {activity.entries.map((entry, index) => {
+            const on = entry.device && deviceName(entry.device)
+            return (
+              <li key={`${entry.at}-${entry.method}-${index}`} className={entry.kind === 'refused' ? 'refused' : undefined}>
+                <span className="dp-muted">{formatAgo(entry.at, Date.now())}</span>
+                <span>
+                  {describeActivityEntry(entry)}
+                  {entry.actor === 'agent' && ' by an agent'}
+                  {entry.thread && (
+                    <>
                       {' in '}
-                      <ThreadName id={rule.threadId} name={rule.threadName} onOpen={show} />
-                    </span>
-                  </span>
-                  <TextButton disabled={page.busy} onClick={() => void clear(rule)}>
-                    Clear
-                  </TextButton>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
+                      <ThreadName id={entry.thread.id} name={entry.thread.name} onOpen={show} />
+                    </>
+                  )}
+                  {entry.project?.name && `, project ${entry.project.name}`}
+                  {(entry.count ?? 1) > 1 && `, ${entry.count} times`}
+                  {on && <span className="dp-muted"> · {on}</span>}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
       )}
-    </Panel>
+      {listed && activity.rules.length > 0 && (
+        <div className="dp-rules">
+          <div className="dp-panel-head">
+            <b>Runs without asking</b>
+            <TextButton disabled={page.busy} title="It asks again next time" onClick={() => void clear()}>
+              Clear all
+            </TextButton>
+          </div>
+          {activity.rules.map((rule) => (
+            <div key={`${rule.threadId}/${rule.rule.id}`} className="dp-line">
+              <span className="dp-rule">
+                <code>{rule.rule.summary || rule.rule.permissionKey}</code>
+                <span className="dp-muted">
+                  {' in '}
+                  <ThreadName id={rule.threadId} name={rule.threadName} onOpen={show} />
+                </span>
+              </span>
+              <TextButton disabled={page.busy} onClick={() => void clear(rule)}>
+                Clear
+              </TextButton>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
