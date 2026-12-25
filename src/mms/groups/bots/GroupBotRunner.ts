@@ -64,6 +64,8 @@ export class GroupBotRunner {
       groups: GroupBotRunnerClient
       timers?: { once(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
       log?: (message: string) => void
+      /** Whether a bot of this computer takes messages now: not while it is paused, nor once it is deleted. */
+      answers?: (mousseBotId: string) => boolean
       /** `presence` is different now. */
       onPresence?: () => void
     }
@@ -76,13 +78,14 @@ export class GroupBotRunner {
   presence(): GroupBotPresence[] {
     return this.bound.flatMap((binding) => {
       const connected = this.connected.get(binding.groupId)
-      const gone = this.revoked.has(binding) || this.unheld.has(binding)
+      const gone = this.revoked.has(binding) || this.unheld.has(binding) || this.deps.answers?.(binding.mousseBotId) === false
       if (this.stopped || (!gone && (connected === undefined || (connected && this.unread.has(binding))))) return []
       return [{ groupId: binding.groupId, botId: binding.botId, online: !gone && !!connected }]
     })
   }
 
-  private tell() {
+  /** Tells `presence` if it is different now. Also called when a bot of this computer changed. */
+  tell(): void {
     const now = JSON.stringify(this.presence())
     if (this.stopped || now === this.told) return
     this.told = now

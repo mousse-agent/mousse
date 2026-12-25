@@ -4318,10 +4318,7 @@ export class MmsProfileServices {
 
   /** Which Group bots this computer answers for can be reached now. */
   groupBotPresence(): GroupBotPresence[] {
-    return this.groupBotRunner?.presence().map((p) => {
-      const answers = this.groupBotBindings.list().find((b) => b.groupId === p.groupId && b.botId === p.botId)
-      return { ...p, online: p.online && !!answers && this.isLocalBot(answers.mousseBotId) }
-    }) ?? []
+    return this.groupBotRunner?.presence() ?? []
   }
 
   private startGroupBotBridge(): void {
@@ -4358,8 +4355,16 @@ export class MmsProfileServices {
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.botPresence', profileId: this.profileId } }
       })
+    const answers = (botId: string) => {
+      try {
+        const bot = store.registry(botId)
+        return !!bot && !bot.deletedAt && !bot.pausedReason
+      } catch {
+        return false
+      }
+    }
     const start = () => {
-      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message), onPresence })
+      const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message), answers, onPresence })
       this.groupBotRunner = runner
       void runner.start()
       return runner
@@ -4372,7 +4377,11 @@ export class MmsProfileServices {
       // One no longer bound says nothing by itself.
       onPresence()
     })
+    // A bot paused, resumed or deleted.
+    const onBot = () => runner.tell()
+    engine.events.on('changed', onBot)
     this.platform.onDispose(() => {
+      engine.events.off('changed', onBot)
       off()
       runner.stop()
     })

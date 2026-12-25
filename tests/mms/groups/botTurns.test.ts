@@ -202,7 +202,7 @@ describe('GroupBotRunner', () => {
   })
 
   /** A runner whose retries the test fires by hand. */
-  function retried(poll: (binding: GroupBotBinding) => Promise<'ok' | 'revoked' | 'unheld'>, bound = [binding], onPresence?: () => void) {
+  function retried(poll: (binding: GroupBotBinding) => Promise<'ok' | 'revoked' | 'unheld'>, bound = [binding], onPresence?: () => void, answers?: (id: string) => boolean) {
     const waits: { fn: () => void; ms: number }[] = []
     let deliver!: (event: { reason: string; error?: string; revision?: string; channelsAdded?: string[] }) => void
     const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver): Promise<unknown> => void (deliver = fn))
@@ -214,7 +214,7 @@ describe('GroupBotRunner', () => {
       unwatch: vi.fn()
     }
     const timers = { clear: () => {}, once: (fn: () => void, ms: number) => waits.push({ fn, ms }) }
-    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => bound, groups: groups as never, timers, onPresence })
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => bound, groups: groups as never, timers, onPresence, answers })
     const next = async () => {
       waits.shift()!.fn()
       await new Promise((resolve) => setImmediate(resolve))
@@ -269,6 +269,24 @@ describe('GroupBotRunner', () => {
     expect(told.at(-1)).toEqual([false])
     r.runner.stop()
     expect(r.runner.presence()).toEqual([])
+  })
+
+  it('says a bot is offline while it is paused, though its Group stays watched', async () => {
+    const paused = new Set<string>()
+    const told: unknown[] = []
+    const other = { ...binding, botId: '9'.repeat(32), mousseBotId: 'bot-2' }
+    const r = retried(async () => 'ok', [binding, other], () => told.push(r.runner.presence().map((p) => p.online)), (id) => !paused.has(id))
+    await r.runner.start()
+    await new Promise((resolve) => setImmediate(resolve))
+    told.length = 0
+    paused.add('bot-1')
+    r.runner.tell()
+    // Another change of a bot says nothing new.
+    r.runner.tell()
+    paused.clear()
+    r.runner.tell()
+    expect(told).toEqual([[false, true], [true, true]])
+    r.runner.stop()
   })
 
   it.each([
