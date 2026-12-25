@@ -478,6 +478,18 @@ describe('phone speech jobs', () => {
         expect(fake.calls.map((call) => [call.node, call.method])).toEqual([[MAC, 'speech.options'], [MAC, 'speech.warm'], [STUDIO, 'speech.options']])
       })
 
+      it('is not tried again on a computer that came back older after it said yes', async () => {
+        const answers: Record<string, unknown> = { 'speech.options': safe }
+        const fake = routed(answers)
+        fake.setPreferences({ remoteModels: { [MAC]: { dictation: { model: { source: 'local', modelId: 'moonshine-base' }, label: 'Moonshine Base' } } } })
+        answers['speech.warm'] = () => {
+          answers['speech.options'] = { ...older, takesModel: undefined }
+          return refused('bad_request')()
+        }
+        expect(await warm(fake)).toMatchObject({ ok: false, code: 'unavailable' })
+        expect(warmed(fake)).toEqual([MAC])
+      })
+
       it('is not sent once the phone left while that computer was asked', async () => {
         const left = new AbortController()
         const fake = routed({ 'speech.options': () => { left.abort(); return safe } })

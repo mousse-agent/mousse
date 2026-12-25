@@ -671,10 +671,13 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         return await listen(io, (onWords) => route.listen(node, about, onWords))
       }
       case 'warm':
-        // On an older computer it could stop a dictation that is running there with another model.
-        if (kind === 'dictation' && (await readOffer())?.warmKeepsListening !== true) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
-        if (stop.signal.aborted) return cancelled()
-        answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
+        if (kind === 'dictation') {
+          // On an older computer it could stop a dictation that is running there with another model. One that is safe
+          // takes a named model, so it is asked once, never again without the name as an older one is (`call`).
+          if ((await readOffer())?.warmKeepsListening !== true) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
+          if (stop.signal.aborted) return cancelled()
+          answer = await route.call(node, PHONE_SPEECH_METHODS.warm, { kind, ...named }, { signal: stop.signal })
+        } else answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
         break
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
