@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
 - A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
+- Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
 - Voice chat now says the last sentence of a message as soon as the message is finished. Before, it could wait up to a second first.

@@ -185,9 +185,14 @@ function distinctCasing(term: string): boolean {
  * Writes every "sounds like" spelling of a term as the term, and a term with distinctive casing in
  * its listed casing ("posthog" → "PostHog"), on whole words only, case-insensitively. Words of a
  * phrase may be split by spaces or hyphens. Longer phrases win. Punctuation around a match stays.
- * One pass over the words, so any list size works.
+ * One pass over the words, so any list size works. `learned` terms come after `vocabulary` and replace their "sounds
+ * like" spellings only.
  */
-export function applyVocabularyReplacements(text: string, vocabulary: readonly DictationVocabularyTerm[]): string {
+export function applyVocabularyReplacements(
+  text: string,
+  vocabulary: readonly DictationVocabularyTerm[],
+  learned: readonly DictationVocabularyTerm[] = []
+): string {
   const byPhrase = new Map<string, string>()
   let longest = 0
   const add = (phrase: string, term: string): void => {
@@ -202,6 +207,7 @@ export function applyVocabularyReplacements(text: string, vocabulary: readonly D
     for (const phrase of soundsLike) add(phrase, term)
     if (distinctCasing(term)) add(term, term)
   }
+  for (const { term, soundsLike } of learned) for (const phrase of soundsLike) add(phrase, term)
   if (byPhrase.size === 0 || !text) return text
   const words = wordsOf(text)
   let out = ''

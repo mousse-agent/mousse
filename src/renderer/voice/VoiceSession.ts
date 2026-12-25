@@ -21,6 +21,7 @@ import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
+import { writeVoiceNames, writeVoiceWords } from './voiceNames'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
 
@@ -284,7 +285,7 @@ export class VoiceSession {
           // The reply stops as soon as the words are settled; what they are is decided at the pause. One with no sound yet has
           // nothing to stop.
           if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && words && interruptsReply(words.settled)) this.dropReply()
-          this.words = words
+          this.words = words && writeVoiceWords(words)
           this.publish()
         },
         onError: (error) => {
@@ -824,7 +825,8 @@ export class VoiceSession {
       // the wait goes right after them.
       const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
-        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after } : {}) })
+        // Only now, so that "wait" and "okay" are known as they were said, and with the names as they are listed at this moment.
+        await this.target.send(writeVoiceNames(words), { spoken: true, requestId: id, ...(after ? { after } : {}) })
         this.turn.apply({ type: 'saved', id })
         for (const reply of this.untilSent) {
           reply.suppressed = true
