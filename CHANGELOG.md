@@ -32,6 +32,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
 - A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
