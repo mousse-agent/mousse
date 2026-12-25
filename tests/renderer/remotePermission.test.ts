@@ -33,12 +33,12 @@ describe('reading another computer\'s composer options', () => {
     ;(globalThis as { window?: unknown }).window = { mousse: { platformRequest: { request: async () => value } } }
   }
 
-  it('carries the default mode, and nothing of a device\'s limit', async () => {
-    answer({ providers: [], defaultModel: null, permission: { defaultMode: 'full', limit: 'accept_edits' } })
+  it('carries the default mode', async () => {
+    answer({ providers: [], defaultModel: null, permission: { defaultMode: 'full' } })
     expect((await readComputerModels('nod_a' as never)).permission).toEqual({ defaultMode: 'full' })
   })
 
-  it('has none from a computer that predates them, or says something that is not a mode', async () => {
+  it('has none from a computer that says none, or something that is not a mode', async () => {
     answer({ providers: [], defaultModel: null })
     expect((await readComputerModels('nod_a' as never)).permission).toBeUndefined()
     answer({ providers: [], defaultModel: null, permission: { defaultMode: 'root' } })

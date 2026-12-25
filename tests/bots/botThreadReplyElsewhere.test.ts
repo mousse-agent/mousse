@@ -56,7 +56,6 @@ function computer(name: string): Computer {
     otherComputersBots: () => c.port,
     // Settings → Devices's name for another computer, as Bridge gives it.
     deviceName: (node) => c.names?.get(node),
-    deviceLimit: () => 'accept_edits',
     offerAccess: { open: (botId) => !c.closed.has(botId) },
     threadReply: (input) => {
       if (c.gone.has(input.threadId)) return false
@@ -66,8 +65,7 @@ function computer(name: string): Computer {
   })
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => 'full', canReach: () => true }
+    reach: { canReach: () => true }
   })
   return c
 }

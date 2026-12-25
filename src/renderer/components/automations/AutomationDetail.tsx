@@ -5,7 +5,7 @@ import type { ModelPick } from '../../../shared/modelSelection'
 import { listingServes } from '../../../shared/providerInstances'
 import { resolveModelChoice } from '../../lib/modelChoice'
 import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../shared/permissionMode'
-import { TELL_ME_LABELS, type AutomationItem, type AutomationRun } from '../../../shared/automations'
+import { pausedText, TELL_ME_LABELS, type AutomationItem, type AutomationRun } from '../../../shared/automations'
 import { TELL_ME_VALUES, type ScheduledJob, type TellMe } from '../../../shared/types'
 import { parseSimpleCron, WEEKDAY_NAMES } from '../../../shared/scheduleLabel'
 import { Select, type SelectOption } from '../ui/Select'
@@ -565,7 +565,7 @@ export function AutomationDetail({
         <FormRow label="Next">
           <span className="automation-form-value" data-testid="automation-next">
             {paused
-              ? job.resumeAt ? `Paused until ${ownedWhenText(job.resumeAt, now, owner, viewerZone)}` : item?.pausedBy === 'bot' ? `${item.pausedReason ?? 'Paused'} · the bot is paused` : job.pausedReason ? `Paused. ${job.pausedReason}` : 'Paused'
+              ? job.resumeAt ? `Paused until ${ownedWhenText(job.resumeAt, now, owner, viewerZone)}` : pausedText(item?.pausedBy ? item : { pausedReason: job.pausedReason })
               : wakesOn
                 ? events?.heldUntil ? `Held until ${ownedWhenText(events.heldUntil, now, owner, viewerZone)}` : events && !events.watching ? 'Not watching. Resume to watch again.' : `When ${threadEventText(wakesOn.number, wakesOn.events)}`
               : scheduleChanged ? 'Shown after Save' : next ? ownedWhenText(next, now, owner, viewerZone) : savedSchedule.kind === 'manual' ? manualWhen(job) : 'None'}

@@ -55,7 +55,7 @@ it('shows another device a card as it is here, "Always for this thread" with it,
   type Pending = Array<{ requestId: string; questions: Array<{ options?: Array<{ id: string }> }> }>
   const options = (pending: Pending) =>
     Object.fromEntries(pending.map((entry) => [entry.requestId, entry.questions[0]!.options!.map((option) => option.id)]))
-  const source = new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, { of: () => 'full', onChange: () => () => undefined })
+  const source = new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id)
   const watched = watchSource(source, 'laptop')
   f.mms.questions.emit('pending', { requestId: 'r-1', threadId: t.id, questions: [] })
   const told = watched.changes.find((change) => change.type === 'questions.updated')!.data as { pending: Pending }
@@ -71,7 +71,7 @@ it("says every kind of change in the thread's folder, which is watched only whil
   const { f } = await routedOwner()
   const { id } = f.mms.projects.openProject(project.path)
   const thread = f.mms.threads.createThread('Followed', id, project.path, { worktreeEnabled: false })
-  const view = new LiveView(new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), thread.id, { of: () => 'full', onChange: () => () => undefined }))
+  const view = new LiveView(new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), thread.id))
   /** The newest note of each key, as a device that is slow to take them gets them. */
   const notes = new Map<string, string[]>()
   const kinds = () => [...new Set([...notes.values()].flat())].sort()
@@ -124,7 +124,7 @@ describe('a thread opened cold', () => {
     o.f.mms.threads.mutateThreadData(t.id, () => ({ messages: all as never }))
     o.f.mms.threads.forgetThreadData(t.id)
     const backend = new MmsRemoteBackend(o.f.mms)
-    const views = new LiveViews({ source: () => ({ source: new ThreadSource(o.f.mms, backend, t.id, { of: () => 'full', onChange: () => () => undefined }) }) })
+    const views = new LiveViews({ source: () => ({ source: new ThreadSource(o.f.mms, backend, t.id) }) })
     const sent: Array<{ header: Record<string, unknown>; text: string }> = []
     let open = true
     const channel = {

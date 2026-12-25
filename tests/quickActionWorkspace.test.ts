@@ -251,12 +251,12 @@ describe('a quick action in a chat that runs on another computer', () => {
     }))
   })
 
-  it("without a pick, binds the send to that computer's default within what it lets this device have", async () => {
+  it("without a pick, binds the send to that computer's default", async () => {
     const mousse = newChatThere({})
 
     await executeQuickAction(action, 'default')
 
-    // Not this computer's Full access: the studio's, held to Accept edits for this device.
+    // Not this computer's Full access: the studio's own default.
     expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
       expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
     }))

@@ -169,6 +169,7 @@ import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
+import { fullDevices } from './netEngine/fullDevices'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { GroupService } from './groups/GroupService'
 import { GroupsMark } from './groups/groupsMark'
@@ -1139,9 +1140,7 @@ export class MmsProfileServices {
         }
       },
       schedulesChanged: () => { this.scheduled?.wake() },
-      // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
-      deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
-      deviceLevel: (node) => this.botReach?.level(node),
+      deviceReaches: (botId, node) => this.botReach?.stillReaches(botId, node),
       otherComputersBots: (starter) => this.otherComputersBots?.(starter),
       mayReach: (starter, node) => this.net.access.mayLeave(starter) || this.net.access.sameStarter(starter, node as NodeId),
       // A bot of another computer, which can't send to this computer's threads, answered a thread here that messaged it:
@@ -1372,7 +1371,7 @@ export class MmsProfileServices {
     // Before any call can make a bot: a choice left by a crash names a bot that was never made, and goes.
     if (opened) {
       try {
-        this.botPrivacy.convert(opened.store.listRegistry().map((row) => row.botId))
+        this.botPrivacy.convert(opened.store.listRegistry().map((row) => row.botId), () => fullDevices(homeDir))
         this.botPrivacy.dropBots((botId) => opened.store.registry(botId) !== undefined)
       } catch (error) {
         console.warn('private bots could not be read', error instanceof Error ? error.message : String(error))
@@ -1628,6 +1627,12 @@ export class MmsProfileServices {
     // A job whose Who is a saved agent runs it through the profile's agent library.
     this.orchestrator.setScheduledAgentRunner(this.platform.scheduledAgentRunner)
     this.scheduledStore = new ScheduledJobStore(config)
+    // Before anything else writes the jobs: a write keeps nothing of a limit this build doesn't know.
+    try {
+      this.scheduledStore.dropLimits((threadId) => this.orchestrator.threadPermissionMode(threadId))
+    } catch (error) {
+      console.warn('jobs an earlier version held to a limit could not be paused', error instanceof Error ? error.message : String(error))
+    }
     this.scheduled = new ScheduledJobService(
       {
         runIsolated: (prompt, ingress) => this.orchestrator.runIsolatedScheduledJob(prompt, ingress)
@@ -1700,11 +1705,6 @@ export class MmsProfileServices {
         notice: (jobId, jobName) => runs.notice(jobId, jobName),
         usage: ({ threadId, runId, ...usage }) => { runs.addUsage({ threadId, ...(runId ? { runId } : {}) }, usage) }
       })
-    }
-    try {
-      this.scheduledStore.dropDeviceLimits()
-    } catch (error) {
-      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
@@ -4074,11 +4074,6 @@ export class MmsProfileServices {
     // Before any turn starts.
     const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
     if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
-    try {
-      this.scheduledStore.dropModeLimits((threadId) => this.orchestrator.threadPermissionMode(threadId))
-    } catch (error) {
-      console.warn('jobs with a mode of their own beside their thread\'s could not be changed', error instanceof Error ? error.message : String(error))
-    }
     this.requests.assertAccepting()
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.

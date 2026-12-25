@@ -10,12 +10,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
 - An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
-- A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer stays private.
-- A message someone else sent, or you sent from another device, now says who it is from, also when it joined a running reply and in threads on another computer.
+- A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
+- A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
+- A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
+- A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in again, you are asked whose it is.
+- A paused automation now says why it is paused.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
 - On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.

@@ -83,24 +83,24 @@ describe('"use your threads" in the bot engine', () => {
     expect(botAppToolRefusal(offered, 'thread_read', {})).toBeUndefined()
   })
 
-  it('a chat turn another device\'s message started is held to that device\'s limit; this computer\'s own window is not', async () => {
-    await f.bots.service.chatSend({ botId, text: 'From my phone: start a thread.', clientRequestId: 'p1', from: { limit: 'ask' } })
+  it('a chat turn another device\'s message started may act on threads as one from this computer\'s window, a question in between too', async () => {
+    await f.bots.service.chatSend({ botId, text: 'From my phone: start a thread.', clientRequestId: 'p1', from: { node: `nod_${'7'.repeat(26)}` } })
     const phone = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    expect(f.bots.ownerTurn(phone.id)).toEqual({ limit: 'ask' })
+    expect(f.bots.ownerTurn(phone.id)).toEqual({})
     const turn = await start(f, phone.id)
-    // It asks, and waits at the wall; the owner's answer from this computer continues it, still held to the phone.
+    // It asks, and waits at the wall; the owner's answer from this computer continues it.
     turn.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
     await finish(f, turn.payload, 'completed', { text: 'Asked.' })
     await f.bots.service.answer(botId, cards().find((card) => card.ask?.status === 'open')!.ask!.askId, 'not_now')
     await flush()
-    expect(f.bots.ownerTurn(phone.id)).toEqual({ limit: 'ask' })
+    expect(f.bots.ownerTurn(phone.id)).toEqual({})
     await finish(f, (await start(f, phone.id, 2)).payload, 'completed', { text: 'OK.' })
 
     const desk = await chat('From the computer.', 'd1')
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({})
     await finish(f, desk.payload, 'completed', { text: 'OK.' })
 
-    // Work may act on threads, held to no other device's limit.
+    // So may work.
     const work = await run('w1')
     expect(f.bots.ownerTurn(work.id)).toEqual({})
     await finish(f, work.payload, 'completed', { text: 'Done.' })

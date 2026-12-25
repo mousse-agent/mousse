@@ -56,6 +56,10 @@ export class SqlitePeople {
   nodesOf(id: PersonId): NodeId[] {
     return [...this.byNode].filter(([, person]) => person.id === id).map(([node]) => node as NodeId)
   }
+  /** Every device somebody was named for. */
+  nodes(): NodeId[] {
+    return [...this.byNode.keys()] as NodeId[]
+  }
   /** The devices whose person may not work here. */
   belowFull(): NodeId[] {
     return [...this.byNode].filter(([, person]) => person.level !== 'full').map(([node]) => node as NodeId)

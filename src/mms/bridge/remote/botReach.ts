@@ -1,8 +1,6 @@
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { HIDDEN_BOT_NAME } from '../../../shared/bots/personal/hiddenBot'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
-import { isBotLevel, type BotLevel } from '../../../shared/net/local'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotPrivacyStore } from '../../bots/definitions/BotSwitchStore'
 
@@ -48,36 +46,14 @@ function accountDelegations(
 }
 
 /**
- * `BotReachPort.turnLimit`: the most device `node` may run a bot turn of `botId` in here now, or null once it may not
- * reach that bot at all: blocked here, gone from the account (`present`, when it can be read), or left out by its bot
- * level, or because the bot is private (`canReach`).
- */
-export function botTurnLimit(gate: {
-  blocked(node: string): boolean
-  present(): readonly string[] | undefined
-  canReach(botId: string, node: string): boolean
-  limit(node: string): PermissionMode
-}): (botId: string, node: string) => PermissionMode | null {
-  return (botId, node) => {
-    if (gate.blocked(node)) return null
-    const present = gate.present()
-    if (present && !present.includes(node)) return null
-    if (!gate.canReach(botId, node)) return null
-    return gate.limit(node)
-  }
-}
-
-/**
- * The one test of who sees which bot here from another device: `level`, what the device's person may do with bots, and
- * whether the bot is private. `devices`: the account's other devices that are not blocked here; `grant`: what the gate
- * lets one do now. Each of `changes` may fire for more than this (a connection that came or went): `onChange` is called
- * only when one of these did change.
+ * The one test of who sees which bot here from another device: `full`, whether the device's person has Full here, and
+ * whether the bot is private. `devices`: the account's other devices, when they can be read. Each of `changes` may fire
+ * for more than this (a connection that came or went): `onChange` is called only when one of these did change.
  */
 export function createBotReach(options: {
   privacy: Pick<BotPrivacyStore, 'private' | 'none' | 'standing'>
-  level(node: string): BotLevel
+  full(node: string): boolean
   devices(): readonly string[] | undefined
-  grant?(node: string): BotLevel | undefined
   changes: Array<(listener: () => void) => () => void>
 }): BotReachPort & { close(): void } {
   const listeners = new Set<() => void>()
@@ -85,7 +61,7 @@ export function createBotReach(options: {
   const standing = (): string | undefined => {
     try {
       const devices = options.devices()
-      return devices && JSON.stringify([options.privacy.standing(), devices.map((node) => [node, level(node), options.grant?.(node)])])
+      return devices && JSON.stringify([options.privacy.standing(), devices.filter(options.full)])
     } catch {
       return undefined
     }
@@ -104,19 +80,12 @@ export function createBotReach(options: {
     }
   }
   const offs = options.changes.map((subscribe) => subscribe(changed))
-  const level = (node: string): BotLevel => {
-    try {
-      const read = options.level(node)
-      return isBotLevel(read) ? read : 'off'
-    } catch {
-      return 'off'
-    }
-  }
+  const canReach = (botId: string, node: string): boolean => options.full(node) && !options.privacy.private(botId)
   return {
-    canReach: (botId, node) => level(node) !== 'off' && !options.privacy.private(botId),
-    level,
+    canReach,
+    stillReaches: (botId, node) => options.devices()?.includes(node) !== false && canReach(botId, node),
     hiddenFor: (reader) => {
-      if (reader === undefined || level(reader) === 'off') return () => true
+      if (reader === undefined || !options.full(reader)) return () => true
       return options.privacy.none() ? undefined : (botId) => options.privacy.private(botId)
     },
     onChange: (listener) => {

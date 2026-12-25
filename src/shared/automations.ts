@@ -249,7 +249,7 @@ export interface AutomationItem {
   last?: AutomationRun
   /** Recent runs, newest first. */
   runs: AutomationRun[]
-  /** The effective permission: the strictest of the automation's mode, its ceiling and its thread's. Absent for a bot, a saved agent or a watch. */
+  /** The mode it runs in: its thread's, or its own when it opens a thread for each run. Absent for a bot, a saved agent or a watch. */
   may?: PermissionMode
   /** A bot's May is its grant, shown in its chat; a saved agent's is what it may use, set in the Library. */
   mayIsGrant?: true
@@ -301,6 +301,10 @@ export interface AutomationItem {
   /** The computer that owns and runs it. */
   computer: AutomationComputer
 }
+
+/** That an automation is paused, and why when that is known. */
+export const pausedText = ({ pausedBy, pausedReason }: Pick<AutomationItem, 'pausedBy' | 'pausedReason'>): string =>
+  pausedBy === 'bot' ? `${pausedReason ?? 'Paused'} · the bot is paused` : pausedReason ? `Paused: ${pausedReason}` : 'Paused'
 
 /** A computer that owns automations: this one (`local`), or another of the person's computers (`node`). */
 export interface AutomationComputer {

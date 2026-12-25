@@ -11,8 +11,8 @@ const RECORDS_MAX = 5_000
 
 /**
  * Who sent the messages of a thread here, for whoever asks: `caller`, another computer, or without it a window of this
- * one. A turn's run says who started it; a message that joined a running turn has `run.joined_from` with its id in the run
- * log. Only names are told, and to another computer never a nickname given here.
+ * one. A turn's run says who started it, a waiting message who sent or last edited it, and one that joined a running turn
+ * has `run.joined_from` with its id in the run log. Only names are told, and to another computer never a nickname given here.
  */
 export function threadSenders(services: MmsProfileServices, threadId: string, caller?: NodeId): ThreadSenders {
   const people = services.net.openedRuntime()?.people
@@ -36,13 +36,20 @@ export function threadSenders(services: MmsProfileServices, threadId: string, ca
     const sender = typeof node === 'string' ? known.get(node as NodeId) : here
     if (sender) senders[id] = sender
   }
+  type Sent = { id: string; source: string; starter: Starter }
   const runs = store
-    .statement("SELECT run_id, source, starter FROM runs WHERE thread_id = ? AND starter != 'unknown' ORDER BY ordinal DESC LIMIT ?")
-    .all(threadId, RECORDS_MAX) as Array<{ run_id: string; source: string; starter: Starter }>
-  for (const run of runs) {
-    const node = startedBy(run)
-    if (node) add(run.run_id, node)
-    else if (here && run.starter === 'local' && (run.source === 'gui' || run.source === 'cli')) add(run.run_id, null)
+    .statement("SELECT run_id AS id, source, starter FROM runs WHERE thread_id = ? AND starter != 'unknown' ORDER BY ordinal DESC LIMIT ?")
+    .all(threadId, RECORDS_MAX) as unknown as Sent[]
+  const waiting = store
+    .statement(
+      `SELECT message_id AS id, json_extract(payload, '$.source') AS source, json_extract(payload, '$.starter') AS starter FROM queue_messages
+       WHERE thread_id = ? AND state != 'consumed' AND json_extract(payload, '$.starter') != 'unknown'`
+    )
+    .all(threadId) as unknown as Sent[]
+  for (const sent of [...runs, ...waiting]) {
+    const node = startedBy(sent as Parameters<typeof startedBy>[0])
+    if (node) add(sent.id, node)
+    else if (here && sent.starter === 'local' && (sent.source === 'gui' || sent.source === 'cli')) add(sent.id, null)
   }
   const joined = store
     .statement(

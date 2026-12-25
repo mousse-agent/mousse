@@ -65,7 +65,7 @@ describe('jobs saved with a mode or a ceiling beside their thread\'s', () => {
       { name: 'Same', threadId: 'thread-full', permissionCeiling: 'full' },
       { name: 'Looser', threadId: 'thread-ask', permissionMode: 'full', permissionCeiling: 'full' }
     ])
-    expect(store.dropModeLimits(threadMode)).toBe(4)
+    expect(store.dropLimits(threadMode)).toBe(4)
     const jobs = byName(open())
     expect(jobs.Mode).toMatchObject({ enabled: false, state: 'paused', pausedReason: "It was held to Ask before acting. Resume it to run it in its thread's mode." })
     expect(jobs.Ceiling).toMatchObject({ enabled: false, state: 'paused', pausedReason: "It was held to Auto-accept edits. Resume it to run it in its thread's mode." })
@@ -77,13 +77,31 @@ describe('jobs saved with a mode or a ceiling beside their thread\'s', () => {
     }
   })
 
+  it('pauses one a device\'s limit held too, in the same pass, and keeps the stricter mode of the threads it opens', () => {
+    const store = saved([
+      { name: 'In a thread', threadId: 'thread-full', permissionCeiling: 'ask' },
+      { name: 'Opens threads', permissionMode: 'full', permissionCeiling: 'ask' }
+    ])
+    const config = (store as unknown as { config: MousseConfigStore }).config
+    config.updateScheduledSection({ jobs: config.getScheduledSection().jobs.map((job) => ({ ...job, heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits' } })) as never })
+    expect(open().dropLimits(threadMode)).toBe(2)
+    expect(open().dropLimits(threadMode)).toBe(0)
+    const jobs = byName(open())
+    for (const job of Object.values(jobs)) {
+      expect(job).toMatchObject({ enabled: false, state: 'paused', pausedReason: expect.stringContaining('another device') })
+      expect(job).not.toHaveProperty('heldTo')
+    }
+    expect(jobs['In a thread']!.permissionMode).toBeUndefined()
+    expect(jobs['Opens threads']!.permissionMode).toBe('ask')
+  })
+
   it('keeps the strictest of them, and never more than the default for new threads, on one that opens a thread for each run', () => {
     const store = saved([
       { name: 'Ceiling', permissionMode: 'full', permissionCeiling: 'ask' },
       { name: 'Neither' },
       { name: 'Full', permissionMode: 'full', permissionCeiling: 'full' }
     ])
-    store.dropModeLimits(threadMode)
+    store.dropLimits(threadMode)
     const jobs = byName(open())
     expect(jobs.Ceiling).toMatchObject({ enabled: true, permissionMode: 'ask' })
     expect(jobs.Neither).toMatchObject({ enabled: true, permissionMode: 'accept_edits' })
@@ -92,10 +110,10 @@ describe('jobs saved with a mode or a ceiling beside their thread\'s', () => {
 
   it('does it once: a job somebody resumed stays on, and a later start changes nothing', () => {
     const store = saved([{ name: 'Mode', threadId: 'thread-full', permissionMode: 'ask', permissionCeiling: 'full' }])
-    store.dropModeLimits(threadMode)
+    store.dropLimits(threadMode)
     const [job] = store.listJobs()
     store.resumeJob(job!.id, 'local')
-    expect(open().dropModeLimits(threadMode)).toBe(0)
+    expect(open().dropLimits(threadMode)).toBe(0)
     expect(open().getJob(job!.id)).toMatchObject({ enabled: true, state: 'scheduled' })
   })
 })

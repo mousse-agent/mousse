@@ -264,7 +264,7 @@ describe('pairing one way', () => {
     expect(rowFor(owner, caller)).toMatchObject({ state: 'connected', grant: '', ways: 'out' })
     expect(device(owner, callerOnOwner)?.direction).toBe('out')
     await fabric.connect(owner, callerOnOwner)
-    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ blocked: false })
+    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ level: 'full' })
 
     // The caller heard so: its peer record goes, and the owner may still use it.
     await eventually(() => expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint))

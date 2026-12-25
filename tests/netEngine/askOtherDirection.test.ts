@@ -159,8 +159,8 @@ describe('asking for the other direction of a one-way pairing', () => {
       expect(there()).toEqual({ kind: 'level', level: 'read', isMe: false, raise: ['full'], ask: { state: 'none' } })
       expect(device(caller, ownerOnCaller)?.access.here).toEqual({ level: 'read', change: 'now', person: personHere(caller, ownerOnCaller).id })
     })
-    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ work: false })
-    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ blocked: false })
+    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ level: 'read' })
+    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ level: 'full' })
     // The owner works on the caller over the caller's own connection: it dials nothing.
     expect(dials).toEqual([])
     // Its helper knows the caller as a device to reach from now on, so a way to it can be added here too.
@@ -259,7 +259,7 @@ describe('asking for the other direction of a one-way pairing', () => {
     // The owner hears it was let in, and is served under the level saved first.
     await eventually(() => expect(rowFor(owner, caller)?.ways).toBeUndefined())
     await eventually(() => expect(owner.mms.netEngine.online(callerOnOwner)).toBe(true))
-    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ work: false })
+    expect(await accessThere(owner, callerOnOwner)).toMatchObject({ level: 'read' })
   }, 60_000)
 
   it('offers nothing to, and sends nothing to, an app without the feature', async () => {

@@ -66,21 +66,15 @@ const missing = (): never => {
 }
 
 /**
- * Whether a device's staged file for a bot goes: the bot is gone (`bots`, when known), the device no longer reaches it
- * (its level Off, the bot private), the device is blocked here, or it left the account (`present`, when
- * the account's devices can be read).
+ * Whether a device's staged file for a bot goes: the bot is gone (`bots`, when known), or the device no longer
+ * reaches it (`BotReachPort.stillReaches`).
  */
 export function stagedFileLost(where: {
   bots?: readonly string[]
   lost(botId: string, node: string): boolean
-  blocked(node: string): boolean
-  present?: readonly string[]
 }): (botId: string, node: string) => boolean {
   return (botId, node) =>
-    (where.bots !== undefined && !where.bots.includes(botId)) ||
-    where.blocked(node) ||
-    (where.present !== undefined && !where.present.includes(node)) ||
-    where.lost(botId, node)
+    (where.bots !== undefined && !where.bots.includes(botId)) || where.lost(botId, node)
 }
 
 /**

@@ -517,7 +517,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await settle()
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, work: OPUS } })
     expect(creates()[0]![1]).not.toHaveProperty('model')
-    expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop', level: 'full' })
+    expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop' })
   })
 
   it('picking this computer again clears the other computer\'s model, and asks this computer', async () => {
@@ -709,7 +709,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     expect(useBotsStore.getState().newBotSent).toBeNull()
     expect(dialog()).toBeNull()
     expect(useChatsStore.getState().activeBotId).toBe('new1')
-    expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop', level: 'full' })
+    expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop' })
   })
 
   it('confirmed after New bot was closed: the bot is listed, and nothing opens', async () => {

@@ -7,11 +7,14 @@
  * goal, a schedule, a note, a wake-up, a wait for its turn over a restart), what its agent asks of the Mac (every way
  * out an agent has), and what each has going when Sam is Off.
  */
+import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
+import type { BotStore } from '../../src/mms/bots/store/BotStore'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools'
 import { postNote } from '../../src/mms/run/mcp/appTools/threadNotes'
 import { testHarness } from '../../src/mms/run/testkit/harness'
+import { endsOf } from '../../src/mms/access/revokePerson'
 import type { Starter } from '../../src/shared/accessByPerson'
 import type { NodeId } from '../../src/shared/net'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
@@ -20,11 +23,12 @@ import { Fabric, type Computer } from '../netEngine/checks/harness'
 import { appToolRegistry, appTurn, refusalOf } from '../run/appToolsFixture'
 import { PI } from '../run/phase6Fixture'
 import { ScriptedPi } from '../run/subagentWorld'
-import { give, own } from './people'
+import { give, own, peopleOf } from './people'
 
 type Asked = Record<string, string>
 /** The end of the refusal, with the way on. */
 const REFUSED = 'Refused: '
+const NOTHING = { turns: 0, messages: 0, goals: 0, schedules: 0, terminals: 0 }
 const STAYS = 'Start this from a thread on laptop computer.'
 
 describe('the starter decides', () => {
@@ -129,6 +133,18 @@ describe('the starter decides', () => {
   }
   const note = (threadId: string, starter: Starter) =>
     postNote(pc.mms.runEngine, `note-${++calls}`, { kind: 'agent_note', senderThreadId: 'sender', senderRunId: 'run', senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'Look.', attention: 'needed' } as never, threadId, starter)
+  /** A bot with a reminder of Sam's and one of the owner's, due in an hour, and what became of each. */
+  const reminders = async (name: string) => {
+    const bots = pc.mms.personalBots!
+    const { bot } = await bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Helps.', clientRequestId: `make-${name}` })
+    const { store } = bots as unknown as { store: BotStore }
+    const ids = ([sam, 'local'] as const).map((starter) => {
+      const id = `rem_${randomUUID()}`
+      store.insertReminder({ id, botId: bot.id, dueAt: new Date(Date.now() + 3_600_000).toISOString(), text: 'Water the plants.', work: null, replyTo: null, createdAt: new Date().toISOString(), starter })
+      return id
+    })
+    return () => ids.map((id) => store.reminder(id)!.status)
+  }
   const lastRun = (threadId: string) => pc.mms.runEngine.listRuns(threadId, { limit: 1 })[0]!
 
   /** How a turn of `starter`'s begins. Each answers with the thread whose agent then tries. */
@@ -287,14 +303,17 @@ describe('the starter decides', () => {
     const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Alpha', description: 'Helps.', clientRequestId: 'make-alpha' })
     const [samJob, myJob] = ([sam, 'local'] as const).map((starter) =>
       pc.mms.botSchedules!.add(bot.id, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look around.' }, 'owner', { starter }).jobId) as [string, string]
+    const said = await reminders('Beta')
 
     give(pc, sam, 'read')
+    expect(said()).toEqual(['cancelled', 'waiting'])
     held.get(ends)!()
     await vi.waitFor(() => expect(status(ends)).toBe('interrupted'), { timeout: 15_000 })
     expect(status(stays)).toBe('running')
     expect([samJob, myJob].map((id) => scheduled.getJob(id)?.enabled)).toEqual([false, true])
     expect(ended.mock.calls).toEqual([[theirs, 'sam’s']])
     give(pc, sam, 'full')
+    expect(said()).toEqual(['cancelled', 'waiting'])
   }, 90_000)
 
   it('Off, what Sam has going ends, and nobody else’s does', async () => {
@@ -324,16 +343,23 @@ describe('the starter decides', () => {
       await from.dispatch('pty.create', { threadId: qualifyId(node, folder), agentId: `${PROJECT_SHELL_AGENT_ID}:tab-${node}` })
     const rules = vi.spyOn(orchestrator, 'clearApprovalRulesMadeBy')
 
+    // What the page says it would stop is what stops, and none of it is the owner's.
+    const going = { turns: 2, messages: 1, goals: 1, schedules: 1, terminals: 1 }
+    expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'off' } })).toEqual(going)
+    expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'full' } })).toEqual(NOTHING)
+    const said = await reminders('Gamma')
     give(pc, sam, 'off')
+    expect(said()).toEqual(['cancelled', 'waiting'])
     // This agent notices a stop only when it answers.
     for (const runId of [theirs, lastRun(both[sam]!).runId]) held.get(runId)!()
     await vi.waitFor(() => expect(status(theirs)).toBe('interrupted'), { timeout: 15_000 })
     expect(status(queued.runId!)).toBe('cancelled')
     expect(threads.getThread(both[sam]!)?.goal?.state).toBe('stopped')
     await vi.waitFor(() => expect(lastRun(both[sam]!).status).toBe('interrupted'), { timeout: 15_000 })
-    expect(scheduled.getJob(jobs.sam)?.enabled).toBe(false)
+    expect(scheduled.getJob(jobs.sam)).toMatchObject({ enabled: false, pausedReason: `${peopleOf(pc.mms).personOf(sam as NodeId).name} no longer has Full here` })
     expect(threadWakes.list(shared).map((wake) => wake.brief)).toEqual(['Mine'])
 
+    await vi.waitFor(() => expect(endsOf(pc.mms, [sam as NodeId])).toEqual(NOTHING), { timeout: 15_000 })
     expect(shells.map((shell) => shell.pty.killed)).toEqual([true, false])
     expect(new Set(rules.mock.calls.map(([node]) => node))).toEqual(new Set([sam]))
 

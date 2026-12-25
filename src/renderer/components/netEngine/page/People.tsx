@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { PeopleView, PersonDevice, PersonRow, Whose } from '../../../../shared/people'
-import { askPeople, isMe, LEVEL_WORDS, levelWords, useEnds } from '../../../lib/people'
+import { askPeople, isMe, LEVEL_WORDS, levelWords, personOf, useEnds } from '../../../lib/people'
 import { ChevronDown } from '../../../lib/icons'
 import { errorText } from '../../devices/useDaemonCall'
 import { Segmented } from '../../settings/SettingsRow'
@@ -9,7 +9,7 @@ import { DeviceIcon } from './marks'
 import { usePage } from './pageApi'
 import type { Tone } from './pairState'
 import { Dot } from './parts'
-import { PersonPanel } from './PersonPanel'
+import { PersonPanel, sameAnswer, undo } from './PersonPanel'
 import { platformWord } from './versions'
 import { NOT_ANSWERED, whoseAnswer, WhoseQuestion, type WhoseDraft } from './Whose'
 
@@ -151,7 +151,7 @@ export function PlaceBox({
   const save = async () => {
     setBusy(true)
     setError('')
-    const failed = await placeDevice(device, whose!, { node, current, people })
+    const failed = await placeDevice(device, whose!, { node, current, people, reload })
     setBusy(false)
     if (failed) return setError(failed)
     reload()
@@ -185,11 +185,13 @@ const newAgain = ({ name, level, projects }: PersonRow): Whose => ({ name, level
 async function placeDevice(
   device: Pick<PersonDevice, 'device' | 'name'>,
   whose: Whose,
-  { node, current, people }: { node?: string; current?: PersonRow; people?: PeopleView }
+  { node, current, people, reload }: { node?: string; current?: PersonRow; people?: PeopleView; reload: () => void }
 ): Promise<string | undefined> {
   const at = node ? { node } : {}
+  const holder = (view: PeopleView) => personOf(view, [device.device])
+  let placed: PersonRow | undefined
   try {
-    await askPeople('people.place', { ...at, device: device.device, whose })
+    placed = holder(await askPeople('people.place', { ...at, device: device.device, whose }))
   } catch (cause) {
     return errorText(cause)
   }
@@ -199,7 +201,20 @@ async function placeDevice(
   showToast({
     key: 'devices-change',
     message: isMe(whose as string) ? `${device.name} is yours` : `${device.name} is ${name}’s`,
-    ...(back ? { action: { label: 'Undo', run: () => void askPeople('people.place', { ...at, device: device.device, whose: back }).catch(() => undefined) } } : {})
+    ...(back
+      ? {
+          action: undo(
+            device.name,
+            at,
+            (now) => {
+              const one = holder(now)
+              return !!one && one.id === placed?.id && sameAnswer(one, placed)
+            },
+            () => askPeople('people.place', { ...at, device: device.device, whose: back }),
+            reload
+          )
+        }
+      : {})
   })
   return undefined
 }
@@ -216,7 +231,7 @@ export function WhoseAreThese({ duo, ...list }: ListProps) {
   const mine = async (device: PersonDevice) => {
     setBusy(device.device)
     setAsking(undefined)
-    const failed = await placeDevice(device, 'me', { node, people })
+    const failed = await placeDevice(device, 'me', { node, people, reload })
     setBusy(undefined)
     if (failed) showToast({ key: 'devices-change', tone: 'error', message: failed })
     reload()

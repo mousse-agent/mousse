@@ -26,13 +26,13 @@ export interface BotRouterPort {
   focus(ctx: HandlerContext, botId: string, focused: boolean): Promise<{ routed: boolean; focused: boolean }>
   /** The other computers' bots a window lists beside this computer's own (`bots.remote.list`), from what is kept here. */
   list(ctx: HandlerContext): BotSummary[]
-  /** The other computers where this one has Full bot access (New bot's "Lives on"), from what is kept here. */
+  /** The other computers where this one has Full (New bot's "Lives on"), from what is kept here. */
   computers?(ctx: HandlerContext): BotElsewhereComputer[]
   /** Every other paired computer with its online and Full-bot-access state (for transfer UI). */
   allComputers?(ctx: HandlerContext): BotComputerChoice[]
   /** Other paired computers for this computer's local bot model choices (no window context required). */
   otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess: boolean }>
-  /** Whether this computer currently has Full bot access on `node` (and it is online). */
+  /** Whether this computer currently has Full on `node` (and it is online). */
   hasFullBotAccess?(node: string): boolean
   /** Moves a personal bot from its current computer (local or remote) to `targetNode` (`'this_computer'` or a node id). */
   transfer?(ctx: HandlerContext, botId: string, targetNode: string): Promise<BotTransferResult>

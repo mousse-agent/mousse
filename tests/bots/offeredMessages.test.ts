@@ -48,7 +48,6 @@ let offers: BotSwitchStore
 /** What the PC's router learns of the Mac's `bots.chat.send` (`net.info`). */
 let macSendVersion: number
 /** Whether the Mac reaches its device here: null once the PC no longer reaches Loki there. */
-let pcLimitOnMac: 'accept_edits' | null
 /** The PC's side: whether it lists Loki, reaches the Mac, blocked it, and its copy of Loki's chat. */
 let listed: boolean
 let macOnline: boolean
@@ -62,7 +61,7 @@ const macOpen = new Set<string>()
 function computer(options: Parameters<typeof botFixture>[0] = {}): Computer {
   const c = { node: newId('node') as NodeId } as Computer
   c.f = botFixture(options)
-  c.methods = remoteBotMethods({ bots: () => c.f.bots.service, deviceLimit: () => 'accept_edits', reach: { level: () => 'use', canReach: () => true } })
+  c.methods = remoteBotMethods({ bots: () => c.f.bots.service, reach: { canReach: () => true } })
   return c
 }
 
@@ -88,14 +87,13 @@ const otherComputer = { connection: { clientType: 'bridge', id: 'bridge:n', brid
 
 beforeEach(async () => {
   macSendVersion = 3
-  pcLimitOnMac = 'accept_edits'
   listed = true
   macOnline = true
   blocked = new Set()
   copy = streamCopy
   macCalls.length = 0
   macOpen.clear()
-  mac = computer({ deviceLimit: () => pcLimitOnMac, deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined), offerAccess: { open: (botId: string) => macOpen.has(botId) } as never })
+  mac = computer({ deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined), offerAccess: { open: (botId: string) => macOpen.has(botId) } as never })
   pc = { node: newId('node') as NodeId } as Computer
   offers = new BotSwitchStore(join(mac.f.base, 'pc-bots'), BOT_OFFERS_FILE)
   pc.f = botFixture({ offerAccess: offers })

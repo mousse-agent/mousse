@@ -224,7 +224,7 @@ describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
     const shownOf = (state: { thread: unknown; messages: unknown; queue: unknown; pendingQuestions: unknown } | undefined) =>
       state && { thread: state.thread, messages: state.messages, queue: state.queue, pendingQuestions: state.pendingQuestions }
     const fresh = () =>
-      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id, { of: () => 'full', onChange: () => () => undefined }), t.callerNode) as never)
+      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id), t.callerNode) as never)
     await agree(fresh, views.map((view) => () => shownOf(view.read())), devices.map((device) => device.reader))
     for (const device of devices) device.reader.close()
   }, 60_000)

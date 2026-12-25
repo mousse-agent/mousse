@@ -118,7 +118,7 @@ function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
   return migrated
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'privacy' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'privacy' | 'deviceReaches' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })

@@ -49,9 +49,7 @@ import type {
   BridgeAccessMine,
   BridgeAccessThere,
   BridgeNodeConnection,
-  BridgeNodePolicy,
   BridgeReach,
-  BotLevel,
   EditorProbeResult,
   NetInitInput,
   NetLinkCheck,
@@ -128,7 +126,6 @@ import { systemProcessHost } from './editor/endpoint/systemHost'
 import { findSshdHelper } from './editor/endpoint/windowsHost'
 import type { EditorTunnelInfo, TunnelKind, TunnelReason } from '../../shared/net/tunnel'
 import { TUNNEL_NAMES } from '../access/reachable'
-import { DeviceLimits, limitsOf } from '../access/deviceLimits'
 import {
   EDITOR_TUNNEL_HANDLE,
   EDITOR_TUNNEL_LOCAL_CHUNK_BYTES,
@@ -173,16 +170,6 @@ import {
   type AuthorityTransferStatus,
   type GatewayNormalContext
 } from './enrollment'
-
-const policyView = (policy: ReturnType<typeof limitsOf>): BridgeNodePolicy => ({
-  blocked: policy.blocked,
-  maxPermissionMode: policy.maxPermissionMode,
-  terminal: policy.terminal,
-  editor: policy.editor,
-  bots: policy.bots,
-  agentReach: policy.agentReach,
-  work: policy.work
-})
 
 interface NetConfiguration {
   v: 1
@@ -313,8 +300,6 @@ export interface NetRuntime {
   blobs: FileBlobStore
   /** The people this computer knows, and whose each other device is (`net_person`, `net_node_person`). */
   people: SqlitePeople
-  /** For the code that still asks a device's limit (`access/deviceLimits.ts`). */
-  policy: DeviceLimits
   /** Which devices of this user's own list are connected here (`net_connections`). */
   connections: SqliteConnections
   /** The gate: whether another device may open something here. */
@@ -763,7 +748,7 @@ export class NetService {
         // An engine pairing reaches it only through `authorizeEngine` (a live owner grant).
         handle: async (_params, { caller }) => {
           const access = this.accessMine(caller)
-          const reach = isEngineCaller(caller) && !access.blocked ? await this.engineReach?.(caller.node) : undefined
+          const reach = isEngineCaller(caller) && access.level !== 'off' ? await this.engineReach?.(caller.node) : undefined
           return { ...access, ...(reach ? { reach } : {}) }
         }
       })
@@ -785,7 +770,6 @@ export class NetService {
         transfer,
         outbox: new SqliteOutbox(db),
         people,
-        policy: new DeviceLimits(people),
         connections,
         access,
         audit,
@@ -2258,7 +2242,7 @@ export class NetService {
   }
   /**
    * A device was just blocked: its subscriptions end and its running requests are asked to stop.
-   * Its next call is refused by the policy check itself; this is for what is already under way.
+   * Its next call is refused by the gate itself; this is for what is already under way.
    */
   private endBlockedNode(node: NodeId): void {
     this.state?.rpc.abortCaller(node)
@@ -2267,7 +2251,7 @@ export class NetService {
         if (session.state() === 'open' && session.peer.node === node)
           void session.endServing('forbidden').catch(() => {})
       } catch {
-        // Not authenticated yet: its first read is checked against the policy.
+        // Not authenticated yet: its first read is checked by the gate.
       }
     }
   }
@@ -2367,7 +2351,7 @@ export class NetService {
   /**
    * Why `link`'s device may not have an editor tunnel on this computer right now, or undefined. An editor
    * tunnel is shell access (an SSH login on this computer's own SSH server), so it needs everything a
-   * terminal needs and a switch of its own. Read from the live policy and roster on every open and on every
+   * terminal needs and a switch of its own. Read from the people here and the roster on every open and on every
    * change, so a tunnel never outlives its permission.
    */
   private tunnelRefusal(link: TunnelLink, kind: TunnelKind, opening: boolean): TunnelReason | undefined {
@@ -2425,46 +2409,7 @@ export class NetService {
   /** `bridge.access.mine`: what whoever has `caller` may do here now. */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const { level, id } = this.requireEnrolled().people.personOf(caller.node)
-    const full = level === 'full' && this.gatePasses(caller)('routed.orchestrator.send')
-    return {
-      v: 1,
-      level,
-      isMe: id === ME,
-      off: false,
-      blocked: level === 'off',
-      threads: level !== 'off',
-      work: full,
-      terminal: full,
-      // An engine pairing is not on v1's roster: its editor refusal is part of the engine's own authorization.
-      editor: full && (isEngineCaller(caller) || !refusalOf(() => this.deviceRefusal(caller.node))),
-      bots: this.botGrant(caller),
-      maxPermissionMode: full ? 'full' : 'ask',
-      agentReach: full ? 'all' : 'none'
-    }
-  }
-  /** What the bots feed tells the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. */
-  botGrant(caller: RpcCaller): BotLevel {
-    const rt = this.requireEnrolled()
-    try {
-      rt.rpc.authorizedMethod('bots.update', caller)
-      return 'full'
-    } catch (error) {
-      // Full, and refused: a pairing that is between two connections. That is no word on what the device may do.
-      if (isEngineCaller(caller) && rt.people.personOf(caller.node).level === 'full') throw error
-      return 'off'
-    }
-  }
-  /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
-  private gatePasses(caller: RpcCaller): (method: string) => boolean {
-    const rt = this.requireEnrolled()
-    return (method) => {
-      try {
-        rt.rpc.authorizedMethod(method, caller)
-        return true
-      } catch {
-        return false
-      }
-    }
+    return { v: 1, level, isMe: id === ME }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
   private async updateThere(params: UpdateThereParams): Promise<unknown> {
@@ -4014,8 +3959,6 @@ export class NetService {
           node.subject === rt.identity.self()!.node
             ? 'computer'
             : (rt.enrollment.nodeKind(node.subject) ?? 'unknown'),
-        // What this computer lets the device do here; the device's own limits are on that device.
-        policy: policyView(limitsOf(rt.people.personOf(node.subject), node.subject)),
         self: node.subject === rt.identity.self()!.node,
         // The device that keeps the list: it signs every device's pass and its renewals.
         keeper: node.subject === roster.authorityNode,

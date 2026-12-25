@@ -51,6 +51,13 @@ export type ReaderAttachmentSource =
   | { applet: ReaderApplet }
 
 /**
+ * The record of an answer to a question or approval, which has the command it was for in it. A dismissal has no mark of
+ * its own, nor has an answer kept before `questionAnswers` was.
+ */
+const isAnswerRecord = ({ role, content, questionAnswers }: ChatMessage): boolean =>
+  role === 'user' && (!!questionAnswers || /^\s*(?:Dismissed question: |Q: [^]*\nA: )/.test(content))
+
+/**
  * Whether the row is something a person typed or the agent answered. What Mousse notes on its own names other threads and
  * bots. A reply counts once it is finished, piece by piece: half a secret can't be told from other text.
  */
@@ -69,7 +76,8 @@ function isReadersMessage(message: ChatMessage): boolean {
     message.settleNotice ||
     message.launchedThread ||
     message.secretShare ||
-    message.ownerRelay
+    message.ownerRelay ||
+    isAnswerRecord(message)
   )
 }
 
@@ -238,6 +246,15 @@ export class ReaderView {
     const page = await this.backend.messagesBefore(threadId, before, atMost(limit))
     this.check(threadId)
     return this.page(threadId, page)
+  }
+
+  /** All that is said in the thread, oldest first. A message's place counts only what a reader gets, so none tells of another. */
+  async transcript(threadId: string): Promise<readonly ReaderMessage[]> {
+    this.check(threadId)
+    const { orchestrator, threads } = this.services
+    if (!orchestrator.hasSession(threadId)) await threads.warmThread(threadId)
+    this.check(threadId)
+    return this.page(threadId, { messages: orchestrator.visibleMessagesWithoutLoading(threadId) }).messages
   }
 
   /** Where one attachment of a message is read. Only what the message was shown with. */

@@ -943,7 +943,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // No custom coalesce/grouping — MessageList handles turn grouping internally with stable keys.
   // A message sent on another device says whose it is, or which of mine.
   const userMessages = useMemo(() => messages.reduce((count, message) => count + (message.role === 'user' && (message.turnId || message.steered) ? 1 : 0), 0), [messages])
-  const turnSenders = useTurnSenders(activeThreadId, activeThread?.node, Boolean(activeThread?.sentFrom), userMessages)
+  // One that waits says it too, by whoever edited it last.
+  const waiting = [...queue.items, ...queue.steers]
+  const turnSenders = useTurnSenders(
+    activeThreadId, activeThread?.node, Boolean(activeThread?.sentFrom) || waiting.some((item) => item.sentFrom),
+    [userMessages, ...waiting.map((item) => `${item.id} ${item.starter}`)].join()
+  )
   // Permission requests show inline in the turn that asked them, with the answer they got; agent questions keep the dialog.
   const permissionRequests = usePermissionRequests(activeThreadId, setSendError, describeAnswerOutcome, sidePanel)
   const placePermissionRequests = permissionRequests.place
@@ -1742,7 +1747,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         }
         if (!reportUnsent && !cancelled && !known && stillVisible()) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
-        // another computer that computer's default mode and this device's limit too, which the thread may run in.
+        // another computer that computer's default mode too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
         // A thread without a mode or model of its own runs on the profile's, which may have changed unheard too.
         if (refusedCode === 'thread_settings_changed') refreshSelection().catch(() => undefined)
@@ -3170,6 +3175,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         permissionRequests={permissionRequests.controls}
         turnActions={turnActions}
         queue={queue}
+        senders={turnSenders}
         beforeTurns={beforeTurns}
         startingSince={optimisticSubagentStarting ? ownSubagent?.subagent.createdAt : undefined}
         composer={(

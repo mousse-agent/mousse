@@ -14,7 +14,6 @@ import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
 import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
-import type { BridgeNodePolicy } from '../../../../src/shared/net/local'
 import { newId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
 

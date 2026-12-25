@@ -1,5 +1,5 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
-import type { BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
+import type { BridgeNodeConnection, NetAddonRecords, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { AccessThere } from '../../shared/netEngine/deviceAccess'
@@ -65,8 +65,6 @@ export interface Device {
   update?: SelfUpdateReport
   /** A route over SSH this device advertises and this computer has not approved yet. */
   sshOffer?: { endpoint: string }
-  /** What this computer lets the device do here. Absent from a daemon that predates it. */
-  policy?: BridgeNodePolicy
   /** Whether the device is connected here. Absent from a daemon that predates it, where every device is. */
   connection?: BridgeNodeConnection
   /** This computer holds the device's routes, so Connect can reach it. */
@@ -127,7 +125,6 @@ export function worksOnThreads(device: Pick<Device, 'caps'>): boolean {
   return device.caps.includes(WORKS_ON_THREADS)
 }
 
-/** The phone API is all a phone gets; computer limits do not apply to it. */
 export function isComputer(device: Pick<Device, 'kind'>): boolean {
   return device.kind !== 'phone'
 }

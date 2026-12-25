@@ -1007,7 +1007,7 @@ export class OwnerRoutes {
   }
 
   /**
-   * Throws unless `caller` may watch the browser of `threadId` here now, as its `browser.view.get` call would be checked:
+   * Throws unless `caller` may watch and use the browser of `threadId` here now, as its `browser.view.get` call would be checked:
    * the pairing and its person (`PersonAccess`), and a thread of this
    * profile this computer shares. A thread that is not (any more) is refused as gone (`stream_unknown`). Read on every
    * watch of a view's stream (`LegacyThreadBrowsers`), which carries no call of its own.
@@ -1031,11 +1031,6 @@ export class OwnerRoutes {
     const ended = (): boolean => this.options.services.ptyManager.terminalsOf(owner).some((one) => one.ptyId === subject.ptyId)
     if (!((await this.belongs('pty', subject.ptyId!, owner)) || ended()) || (subject.botId && !this.openedBy(node, subject.ptyId!)))
       throw new NetError('stream_unknown', 'This terminal is gone.')
-  }
-
-  /** Throws unless `caller` may still take and use a thread's browser here, as its `browser.view.hold` would be checked. */
-  mayUseThreadBrowser(caller: RpcContext['caller']): void {
-    this.options.rpc.authorizedMethod(routedNetMethod('browser.view.hold'), caller)
   }
 
   /**

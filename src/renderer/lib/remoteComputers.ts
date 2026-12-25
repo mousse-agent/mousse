@@ -87,8 +87,7 @@ export interface RemotePermission {
 }
 
 /**
- * What another computer's composer offers: its models, the one it would pick by default, its permission rules for this
- * device, its skills and where its threads compact.
+ * What another computer's composer offers: its models, the one it would pick by default, its default permission mode, its skills and where its threads compact.
  */
 export interface RemoteComposerOptions {
   providers: LlmProviderOption[]

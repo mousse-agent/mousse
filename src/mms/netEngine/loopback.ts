@@ -32,9 +32,8 @@ import type { SqliteBridgeAudit } from '../net/store/audit'
  * reaches a server the owner's own programs could reach on its loopback, never its network.
  *
  * **It is terminal access.** A terminal there could reach the same servers (`curl localhost:5173`), so a tunnel follows
- * the rule of a terminal: the device must be paired, connected, not blocked, hold the pairing's live grant, the owner's
- * "Work on threads" switch must be on, and the device must be allowed to work on threads and open terminals there. The
- * same check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
+ * the rule of a terminal: the device must be paired and connected, hold the pairing's live grant, and its person must have Full there. The same
+ * check runs again on every change for every live tunnel (`reconcile`), so a tunnel never outlives the right.
  *
  * **Never this computer's own loopback.** The caller's side opens nothing on its own computer: a refused, failed or
  * unsupported open rejects with a `TunnelError`, and the caller says so to the browser. A computer whose hello does not

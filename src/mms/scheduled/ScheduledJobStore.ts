@@ -259,7 +259,7 @@ function spentBotOnce(job: ScheduledJob): boolean {
   return Boolean(job.bot) && job.schedule.kind === 'once' && job.state === 'completed'
 }
 
-/** Why `dropDeviceLimits` paused a job. */
+/** Why `dropLimits` paused a job. */
 const DEVICE_LIMIT_GONE = 'It was made from another device, with a limit that no longer exists. Resume it to run it in its own mode.'
 
 function pauseFields(job: ScheduledJob, reason?: string, resumeAt?: string): Partial<ScheduledJob> {
@@ -618,50 +618,38 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Jobs from when a job could hold a run below its thread's mode, once: that field and its ceiling are dropped. One that
-   * opens a thread for each run keeps the strictest of them as the mode of those threads. One in a thread that they held
-   * to a stricter mode than the thread's is paused with why, so nothing runs in a looser mode until somebody resumes it.
-   * A job without the old fields is not touched, so this is safe to run on every start. Returns how many jobs it changed.
+   * What an earlier version held a job to and this one doesn't, once. It runs before anything else writes the jobs: a
+   * write keeps none of these fields. A job without them is not touched, so this is safe to run on every start.
+   *
+   * - A device's limit: the job is paused with a note and no end, one that was paused already too.
+   * - A mode of its own beside its thread's (`permissionMode`, `permissionCeiling`): one that opens a thread for each run
+   *   keeps the strictest of them as the mode of those threads. One in a thread that they held to a stricter mode than
+   *   the thread's is paused with why.
+   *
+   * So nothing does what it could not do before until somebody resumes it. Returns how many jobs it changed.
    */
-  dropModeLimits(threadMode: (threadId: string) => PermissionMode): number {
+  dropLimits(threadMode: (threadId: string) => PermissionMode): number {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       let changed = 0
-      for (const job of jobs as Array<ScheduledJob & { permissionCeiling?: unknown }>) {
+      for (const job of jobs as Array<ScheduledJob & { permissionCeiling?: unknown; heldTo?: unknown; bot?: { device?: unknown } }>) {
         const opens = opensThreads(job)
-        if (job.permissionCeiling === undefined && opens === (job.permissionMode !== undefined)) continue
+        const device = job.heldTo !== undefined || job.bot?.device !== undefined
+        if (!device && job.permissionCeiling === undefined && opens === (job.permissionMode !== undefined)) continue
         const held = [job.permissionMode, job.permissionCeiling].filter((mode) => mode !== undefined).map(normalizePermissionMode)
         delete job.permissionCeiling
-        if (opens) job.permissionMode = narrowPermissionMode(...held, this.defaultMode())
-        else {
-          delete job.permissionMode
-          // A job in a thread's worktree finds its thread as it runs.
-          const mode = job.threadId ? threadMode(job.threadId) : 'full'
-          const ranIn = narrowPermissionMode(...held)
-          if (held.length && !job.bot && !job.draft && job.state !== 'completed' && isStricter(ranIn, mode))
-            Object.assign(job, pauseFields(job, `It was held to ${describePermissionMode(ranIn)}. Resume it to run it in its thread's mode.`))
-        }
-        changed += 1
-      }
-      if (changed > 0) this.saveJobs(jobs)
-      return changed
-    })
-  }
-
-  /**
-   * Jobs an earlier version held to a device's limit, which is gone: the limit is dropped and one that is on is paused
-   * with a note, so nothing it could not do before runs until somebody resumes it, whose job it is then. A job without
-   * one is not touched, so this is safe to run on every start. Returns how many jobs it changed.
-   */
-  dropDeviceLimits(): number {
-    return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
-      const jobs = this.listJobs()
-      let changed = 0
-      for (const job of jobs as Array<ScheduledJob & { heldTo?: unknown; bot?: { device?: unknown } }>) {
-        if (job.heldTo === undefined && job.bot?.device === undefined) continue
         delete job.heldTo
         if (job.bot) delete job.bot.device
-        if (job.enabled) Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
+        if (opens) job.permissionMode = narrowPermissionMode(...held, this.defaultMode())
+        else delete job.permissionMode
+        if (device) {
+          if (job.enabled || job.state !== 'completed') Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
+        } else if (held.length && !opens && !job.bot && !job.draft && job.state !== 'completed') {
+          const ranIn = narrowPermissionMode(...held)
+          // A job in a thread's worktree finds its thread as it runs.
+          if (isStricter(ranIn, job.threadId ? threadMode(job.threadId) : 'full'))
+            Object.assign(job, pauseFields(job, `It was held to ${describePermissionMode(ranIn)}. Resume it to run it in its thread's mode.`))
+        }
         changed += 1
       }
       if (changed > 0) this.saveJobs(jobs)

@@ -16,8 +16,7 @@ import type { SpeechRelay, SpeechSubmitOptions } from '../../speech/SpeechRelay'
 /**
  * Speech for paired phones and other computers. Listing the choices only reads; choosing a model,
  * downloading/deleting one, updating speech settings and running a model need `chat`, like sending
- * a message with images. Deleting a model and changing speech settings are also `work` in
- * `METHOD_ACCESS`, so "Work on threads" off refuses them. Whether this computer serves speech at
+ * a message with images. Only somebody with Full may. Whether this computer serves speech at
  * all, and its vocabulary, change only on this computer. Nothing here reaches provider
  * credentials, files or settings beyond speech.
  */

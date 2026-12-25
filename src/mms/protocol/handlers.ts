@@ -136,7 +136,7 @@ import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, w
 import { isOpenActivityRow } from '../run/restartNote'
 import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_PTY_MAX_COLS, ROUTED_PTY_MAX_ROWS, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
 import { waitOnRun } from '../run/runWait'
-import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
+import { agentMessagesPage } from './agentMessagesPage'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { SUBAGENT_FORK_EXCERPT_MAX_CHARS, SUBAGENT_TAKEAWAY_MAX_CHARS, type SubagentForkRequest } from '../../shared/subagents'
@@ -599,42 +599,6 @@ function questionAnswerer(ctx: HandlerContext): Answerer {
 
 /** Messages `thread.messages` returns when the caller names no limit, and the most it will. */
 const MESSAGES_PAGE_DEFAULT = 100
-/** `thread.messages` with `index`: at most this many messages in one page (an agent's `thread_read` asks for up to 200). */
-const AGENT_MESSAGES_PAGE_MAX = 200
-
-/**
- * `thread.messages` with `index` (issue #1160): the page an agent's `thread_read` on another computer shows, built here
- * as for this computer's own agents (`messageRows`). Each message's text is cut to `textMax` characters (the first from
- * `textOffset`) and the rows stop once they pass the page's bytes, so only what the tool can return crosses. The text
- * goes as `content`, so the router names the references in it the way the reader's computer does.
- */
-async function agentMessagesPage(ctx: HandlerContext, threadId: string, p: Record<string, unknown>): Promise<unknown> {
-  if (p.before !== undefined || p.after !== undefined) throw new DomainRpcError('invalid_params', 'index pages without before or after.')
-  const index = asBoundedInt(p.index, 'index', { min: 0, max: Number.MAX_SAFE_INTEGER })
-  const limit = asOptionalBoundedInt(p.limit, 'limit', { min: 1, max: AGENT_MESSAGES_PAGE_MAX }) ?? 50
-  const textOffset = asOptionalBoundedInt(p.textOffset, 'textOffset', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? 0
-  const textMax = asOptionalBoundedInt(p.textMax, 'textMax', { min: 1, max: ROUTED_AGENT_READ.textMax }) ?? ROUTED_AGENT_READ.textMax
-  if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-  const all = ctx.mms.orchestrator.visibleMessagesWithoutLoading(threadId)
-  const problem = textOffsetProblem(all, index, textOffset)
-  if (problem) throw new DomainRpcError('invalid_params', problem)
-  const messages: Array<Record<string, unknown>> = []
-  let bytes = 0
-  let hasMore = false
-  for (const { text, ...row } of messageRows(all, { afterIndex: index, limit, textOffset, maxChars: textMax })) {
-    const shown = { ...row, content: text }
-    bytes += Buffer.byteLength(JSON.stringify(shown), 'utf8')
-    if (messages.length > 0 && bytes > ROUTED_AGENT_READ.pageBytes) {
-      hasMore = true
-      break
-    }
-    messages.push(shown)
-  }
-  if (!hasMore && messages.length === limit && messages.length > 0) {
-    hasMore = hasReadableMessage(all, (messages.at(-1)!.index as number) + 1)
-  }
-  return { messages, total: all.length, hasMore }
-}
 const MESSAGES_PAGE_MAX = 500
 /** The most messages a `thread.snapshot` with `newest` returns. */
 const SNAPSHOT_NEWEST_MAX = 2000
@@ -3614,7 +3578,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'before', 'after', 'limit', 'index', 'textOffset', 'textMax'])
       const threadId = asString(p.threadId, 'threadId', 256)
-      if (p.index !== undefined) return agentMessagesPage(ctx, threadId, p)
+      if (p.index !== undefined) {
+        if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+        return agentMessagesPage(ctx.mms.orchestrator.visibleMessagesWithoutLoading(threadId), p)
+      }
       if (p.textOffset !== undefined || p.textMax !== undefined) throw new DomainRpcError('invalid_params', 'textOffset and textMax go with index.')
       const before = asOptionalString(p.before, 256)
       const after = asOptionalString(p.after, 256)

@@ -6,7 +6,6 @@ import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
-import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from '../remote/RemoteBots'
 import type { SentVoiceAsk } from '../../run/voiceAsk'
 import type { VoiceAsk } from '../../../shared/voiceAsk'
@@ -18,7 +17,7 @@ import type { LiveSink, LiveSource } from './LiveView'
 /**
  * The bot views of one device on the bot's computer (`docs/plans/live-views.md`): the bots feed and one bot's chat. What
  * their rows say depends on who reads them, so each device has its own, and it carries only the bots the device reaches:
- * its bot level here is not Off and the bot isn't private (`BotReachPort`). No thread switch decides them.
+ * its person has Full here and the bot isn't private (`BotReachPort`). No thread switch decides them.
  */
 
 /** How another device knows what to tell of a bot, and when to take it back (`BotEngine.feedTelling`). */
@@ -51,20 +50,8 @@ export interface BotsFeedSnapshot {
   /** A phone may show this when its feed is empty. It reveals nothing about unshared bots. */
   emptyReason?: 'no_bots_shared'
   /**
-   * The reader's bot level here (Settings, Devices), so its window learns at once when it changes.
-   */
-  level?: 'use' | 'full'
-  /**
-   * The level the gate here lets the reader through now (`BotReachPort.grant`): what its window shows it may do with
-   * these bots, sent again whenever the device's grant, bot level, block or connection here changes. Every call is
-   * still checked here as it arrives. Absent while it can't be checked: the reader keeps the one it has.
-   */
-  grant?: BotLevel
-  /**
-   * This computer's model-list revision (#2412) for a reader the gate lets through at Full, which reads and sets its bots'
-   * models (`bots.model.get`): it moves when a provider here or its models change, and the feed is sent again then, so
-   * the reader reads a bot's models again whatever "Work on threads" says. Absent at Use, and while the grant can't be
-   * checked.
+   * This computer's model-list revision (#2412), for the reader, which reads and sets its bots' models
+   * (`bots.model.get`): it moves when a provider here or its models change, and the feed is sent again then.
    */
   models?: string
 }
@@ -79,7 +66,7 @@ export interface BotStreamSnapshot {
 
 /**
  * The bot's row on its own chat stream: as the feed has it, with `talk`, the usage of the provider it talks on as its
- * header rings it (and `rows` for a reader at Full, `BotTalkRow`). It goes with the row, in the full state and in each
+ * header rings it (and `rows`, `BotTalkRow`). It goes with the row, in the full state and in each
  * `bots.changed`. Absent from an older computer, which the reader's window then names.
  */
 export type BotStreamRow = BotFeedRow & { talk?: BotTalkRow }
@@ -199,7 +186,7 @@ function isPhone(services: BotStreamsServices, reader: string): boolean {
 
 /**
  * The bots feed of `reader`: the bots it reaches, with their rows, live chips, read state and telling metadata, and with
- * `models` this computer's model-list revision for a reader at Full.
+ * `models` this computer's model-list revision.
  */
 export function botsFeedSource(services: BotStreamsServices, reader: string, models?: ModelListRevisionPort): LiveSource {
   const read = (): BotsFeedSnapshot => {
@@ -210,26 +197,9 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
     const hidden = services.botReach?.hiddenFor(reader)
     const phone = isPhone(services, reader)
     const bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone, reader))
-    let level: BotsFeedSnapshot['level']
-    try {
-      const raw = services.botReach?.level(reader)
-      if (raw === 'use' || raw === 'full') level = raw
-    } catch {
-      // Not readable now: the reader keeps the level it has.
-    }
-    let grant: BotLevel | undefined
-    try {
-      const raw = services.botReach?.grant?.(reader)
-      if (isBotLevel(raw)) grant = raw
-    } catch {
-      // Not checkable now: the reader keeps the one it has.
-    }
-    // Only a reader the gate lets through at Full reads its bots' models; the revision says nothing more than that.
-    const revision = grant === 'full' ? models?.revision() : undefined
+    const revision = models?.revision()
     return {
       bots,
-      ...(level ? { level } : {}),
-      ...(grant ? { grant } : {}),
       ...(revision ? { models: revision } : {}),
       ...(!bots.length && services.botReach?.isPhone?.(reader) ? { emptyReason: 'no_bots_shared' } : {})
     }
@@ -277,10 +247,10 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
           events.on(event, poke)
           disposers.push(() => events.off(event, poke))
         }
-      // A bot made private or shown again, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves
+      // A bot made private or shown again, the reader's access or the devices on the account changed: a bot it no longer reaches leaves
       // at once, and no feed made before is sent again.
       if (services.botReach) disposers.push(services.botReach.onChange(() => sink.restart()))
-      // A provider here or its models changed: a reader at Full reads its bots' models again.
+      // A provider here or its models changed: the reader reads its bots' models again.
       if (models) disposers.push(models.onChange(poke))
       return () => {
         stopped = true
@@ -304,17 +274,9 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
   const reached = (): void => {
     if (services.botReach && !services.botReach.canReach(botId, reader)) throw new NetError('stream_unknown', 'This bot is gone.')
   }
-  /** Whether the gate here lets the reader through at Full now: only then does `talk` carry the rows' revision. */
-  const full = (): boolean => {
-    try {
-      return services.botReach?.grant?.(reader) === 'full'
-    } catch {
-      return false
-    }
-  }
   const talk = (): BotTalkRow | undefined => {
     if (!talkUsage) return undefined
-    const rows = full() ? talkUsage.rows(botId) : undefined
+    const rows = talkUsage.rows(botId)
     return { usage: talkUsage.usage(botId), ...(rows ? { rows } : {}) }
   }
   const row = (): BotStreamRow => {

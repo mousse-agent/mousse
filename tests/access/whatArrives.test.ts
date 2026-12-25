@@ -25,11 +25,14 @@ describe('what arrives at a third computer', () => {
   /** Alpha is on the PC, Beta on the Mac, Loki on the laptop. */
   let alpha: string, beta: string, loki: string
   let macThread: string
+  /** The thread on the PC that an agent on the Mac writes to. */
+  let pcThread = ''
   const told = new Map<string, Told>()
   const held = new Map<string, () => void>()
-  /** Every word an agent on the Mac was given, and one on the laptop. */
+  /** Every word an agent on the Mac was given, one on the laptop, and one in `pcThread`. */
   let arrived = ''
   let onLaptop = ''
+  let onPc = ''
   let n = 0
 
   /** The agent of every turn: it does what its message says, with the tools of its own turn. */
@@ -38,13 +41,17 @@ describe('what arrives at a third computer', () => {
     drivers: [adapterDriver(new ScriptedPi(async ({ prompt, threadId, runId }) => {
       if (mms === mac.mms) arrived += `${prompt}\n`
       if (mms === laptop.mms) onLaptop += `${prompt}\n`
+      if (mms === pc.mms && threadId === pcThread) onPc += `${prompt}\n`
       const word = /\b(tell-\w+)\b(?![\s\S]*\btell-)/.exec(prompt)?.[1]
       if (prompt.includes('Hold on.')) return new Promise<string>((resolve) => held.set(runId, () => resolve('Done.')))
       if (!word) return 'Done.'
       const asks = word.startsWith('tell-ask')
-      if (mms !== (asks ? laptop : pc).mms) return 'Done.'
+      const onMac = word.startsWith('tell-mac')
+      if (mms !== (asks ? laptop : onMac ? mac : pc).mms) return 'Done.'
       const to = prompt.includes(`${word} the bot`) ? { thread: 'bot:Beta' } : { threadId: qualifyId(macOnPc, macThread) }
       const [tool, args] = asks ? ['message_parent', { content: 'Which branch? tell-reply' }]
+        : word === 'tell-mac1' ? ['message_parent', { content: 'Which branch?' }]
+        : word === 'tell-mac2' ? ['thread_send', { threadId: qualifyId(pcOnMac, pcThread), content: 'Said from the Mac.' }]
         : word === 'tell-start' ? ['thread_create', { kind: 'thread', computer: sam, title: 'On the laptop', message: 'tell-ask1' }]
         : word === 'tell-reply' ? ['thread_send', { threadId: JSON.parse(told.get('tell-start')!.text).threadId, content: 'Use main.' }]
         : ['thread_send', { ...to, content: `Said for ${word}.` }]
@@ -135,6 +142,22 @@ describe('what arrives at a third computer', () => {
     }
     expect(laptop.mms.orchestrator.parentMessages!.waiting(pcOnLaptop)).toEqual([])
     expect(pc.mms.runEngine.listRuns(mine, { limit: 5 })).toHaveLength(2)
+  }, 60_000)
+
+  it('from a thread the owner opened on the Mac by hand: it is told to write to the PC itself, and the PC takes that', async () => {
+    own(pc, macOnPc)
+    await fabric.connect(mac, pcOnMac)
+    const { thread } = await pc.dispatch('threads.create', { node: macOnPc, name: 'By hand' })
+    const there = qualifyId(macOnPc, mac.mms.threads.listAllThreads().find((one) => one.name === 'By hand')!.id)
+    expect(thread.id).toBe(there)
+    pcThread = pc.mms.threads.createThread('Written to').id
+    const say = (content: string) => pc.dispatch('orchestrator.send', { threadId: there, content, mode: 'agent', clientRequestId: `send-${++n}` })
+    await say('tell-mac1')
+    const { text } = await heard('tell-mac1')
+    expect(text).toContain('The user opened this thread from pc computer, so no thread there started it. If you need one there, message it with thread_send.')
+    await say('tell-mac2')
+    expect(JSON.parse((await heard('tell-mac2')).text)).toMatchObject({ runId: expect.any(String) })
+    await vi.waitFor(() => expect(onPc).toContain('Said from the Mac.'), { timeout: 15_000 })
   }, 60_000)
 
   it('from a bot: the owner’s message, and nothing of Sam’s', async () => {

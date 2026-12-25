@@ -6,6 +6,7 @@ import { QueuedMessages, queuedContentWithText, splitQueuedContent } from '../..
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../../src/renderer/components/ComposerNotice'
 import { QUEUE_DRAFT_MOVED_NOTICE, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import type { TurnSenders } from '../../src/renderer/chat/adapters/mousseToUI'
 import { withPendingSteers } from '../../src/renderer/lib/pendingSteers'
 import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
@@ -25,7 +26,7 @@ let api: { list: ReturnType<typeof vi.fn>; edit: ReturnType<typeof vi.fn>; reord
 let toComposer: ReturnType<typeof vi.fn>
 
 /** The queue as the chat renders it: in the conversation, with its errors and notes in the composer's notice slot. */
-function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false }: { hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
+function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, senders }: { senders?: TurnSenders; hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
   const thread = useThreadQueue({ threadId: 't1', hold, onDraftToComposer: toComposer, lastPromptId, lastPromptQueueItemId, turnSettingUp })
   // The reply's steered messages, as the conversation shows them: the transcript with the turn's waiting steers.
   const transcript = useAppStore((state) => state.messages)
@@ -38,7 +39,7 @@ function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, 
     createElement(ComposerNoticeSlot),
     // The transcript's prompt of the turn now starting, before it is saved.
     thread.opening && createElement('p', { className: 'opening-prompt', 'data-opening-id': thread.opening.id }, thread.opening.content),
-    createElement(QueuedMessages, { queue: thread }))
+    createElement(QueuedMessages, { queue: thread, senders }))
 }
 
 beforeEach(async () => {
@@ -616,6 +617,12 @@ describe('a change that answers after the thread changed', () => {
     await act(async () => { answer.reject(new Error('nope')) })
     expect(ids()).toEqual(['x'])
     expect(host.querySelector('.composer-notice')).toBeNull()
+  })
+
+  it('says who sent a message that waits, as a sent one does', async () => {
+    await show([queued('theirs', 'From Sam'), queued('mine', 'Mine')])
+    act(() => root.render(createElement(ComposerNoticeProvider, null, createElement(Chat, { senders: { theirs: { device: "Sam's laptop", person: 'Sam' } } }))))
+    expect(rows().map((item) => item.querySelector('.chat-user-sent-from')?.textContent)).toEqual(['from Sam', undefined])
   })
 
   it('keeps an unsaved edit open with its draft across a switch to another thread and back', async () => {

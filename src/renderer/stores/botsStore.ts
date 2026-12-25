@@ -819,7 +819,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner !== epoch) return null
         // Made on another computer: it lives there, where this computer has Full.
         const there = input.node ? get().remoteComputers.find((computer) => computer.node === input.node) : undefined
-        const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer', level: 'full' } } : made
+        const bot: BotSummary = input.node && !made.lives ? { ...made, lives: { node: input.node, name: there?.name ?? again?.where ?? 'the other computer' } } : made
         pendingCreate = undefined
         created.add(bot.id)
         // Read before the dialog can close: only the New bot it was sent from, if still open, is handed it, and only App's

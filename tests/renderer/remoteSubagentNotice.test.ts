@@ -11,7 +11,7 @@ const shown = (runsOn: ThreadRunsOn) => renderToStaticMarkup(createElement(Remot
 describe('the line above the composer of a subagent on another computer', () => {
   const on: ThreadRunsOn = { node: 'n1', computerName: 'Laptop', ref: 'n1:t1' }
 
-  it('says where it runs and opens its thread there', () => {
+  it('says where it runs', () => {
     expect(shown(on)).toBe('This subagent runs on Laptop. Open its thread there to follow it or write to it.')
   })
 })

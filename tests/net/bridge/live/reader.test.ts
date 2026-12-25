@@ -53,7 +53,7 @@ const thread = (id: string, fields: Partial<Thread>): Thread =>
   )
 const project = (id: string, name: string, order: number): Project =>
   full({ id, name, order }, ['path', 'createdAt', 'pinnedAt', 'repositoryOrigin', 'repositories', 'threadDefaults', 'newThread', 'iconPath', 'checkoutOf'])
-const NO_NOTICE = { kind: undefined, hidden: undefined, error: undefined, subagentNotice: undefined, backgroundNotice: undefined, settleNotice: undefined, launchedThread: undefined, secretShare: undefined, ownerRelay: undefined }
+const NO_NOTICE = { kind: undefined, hidden: undefined, error: undefined, subagentNotice: undefined, backgroundNotice: undefined, settleNotice: undefined, launchedThread: undefined, secretShare: undefined, ownerRelay: undefined, questionAnswers: undefined }
 const message = (id: string, minute: number, fields: Partial<ChatMessage>): ChatMessage =>
   full(
     { ...NO_NOTICE, origin: undefined, images: undefined, handedFiles: undefined, presentationParts: undefined, streaming: undefined, incomplete: undefined, id, role: 'user', timestamp: at(minute), ...fields },

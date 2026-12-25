@@ -483,6 +483,31 @@ describe('work an agent sends a thread that is writing a reply', () => {
     expect(w.workerPrompts()).toEqual(['first'])
   })
 
+  it('a message and a note an earlier version held for a thread that may do more go nowhere on Continue, and their sender is told', async () => {
+    const w = await world({ boss: 'ask', worker: 'ask' })
+    const run = await w.bossTurn(async (tool, runId) => {
+      spendChain(w.d.engine, `chain:${runId}`, w.boss, w.worker)
+      await tool('thread_send', { threadId: w.worker, content: 'past the limit' })
+    })
+    const chainId = `chain:${run}`
+    const note = (from: 'sibling' | 'subagent') => w.d.engine.chains.admit({
+      chainId, senderThreadId: w.boss, senderRunId: run, targetThreadId: w.worker, kind: 'note', requestKey: `note-${from}`,
+      payload: { kind: 'agent_note', senderThreadId: w.boss, senderRunId: run, senderTitle: null, senderAccess: 'agent', from, text: `from a ${from}`, attention: 'needed' }
+    })
+    note('sibling')
+    note('subagent')
+    expect(w.d.engine.chains.heldFor(chainId)).toHaveLength(3)
+    // Until this version it was let through, and held, whatever the thread's mode.
+    w.d.store.updateThreadMeta(w.worker, { permissionMode: 'full' })
+    // A subagent's note to the thread that started it is a report, and arrives.
+    expect(await w.d.orch.answerChainHold(w.boss, chainId, 'continue')).toMatchObject({ sent: 1, failed: 2 })
+    await w.idle()
+    expect(w.workerPrompts()).toEqual([expect.stringContaining('from a subagent')])
+    expect(w.workerPrompts()[0]).not.toMatch(/past the limit|from a sibling/)
+    const told = w.d.engine.inbox.listForThread(w.boss).map((row) => JSON.stringify(row.payload)).filter((text) => text.includes('That thread may do more than this one.'))
+    expect(told).toHaveLength(2)
+  })
+
   it('counts a joined message once in the sender\'s chain, a retry included', async () => {
     const w = await world()
     await w.working()

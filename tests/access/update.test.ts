@@ -3,6 +3,7 @@
  * have and devices of both networks, becomes one of step 3 in one transaction, and nobody may do more after it than
  * before. `fixtures/net-step-2.sql` is the old layout, kept as it was.
  */
+import { generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +14,7 @@ import { systemClock } from '../../src/mms/net/clock'
 import { SqliteBridgeAudit } from '../../src/mms/net/store/audit'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { isUnplaced, SqlitePeople } from '../../src/mms/net/store/people'
+import { fullDevices } from '../../src/mms/netEngine/fullDevices'
 import { DeviceRegistry } from '../../src/mms/netEngine/store'
 import { newId, type NodeId } from '../../src/shared/net'
 
@@ -109,6 +111,25 @@ it('goes by the kind of a device without switches of its own, and turns all off 
         : { phone: 'full', computer: 'read', oldPhone: 'full', oldComputer: 'read', full: 'full' }
     )
   }
+})
+
+it('says which devices have Full, before the update and after it, by the ids the lists of devices know them by', () => {
+  const before = old()
+  const [laptop, phone, noBots, reader, gone] = [before.pair('engine'), before.pair('net', { phone: true }), before.pair('engine'), before.pair('engine'), before.pair('engine', { state: 'removed' })]
+  for (const node of [laptop, gone]) before.switches(node, { mode: 'full' })
+  before.switches(noBots, { mode: 'full', bots: 'off' })
+  before.switches(reader, { mode: 'auto' })
+  const endpoint = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex')
+  before.db.prepare('UPDATE net_engine_peers SET endpoint=? WHERE local_id=?').run(endpoint, laptop)
+  const known = [[laptop, DeviceRegistry.keyOf(endpoint)], [phone]]
+  expect(new Set(fullDevices(before.home))).toEqual(new Set([...known, []]))
+  // Read only: the update is still to come, and finds everything.
+  const { net, people } = before.update()
+  expect(people.personOf(laptop).level).toBe('full')
+  net.close()
+  // Nothing says any more whose bots were switched off.
+  expect(new Set(fullDevices(before.home))).toEqual(new Set([...known, [noBots]]))
+  expect(fullDevices(join(before.home, 'nowhere'))).toEqual([])
 })
 
 it('knows nobody of a device that is not paired: back, it is asked about anew', () => {

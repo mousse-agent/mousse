@@ -10,7 +10,7 @@ import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_METHODS, REMOTE_BOT_METHOD_NAMES, localBotMethods, type BotMethod } from '../../src/shared/bots/personal/methodTable'
 import { READS, REACHABLE } from '../../src/mms/access/reachable'
 
-const rows = BOT_METHODS as Record<BotMethod, { level: string; local?: object; remote?: object }>
+const rows = BOT_METHODS as Record<BotMethod, { local?: object; remote?: object }>
 
 /** What one local registration registers, on its own registry. */
 function registered(register: (domains: DomainHandlerRegistry) => void): string[] {
@@ -37,110 +37,5 @@ describe('the bot method table', () => {
     }
     // No bot method is reachable without being offered remotely, and a row only this computer serves offers nothing.
     expect([...REACHABLE.engine, ...REACHABLE.net].filter((name) => name in rows && !rows[name as BotMethod].remote)).toEqual([])
-    expect((Object.keys(rows) as BotMethod[]).filter((name) => rows[name].level === 'local' && rows[name].remote)).toEqual([])
-  })
-
-  it('lets a Use device chat, answer, stop and read, and keeps every other remote action for Full', () => {
-    expect(Object.fromEntries(REMOTE_BOT_METHOD_NAMES.map((name) => [name, rows[name].level]))).toEqual({
-      'bots.get': 'use',
-      'bots.browser.get': 'use',
-      'bots.browser.hold': 'full',
-      'bots.browser.resume': 'full',
-      'bots.browser.send': 'full',
-      // Showing another tab in its own view; Close asks for Full in the row itself.
-      'bots.browser.tab': 'use',
-      'bots.chat.list': 'use',
-      'bots.chat.attachment': 'use',
-      'bots.chat.file': 'use',
-      // One folder of the files folder: the names of the files `bots.chat.file` already reads at Use.
-      'bots.files.list': 'use',
-      'bots.stage': 'use',
-      // A message's files sent with it: part of chatting with the bot.
-      'bots.send.open': 'use',
-      'bots.applets.get': 'use',
-      'bots.applets.state.get': 'use',
-      'bots.applets.state.save': 'use',
-      'bots.memory.list': 'use',
-      'bots.chat.send': 'use',
-      // What became of an offer the bot made for the calling computer: about its chat, as chat is.
-      'bots.offers.outcome': 'use',
-      // A message from a bot of the owner's on the calling computer: a message to the bot, as chat is.
-      'bots.botMessage.send': 'use',
-      'bots.botMessage.news': 'use',
-      'bots.botMessage.outbox': 'use',
-      'bots.botMessage.outboxOutcome': 'use',
-      // A message another computer carries between two bots it reaches: a message to the bot, as chat is.
-      'bots.botMessage.carry': 'use',
-      'bots.threadMessage.send': 'use',
-      'bots.chat.stop': 'use',
-      'bots.work.stop': 'use',
-      'bots.chat.markRead': 'use',
-      'bots.chat.typing': 'use',
-      // What the owner did not hear of the bot's reply in voice chat: about its chat, as chat is.
-      'bots.chat.heard': 'use',
-      'bots.chat.voiceAnswer': 'use',
-      'bots.questions.answer': 'use',
-      'bots.questions.skip': 'use',
-      'bots.reminders.snooze': 'use',
-      // A reaction is the owner's feeling about a message: it grants nothing.
-      'bots.chat.react': 'use',
-      'bots.settings.undo': 'use',
-      // A picture from the web a message shows: reading the chat.
-      'bots.chat.webPicture': 'use',
-      'bots.actions.answer': 'use',
-      // Continue sends only what the bot already sent: it grants nothing.
-      'bots.chainHold.answer': 'use',
-      // `/secform` in the bot's chat: what the owner gives the bot to use, from a person's window only.
-      'bots.secrets.share': 'use',
-      'bots.secrets.list': 'use',
-      'bots.secrets.revoke': 'use',
-      'bots.secrets.requests.list': 'use',
-      'bots.secrets.requests.answer': 'use',
-      'bots.secrets.requests.useSaved': 'use',
-      'bots.secrets.requests.decline': 'use',
-      'bots.asks.answer': 'full',
-      'bots.personal.pause': 'full',
-      'bots.personal.resume': 'full',
-      'bots.create': 'full',
-      'bots.update': 'full',
-      // Setting a bot up from another computer (About, Runs on, Devices, Delete): Full only.
-      'bots.delete': 'full',
-      'bots.model.get': 'full',
-      'bots.model.choices': 'full',
-      'bots.model.setSlots': 'full',
-      'bots.model.setImage': 'full',
-      'bots.private.set': 'full',
-      // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule: Full only.
-      'bots.chat.clear': 'full',
-      'bots.memory.wipe': 'full',
-      'bots.reset': 'full',
-      // About → System instructions: setting the bot up, from a person's window only.
-      'bots.systemInstructions.get': 'full',
-      'bots.systemInstructions.set': 'full',
-      // About → Sandbox: setting the bot up; changes from a person's window only.
-      'bots.sandbox.get': 'full',
-      'bots.sandbox.set': 'full',
-      'bots.fileAccess.get': 'full',
-      'bots.fileAccess.set': 'full',
-      'bots.sandbox.install': 'full',
-      'bots.sandbox.launch': 'full',
-      'bots.sandbox.forward': 'full',
-      'bots.model.setCustom': 'full',
-      'bots.schedules.add': 'full',
-      'bots.reminders.cancel': 'full',
-      'bots.reminders.restore': 'full',
-      'bots.schedules.remove': 'full',
-      'bots.schedules.setPaused': 'full',
-      'bots.permissions.set': 'full',
-      'bots.permissions.revoke': 'full',
-      'bots.memory.forget': 'full',
-      'bots.memory.edit': 'full',
-      'bots.memory.export': 'full',
-      // Moving a bot between computers: Full only on both source and destination.
-      'bots.transfer.prepare': 'full',
-      'bots.transfer.read': 'full',
-      'bots.transfer.finalize': 'full',
-      'bots.transfer.import': 'full'
-    })
   })
 })

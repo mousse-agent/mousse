@@ -146,7 +146,6 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
   const modelNode = targetNodes.length === 1 ? targetNodes[0] as NodeId | undefined : undefined
   const modelOptions = useProjectModelOptions(targets)
   const nameId = useId()
-
   useEffect(() => {
     if (!project || project.repositories !== undefined) return
     let live = true

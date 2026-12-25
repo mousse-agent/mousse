@@ -4052,7 +4052,7 @@ export class OrchestratorService extends EventEmitter {
       exit: () => this.workExit,
       starterOf: (runId) => engine.store.starterOf(runId),
       mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
-        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey, record.permissionMode) === true,
+        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey) === true,
       launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
@@ -7390,10 +7390,13 @@ export class OrchestratorService extends EventEmitter {
           } else {
             // Its sender is on another computer, and the thread may be gone since it was held.
             if (fromStartedThread(current.requestKey) && !this.takesNotes(current.targetThreadId)) throw new Error('The thread is deleted or archived.')
+            const note = current.payload as AgentNotePayload
+            // Held by an earlier version, which let it through: it starts a turn, as a message does.
+            if (!fromStartedThread(current.requestKey) && note.from !== 'subagent' && isStricter(this.runPermissionMode(note.senderRunId), this.threadPermissionMode(current.targetThreadId)))
+              throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD)
             engine.store.db.transaction(() => {
               if (!chains.settleHold(current.holdId, 'continued')) return
               chains.count(chainId)
-              const note = current.payload as AgentNotePayload
               postNote(engine, current.requestKey, note, current.targetThreadId, engine.store.starterOf(note.senderRunId))
             })
             // An idle thread wakes for it now, as for a note its sender posted, not at the reconciler's next pass.

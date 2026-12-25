@@ -20,10 +20,9 @@ import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bri
 import { isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { botGate } from '../../../access/botGate'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
-import type { BotLevel } from '../../../../src/shared/net/local'
+import type { Level } from '../../../../src/shared/people'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'
@@ -149,7 +148,7 @@ describe('what a phone sees of a bot', () => {
     const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
     const far = qualifyId(newId('node'), 'far')
     const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads', threads: [thread('here', 'Here'), { ...thread(far, 'There'), computer: 'Studio', computerKey: 'ab'.repeat(32) }] } as BotSummary
-    const reach = { canReach: () => true, level: () => 'use' as const, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
+    const reach = { canReach: () => true, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
     const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
     const ids = (bot: { threads?: BotLaunchedThread[] }) => bot.threads?.map((listed) => listed.threadId)
     const methods = remoteBotMethods({ bots: () => ({ get: () => ({ summary }), pause: () => ({ bot: summary }) }) as unknown as RemoteBotsPort, reach })
@@ -267,9 +266,9 @@ describe('bot methods on a real bot', () => {
   })
 })
 
-describe('the bot level of the calling device', () => {
+describe('the level of whoever has the calling device', () => {
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
-  const refusals = (level: BotLevel): Record<string, string[]> => {
+  const refusals = (level: Level): Record<string, string[]> => {
     const gate = botGate(() => level)
     const found: Record<string, string[]> = {}
     for (const name of names)
@@ -290,34 +289,8 @@ describe('the bot level of the calling device', () => {
   it("a kept command's card answered where it is no longer kept is a plain refusal, never an uncertain outcome", async () => {
     const gone = Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
     const port = new Proxy({}, { get: (_target, key) => (key === 'sandboxLaunch' ? () => Promise.reject(gone) : key === 'then' ? undefined : () => ({})) }) as RemoteBotsPort
-    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => 'full', canReach: () => true } })
+    const methods = remoteBotMethods({ bots: () => port, reach: { canReach: () => true } })
     await expect(call(methods, 'bots.sandbox.launch', { botId: BOT, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'launch_gone' } })
-  })
-})
-
-describe('Full bot access never widens thread access', () => {
-  let f: BotFixture
-  let botId: string
-  beforeEach(async () => {
-    f = botFixture()
-    botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
-  })
-  afterEach(() => f.close())
-  const at = (limit: PermissionMode) =>
-    remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => limit, reach: { level: () => 'full', canReach: () => true } })
-
-  it('a Full device whose thread ceiling is below Full access cannot Allow "use your threads"', async () => {
-    await f.bots.service.chatSend({ botId, text: 'Start a thread', clientRequestId: 'ceiling-1' })
-    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked me to start one.' })
-    await finish(f, payload, 'completed', { text: 'May I?' })
-    const card = chatOf(f, botId).at(-1)!.ask!
-    const allow = { botId, askId: card.askId, answer: 'allow' }
-    expect(await refused(() => call(at('auto'), 'bots.asks.answer', allow))).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.' })
-    expect(f.store.activeGrant(botId)!.manifest.appTools).not.toContain('threads')
-    const answered = (await call(at('full'), 'bots.asks.answer', allow)) as { message: BotChatMessage }
-    expect(answered.message.ask).toMatchObject({ askId: card.askId, status: 'allowed' })
   })
 })
 

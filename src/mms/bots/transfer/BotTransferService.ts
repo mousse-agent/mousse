@@ -26,7 +26,7 @@ import {
   type BotModelSlots
 } from '../../../shared/bots/personal/definition'
 import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
-import { BOT_THREADS_PERMISSION, botGrantTool, canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
 import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
 import {
@@ -50,7 +50,6 @@ import {
   type BotTransferReadChunk,
   type BotTransferScheduleRow
 } from '../../../shared/bots/personal/transfer'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { Starter } from '../../../shared/accessByPerson'
@@ -290,12 +289,6 @@ function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number
     // Keep original string if not JSON.
   }
   return rawValue
-}
-
-function manifestNeedsFullAccess(manifest: BotManifest): boolean {
-  if (manifest.fullTrust === true) return true
-  const tools = manifest.tools ?? []
-  return tools.some((tool) => botGrantTool(tool) === BOT_THREADS_PERMISSION)
 }
 
 function restampPick(
@@ -892,15 +885,14 @@ export class BotTransferService {
 
     const ownerAsks = store.all('SELECT * FROM bot_owner_asks WHERE bot_id = ?', botId).map((row) => ({
       ask: String(row.ask_id), messageId: String(row.message_id), ordinal: Number(row.ordinal),
-      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at),
-      limit: typeof row.permission_limit === 'string' ? row.permission_limit : null
+      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at)
     }))
     const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all(
       "SELECT l.*, a.status AS work_status FROM bot_owner_ask_launches l LEFT JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ?", botId
     ).map((row) => ({
       ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
       callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
-      key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
+      key: String(row.request_key), destination: String(row.destination),
       // A continuation, a recovery or a handoff leaves as `transferred`, whatever its state here: an older build reads every
       // row as a launch, and must never take a refused continuation for a refused launch it may start again.
       state: ownerAskOperationOf(row.payload_json) === undefined && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
@@ -1079,7 +1071,6 @@ export class BotTransferService {
       bundleSha256: string
       fileCount: number
       private?: true
-      callerLimit?: PermissionMode
     }
   ): Promise<BotTransferImportResult> {
     this.sweep()
@@ -1119,18 +1110,6 @@ export class BotTransferService {
       }
       if (statSync(staged.fullPath).size !== file.size || sha256OfFile(staged.fullPath) !== file.sha256) {
         throw new BotTransferError('transfer_corrupt', `${file.path} failed verification. Try moving the bot again.`)
-      }
-    }
-
-    // Full bot access never widens thread access: a remote caller below Full access cannot import a bot with
-    // Allow everything or Use your threads.
-    if (input.callerLimit !== undefined && input.callerLimit !== 'full') {
-      // Every grant that is not revoked is checked: the store takes the newest as the bot's, whatever order they came in.
-      if (bundle.grants.some((g) => g.revokedAt === null && manifestNeedsFullAccess(g.manifest))) {
-        throw new BotTransferError(
-          'forbidden',
-          'Full access on this computer is needed to move a bot with Allow everything or Use your threads.'
-        )
       }
     }
 
@@ -1468,17 +1447,17 @@ export class BotTransferService {
         }
 
         for (const row of bundle.ownerAsks ?? []) {
-          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
+          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.createdAt)
         }
         for (const row of bundle.ownerLaunches ?? []) {
           // The original computer owns the create/send receipts. No request payload moves with the bot, only whether the
           // row continued the ask rather than launching it.
           store.run(
-            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
-            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
+            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}',
             // A launch keeps its known state; a continuation or recovery its known outcome (`operationState`); anything
             // unconfirmed, and a handoff, arrives `transferred`.
             row.operation === undefined

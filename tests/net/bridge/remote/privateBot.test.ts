@@ -25,7 +25,6 @@ import { NOT_DELIVERED_TEXT } from '../../../../src/mms/bots/chat/BotChatService
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { classifyRoutedMethod } from '../../../../src/shared/bridge/routed'
 import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
-import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
 import { readLists } from '../live/readSource'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
@@ -142,15 +141,14 @@ async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unkn
 }
 
 /**
- * A reach over a real store, with each device's bot level and the devices on the account set by the test: Full (so no
- * row is refused for its level here; the levels have their own tests) or Off.
+ * A reach over a real store, with whether each device's person has Full and the devices on the account set by the test.
  */
 function reachOver(store: BotPrivacyStore, devices = [PHONE, LAPTOP]) {
   const off = new Set<string>()
   const changes = new Set<() => void>()
   const reach = createBotReach({
     privacy: store,
-    level: (node) => (off.has(node) ? 'off' : 'full'),
+    full: (node) => !off.has(node),
     devices: () => devices,
     changes: [(listener) => store.onChange(listener), (listener) => { changes.add(listener); return () => changes.delete(listener) }]
   })
@@ -185,7 +183,7 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
     const missing = 'bot-ffffffffffff'
     store.set(hidden, true)
     const { reach } = reachOver(store)
-    const methods = remoteBotMethods({ bots: () => f.bots.service, reach, deviceLimit: () => 'full' })
+    const methods = remoteBotMethods({ bots: () => f.bots.service, reach })
     for (const name of NAMED) {
       const method = methods.find((entry) => entry.method === name)!
       // The bot it reaches is admitted (what the call then finds is its own business).
@@ -208,7 +206,7 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
     store.set(theirs, true)
     const { reach } = reachOver(store)
     const staging = new BotStaging({ folder: join(dir, 'staging') })
-    const methods = remoteBotMethods({ bots: () => f.bots.service, reach, deviceLimit: () => 'full', staging })
+    const methods = remoteBotMethods({ bots: () => f.bots.service, reach, staging })
     // An ask, reminder or message of one bot is looked for in the bot the call names, which the device must reach.
     const message = chatOf(f, theirs)[0]!
     expect(await outcome(methods, 'bots.chat.attachment', { botId: theirs, messageId: message.id, index: 0 }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
@@ -270,7 +268,7 @@ describe('what is already under way', () => {
   it('a queued message from a device that lost the bot is not delivered; running work carries on', async () => {
     const botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
     const { reach } = reachOver(store)
-    const methods = remoteBotMethods({ bots: () => f.bots.service, reach, deviceLimit: () => 'accept_edits' })
+    const methods = remoteBotMethods({ bots: () => f.bots.service, reach })
     // The owner's own message is running; the phone's waits behind it.
     await f.bots.service.chatSend({ botId, text: 'Sort my notes', clientRequestId: 'desk-1' })
     const running = f.store.laneActivations(botId, 'chat', ['running'])[0]!
@@ -289,10 +287,8 @@ describe('what is already under way', () => {
 
 describe('who changes it', () => {
   it('whoever has Full makes a bot private from their own device, and finds it no more; takes offered messages is this computer\'s alone', async () => {
-    expect(BOT_METHODS['bots.private.set'].level).toBe('full')
     expect(classifyRoutedMethod('bots.private.set')).toMatchObject({ kind: 'local' })
     expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('bots.private.set')
-    expect(BOT_METHODS['bots.offers.set'].level).toBe('local')
     expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain('bots.offers.set')
     // No other call carries it.
     expect(() => validateRemoteBotParams('bots.update', { botId: 'bot-0123456789ab', name: 'Pip', private: true })).toThrow(NetError)
@@ -368,12 +364,12 @@ it.each(['send', 'not_now'] as const)('held-action %s rechecks real bot Reach an
   vi.spyOn(f.bots.service, 'actionMessage').mockReturnValue(card)
   const admission = vi.spyOn(f.bots.service, 'actionCheck').mockImplementation(() => {})
   const backend = vi.spyOn(f.bots.service, 'answerAction').mockResolvedValue({ status: answer === 'send' ? 'done' : 'declined' })
-  const methods = remoteBotMethods({ bots: () => f.bots.service, reach, deviceLimit: () => 'accept_edits' })
+  const methods = remoteBotMethods({ bots: () => f.bots.service, reach })
   const params = { botId, actionId: 'action-one', digest: 'shown', answer }
   const context = { ...as(PHONE), execution: 'execution-action-one' } as RpcContext
   expect(await outcome(methods, 'bots.actions.answer', params, context)).toEqual({ ok: true })
-  // With the device that answered and its limit here, which the result turn is held to.
-  expect(backend).toHaveBeenCalledExactlyOnceWith({ ...params, from: { limit: 'accept_edits', node: PHONE } })
+  // With the device that answered, whose the result turn is.
+  expect(backend).toHaveBeenCalledExactlyOnceWith({ ...params, from: { node: PHONE } })
   expect(admission).toHaveBeenCalledExactlyOnceWith(params)
   const method = methods.find(method => method.method === 'bots.actions.answer')!
   store.set(botId, true)

@@ -18,10 +18,11 @@ import {
 } from '../../shared/people'
 import { withRealName } from '../bridge/deviceNicknames'
 import type { PeerRow } from '../bridge/peers'
-import { pairingsOf, removeDevice, runsOfDevice } from '../bridge/routed/deviceRuns'
+import { pairingsOf, removeDevice } from '../bridge/routed/deviceRuns'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { isUnplaced, type SqlitePeople } from '../net/store/people'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import { endsOf } from './revokePerson'
 
 /** The refusal of a caller that is not one of this computer's paired computers (a phone, an unknown device). */
 export const notAComputer = (): NetError => new NetError('forbidden', undefined, { details: { reason: 'not_a_computer' } })
@@ -133,14 +134,7 @@ export class PeopleHost {
       : change.level
     const nodes = 'person' in change ? store.nodesOf(change.person) : pairingsOf(this.services, change.device as NodeId)
     const loses = after === undefined || after === 'full' ? [] : nodes.filter((node) => store.personOf(node).level === 'full')
-    return {
-      turns: loses.length ? runsOfDevice(this.services, loses).length : 0,
-      terminals: this.services.routedTerminals?.openOf(loses) ?? 0,
-      // Round 2 of `docs/plans/access-by-person.md` ends and counts these with whoever started them.
-      messages: 0,
-      goals: 0,
-      schedules: 0
-    }
+    return endsOf(this.services, loses)
   }
 
   private async change(caller: NodeId | undefined, change: PeopleChange): Promise<PeopleView> {

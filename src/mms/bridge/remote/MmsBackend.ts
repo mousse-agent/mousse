@@ -337,10 +337,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
       if (typeof checked.botId === 'string') {
         const reach = this.services.botReach
-        let level: string
-        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
-        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
-        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+        if (!caller || !reach?.canReach(checked.botId, caller.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
       }
       const bots = this.services.personalBots
       return { ok: true, name: keepPastedKey({

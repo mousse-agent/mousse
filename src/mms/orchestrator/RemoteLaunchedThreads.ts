@@ -430,9 +430,15 @@ export class RemoteLaunchedThreads {
 
   // ------------------------------------------------------------------ reading
 
-  /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
+  /**
+   * `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). Somebody who may
+   * only read there gets no events, and is told which views they do get.
+   */
   async events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }> {
-    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread', { known: Boolean(target.record) })
+    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread', { known: Boolean(target.record) }).catch((error: unknown) => {
+      if (!(error instanceof RemoteThreadRefusal) || (error.details as { reason?: unknown } | undefined)?.reason !== 'read_only') throw error
+      throw new RemoteThreadRefusal(error.code, `You can only read messages on ${target.computer}: use view messages, recent or summary.`, target.computer, { reason: 'read_only' })
+    })
     const events = isRecord(value) && Array.isArray(value.events) ? (value.events as ThreadEvent[]) : []
     const maxSeq = isRecord(value) && typeof value.maxSeq === 'number' ? value.maxSeq : events.at(-1)?.seq ?? page.afterSeq
     return { events, maxSeq }

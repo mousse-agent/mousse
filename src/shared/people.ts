@@ -106,7 +106,7 @@ export interface MessageSender {
 }
 /**
  * `threads.senders` (`{ threadId }`): the messages of a thread that were not sent on the device that asks, by the run a
- * message started (its `turnId`), or by its own id when it joined a running turn. No id of a device or a person is in it.
+ * message started (its `turnId`), or by its own id while it waits and when it joined a running turn. No id of a device or a person is in it.
  */
 export interface ThreadSenders {
   senders: Record<string, MessageSender>
