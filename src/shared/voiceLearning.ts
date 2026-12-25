@@ -35,3 +35,20 @@ export interface VoiceLearningChange {
   enabled?: boolean
   model?: { providerId: string; modelId: string }
 }
+
+/** A window's own methods. The phone has only `VOICE_LEARNING_REMOTE_METHODS`: what was learned stays on the computer. */
+export const VOICE_LEARNING_METHODS = ['voiceLearning.get', 'voiceLearning.set', 'voiceLearning.terms', 'voiceLearning.remove', 'voiceLearning.reset'] as const
+export type VoiceLearningMethod = (typeof VOICE_LEARNING_METHODS)[number]
+
+export const VOICE_LEARNING_REMOTE_METHODS = { get: 'speech.learning', set: 'speech.setLearning' } as const
+
+/** `voiceLearning.terms`: `active` is what voice chat writes now (empty while off); `learned` is everything kept. */
+export interface VoiceLearningTerms {
+  active: LearnedTerm[]
+  learned: LearnedTerm[]
+}
+
+/** What a phone is answered: the state, or a refusal with the state that holds now. */
+export type VoiceLearningAnswer =
+  | ({ ok: true } & VoiceLearningState)
+  | { ok: false; code: 'conflict' | 'invalid'; error: string; data?: { state: VoiceLearningState } }

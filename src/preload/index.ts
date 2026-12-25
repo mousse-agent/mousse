@@ -1820,6 +1820,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, ask: unknown) => cb(ask)
       ipcRenderer.on('speech:voiceAsk', handler)
       return () => ipcRenderer.removeListener('speech:voiceAsk', handler)
+    },
+    /** Voice Learning's switch, model or words changed, here or from a phone (`voiceLearning.*`). */
+    onLearningChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('speech:learningChanged', handler)
+      return () => ipcRenderer.removeListener('speech:learningChanged', handler)
     }
   },
 

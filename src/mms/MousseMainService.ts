@@ -40,6 +40,7 @@ import { registerQuickActionMethods } from './quickActions/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
 import { registerIntegrationMethods, type IntegrationDomainRegistration } from './integrations/registerMethods'
+import { registerVoiceLearningMethods } from './voiceLearning/methods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerBrowserHostMethods } from './browser/registerBrowserHostMethods'
@@ -309,6 +310,7 @@ export class MousseMainService extends MmsProfileServices {
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
       registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
+    registerVoiceLearningMethods(this.domains, async profileId => (await profile(profileId)).voiceLearning)
     const largeGroupReplies = new LargeReplies()
     registerGroupMethods(
       this.domains,
