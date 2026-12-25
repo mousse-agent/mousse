@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { attachedFilesIn } from '../../src/shared/attachedFilesMarker'
 import { VendorAdapter } from '../run/appToolVendorFixture'
 import { ownedTemp } from '../support/tmp'
@@ -23,6 +23,7 @@ describe('finishing a meeting with notes', () => {
   async function open() {
     const service = await MousseMainService.create({ homeDir: temp.path, headless: true, ownerKind: 'test' })
     mms = service
+    withBuiltInAgents(mms.providerInstances)
     temp.defer(() => service.stop())
     const harness = testHarness({ adapters: [vendor], profileHome: temp.path })
     mms.harness = harness

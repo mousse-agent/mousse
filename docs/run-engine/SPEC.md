@@ -481,7 +481,7 @@ The executor lives in `src/mms/orchestrator/OrchestratorService.ts`: `effectExec
 
 A driver implements a provider runtime. An instance is a configured entry with a stable ID. A profile can have several entries for the same driver.
 
-- **Storage** — `providers.instances` maps each ID to its driver, enabled state and configuration. `ProviderInstanceService` adds vendor defaults on first load and records `providers.instancesSeedVersion` so deleted entries stay deleted. It adds Pi providers as credentials become available and respects explicit removals. If reading the store fails, the service keeps the last readable map, reports the error and skips writes.
+- **Storage** — `providers.instances` maps each ID to its driver, enabled state and configuration. An entry exists only because a person added it: a new profile has none, and neither a saved key nor a sign-in on the computer adds one. If reading the store fails, the service keeps the last readable map, reports the error and skips writes.
 - **Selection** — `instanceId` identifies the account that runs the model. `llmProvider` describes the provider in transcripts and provider references. A model ID retains literal tags such as `phi3:medium`. Reasoning effort has its own optional field.
 - **Resolution** — Unknown and disabled instances fail with `provider_instance_unknown` and `provider_instance_disabled`. Stopping a running turn remains possible after disabling its instance. An empty selection returns `no_model_selected`.
 - **Continuations** — `ProviderRef.instanceId` identifies the owner of a provider session. A saved session resumes only on its own instance. Mousse MCP credentials are scoped to the thread and instance (§15.1).

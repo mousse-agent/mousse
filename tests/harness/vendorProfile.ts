@@ -25,9 +25,8 @@ import type { CliProviderConfigPatch } from '../../src/shared/providerAuth'
 /** The profile config's `providers` section, kept across starts. */
 export interface ProfileStore {
   instances: unknown
-  seedVersion?: number
   /** Every write of the instance map, in order. */
-  writes: Array<{ instances: Record<string, unknown>; seedVersion: number }>
+  writes: Array<{ instances: Record<string, unknown> }>
   /** The profile config cannot be read (reads throw). */
   unreadable?: boolean
   /** Instance ids removed from the profile (`removedInstances`). */
@@ -150,17 +149,15 @@ export function startProfile(home: string, store: ProfileStore, binaries: { clau
     store: {
       read: () => {
         if (store.unreadable) throw new Error('The profile config could not be read')
-        return { instances: store.instances, seedVersion: store.seedVersion, removed: store.removed }
+        return { instances: store.instances, removed: store.removed }
       },
       write: (next) => {
         store.writes.push(next)
         store.instances = next.instances
-        store.seedVersion = next.seedVersion
         store.removed = next.removed
       }
     }
   })
-  instanceMap.list()
   harness = createHarnessGateway({
     profileHome: home,
     installationHome: home,

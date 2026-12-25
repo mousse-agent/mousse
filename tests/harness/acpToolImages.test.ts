@@ -30,7 +30,7 @@ function fixture(agentCapabilities: Record<string, unknown>) {
     app.onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: agentCapabilities as never, authMethods: [] }))
   })
   let stored: unknown = { 'acp:fake': { driver: 'acp', enabled: true, config: { binaryPath: process.execPath, args: ['agent.js'] } } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ drivers: [acpDriver({ connect: (_context, request) => agent.connect(request) })], instances, profileHome: home })
   harnesses.push(harness)
   return harness
@@ -76,7 +76,7 @@ describe('tool result images for Antigravity', () => {
       stop: () => undefined
     } as never) })
     let stored: unknown = { antigravity: { driver: 'antigravity', enabled: true, config: {} } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [driver], instances, profileHome: home })
     harnesses.push(harness)
     expect(harness.catalog.toolImages('antigravity', 'gemini-helium')).toBe(true)

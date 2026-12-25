@@ -18,7 +18,7 @@ import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
 import { WorkedVersions } from '../../src/mms/harness/workedVersions'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { PiStubAdapter } from '../support/piStub'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -66,11 +66,10 @@ function fixture(options: { own: true; installs?: string } | { own: false; runti
     installVersionCommand: (_owner, target) => `node ${join(dir, 'install.js')} ${target}`
   }
   let stored: unknown
-  let seedVersion: number | undefined
-  const instances = new ProviderInstanceService({
-    store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } },
+  const instances = withBuiltInAgents(new ProviderInstanceService({
+    store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } },
     providerAuth: { credentials: { listProviderIds: () => [] } }
-  })
+  }))
   const harness = testHarness({ drivers: [adapterDriver(new PiStubAdapter()), driver], instances, profileHome: dir })
   const events: HarnessGatewayEvent[] = []
   harness.instances.subscribe((event) => events.push(event))

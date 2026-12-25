@@ -7,7 +7,6 @@ import {
   providerInstanceDisabled,
   providerInstanceUnknown,
   readProviderInstances,
-  seedProviderInstances,
   type ModelOverride,
   type ProviderInstanceConfig,
   type ProviderInstanceMap
@@ -16,19 +15,16 @@ import { EXCLUDED_PI_PROVIDER_IDS } from './drivers/pi/supportedProviders'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 
 /**
- * What a profile stores: `providers.instances`, `providers.instancesSeedVersion` and
- * `providers.removedInstances` (the tombstones).
+ * What a profile stores: `providers.instances` and `providers.removedInstances` (the tombstones).
  */
 export interface StoredProviderInstances {
   instances?: unknown
-  seedVersion?: unknown
   removed?: unknown
 }
 
-/** One write of the instance map: the entries, the seed version and the tombstones together. */
+/** One write of the instance map: the entries and the tombstones together. */
 export interface ProviderInstanceState {
   instances: Record<string, unknown>
-  seedVersion: number
   removed: string[]
 }
 
@@ -38,20 +34,20 @@ export interface ProviderInstanceStore {
   write(state: ProviderInstanceState): void
 }
 
-/** The instance store over a profile's config `providers` section (`instances`, the seed version and the tombstones). */
+/** The instance store over a profile's config `providers` section (`instances` and the tombstones). */
 export function configInstanceStore(config: {
-  getProvidersSection(): { instances?: unknown; instancesSeedVersion?: unknown; removedInstances?: unknown }
-  updateProvidersSection(partial: { instances: Record<string, unknown>; instancesSeedVersion: number; removedInstances: string[] | undefined }): void
+  getProvidersSection(): { instances?: unknown; removedInstances?: unknown }
+  updateProvidersSection(partial: { instances: Record<string, unknown>; removedInstances: string[] | undefined }): void
 }): ProviderInstanceStore {
   return {
     read: () => {
       const section = config.getProvidersSection()
-      return { instances: section.instances, seedVersion: section.instancesSeedVersion, removed: section.removedInstances }
+      return { instances: section.instances, removed: section.removedInstances }
     },
     // One write: the entries and the tombstones never disagree on disk. An older build merges its
     // own writes over this section and keeps `removedInstances` as it is.
-    write: ({ instances, seedVersion, removed }) =>
-      config.updateProvidersSection({ instances, instancesSeedVersion: seedVersion, removedInstances: removed.length ? removed : undefined })
+    write: ({ instances, removed }) =>
+      config.updateProvidersSection({ instances, removedInstances: removed.length ? removed : undefined })
   }
 }
 
@@ -84,8 +80,8 @@ function builtinPiProviders(): ReadonlySet<string> {
 }
 
 /**
- * A profile's provider instances: the stored map extended with the vendor seeds, and resolution of
- * instance ids. Without a store the map lives in memory (tests, single-process tools).
+ * A profile's provider instances, and resolution of instance ids. An entry exists only because a person added it:
+ * a new profile has none. Without a store the map lives in memory (tests, single-process tools).
  *
  * Removed instances are tombstoned (`removedInstances`): a tombstoned id is absent everywhere, even
  * when the stored map still holds an entry for it (an older Mousse seeds one per saved key). That
@@ -93,9 +89,8 @@ function builtinPiProviders(): ReadonlySet<string> {
  * entry and clears the tombstone, in one write.
  */
 export class ProviderInstanceService {
-  /** Last state read from (or written to) the store; the working copy after a failed read. */
+  /** Last state read from (or written to) the store; what is served after a failed read. */
   private memory: StoredProviderInstances = {}
-  private writeFailed = false
   private readError?: string
 
   constructor(private readonly options: {
@@ -104,19 +99,13 @@ export class ProviderInstanceService {
   } = {}) {}
 
   /**
-   * The effective instance map. Seeds the profile's stored map with any instance it lacks and
-   * preserves existing entries. After a failed read nothing is written. The map comes from
-   * the last successful read, and the error is reported by `storeError()`. Removed instances are
-   * left out, whatever the stored map holds for them.
+   * The profile's instances, without the removed ones, whatever the stored map holds for them. After a failed read
+   * they come from the last successful one, and `storeError()` reports the error.
    */
   list(): ProviderInstanceMap {
-    const { stored, readable } = this.readStored()
-    const seeded = this.seed(stored)
-    const changed = seeded.added.length > 0 || stored.seedVersion !== seeded.seedVersion
-    if (changed && readable) this.writeStored({ instances: seeded.instances, seedVersion: seeded.seedVersion, removed: removedIds(stored.removed) })
-    const removed = removedIds(stored.removed)
-    const listed = readProviderInstances(seeded.instances)
-    for (const instanceId of removed) delete listed[instanceId]
+    const { stored } = this.readStored()
+    const listed = readProviderInstances(stored.instances)
+    for (const instanceId of removedIds(stored.removed)) delete listed[instanceId]
     for (const providerId of EXCLUDED_PI_PROVIDER_IDS) delete listed[piInstanceId(providerId)]
     return listed
   }
@@ -146,42 +135,28 @@ export class ProviderInstanceService {
     const removed = removedIds(stored.removed)
     const tombstoned = removed.includes(instanceId)
     if (tombstoned && !options.revive) throw providerInstanceUnknown(instanceId, `Provider instance "${instanceId}" was removed. Add it again in Settings → Providers.`)
-    const seeded = this.seed(stored)
+    const instances = isRecord(stored.instances) ? stored.instances : {}
     // An explicit add writes a fresh entry: nothing of a stale one (an older build's re-seed) is kept.
-    const previous = options.revive ? undefined : seeded.instances[instanceId]
+    const previous = options.revive ? undefined : instances[instanceId]
     const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: entry.driver, enabled: entry.enabled }
     if (entry.config && Object.keys(entry.config).length) next.config = { ...entry.config }
     else delete next.config
-    this.writeExplicit({
-      instances: { ...seeded.instances, [instanceId]: next },
-      seedVersion: seeded.seedVersion,
+    this.writeStored({
+      instances: { ...instances, [instanceId]: next },
       removed: tombstoned ? removed.filter((id) => id !== instanceId) : removed
     })
   }
 
   /**
-   * Removes an entry and tombstones its id in the same write, so it stays removed: no seed brings
-   * it back and nothing resolves it until it is added again.
+   * Removes an entry and tombstones its id in the same write, so it stays removed: nothing
+   * resolves it until it is added again.
    */
   removeEntry(instanceId: string): void {
     const { stored, readable } = this.readStored()
     if (!readable) throw new Error(this.readError ?? 'The provider instances could not be read')
-    const seeded = this.seed(stored)
     const removed = removedIds(stored.removed)
-    const { [instanceId]: _removed, ...rest } = seeded.instances
-    this.writeExplicit({ instances: rest, seedVersion: seeded.seedVersion, removed: removed.includes(instanceId) ? removed : [...removed, instanceId] })
-  }
-
-  /**
-   * A change the caller asked for (an entry, a removal): when it cannot be saved it throws and the
-   * working copy stays as it was, so nothing looks changed that is not (unlike derivable seeds).
-   */
-  private writeExplicit(state: ProviderInstanceState): void {
-    const before = this.memory
-    this.writeStored(state)
-    if (!this.writeFailed) return
-    this.memory = before
-    throw new Error('Mousse could not save the provider instances')
+    const { [instanceId]: _removed, ...rest } = isRecord(stored.instances) ? stored.instances : {}
+    this.writeStored({ instances: rest, removed: removed.includes(instanceId) ? removed : [...removed, instanceId] })
   }
 
   /** Why the stored instance map could not be read, while that lasts. */
@@ -236,17 +211,6 @@ export class ProviderInstanceService {
     return { ...override, instanceId, llmProvider: (entry && legacyProviderForInstance(instanceId, entry)) ?? override.llmProvider }
   }
 
-  /**
-   * The stored map with its seeds. Removed instances stay out of the active map.
-   */
-  private seed(stored: StoredProviderInstances): ReturnType<typeof seedProviderInstances> {
-    const removed = new Set(removedIds(stored.removed))
-    const seeded = seedProviderInstances(stored.instances, stored.seedVersion)
-    const added = seeded.added.filter((instanceId) => !removed.has(instanceId))
-    for (const instanceId of seeded.added) if (removed.has(instanceId)) delete seeded.instances[instanceId]
-    return { ...seeded, added }
-  }
-
   /** Whether `providerId` names a pi-ai provider: in the catalogue, credentialed, or registered locally. */
   isKnownPiProvider(providerId: string): boolean {
     const auth = this.options.providerAuth
@@ -275,9 +239,6 @@ export class ProviderInstanceService {
     try {
       const stored = this.options.store.read()
       this.readError = undefined
-      // After a failed save, keep the seeds from memory so every read does not retry the write.
-      if (this.writeFailed && isRecord(this.memory.instances))
-        return { stored: { instances: { ...this.memory.instances, ...(isRecord(stored.instances) ? stored.instances : {}) }, seedVersion: this.memory.seedVersion, removed: this.memory.removed }, readable: true }
       this.memory = stored
       return { stored, readable: true }
     } catch (error) {
@@ -288,17 +249,14 @@ export class ProviderInstanceService {
     }
   }
 
+  /** Saves a change the caller asked for: when it cannot be saved it throws, and nothing looks changed that is not. */
   private writeStored(state: ProviderInstanceState): void {
-    this.memory = state
-    if (!this.options.store) return
     try {
-      this.options.store.write(state)
-      this.writeFailed = false
+      this.options.store?.write(state)
     } catch (error) {
-      // Seeds are derivable, so a read-only profile keeps working from the in-memory copy.
-      if (!this.writeFailed)
-        console.warn('[providers] could not save provider instances', error instanceof Error ? error.message : String(error))
-      this.writeFailed = true
+      console.warn('[providers] could not save provider instances', error instanceof Error ? error.message : String(error))
+      throw new Error('Mousse could not save the provider instances')
     }
+    this.memory = state
   }
 }

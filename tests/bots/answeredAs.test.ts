@@ -13,7 +13,7 @@ import { systemClock } from '../../src/mms/net/clock'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
 import { readLists, readSource, watchSource } from '../net/bridge/live/readSource'
 import type { RpcContext } from '../../src/mms/net/contracts'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { withSlots } from '../../src/shared/bots/personal/modelSlots'
 import type { NodeId } from '../../src/shared/net/ids'
@@ -58,6 +58,7 @@ describe('threads answered as a bot', () => {
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    withBuiltInAgents(mms.providerInstances)
     bots = (mms as unknown as { botStore: BotStore }).botStore
     memory = new BotMemoryStore({ db: bots.db })
     mms.personalBots!.createBot(bot)

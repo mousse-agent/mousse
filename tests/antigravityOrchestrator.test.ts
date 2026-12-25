@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, type AgentApp } from '@agentclientprotocol/sdk'
 import { expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
@@ -20,6 +21,7 @@ it('persists ACP replies and accepted steer in canonical context and forwards it
   mkdirSync(workspace)
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(main.providerInstances)
   await main.start()
   try {
     main.settings.set({ provider: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'account-model' } })

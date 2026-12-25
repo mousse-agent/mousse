@@ -19,7 +19,7 @@ import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnBridge, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { methods, PROTOCOL_VERSION, type AgentApp } from '@agentclientprotocol/sdk'
 import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/session'
 import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
@@ -68,7 +68,7 @@ describe('the gateway mints the bridge from the binding\'s approvals', () => {
       interrupt: async () => 'not_active'
     }
     let stored: unknown
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
+    const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     const questions = new UserQuestionService()
     const harness = testHarness({ adapters: [adapter], instances, profileHome: home, questions })
     const turn = async (approvals?: RunPolicy['approvals'], options: { app?: boolean } = {}) => {

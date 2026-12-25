@@ -36,7 +36,7 @@ afterEach(() => {
 
 /** A profile's access over its credentials, with `removed` tombstoned in its instance map. */
 function profileAccess(removed: string[]): { access: ProviderAccess; instances: ProviderInstanceService } {
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: {}, seedVersion: 1, removed }), write: () => {} }, providerAuth: auth })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: {}, removed }), write: () => {} }, providerAuth: auth })
   return { access: createProviderAccess(auth, instances), instances }
 }
 

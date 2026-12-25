@@ -236,7 +236,6 @@ function world(options: WorldOptions = {}) {
         claude: { driver: 'claude', enabled: true },
         [WORK]: privateEntry('Work', binary)
       },
-      instancesSeedVersion: 1
     })
   }
   const instances = new ProviderInstanceService({ store: configInstanceStore(config) })

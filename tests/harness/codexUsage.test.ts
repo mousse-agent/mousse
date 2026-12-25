@@ -98,7 +98,7 @@ describe('the usage page of the gateway', () => {
 
   function profile(options: { codex?: () => Promise<Omit<ProviderUsage, 'id' | 'label'>>; configured?: boolean; entries?: Record<string, unknown>; resets?: boolean; proxyKey?: NonNullable<DriverRuntime['usageProxyKey']> } = {}) {
     const stored: Record<string, unknown> = options.entries ?? { codex: { driver: 'codex', enabled: true }, claude: { driver: 'claude', enabled: true }, 'pi:openai': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: () => {} } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: () => {} } })
     const harness = testHarness({
       instances,
       drivers: [

@@ -73,7 +73,7 @@ function setup() {
   // A pi runtime that attaches the Mousse MCP server, as the pi RPC engine does.
   const pi = runtime('pi', { ...PI_TEST_CAPABILITIES, mcp: true })
   let stored: unknown = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true }, 'pi:fake': { driver: 'pi', enabled: true } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ adapters: [pi.adapter, claude.adapter, codex.adapter], instances, profileHome: home })
   harness.setMcpAttachment(provider)
   const app = (overrides: Partial<TurnAppContext> = {}): TurnAppContext => ({
