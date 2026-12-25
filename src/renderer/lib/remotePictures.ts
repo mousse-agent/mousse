@@ -3,13 +3,14 @@ import type { FileAsset } from '../../shared/types'
 import { SHOWN_IMAGE_TYPES } from '../../shared/replyImages'
 import { PICTURE_IDLE, nextPicture, pictureFailure, type PictureEvent, type PictureLoad } from './pictureLoad'
 import { useComputersStore } from './computers'
+import { parseQualifiedId } from '../../shared/threadRef'
 
 /**
  * The pictures of other computers this window shows, each in one state (`pictureLoad.ts`), kept by a key its caller
  * makes (a thread's reply and path, a bot and its file's place), each starting with `thread\n` or `bot\n` and the
  * qualified id (`<node>:<id>`) of the thread or bot. A read that fails for a passing reason is read again after a wait;
- * one that can't succeed says why and is read again when asked (`againPictures`: its chat read again) or when its
- * computer comes back online (`followComputers`).
+ * one that can't succeed says why and is read again when asked (`againPictures`: its chat read again; `lookAgain`: its
+ * thread opened again) or when its computer comes back online (`followComputers`).
  */
 
 /** The waits before each read again after a passing failure. */
@@ -136,7 +137,11 @@ async function read(key: string): Promise<void> {
     stamps.set(key, stampOf(asset))
     step(key, { type: 'loaded', url: URL.createObjectURL(new Blob([bytes.buffer], { type: asset.mimeType })) })
   } catch (error) {
-    if (owner === generation) step(key, { type: 'failed', reason: pictureFailure(error) })
+    if (owner !== generation) return
+    const reason = pictureFailure(error)
+    // Lost on the way to a computer this window shows as online: no turn to online may follow to read it again
+    // (`followComputers`), so it is as passing as a busy one.
+    step(key, { type: 'failed', reason, passing: reason === 'offline' && isOnline(key) })
   }
 }
 
@@ -144,6 +149,12 @@ async function read(key: string): Promise<void> {
 export function againPicturesOf(node: string): void {
   againPictures(`thread\n${node}:`)
   againPictures(`bot\n${node}:`)
+}
+
+/** Whether the computer a picture is on is shown as online now. */
+function isOnline(key: string): boolean {
+  const node = parseQualifiedId(key.split('\n')[1] ?? '')?.node
+  return node !== undefined && useComputersStore.getState().statuses[node]?.kind === 'online'
 }
 
 let following = false
@@ -165,6 +176,11 @@ export function loadPicture(key: string, reader: () => Promise<FileAsset>): void
   followComputers()
   if (!readers.has(key)) readers.set(key, reader)
   step(key, { type: 'start' })
+}
+
+/** The picture of `key` is looked at anew (its thread opened again): one given up on is read again. */
+export function lookAgain(key: string): void {
+  if (states.get(key)?.step === 'failed') step(key, { type: 'again' })
 }
 
 /** Marks the picture of `key` as shown from a copy that may be older than asked for (`unsure`). */

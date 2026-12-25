@@ -191,8 +191,8 @@ export class Channel {
 
 /**
  * Why a stream this computer opened ended before it had a place here: it waited for one as long as it may
- * (`refusedStreamWaitMs`, `HelperConnection.open`). The other computer's refusal of a stream ends it `refused` or
- * `refused_stream` instead.
+ * (`refusedStreamWaitMs`, `HelperConnection.open`), or the helper had none for it. The other computer's
+ * refusal of a stream ends it `refused` or `refused_stream` instead.
  */
 export const REFUSED_HERE = 'refused_here'
 

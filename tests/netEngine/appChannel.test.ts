@@ -22,6 +22,7 @@ import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
 import type { NodeId } from '../../src/shared/net'
+import { translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
 function pipe() {
@@ -831,6 +832,38 @@ describe('the helper, as the app sees it', () => {
     expect(resets(p.written)).toEqual([77])
     kept.reset('cancelled')
     channel.close()
+  })
+
+  it('tries a call again when the helper has no place for its stream, then says busy, never offline', async () => {
+    const p = pipe()
+    let opens = 0
+    const app: AppPipe = {
+      ...p.app,
+      write: (bytes) => {
+        const from = p.written.length
+        p.app.write(bytes)
+        for (const frame of p.written.slice(from)) {
+          const message = frame.type === FRAME_JSON ? (JSON.parse(frame.body.toString('utf8')) as { id: number; op: string }) : undefined
+          if (message?.op !== 'stream.open') continue
+          opens += 1
+          queueMicrotask(() => p.push(jsonFrame({ re: message.id, error: 'stream_limit', reason: 'too many open streams' })))
+        }
+        return true
+      }
+    }
+    let outbound!: EngineConnection
+    const channel = new AppChannel(app)
+    onTestFinished(() => channel.close())
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    const failed = await new EngineClient(outbound, {}).rpc('threads.list', {}, { id: 'rpc_1' as never, deadlineMs: engineLimits().refusedStreamWaitMs + 500 }).catch((error: unknown) => error)
+    expect(translateNetError(failed, 'The laptop')).toMatchObject({ code: 'rate_limited' })
+    expect(opens).toBeGreaterThan(1)
+    expect(outbound.isOpen()).toBe(true)
   })
 
   it('opens a bot stream at once with every thread place taken, and a thread open never takes a bot place', () => {
