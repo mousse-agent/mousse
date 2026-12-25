@@ -3,13 +3,17 @@ import { accessPreset, type AccessPresetFields, type AccessPresetId } from '../.
 import { NetError } from '../../../shared/net/errors'
 import { isAgentReach, type BridgeNodePolicy } from '../../../shared/net/local'
 import { covers, narrower } from '../../../shared/netEngine/deviceAccess'
-import type { NetEngineDevice } from '../../../shared/netEngine/local'
+import { deviceLinks } from '../../../shared/netEngine/deviceState'
+import type { NetEngineDevice, NetEngineStatus } from '../../../shared/netEngine/local'
+import { pairWays, triedOver, type PairWay, type RemoteWay } from '../../../shared/netEngine/pairWays'
 import { isPermissionMode } from '../../../shared/permissionMode'
 import {
   cutsCaller,
   devicesAccess,
   DEVICES_CHANGED_THERE,
   DEVICES_NEEDS_CONFIRM,
+  FULL_LINK_FIELDS,
+  LINK_FIELDS,
   policyRevision,
   REMOTE_POLICY_FIELDS,
   shortRevision,
@@ -19,10 +23,12 @@ import {
   type RemoteDevicesLevel,
   type RemoteDevicesOperation,
   type RemoteDevicesReceipt,
-  type RemoteDevicesView
+  type RemoteDevicesView,
+  type RemoteLink
 } from '../../../shared/bridge/remoteDevices'
 import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { mousseVersion } from '../../appVersion'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
@@ -37,8 +43,10 @@ export interface DevicesHostPorts {
   workOnThreads(): boolean
   /** The `bridge.nodes` rows: both networkings' devices. */
   rows(): Promise<PeerRow[]>
-  /** The engine's pairings as its Devices page reads them (which way, removing); none while off. */
-  engineDevices(): NetEngineDevice[]
+  /** The engine as its Devices page reads it, each device under its own name; none while off. */
+  engine(): NetEngineStatus | undefined
+  /** The Mousse this computer runs, and its system. */
+  about(): RemoteDevicesView['about']
   /** Whether `node` is one of this computer's paired computers in its own records (never a phone, never unknown). */
   isComputer(node: NodeId): boolean
   /**
@@ -97,6 +105,8 @@ export const notAComputer = (): NetError =>
  */
 export class DevicesHost {
   private chain: Promise<unknown> = Promise.resolve()
+  /** What the last try of each way that stands by found (`ways`). */
+  private settled = new Map<string, PairWay>()
 
   constructor(private readonly ports: DevicesHostPorts) {}
 
@@ -125,66 +135,90 @@ export class DevicesHost {
     // Checked again after the wait: a block or a lowered level in between answers nothing.
     this.require(caller, 'read')
     const on = this.ports.workOnThreads()
+    const level = this.level(caller) as 'full' | 'read'
     return {
-      v: 1,
-      level: this.level(caller) as 'full' | 'read',
+      v: 2,
+      level,
+      now: Date.now(),
+      about: this.ports.about(),
       devices,
       workOnThreads: { on, revision: workOnThreadsRevision(on) }
     }
   }
 
   /**
-   * The rows of this computer's own Devices page: both networkings' devices, and a pairing whose removal started and
-   * did not finish (its Remove is tried again from there).
+   * The devices of this computer's own Devices page: each pairing's device once, then the ones of the old networking.
+   * How much of each link the caller is told is decided after the wait, in one go with what is told. Without a caller,
+   * all of it.
    */
   private async devices(caller: NodeId | undefined): Promise<RemoteDevice[]> {
-    const rows = (await this.ports.rows()).filter(listed)
-    const engine = new Map(this.ports.engineDevices().map((device) => [device.node, device]))
-    const listedNodes = new Set(rows.map((row) => row.node))
-    const removing = [...engine.values()]
-      .filter((device) => device.state === 'removing' && !listedNodes.has(device.node as NodeId))
-      .map((device) => this.projectEngine(device, caller))
-    return [...rows.map((row) => this.project(row, caller, engine.get(row.node))), ...removing]
+    const rows = await this.ports.rows()
+    const level = caller === undefined ? 'full' : this.level(caller)
+    const status = this.ports.engine()
+    const paired = status?.devices ?? []
+    const known = new Set(paired.map((device) => device.node))
+    // This computer keeps the old networking's list, so it can take a device off it.
+    const keeps = rows.some((row) => row.self && row.keeper)
+    const settled = new Map<string, PairWay>()
+    const devices = [
+      ...deviceLinks(paired).map(({ device, others }): RemoteDevice => ({
+        ...this.row(device.node as NodeId, device.name, device.deviceKind === 'phone', device.online, rows.find((row) => row.node === device.node)),
+        others: others.map((other) => other.node),
+        ...([device, ...others].some(({ node }) => node === caller) ? { caller: true as const } : {}),
+        link: linkOf(device, level),
+        ...(level === 'full'
+          ? {
+              // The Mousse ID brought it: it is unlinked from that.
+              ...(device.fromAccount || device.automaticComputer ? {} : { removable: true as const }),
+              ways: this.ways(device, status!, settled).map(({ address: _address, own: _own, key: _key, ...way }): RemoteWay => way),
+              tried: triedOver(device)
+            }
+          : {})
+      })),
+      ...rows
+        .filter((row) => row.source !== 'engine' && !known.has(row.node) && !row.self && !row.revoked && row.connection !== 'held')
+        .map((row): RemoteDevice => ({
+          ...this.row(row.node, row.name, row.kind === 'phone', row.state === 'open' && row.connection !== 'disconnected', row),
+          others: [],
+          ...(row.node === caller ? { caller: true as const } : {}),
+          ...(level === 'full' && keeps ? { removable: true as const } : {})
+        }))
+    ]
+    if (level === 'full') this.settled = settled
+    return devices
   }
 
-  /** One row as the caller sees it, with the policy as it is stored now. */
-  private project(row: PeerRow, caller: NodeId | undefined, engine: NetEngineDevice | undefined): RemoteDevice {
-    const policy = policyOf(this.ports.policy.get(row.node))
-    const phone = row.kind === 'phone' || engine?.deviceKind === 'phone'
-    const online = engine ? engine.online : row.state === 'open' && row.connection !== 'disconnected'
-    const direction: RemoteDevice['direction'] = engine
-      ? (engine.direction ?? (engine.state === 'finishing' || engine.unfinished ? 'out' : 'both'))
-      : phone
-        ? 'in'
-        : 'both'
+  /** What is told of any device: its name, version and access as it is stored now. */
+  private row(node: NodeId, name: string | undefined, phone: boolean, online: boolean, row: PeerRow | undefined): Omit<RemoteDevice, 'others'> {
+    const policy = policyOf(this.ports.policy.get(node))
     return {
-      device: row.node,
-      name: row.name || engine?.name || 'Another device',
+      device: node,
+      name: name || 'Another device',
       kind: phone ? 'phone' : 'computer',
-      direction,
       online,
-      ...(row.version ? { version: row.version } : {}),
-      ...(row.platform ? { platform: row.platform } : {}),
+      ...(row?.version ? { version: row.version } : {}),
+      ...(row?.platform ? { platform: row.platform } : {}),
+      ...(row?.olderThanThis ? { olderThanThis: true } : {}),
+      ...(row?.newerThanThis ? { newerThanThis: true } : {}),
+      ...(row?.otherChannel ? { otherChannel: true } : {}),
+      ...(row?.update ? { update: { channel: row.update.channel, self: row.update.self } } : {}),
+      ...(row?.lastSeenAt === undefined ? {} : { lastSeenAt: row.lastSeenAt }),
       policy,
-      revision: policyRevision(policy),
-      ...(row.node === caller ? { caller: true as const } : {}),
-      ...(engine?.state === 'removing' ? { removing: true as const } : {})
+      revision: policyRevision(policy)
     }
   }
 
-  private projectEngine(device: NetEngineDevice, caller: NodeId | undefined): RemoteDevice {
-    const policy = policyOf(this.ports.policy.get(device.node as NodeId))
-    return {
-      device: device.node,
-      name: device.name || 'Another device',
-      kind: device.deviceKind === 'phone' ? 'phone' : 'computer',
-      direction: device.direction ?? 'both',
-      online: device.online,
-      policy,
-      revision: policyRevision(policy),
-      ...(device.node === caller ? { caller: true as const } : {}),
-      removing: true
-    }
+  /**
+   * The ways to a device, as its page here lists them. Every way that stands by is tried again each minute: it says what
+   * the last try found until the new one ends, or everyone who follows this page would read it again twice a minute.
+   */
+  private ways(device: NetEngineDevice, status: NetEngineStatus, settled: Map<string, PairWay>): PairWay[] {
+    return pairWays(device, status).map((way) => {
+      const id = `${device.node} ${way.way}`
+      const shown = way.state === 'checking' ? (this.settled.get(id) ?? way) : way
+      if (shown.state !== 'live' && shown.state !== 'checking') settled.set(id, shown)
+      return shown
+    })
   }
 
   /** One `devices.*` write, in turn with the others. */
@@ -256,39 +290,64 @@ export class DevicesHost {
     const rows = await this.devices(caller)
     // After the wait, the rules again: a block, a lowered level or a local change in between refuses the write.
     check()
-    const row = rows.find((entry) => entry.device === operation.device)
+    const row = rows.find((entry) => entry.device === operation.device || entry.others.includes(operation.device))
     if (!row) throw refused('not_found', 'That device is no longer on this computer.')
     const device = row.device as NodeId
+    const stored = async (): Promise<Pick<RemoteDevicesReceipt, 'device'>> => {
+      const now = (await this.devices(caller)).find((entry) => entry.device === device)
+      return now ? { device: now } : {}
+    }
     if (operation.kind === 'remove') {
       const { finished } = await this.ports.remove(device, running).catch((error) => { throw asRefusal(error) })
       this.ports.changed()
       if (finished) return { applied: true, removed: true, ...cut }
-      return { applied: false, removing: true, device: { ...row, removing: true }, ...cut }
+      return { applied: false, removing: true, ...(await stored()), ...cut }
     }
     // A pairing being removed takes no other change.
-    if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
+    if (row.link?.state === 'removing') throw refused('removing', 'That device is being removed. Remove it again to finish.')
     const saved =
       operation.kind === 'let'
         ? this.ports.letIn(device, operation.access, check)
         : this.ports.setPolicy(device, operation.kind === 'block' ? { blocked: operation.blocked } : operation.change, check, running)
     await saved.catch((error) => { throw asRefusal(error) })
     this.ports.changed()
-    const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
-    return { applied: true, ...(stored ? { device: stored } : {}), ...cut }
+    return { applied: true, ...(await stored()), ...cut }
   }
 
   /**
-   * The revision of this computer's Devices page the private lists carry: a digest of every fact the page projects
-   * (each device's name, kind, direction, connection, version, access and removal, and "Let my other
-   * devices work here"), read with the page's own reads.
+   * The revision of this computer's Devices page the private lists carry: a digest of every fact the page shows, read
+   * with the page's own reads, but not of its times and round trips: those move all the time, and each move would send
+   * the lists, and the page, to everyone who follows them.
    */
   async digest(): Promise<string> {
-    return shortRevision([await this.devices(undefined), this.ports.workOnThreads()])
+    return shortRevision([await this.devices(undefined), this.ports.workOnThreads()], TIMES)
   }
 }
 
-/** A device this computer's own Devices page lists: not itself, not one removed. */
-const listed = (row: PeerRow): boolean => !row.self && !row.revoked
+/** The facts that move by themselves while nothing on the page changes. */
+const TIMES: ReadonlySet<string> = new Set(['lastSeenAt', 'rttMs', 'ms', 'at'])
+
+/** A pairing as another computer hears of it: named fields only, so nothing new travels unless it is added here. */
+function linkOf(device: NetEngineDevice, level: RemoteDevicesLevel): RemoteLink {
+  const { needsUpdate } = device
+  const link: RemoteLink = {
+    access: device.access,
+    ...Object.fromEntries(LINK_FIELDS.flatMap((key) => (device[key] === undefined ? [] : [[key, device[key]]]))),
+    state: device.state,
+    online: device.online,
+    ...(needsUpdate ? { needsUpdate: { who: needsUpdate.who, since: needsUpdate.since } } : {})
+  }
+  if (level !== 'full') return link
+  return {
+    ...link,
+    ...Object.fromEntries(FULL_LINK_FIELDS.flatMap((key) => (device[key] === undefined ? [] : [[key, device[key]]]))),
+    ...(device.shortId ? { shortId: device.shortId } : {}),
+    // By kind: which of the two was tried last is no news.
+    ...(device.directMisses
+      ? { directMisses: device.directMisses.map(({ kind, why, at }) => ({ kind, why, at })).sort((a, b) => a.kind.localeCompare(b.kind)) }
+      : {})
+  }
+}
 
 function parseOperation(method: string, params: Record<string, unknown>): RemoteDevicesOperation {
   const bad = (message: string) => refused('bad_request', message)
@@ -356,12 +415,17 @@ export function devicesHostPorts(
     }
   }
   // Another computer reads these: each device under its own name, never a nickname given on this computer.
-  const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices.map(withRealName) : [])
+  const engine = (): NetEngineStatus | undefined => {
+    if (!engineOn()) return undefined
+    const status = services.netEngine.status()
+    return { ...status, devices: status.devices.map(withRealName) }
+  }
   return {
     policy: { get: (node) => saved.saved(node), list: () => saved.list() },
     workOnThreads: () => services.net.nodePolicyConfig().workOnThreads !== false,
     rows: async () => (await services.peers.nodes()).nodes.map(withRealName),
-    engineDevices,
+    engine,
+    about: () => ({ version: mousseVersion(), platform: process.platform }),
     isComputer: (node) => {
       try {
         if (services.netEngine.isEngine(node)) return services.netEngine.rows().find((row) => row.node === node)?.kind === 'computer'
@@ -383,7 +447,7 @@ export function devicesHostPorts(
         return { finished: true }
       } catch (error) {
         // Started, then stopped (the helper is away): the row stays `removing` and Remove again finishes it.
-        if (engineDevices().some((row) => row.node === device && row.state === 'removing')) return { finished: false }
+        if (engine()?.devices.some((row) => row.node === device && row.state === 'removing')) return { finished: false }
         throw error
       }
     },

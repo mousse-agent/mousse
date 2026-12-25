@@ -234,6 +234,9 @@ export interface PairWay {
   always?: true
 }
 
+/** A way as another computer hears of it (`devices.read`): how it does, and nothing that says where. */
+export type RemoteWay = Omit<PairWay, 'address' | 'own' | 'key'>
+
 /** Each way by name. */
 export const WAY_NAME: Readonly<Record<DeviceWay, string>> = Object.freeze({
   lan: 'Same network',
@@ -394,6 +397,15 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
     if (!found || off.has(way)) return []
     return [way === 'lan' && device.direction !== 'in' ? { ...found, always: true as const } : found]
   })
+}
+
+/**
+ * The kind of route a connection to `device` is made over, for what to check when it fails: the one its connection runs
+ * over now, else the first address added for it, else SSH where that is how it was added, else the local network.
+ */
+export function triedOver(device: NetEngineDevice): NonNullable<NetEngineDevice['route']> {
+  const added = device.addresses?.map(classOf).find(Boolean)
+  return device.route ?? added ?? (device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
 }
 
 /** Whether the two reach each other away from this network: over a relay, or any far way that answers now. */

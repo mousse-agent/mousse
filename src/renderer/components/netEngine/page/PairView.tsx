@@ -7,6 +7,7 @@ import { AskCard, HereCard, LettingCard, type HerePage } from './HereCard'
 import { ActivityPanel, DiagnosticsPanel } from './PairPanels'
 import { Dot } from './parts'
 import { AskingDevice, ThereCard, type ThereBox } from './ThereCard'
+import { usePage } from './pageApi'
 import type { DeviceUpdate } from './useDeviceUpdates'
 import { useDeviceBots } from './useDeviceBots'
 
@@ -27,21 +28,28 @@ export function PairView({
   onRemoving,
   onRename,
   onUndoSetup,
-  onWorksOnThreads
+  onWorksOnThreads,
+  note,
+  stale
 }: {
   view: DeviceView
   /** It wants to use this computer too, and waits for a yes. */
   ask?: DeviceAsk
-  update: DeviceUpdate
+  update?: DeviceUpdate
   /** Mousse set it up over SSH. */
   record?: SshRecordView
   /** Remove is open: other parts of the page open it too. */
   removing: boolean
   onRemoving: (open: boolean) => void
-  onRename: (node: string, name: string | undefined) => Promise<void>
-  onUndoSetup: (record: SshRecordView) => void
+  onRename?: (node: string, name: string | undefined) => Promise<void>
+  onUndoSetup?: (record: SshRecordView) => void
   onWorksOnThreads?: (on: boolean) => void
+  /** Under what the device may do: how a change of it is doing. */
+  note?: ReactNode
+  /** The last answer of a computer that can't be reached now. */
+  stale?: boolean
 }) {
+  const { can } = usePage()
   const { policy, node } = view
   // Another device takes the same places, so everything travels there; what was open on the last one is not.
   const at = `${node}${view.state?.kind === 'no_way' ? ' no way' : ''}`
@@ -50,15 +58,15 @@ export function PairView({
   const [diagnostics, setDiagnostics] = useState(false)
   const shown = home?.node === node ? home : { node, page: 'home' as const }
   // Nothing connects with every way off: the list to turn one on is the whole point then.
-  const box = removing ? 'remove' : opened?.at === at ? opened.box : view.state?.kind === 'no_way' ? 'add' : undefined
+  const box = removing ? 'remove' : opened?.at === at ? opened.box : view.state?.kind === 'no_way' && can('netEngine.way.set') ? 'add' : undefined
   const open = (next: BetweenBox | ThereBox | undefined) => {
     if ((next === 'remove') !== removing) onRemoving(next === 'remove')
     setOpened({ at, ...(next && next !== 'remove' ? { box: next } : {}) })
   }
-  const { bots, coming, load } = useDeviceBots(view.inside === 'on' ? node : undefined, policy?.bots)
+  const { bots, coming, load } = useDeviceBots(view.inside === 'on' && can('bots.forDevice.get') ? node : undefined, policy?.bots)
   return (
     <>
-      <Duo ways={view.ways.length}>
+      <Duo ways={view.ways.length} stale={stale}>
         {ask ? (
           <AskCard key={ask.request} ask={ask} phone={view.phone} />
         ) : (
@@ -69,8 +77,9 @@ export function PairView({
             bots={bots ?? undefined}
             botsComing={coming}
             reloadBots={() => void load()}
-            onActivity={() => setHome({ ...shown, activity: !shown.activity })}
+            onActivity={can('bridge.activity') ? () => setHome({ ...shown, activity: !shown.activity }) : undefined}
             onWorksOnThreads={onWorksOnThreads}
+            note={note}
           />
         )}
         <Between
@@ -85,11 +94,11 @@ export function PairView({
           view={view}
           box={box === 'details' || box === 'remove' ? box : undefined}
           onBox={open}
-          update={update.button}
-          version={update.action}
-          versionNote={update.note}
-          onRename={(name) => onRename(node, name)}
-          onUndoSetup={record ? () => onUndoSetup(record) : undefined}
+          update={update?.button}
+          version={update?.action}
+          versionNote={update?.note}
+          onRename={onRename && ((name) => onRename(node, name))}
+          onUndoSetup={record && onUndoSetup ? () => onUndoSetup(record) : undefined}
         />
       </Duo>
       {!ask && shown.activity && <ActivityPanel key={node} view={view} onClose={() => setHome({ ...shown, activity: false })} />}

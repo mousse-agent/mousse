@@ -1,6 +1,6 @@
 import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRoute, relayName, routeClass } from '../../../shared/netEngine/routes'
+import { relayName } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /** A route's class as Settings names it, in plain words. */
@@ -12,35 +12,10 @@ export const ROUTE_WORDS: Readonly<Record<RouteClass, string>> = Object.freeze({
   ssh: 'SSH'
 })
 
-/** The clock case (a certificate outside its window): it cannot tell a wrong clock from an old pairing. */
-export const clockMessage = (name: string): string =>
-  `The clock on this computer or ${name} looks wrong. Check the date and time.`
-
 /** The notice when another profile under this OS account has the new networking on too. */
 export const SHARED_ACCOUNT_LINE = "Profiles in this account can read each other's files and keys."
 export const SHARED_ACCOUNT_DETAIL =
   'Each profile keeps its own pairings and removals, but any app running as this account can read both profiles’ files and keys. Use separate accounts on this computer to keep them private.'
-
-/**
- * What to do when one direction to a device does not come up, by the route it uses: the one its connection runs
- * over now, else the first address added for it, else the local network. `in`: it can't reach this computer; `out`:
- * this computer can't reach it. This computer dials the device, so `out` was tried and failed; whether the device ever
- * tried to dial this one, nothing here knows.
- */
-export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): string {
-  const name = device.name
-  const added = device.addresses?.map((address) => parseRoute(address)).find(Boolean)
-  const cls = device.route ?? (added ? routeClass(added) : device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
-  if (cls === 'tailnet') return 'Keep Tailscale on and online on both computers, then try again.'
-  if (cls === 'ssh') return `Check you can sign in to ${name} over SSH, then try again.`
-  if (cls !== 'lan')
-    return way === 'in'
-      ? 'Check the address this computer shares, then try again.'
-      : `Check the address ${name} shares, then try again.`
-  return way === 'in'
-    ? `Keep Mousse open on ${name}, and check in its Devices that it uses this computer.`
-    : `This computer can't reach ${name}. Let Mousse through the firewall on ${name}, then try again.`
-}
 
 /** The row of a device cut off for its version (pair-with-IP design §5). */
 export const NEEDS_UPDATE_LINE = 'Needs update'

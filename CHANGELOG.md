@@ -640,6 +640,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
 - The switch that lets a device use a computer now also works from your other computers, for one linked by your Mousse ID and for one that was never let in. Before, it was refused.
+- Settings → Devices of another of your computers now looks as it does on that computer. With Full control it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

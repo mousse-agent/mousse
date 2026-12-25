@@ -270,7 +270,7 @@ export function AddDevice({
                         onClick={() =>
                           fix === 'turn-on'
                             ? void ways.turnOn(item.way).then(() => setPicked(item.way))
-                            : page.thisComputer('devices-engine-reach')
+                            : page.thisComputer?.('devices-engine-reach')
                         }
                       >
                         <WayIcon way={item.way} ownRelay />
