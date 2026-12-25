@@ -124,6 +124,18 @@ export function opencodeDatabasePath(env: Readonly<Record<string, string | undef
  */
 export type StoredSignIn = { kind: 'key'; key: string } | { kind: 'oauth'; id: string; raw: string; value: Record<string, unknown> } | undefined
 
+/** Whether OpenCode's database holds any sign-in, read-only. A key in the environment is none. */
+export async function hasOpencodeSignIn(database: string | undefined): Promise<boolean> {
+  if (!database || !existsSync(database)) return false
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(database, { readOnly: true })
+  try {
+    return db.prepare('SELECT 1 FROM credential LIMIT 1').get() !== undefined
+  } finally {
+    db.close()
+  }
+}
+
 /** How long a write to the user's OpenCode database waits for a running OpenCode's lock before it gives up. */
 export const SIGN_IN_BUSY_MS = 2_000
 

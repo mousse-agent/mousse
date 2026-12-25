@@ -9,11 +9,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
+import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -41,7 +43,7 @@ const agy = (signedIn: boolean) => `
 interface Call { program: string; args?: string[]; method?: string; pid: number; fileSignIn?: string }
 
 /** A profile with no entries, on a computer whose PATH has only `programs`. */
-function computer(programs: { claude?: string; codex?: string; agy?: string }, authMs?: number) {
+function computer(programs: { claude?: string; codex?: string; agy?: string; opencode?: string }, authMs?: number) {
   const root = mkdtempSync(join(tmpdir(), 'mousse-computer-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const [bin, profileHome, userHome, temp] = ['bin', 'profile', 'user', 'tmp'].map((name) => join(root, name))
@@ -56,24 +58,27 @@ function computer(programs: { claude?: string; codex?: string; agy?: string }, a
   vi.stubEnv('PATH', [bin, '/usr/bin', '/bin'].join(':'))
   vi.stubEnv('HOME', userHome)
   vi.stubEnv('TMPDIR', temp)
+  vi.stubEnv('XDG_DATA_HOME', '')
+  vi.stubEnv('OPENCODE_DB', '')
   const service = new AntigravityProviderService(profileHome, profileHome, new UserQuestionService())
   cleanups.push(() => service.stop())
   let stored: unknown = {}
   const harness = testHarness({
     profileHome,
     instances: new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } }),
-    drivers: [claudeCodeDriver(), codexDriver({ builtIn: () => { throw new Error('no entry uses Codex') } }), antigravityDriver({ builtIn: () => service })],
+    drivers: [claudeCodeDriver(), codexDriver({ builtIn: () => { throw new Error('no entry uses Codex') } }), antigravityDriver({ builtIn: () => service }), opencodeDriver()],
     ...(authMs ? { probeTimeouts: { authMs } } : {})
   })
   cleanups.push(() => void harness.stop())
   const context = { mms: { harness }, globalSequence: () => 0 } as unknown as HandlerContext
   return {
     profileHome,
+    userHome,
     temp,
     stored: () => stored,
     calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Call),
     /** Each agent is asked by itself, all at once, as a page does. */
-    ask: async () => Object.fromEntries(await Promise.all(['claude', 'codex', 'antigravity'].map(async (driver) => {
+    ask: async (agents = ['claude', 'codex', 'antigravity']) => Object.fromEntries(await Promise.all(agents.map(async (driver) => {
       const { state } = await dispatchMethod(context, 'providers.instances.computerSignIns', { driver }) as { state: string }
       return [driver, state]
     })))
@@ -93,6 +98,22 @@ describe.skipIf(process.platform === 'win32')('this computer\'s own sign-ins', (
     ['answers Mousse does not know', { claude: prints('Welcome'), codex: prints('Logged in using something new\n') }, { claude: 'unknown', codex: 'unknown', antigravity: 'not_installed' }]
   ])('%s', async (_name, programs, expected) => {
     expect(await computer(programs).ask()).toEqual(expected)
+  })
+
+  // OpenCode is not started for it: what counts is a sign-in in its database (the table as OpenCode 2 has it).
+  it('OpenCode: signed in once its own database holds a sign-in', async () => {
+    expect(await computer({}).ask(['opencode'])).toEqual({ opencode: 'not_installed' })
+    const pc = computer({ opencode: HANG })
+    expect(await pc.ask(['opencode'])).toEqual({ opencode: 'signed_out' })
+    const folder = join(pc.userHome, '.local', 'share', 'opencode')
+    mkdirSync(folder, { recursive: true })
+    const db = new DatabaseSync(join(folder, 'opencode.db'))
+    db.exec('CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT NOT NULL)')
+    expect(await pc.ask(['opencode'])).toEqual({ opencode: 'signed_out' })
+    db.exec("INSERT INTO credential VALUES ('c1', 'made-up', '{}')")
+    db.close()
+    expect(await pc.ask(['opencode'])).toEqual({ opencode: 'signed_in' })
+    expect(pc.calls()).toEqual([])
   })
 
   it('starts nothing until asked, signs in nowhere and leaves the profile as it was', async () => {
