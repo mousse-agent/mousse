@@ -127,6 +127,8 @@ export function orderedChannels(group: GroupSummary) {
   )
 }
 
+/** Panels that work from the Group's details as they were when opened. */
+const editor = (panel: Panel) => panel === 'create' || panel === 'access' || panel === 'manage' || panel === 'invite'
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const departing = (change: Change) => change.kind === 'leave' || change.kind === 'delete'
 const refusal = (code?: string) =>
@@ -577,7 +579,13 @@ export interface GroupsState {
   error: string | null
   activate(profile: string | null): void
   connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
+  /** Reads everything again. Nothing of the open Group is shown meanwhile: it is not known whether it may be. */
   refresh(): Promise<void>
+  /**
+   * Reads the open Group again after something in it changed. The channel, its panel and what is being written stay until
+   * the answer, also when none comes. A refusal closes them at once.
+   */
+  reread(): Promise<void>
   /**
    * Adds and removes Groups another device made or deleted. Everything else, an open Group above all, stays as it is.
    * False when it could not be read now: whoever asked asks again.
@@ -691,7 +699,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           (result) => {
             if (result.state === 'offered') return
             set((s) => ({ transferSignal: s.transferSignal + 1 }))
-            if (result.state === 'committed') void get().refresh()
+            if (result.state === 'committed') void get().reread()
           },
           (error) => {
             if (settled(codeOf(error))) unwatchOffer(groupId)
@@ -714,6 +722,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
   let relists = 0
+  let newestRead: Promise<void> = Promise.resolve()
   let session = 0,
     navigation = 0,
     read = 0
@@ -860,7 +869,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     return summaryOf(info, before.hosted)
   }
 
-  async function load(target: Target | null, list: boolean, retry = true, fromRetry = false): Promise<void> {
+  /** Reads the open Group again over what is shown. Done when the newest such read is: an older one gives way to it. */
+  function readOver(target: Target | null): Promise<void> {
+    const mine: Promise<void> = load(target, true, true, false, true).then(() => (newestRead === mine ? undefined : newestRead))
+    newestRead = mine
+    return mine
+  }
+
+  /** `over`: what is shown stays through a list that was behind. Otherwise an editor just asked for waits for the new details. */
+  async function load(target: Target | null, list: boolean, retry = true, fromRetry = false, over = false): Promise<void> {
     if (!api) return
     if (!fromRetry) resetRetry()
     const port = api,
@@ -886,14 +903,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         ? { message: last ? NO_ACCESS : UNCONFIRMED, retryable: true }
         : channelFailure(code ?? (port.online() ? undefined : 'offline'), true)
       const retryAfterMs = retryAfterMsOf(error)
-      navigation++
+      // What a read over the open Group could not reach stays shown: nobody said that it may not be.
+      // Left out of the list, or refused, it closes.
+      const shown = kept && !refused && !unanswered && port.online() && failure.retryable ? shownFor(kept) : null
+      if (!shown) navigation++
       clearRetry()
       set({
         online: port.online(),
-        view: null,
         target: kept,
-        panel: null,
-        busy: false,
+        ...(shown ? {} : { view: null, panel: null, busy: false }),
         refreshing: false,
         channelError: kept && {
           message: failure.message,
@@ -905,9 +923,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       if (kept && failure.retryable) owe(kept, true, refused)
     }
+    const shownFor = (at: Target) => {
+      const { view } = get()
+      return view?.group.groupId === at.groupId && view.channel.channelId === at.channelId ? view : null
+    }
     let groups = get().groups
     let unanswered: { error: unknown; row: GroupSummary } | undefined
-    const prevView = get().view
     if (list) {
       try {
         const collected = await collectGroups(port, () => token === read, token)
@@ -1008,13 +1029,23 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       prefs().last.set(group.groupId, channel.channelId)
       chat?.answered()
       resetRetry()
-      const prevChannelError = get().channelError
+      const { channelError: prevChannelError, panel, busy, view: before } = get()
+      // An editor still has the choices made from the details before these.
+      const outdated =
+        editor(panel) &&
+        !!before &&
+        before.group.revision !== view.group.revision
       set({
         target,
         view,
+        ...(outdated ? { panel: null } : {}),
         channelError: null,
         channelRetrying: false,
-        ...(prevChannelError && get().error === prevChannelError.message ? { error: null } : {})
+        ...(outdated && panel !== 'invite' && !busy
+          ? { error: 'Group changed. Review the latest details before editing again.' }
+          : prevChannelError && get().error === prevChannelError.message
+            ? { error: null }
+            : {})
       })
     } catch (error) {
       if (!current()) return
@@ -1023,10 +1054,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // A newer revision (an invitation issued a moment ago commits one) only means the list was behind: read again
       // and keep the panel the person asked for. Its editor checks the fresh details before anything is saved.
       if (retry && (code === 'stale_revision' || code === 'revision_conflict')) {
-        set({ view: null })
-        return load(target, true, false, fromRetry)
+        if (!over) set({ view: null })
+        return load(target, true, false, fromRetry, over)
       }
-      set({ view: null, panel: null })
       if (retry && !channel.isGeneral && channelRefused) {
         // The restricted channel may be gone while membership remains.
         chat?.forgetDrafts(group, channel.channelId)
@@ -1052,20 +1082,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return
       }
       const retryAfterMs = retryAfterMsOf(error)
-      const keepView =
-        failure.retryable &&
-        prevView &&
-        prevView.group.groupId === target.groupId &&
-        prevView.channel.channelId === target.channelId
-          ? prevView
-          : null
+      const keepView = failure.retryable ? shownFor(target) : null
       // Keep the Group listed and the target selected so the workspace explains why and retries.
       // When retrying a transient failure on the currently shown channel, keep its last good messages on screen.
       if (!keepView) navigation++
       set({
         view: keepView,
         panel: keepView ? get().panel : null,
-        busy: false,
+        // An edit being saved over what stays shown goes on.
+        ...(keepView ? {} : { busy: false }),
         refreshing: false,
         target,
         channelError: {
@@ -1243,7 +1268,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                     registeredBotId: result.botId
                   })
                   set({ memberBotNotices })
-                  await get().refresh()
+                  await get().reread()
                 }
                 return result
               },
@@ -1271,7 +1296,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                     approvedNotice: 'Bot approved. This device is now its runner.'
                   })
                   set({ memberBotNotices })
-                  await get().refresh()
+                  await get().reread()
                 }
                 return result
               },
@@ -1301,7 +1326,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                   },
                   statusOf(() => true)
                 )
-                if (owner === session) await get().refresh()
+                if (owner === session) await get().reread()
               }
             }
           : null
@@ -1516,7 +1541,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         deciding: requestId,
         refocus: Math.max(0, index)
       })
-      await get().refresh()
+      await get().reread()
       writing.delete(groupId)
       await get().loadRequests(groupId)
       const after = get().requests.get(groupId)
@@ -1545,6 +1570,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       })
       await load(target, true)
     },
+    async reread() {
+      const { view, target } = get()
+      if (!view || !api?.online()) return get().refresh()
+      set({ refreshing: true, listError: null })
+      await readOver(target)
+    },
     resumeOwed(word) {
       const owed = owedRead
       if (!owed || pageHidden() || !api?.online()) return false
@@ -1553,7 +1584,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (owed.refused && word === 'answer') return false
       clearRetry()
       failedBefore = true
-      void load(owed.target, owed.list, true, true)
+      void load(owed.target, owed.list, true, true, !!get().view)
       return true
     },
     async relist() {
@@ -1752,7 +1783,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     show(panel) {
       if (!panelAllowed(panel)) return
-      if (!get().busy) set({ panel, error: null })
+      // While an edit is saved its editor stays, and no other one opens on details about to change.
+      if (get().busy && (editor(get().panel) || editor(panel))) return
+      set({ panel, error: null })
     },
     leave() {
       if (!get().target) return
@@ -2037,8 +2070,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
               : created
                 ? null
                 : get().panel
-        set({ view: null, target, panel, error: null })
-        await load(target, true)
+        // Only a channel just made is another one to open.
+        set({ ...(created ? { view: null } : {}), target, panel, error: null })
+        await readOver(target)
       } catch (error) {
         if (settled(codeOf(error)) && unsettled.get(key) === attempt) unsettled.delete(key)
         const code = codeOf(error)
@@ -2073,12 +2107,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return
         }
         if (code === 'revision_conflict' || code === 'stale_revision') {
-          set({
-            view: null,
-            panel: null,
-            error: 'Group changed. Review the latest details before editing again.'
-          })
-          await load(get().target, true)
+          set({ panel: null, error: 'Group changed. Review the latest details before editing again.' })
+          await readOver(get().target)
         } else if (code === 'invalid_params' || code === 'name_unavailable' || code === 'limit') {
           set({
             error:
@@ -2087,12 +2117,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
                 : 'Check your changes and try again.'
           })
         } else {
-          set({
-            view: null,
-            panel: null,
-            error: 'Could not save changes. Refresh Groups.'
-          })
-          await load(get().target, true)
+          set({ panel: null, error: 'Could not save changes. Refresh Groups.' })
+          await readOver(get().target)
         }
       } finally {
         if (owner === navigation) set({ busy: false })

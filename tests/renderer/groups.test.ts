@@ -757,3 +757,35 @@ it('says why a Group cannot be opened when it was never read here, and opens it 
   await state().open('atlas')
   expect(state().view?.channel.isGeneral).toBe(true)
 })
+
+it('shows the newest details when an older read of a change answers last, and stays busy until then', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const shown = state().view!
+  const info = api['groups.info']
+  const older = Promise.withResolvers<void>()
+  const newer = Promise.withResolvers<void>()
+  api['groups.info'] = async (input) => {
+    const before = await info(input)
+    await older.promise
+    return before
+  }
+  const saving = state().save(shown, { kind: 'rename', name: 'Atlas 2' })
+  await vi.waitFor(() => expect(api.group.name).toBe('Atlas 2'))
+  // What is shown stays, still with the details from before.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  api['groups.info'] = async (input) => (await newer.promise, info(input))
+  await api['groups.rename']({ groupId: 'atlas', opId: 'elsewhere', expectedRevision: api.group.revision, name: 'Atlas 3' })
+  const again = state().reread()
+  older.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  // Another edit now would be made from outdated details.
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  newer.resolve()
+  await Promise.all([saving, again])
+  expect(state().view!.group.name).toBe('Atlas 3')
+  expect(state().busy).toBe(false)
+})
