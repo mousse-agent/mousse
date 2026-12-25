@@ -7,6 +7,7 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { QUEUE_DRAFT_MOVED_NOTICE, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { withPendingSteers } from '../../src/renderer/lib/pendingSteers'
+import { forkedReviewPreamble } from '../../src/mms/run/delegation/guidance'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -118,6 +119,20 @@ describe('queued messages in the conversation', () => {
     await type(row('b').querySelector('textarea')!, 'What is this?')
     await key(row('b').querySelector('textarea')!, { key: 'Enter' })
     expect(api.edit).toHaveBeenCalledWith('t1', 'b', 'What is this?\n\n[Attached files: notes.txt]', '[Image attachment]\n\n[Attached files: notes.txt]')
+  })
+
+  it('shows a waiting review question as the person\'s words, and an edit keeps the guidance its agent reads before them', async () => {
+    const guidance = `${forkedReviewPreamble('Cache user lookups', 'thread-1')}\n\n`
+    const origin = { kind: 'agent' as const, threadId: 'thread-1', title: 'Cache user lookups', body: { head: guidance.length, tail: 0 } }
+    await show([queued('a', `${guidance}Is the key right?`, { origin })])
+    // In the person's queue, not a row of an agent's.
+    expect(rows()).toHaveLength(1)
+    expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('Is the key right?')
+    await click(button('a', 'Edit'))
+    expect(row('a').querySelector('textarea')!.value).toBe('Is the key right?')
+    await type(row('a').querySelector('textarea')!, 'Is the size right?')
+    await key(row('a').querySelector('textarea')!, { key: 'Enter' })
+    expect(api.edit).toHaveBeenCalledWith('t1', 'a', `${guidance}Is the size right?`, `${guidance}Is the key right?`)
   })
 
   it('edits in place: Enter saves the new text and the message keeps its place', async () => {
