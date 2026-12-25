@@ -978,8 +978,8 @@ describe('agent browser tools', () => {
     host.downloads.set('tab-1', { count: 1, last: 'statement.pdf', status: 'saved', path: '/tmp/bot-files/downloads/statement.pdf', size: 1234 })
     expect((await ok('parent', 'browser_observe')).note).toMatch(/Downloaded statement\.pdf to \/tmp\/bot-files\/downloads\/statement\.pdf \(1234 bytes\)/)
     expect((await ok('parent', 'browser_observe')).note).toBeUndefined()
-    host.downloads.set('tab-1', { count: 2, last: 'report.pdf', status: 'cancelled', error: 'Exceeds the 50 MB download limit.' })
-    expect((await ok('parent', 'browser_act', { action: 'click', x: 10, y: 10 })).note).toMatch(/download \(report\.pdf\).*cancelled.*50 MB/)
+    host.downloads.set('tab-1', { count: 2, last: 'report.pdf', status: 'cancelled', error: 'The download folder is unavailable.' })
+    expect((await ok('parent', 'browser_act', { action: 'click', x: 10, y: 10 })).note).toMatch(/download \(report\.pdf\).*cancelled.*folder is unavailable/)
     expect((await ok('parent', 'browser_observe')).note).toBeUndefined()
   })
 

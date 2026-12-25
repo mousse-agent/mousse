@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
+import { FILE_TEXT_MAX_BYTES } from '../../../../src/shared/fileAssets'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
@@ -850,6 +851,20 @@ describe('a call that takes too long', () => {
     })
   }, 60_000)
 })
+
+it('brings the largest text file a window opens, at its largest on the way, and leaves it out while it is the same', async () => {
+  const repo = join(t.owner.getProfileHomeDir(), 'routed-large-file')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-qb', 'main'], { cwd: repo })
+  const project = t.owner.projects.openProject(repo)
+  const thread = t.owner.threads.createThread('Large file', project.id, repo, { started: true, worktreeEnabled: false })
+  // Each byte that is not UTF-8 arrives as one character of three bytes.
+  writeFileSync(join(repo, 'large.txt'), Buffer.alloc(FILE_TEXT_MAX_BYTES, 0xff))
+  const read = (more: object) => t.dispatch('files.read', { threadId: t.qualified(thread.id), path: 'large.txt', maxBytes: FILE_TEXT_MAX_BYTES, ...more })
+  const { content, folder, revision } = await read({})
+  expect(content).toHaveLength(FILE_TEXT_MAX_BYTES)
+  expect(await read({ folder, revision })).toMatchObject({ content: '', unchanged: true, revision })
+}, 60_000)
 
 describe('a reply that is lost', () => {
   it('is found again with the same request id: exactly one item, not two', async () => {

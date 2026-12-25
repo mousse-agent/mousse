@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Fragment, StrictMode } from 'react'
+import { act, createElement, Fragment, StrictMode, useEffect, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -8,9 +8,14 @@ import { fileWorkspaceScope, useFileWorkspaceStore } from '../../src/renderer/st
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 /** The editor stub types into the open file, like the real editor's onChange. */
+/** Like the real one, it puts a new text into an editor that is only for reading as if it was typed, and tells whoever listened before. */
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
-    createElement('textarea', { className: 'editor-stub', value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) })
+  default: ({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: { readOnly?: boolean } }) => {
+    const listener = useRef(onChange)
+    useEffect(() => { if (options.readOnly) listener.current(value) }, [value])
+    useEffect(() => { listener.current = onChange }, [onChange])
+    return createElement('textarea', { className: 'editor-stub', value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) })
+  }
 }))
 vi.mock('../../src/renderer/components/editors/MarkdownDocumentEditor', () => ({ MarkdownDocumentEditor: () => null }))
 /** The tree stub shows the file's row, or not when its folder is collapsed, and always a README row. */
@@ -93,5 +98,60 @@ describe('an open file', () => {
     await flush()
     expect(host.querySelector('.panel-error')).toBeNull()
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('restored text')
+  })
+
+  const readFile = vi.fn<(path: string, ...rest: unknown[]) => Promise<object>>()
+  const type = async (text: string) => act(async () => {
+    const editor = host.querySelector<HTMLTextAreaElement>('.editor-stub')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, text)
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const restore = async (...paths: string[]) => {
+    ;(window as unknown as { mousse: { fs: object } }).mousse.fs = { ...(window as unknown as { mousse: { fs: object } }).mousse.fs, readFile }
+    for (const path of paths) useFileWorkspaceStore.getState().openFile(fileWorkspaceScope(useAppStore.getState().profileId, useAppStore.getState().activeThreadId, null), path)
+    await act(async () => root.render(createElement(FilesPanel)))
+    await flush()
+  }
+
+  it('is read when its tab shows, not with every other tab of the last session', async () => {
+    readFile.mockReset().mockImplementation(async () => ({ content: 'text', folder: '/repo', revision: '1' }))
+    await restore('one.txt', 'two.txt', 'three.txt')
+    expect(new Set(readFile.mock.calls.map(([path]) => path))).toEqual(new Set(['three.txt']))
+  })
+
+  it('takes no typing once a save could not carry it', async () => {
+    const large = 'a line of text\n'.repeat(300_000)
+    readFile.mockReset().mockImplementation(async () => ({ content: large, folder: '/repo', revision: '1' }))
+    await restore('large.log')
+    await type('gone')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toHaveLength(large.length)
+    expect(saveFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps its text when it is read again and still holds the same', async () => {
+    readFile.mockReset().mockImplementation(async (...asked) => asked[5] === '1' ? { content: '', unchanged: true, folder: '/repo', revision: '1' } : { content: 'text', folder: '/repo', revision: '1' })
+    await restore('one.txt')
+    // The panel leaves the screen and comes back, which reads the file again.
+    await act(async () => root.render(createElement(FilesPanel, { showing: false })))
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await flush()
+    expect(readFile.mock.calls.at(-1)![5]).toBe('1')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toBe('text')
+    await type('typed')
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toBe('typed')
+  })
+
+  it('keeps its text when one goes from it to a file that is only shown', async () => {
+    readFile.mockReset().mockImplementation(async (path) => path === 'old.txt'
+      ? { content: 'text of the old file', notUtf8: true, folder: '/repo', revision: '1' }
+      : { content: 'my notes', folder: '/repo', revision: '1' })
+    await restore('old.txt', 'notes.txt')
+    const scope = fileWorkspaceScope(useAppStore.getState().profileId, useAppStore.getState().activeThreadId, null)
+    for (const path of ['old.txt', 'notes.txt', 'old.txt', 'notes.txt']) {
+      await act(async () => useFileWorkspaceStore.getState().openFile(scope, path))
+      await flush()
+    }
+    expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')!.value).toBe('my notes')
+    expect(saveFile).not.toHaveBeenCalled()
   })
 })
