@@ -259,6 +259,7 @@ const DECLARED = {
   'devices.let': AS_ROUTED,
   'devices.policy': AS_ROUTED,
   'devices.block': AS_ROUTED,
+  'devices.bots': AS_ROUTED,
   'devices.remove': AS_ROUTED,
   'devices.workOnThreads': AS_ROUTED,
   'providers.instances.add': AS_ROUTED,

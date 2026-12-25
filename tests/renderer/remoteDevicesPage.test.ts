@@ -73,6 +73,7 @@ const request = vi.fn(async (method: string, params?: Record<string, unknown>): 
       return structuredClone(view)
     case 'devices.let':
     case 'devices.policy':
+    case 'devices.bots':
       return await new Promise((resolve, reject) => { pendingWrite = { params: params!, resolve, reject } })
     default: return {}
   }
@@ -157,6 +158,29 @@ describe('Settings → Devices of another computer', () => {
     expect(pendingWrite?.params).toMatchObject({ node: 'nod_mac', device: 'nod_laptop', access: accessPreset('view').fields, revision: view.devices[1]!.revision })
   })
 
+  it('gives a device a bot of that computer, and only shows the ones this computer has there', async () => {
+    const [ada, max] = ['Ada', 'Max'].map((name, i) => ({ botId: `bot_${i}`, name, look: { colour: 'teal', accessory: 'cap' } })) as [never, never]
+    const [pc, laptop] = view.devices as [RemoteDevice, RemoteDevice]
+    view = {
+      ...view,
+      bots: [ada, max],
+      devices: [{ ...pc, bots: { on: ['bot_0', 'bot_1'], revision: 'b1' } }, { ...laptop, bots: { on: ['bot_0'], revision: 'b2' } }]
+    }
+    await pick('Mac mini')
+    await click(document.querySelector('[aria-label="Bots Laptop can use: 1 of 2"]'))
+    await click(document.querySelector('[role="switch"][aria-label="Laptop can use Max"]'))
+    expect(pendingWrite?.params).toMatchObject({ node: 'nod_mac', device: 'nod_laptop', botIds: ['bot_0', 'bot_1'], revision: 'b2' })
+    expect(calls('devices.bots')).toHaveLength(1)
+    await act(async () => pendingWrite!.resolve({ applied: true }))
+    await flush()
+
+    await click(document.querySelector('button[data-device-node="nod_pc"]'))
+    await click(document.querySelector('[aria-label="Bots PC can use: 2 of 2"]'))
+    const own = [...document.querySelectorAll<HTMLButtonElement>('.dp-bots [role="switch"]'), button('All off')!]
+    expect(own.map((item) => item.disabled)).toEqual([true, true, true])
+    expect(calls('bots.forDevice.get')).toEqual([])
+  })
+
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {
     await pick('Mac mini')
     await click(document.querySelector('button[data-device-node="nod_pc"]'))
@@ -230,7 +254,8 @@ describe('a device of another computer, as that computer shows it', () => {
       rows: async () => ownRows,
       engine: () => status,
       about: () => ({ version: '0.1.5', platform: 'linux' }),
-      isComputer: () => true
+      isComputer: () => true,
+      bots: () => undefined
     } as unknown as DevicesHostPorts
     view = await new DevicesHost(ports).read('nod_pc' as NodeId)
     own = undefined

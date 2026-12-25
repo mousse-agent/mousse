@@ -373,6 +373,7 @@ const PHRASES: Record<string, Phrase> = {
   'devices.let': DEVICE_LET,
   'devices.policy': DEVICE_ACCESS,
   'devices.block': DEVICE_BLOCK,
+  'devices.bots': DEVICE_ACCESS,
   'devices.remove': DEVICE_REMOVE,
   'devices.workOnThreads': DEVICE_WORK,
   'secrets.share': SECRET_SHARE,

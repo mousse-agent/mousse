@@ -255,6 +255,7 @@ export const GIT_ACCESS = {
   'devices.let': 'none',
   'devices.policy': 'none',
   'devices.block': 'none',
+  'devices.bots': 'none',
   'devices.remove': 'none',
   'devices.workOnThreads': 'none',
   'providers.instances.add': 'none',

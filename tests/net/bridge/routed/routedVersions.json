@@ -179,6 +179,11 @@
     "digest": "57c3c437c5eec96b",
     "security": "6f4539c345ae2836"
   },
+  "devices.bots": {
+    "version": 1,
+    "digest": "617a60eb146862ce",
+    "security": "6f4539c345ae2836"
+  },
   "devices.let": {
     "version": 1,
     "digest": "7b3e7a35753bfedc",

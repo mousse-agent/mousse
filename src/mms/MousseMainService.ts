@@ -27,7 +27,7 @@ import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
 import { registerPersonalBotMethods } from './bots/registerMethods'
-import { registerBotDeviceMethods } from './bots/deviceMethods'
+import { botsForDeviceSource, registerBotDeviceMethods } from './bots/deviceMethods'
 import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
@@ -338,21 +338,19 @@ export class MousseMainService extends MmsProfileServices {
     registerBotDeviceMethods(this.domains, async (profileId) => {
       const services = await profile(profileId)
       const engine = services.personalBots
-      if (!engine) return null
-      const shared = {
-        devices: async (prefer?: string) => services.botReach?.devices(prefer),
-        changed: (botId: string) => engine.reachChanged(botId)
-      }
+      const device = botsForDeviceSource(services)
+      if (!engine || !device) return null
       return {
         bot: {
-          ...shared,
+          devices: device.devices,
+          changed: device.changed,
           assertBot: (botId) => {
             if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
           },
           store: services.botDeviceAccess,
           offers: services.botOfferAccess
         },
-        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
+        device
       }
     })
     // Settings → Computer use: whether Cua Driver is here, and its installer.

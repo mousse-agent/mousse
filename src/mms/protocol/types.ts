@@ -491,6 +491,7 @@ export const PROTOCOL_METHODS = [
   'devices.let',
   'devices.policy',
   'devices.block',
+  'devices.bots',
   'devices.remove',
   'devices.workOnThreads',
   'providers.instances.add',

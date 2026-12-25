@@ -1,9 +1,10 @@
 /**
  * Settings → Devices of another of the user's computers: what that computer shows of its own Devices page to this one
  * (`devices.read`), and the changes it takes from it (`devices.let`, `devices.policy`, `devices.block`,
- * `devices.remove`, `devices.workOnThreads`). The computer that is read decides everything here, from its own policy row for the caller
+ * `devices.bots`, `devices.remove`, `devices.workOnThreads`). The computer that is read decides everything here, from its own policy row for the caller
  * (`devicesAccess`); this computer only shows what it answered.
  */
+import type { BotForDevice } from '../bots/personal/deviceAccess'
 import { accessPresetOf, type AccessPresetFields } from '../net/accessPresets'
 import type { AgentReach, BridgeNodePolicy } from '../net/local'
 import type { LinkFacts } from '../netEngine/deviceState'
@@ -18,6 +19,7 @@ export const REMOTE_DEVICES_METHODS = [
   'devices.let',
   'devices.policy',
   'devices.block',
+  'devices.bots',
   'devices.remove',
   'devices.workOnThreads'
 ] as const
@@ -121,6 +123,11 @@ export interface RemoteDevice {
   policy: BridgeNodePolicy
   /** The revision of `policy` there; a write names the one it saw. */
   revision: string
+  /**
+   * Which of that computer's bots it can use (`RemoteDevicesView.bots`), and the revision of that; only for Full control
+   * there, and none while they can't be read.
+   */
+  bots?: { on: string[]; revision: string }
   /** This row is the computer that reads it. */
   caller?: true
   /** That computer can remove it: not a device its Mousse ID brought, which is unlinked from that. */
@@ -141,6 +148,8 @@ export interface RemoteDevicesView {
   /** The Mousse it runs, and its system. */
   about: { version: string; platform: string }
   devices: RemoteDevice[]
+  /** Its bots the caller reaches, in its Bots list's order; only for Full control there. Any other is not named at all. */
+  bots?: Array<Omit<BotForDevice, 'on'>>
   /** "Let my other devices work here" there, and its revision. */
   workOnThreads: { on: boolean; revision: string }
 }
@@ -184,6 +193,9 @@ export const policyRevision = (policy: BridgeNodePolicy): string =>
     policy.work ?? null
   ])
 
+/** The revision of one device's bots: every bot listed, and those that are on. */
+export const deviceBotsRevision = (listed: readonly string[], on: readonly string[]): string => shortRevision(['bots', listed, on])
+
 export const workOnThreadsRevision = (on: boolean): string => shortRevision(['workOnThreads', on])
 
 /** A write the target is about to apply, as `cutsCaller` reads it. */
@@ -192,6 +204,8 @@ export type RemoteDevicesOperation =
   | { kind: 'let'; device: string; access: AccessPresetFields }
   | { kind: 'policy'; device: string; change: RemoteDevicePolicyChange }
   | { kind: 'block'; device: string; blocked: boolean }
+  /** Exactly `botIds`, of the bots the caller reaches, are on for the device from here on; with none, no bot at all is. */
+  | { kind: 'bots'; device: string; botIds: string[] }
   | { kind: 'remove'; device: string }
   | { kind: 'workOnThreads'; enabled: boolean }
 
@@ -204,6 +218,8 @@ export function cutsCaller(operation: RemoteDevicesOperation, caller: string, ca
   switch (operation.kind) {
     // The caller is let in already, and this is only for a device that is not.
     case 'let':
+    // Never of the caller's own list (`DevicesHost`), and it is no part of Full control.
+    case 'bots':
       return false
     case 'workOnThreads':
       return !operation.enabled

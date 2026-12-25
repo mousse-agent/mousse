@@ -1148,6 +1148,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { running: 2 }
   }),
+  // Which of its bots a device can use, of the ones the caller itself reaches; an empty list takes every bot away.
+  'devices.bots': write('computer', ['device', 'botIds', 'revision', 'clientRequestId'], KEYS, {
+    required: ['device', 'botIds', 'revision']
+  }),
   'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
     required: ['device', 'revision'],
     version: 2,
