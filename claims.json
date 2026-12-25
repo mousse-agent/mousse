@@ -249,6 +249,22 @@
       "expiresAt": "2026-12-25T21:08:10.988Z"
     },
     {
+      "task": "voice-finalized-text-stream",
+      "session": "pc-edd4ed-21d697",
+      "machine": "pc-edd4ed",
+      "branch": "voice-finalized-text-stream",
+      "paths": [
+        "src/renderer/voice/VoiceSession.ts",
+        "src/renderer/voice/observeVoiceTarget.ts",
+        "src/renderer/voice/threadVoiceTarget.ts",
+        "src/renderer/voice/botVoiceTarget.ts",
+        "src/renderer/voice/voiceTarget.ts",
+        "tests/voiceReplyOrder.test.ts"
+      ],
+      "claimedAt": "2026-12-25T19:09:39.222Z",
+      "expiresAt": "2026-12-25T21:09:39.222Z"
+    },
+    {
       "task": "voice-learning",
       "session": "pc-edd4ed-078bc5",
       "machine": "pc-edd4ed",
