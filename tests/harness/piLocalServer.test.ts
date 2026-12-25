@@ -227,14 +227,48 @@ describe('a local model server in the real Pi child', () => {
       }, 90_000)
     })
 
-    it('a server that would drop the start of a chat to fit the reply (KoboldCpp) gets the whole of a dense one', async () => {
-      const { run, caps } = await connected({ ...row({}), '/api/extra/version': { result: 'KoboldCpp' }, '/api/extra/true_max_context_length': { value: 65536 } }, (body, request, res) =>
-        script([{ text: counted(body) + body.max_tokens > 65536 ? 'forgotten' : 'hello', promptTokens: 45_000 }])(request, res))
-      expect(await run(chinese)).toMatchObject({ text: 'hello' })
-      expect(caps()).toEqual([8192])
-    }, 90_000)
+    describe('a server that would drop the start of a chat to fit the reply (KoboldCpp)', () => {
+      const kobold = (window: number, chat: Chat) => connected({ ...row({}), '/api/extra/version': { result: 'KoboldCpp' }, '/api/extra/true_max_context_length': { value: window } }, chat)
+      const mixed = 'a1'.repeat(23_500)
 
-    it.each([['a missing model', 400, 'The model does not exist.'], ['a rate limit', 400, 'Maximum max_tokens_per_minute reached.']])('a refusal over %s is not asked again', async (_name, status, message) => {
+      // Each character of these is a token of its own to some models.
+      it.each([['Chinese', chinese, 40_000], ['letters and digits', mixed, 47_000]])('gets the whole of a long message in %s', async (_name, prompt, tokens) => {
+        const { run, caps } = await kobold(65536, (body, request, res) => script([{ text: tokens + body.max_tokens > 65536 ? 'forgotten' : 'hello', promptTokens: tokens }])(request, res))
+        expect(await run(prompt)).toMatchObject({ text: 'hello' })
+        expect(caps()[0]).toBeGreaterThanOrEqual(8192)
+      }, 90_000)
+
+      it('is asked for the full room again once it has counted a long chat', async () => {
+        const steps = script([{ tool: { name: 'read', args: { path: 'a.txt' } }, promptTokens: 34_000 }, { text: 'hello', promptTokens: 45_000 }])
+        const { run, project, caps } = await kobold(131072, (_body, request, res) => steps(request, res))
+        writeFileSync(join(project, 'a.txt'), 'some words on a line of the file\n'.repeat(1400))
+        await run('word '.repeat(30_000))
+        expect(caps()).toEqual([8192, 32768])
+      }, 90_000)
+
+      it('is not asked for more on a count from before a compaction, whose summary that count does not hold', async () => {
+        let step = 0
+        const { run, project, caps } = await kobold(65536, (_body, request, res) => {
+          if (request.body.includes('context summarization assistant')) return script([{ text: '\u4e2d'.repeat(22_000) }])(request, res)
+          step += 1
+          if (step <= 2) return script([{ tool: { name: 'read', args: { path: step === 1 ? 'a.txt' : 'b.txt' } }, promptTokens: 7_500 * step }])(request, res)
+          if (step === 4) return script([{ text: 'The whole answer.', promptTokens: 45_000 }])(request, res)
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'The wh' }, finish_reason: 'length' }], usage: { prompt_tokens: 50_000, completion_tokens: 7_000, total_tokens: 57_000 } })}\n\ndata: [DONE]\n\n`)
+        })
+        writeFileSync(join(project, 'a.txt'), 'some words on a line of the file\n'.repeat(1500))
+        writeFileSync(join(project, 'b.txt'), `${'a1'.repeat(400)}\n`.repeat(44))
+        expect(await run(`Remember this. ${'word '.repeat(6_000)}`)).toMatchObject({ text: 'The whole answer.' })
+        expect(step).toBe(4)
+        expect(caps().at(-1)).toBe(8192)
+      }, 90_000)
+    })
+
+    it.each([
+      ['a refusal over a missing model', 400, 'The model does not exist.'],
+      ['a refusal over a rate limit', 400, 'Maximum max_tokens_per_minute reached.'],
+      ['a gateway that gave up, whose reply may be billed', 504, 'Upstream timed out waiting for max_tokens 32768.']
+    ])('%s is not asked again', async (_name, status, message) => {
       const { run, caps } = await connected(row({ owned_by: 'vllm', max_model_len: 131072 }), (_body, _request, res) => answer(res, status, { error: { message } }))
       await expect(run()).rejects.toThrow()
       expect(caps()).toEqual([32768])
@@ -262,15 +296,15 @@ describe('a local model server in the real Pi child', () => {
       const { run, project, rows } = await connected(row({ owned_by: 'vllm', max_model_len: 65536 }), (_body, request, res) => {
         if (request.body.includes('context summarization assistant')) return script([{ text: 'a summary' }])(request, res)
         step += 1
-        if (step <= 2 || (step === 4 && last === 5)) return script([{ tool: { name: 'read', args: { path: 'a.txt' } }, promptTokens: step < 3 ? 14_000 * step : 5_000 }])(request, res)
+        if (step <= 2 || (step === 4 && last === 5)) return script([{ ...(step === 2 ? { text: 'A note.' } : {}), tool: { name: 'read', args: { path: 'a.txt' } }, promptTokens: step < 3 ? 14_000 * step : 5_000 }])(request, res)
         if (step === last) return script([{ text: 'The whole answer.' }])(request, res)
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: 'The wh' }, finish_reason: 'length' }], usage: { prompt_tokens: 42_000, completion_tokens: 15_000, total_tokens: 57_000 } })}\n\ndata: [DONE]\n\n`)
       })
       writeFileSync(join(project, 'a.txt'), 'some words on a line of the file\n'.repeat(1400))
-      expect(await run(`Remember this. ${'word '.repeat(6_000)}`)).toMatchObject({ text: 'The whole answer.' })
+      expect(await run(`Remember this. ${'word '.repeat(6_000)}`)).toMatchObject({ text: 'A note.\n\nThe whole answer.' })
       expect(step).toBe(last)
-      expect(rows).toEqual(['The whole answer.'])
+      expect(rows).toEqual(['A note.', 'The whole answer.'])
     }, 90_000)
   })
 })

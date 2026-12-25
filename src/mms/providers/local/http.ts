@@ -79,14 +79,22 @@ export function plainReplyCap(window: number): number {
 /** The tokens pi-ai keeps free of a window. One under twice that keeps a quarter free, or a reply would get one token. */
 const PI_WINDOW_MARGIN = 4096
 
-/** The most tokens `context` can be: its last reply's count, then a token a byte (letters and spaces, two a token). */
-function mostTokens({ messages }: Pick<Context, 'messages'>): number {
+/**
+ * The most tokens `messages` can be: what `modelId` counted at its last reply, then a token a byte. As in pi-ai, a count
+ * from before a newer message ahead of it (a compaction's summary) covers nothing.
+ */
+function mostTokens(messages: Context['messages'], modelId: string): number {
   let counted = 0
   let from = 0
-  for (const [index, message] of messages.entries())
-    if (message.role === 'assistant' && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.usage.totalTokens > 0) [counted, from] = [message.usage.totalTokens, index + 1]
-  const rest = JSON.stringify(messages.slice(from))
-  return counted + new TextEncoder().encode(rest).length - Math.floor((rest.match(/[a-z ]/gi)?.length ?? 0) / 2)
+  let newest = -Infinity
+  for (const [index, message] of messages.entries()) {
+    if (message.role === 'assistant' && message.model === modelId && message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.timestamp >= newest && message.usage.totalTokens > 0) {
+      counted = message.usage.totalTokens
+      from = index + 1
+    }
+    newest = Math.max(newest, message.timestamp)
+  }
+  return counted + new TextEncoder().encode(JSON.stringify(messages.slice(from))).length
 }
 
 /**
@@ -101,15 +109,18 @@ export function pinnedStreams(stock: ProviderStreams, pin: () => LocalPin, optio
       const { contextWindow } = model
       const plain = plainReplyCap(contextWindow)
       let maxTokens = Math.min(request?.maxTokens ?? (options.single ? plain : Infinity), model.maxTokens)
-      if (maxTokens > plain && pin().cutsPrompt) maxTokens = Math.max(plain, Math.min(maxTokens, contextWindow - mostTokens(context)))
+      if (maxTokens > plain && pin().cutsPrompt) maxTokens = Math.max(plain, Math.min(maxTokens, contextWindow - mostTokens(context.messages, model.id)))
       const spared = contextWindow > 0 && contextWindow < 2 * PI_WINDOW_MARGIN ? PI_WINDOW_MARGIN - Math.floor(contextWindow / 4) : 0
       return stock.streamSimple({ ...model, contextWindow: contextWindow + spared }, context, { ...(request ?? {}), maxTokens, fetch: pinnedFetch(pin(), options.fetch) } as never)
     }) as ProviderStreams['streamSimple']
   }
 }
 
-/** A server's refusal of a request for its `max_tokens`: over the window, the model's own limit or a quota. */
-const REFUSES_ROOM = /\bmax_(?:\w+_)?tokens\b|context.(?:length|window)|\brequested:? \d/i
+/**
+ * A server's refusal of a request for its `max_tokens`: over the window, the model's own limit or a quota. Only the
+ * statuses that refuse before a model runs (a gateway's 504 may follow a reply that was billed).
+ */
+const REFUSES_ROOM = /^(?:400|402|413|422|429)\b[^]*(?:\bmax_(?:\w+_)?tokens\b|context.(?:length|window)|\brequested:? \d)/i
 
 /**
  * `stream`, asking once more for a plain reply's room when the server refuses what a turn asked. It goes over the

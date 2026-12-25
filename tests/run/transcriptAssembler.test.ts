@@ -980,12 +980,14 @@ describe('CumulativeStream', () => {
       const stream = new CumulativeStream((phase, content) => assembler.text({ phase, content, contentIndex: 0 }))
       stream.update('A note.')
       stream.break()
+      stream.markSyntheticSeparator('A note.'.length)
       stream.update('A note.\n\nThe wh')
       stream.rewind('A note.')
       if (tool) stream.break()
+      stream.markSyntheticSeparator('A note.'.length)
       stream.update('A note.\n\nThe whole answer.')
       stream.complete()
-      expect(messages.map((message) => message.content.trim()), String(tool)).toEqual(['A note.', 'The whole answer.'])
+      expect(messages.map((message) => message.content), String(tool)).toEqual(['A note.', 'The whole answer.'])
     }
   })
 

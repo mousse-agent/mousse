@@ -51,11 +51,15 @@ export class CumulativeStream {
     this.emit('delta', segment)
   }
 
-  /** The source took back the end of its text: `content` is what is left, and what streams next follows it. */
+  /**
+   * The source took back the end of its text: `content` is what is left, and what streams next follows it. A segment
+   * with nothing left closes empty (`complete` with no text), and the next opens another.
+   */
   rewind(content: string): void {
     this.offset = Math.min(this.offset, content.length)
     this.update(content)
     this.seen = content.length
+    if (!this.latest) this.break()
   }
 
   /**
