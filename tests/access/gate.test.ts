@@ -179,7 +179,7 @@ describe('a blocked device, over the engine', () => {
     }
   })
 
-  it('is on the record: one row for each thing it was refused, and the rest counted', async () => {
+  it('is on the record: one row for each thing it was refused, and nothing for the ones after it', async () => {
     const { audit } = t.owner.net.runtime()
     const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'git.log')
     const calls = () => audit.reads(t.callerNode).reduce((sum, total) => sum + total.calls, 0)
@@ -189,7 +189,8 @@ describe('a blocked device, over the engine', () => {
     const before = calls()
     for (let asked = 0; asked < 5; asked++) await search()
     expect(rows()).toHaveLength(1)
-    expect(calls()).toBeGreaterThanOrEqual(before + 5)
+    // It read nothing: a refusal is no read.
+    expect(calls()).toBe(before)
   })
 })
 
