@@ -6,7 +6,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Starting voice chat on another device no longer cuts off words being written down on this computer with another speech model.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
 - Blocking a computer, or taking away its right to work here, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages.
@@ -32,6 +31,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
+- Starting voice chat on another device no longer cuts off words being written down on this computer with another speech model.
 - A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
 - When you press Resume or Hand back on a browser of another computer and the connection drops just then, the agent now goes on by itself. Before, it could wait for two minutes.
 - Take control on a browser of another computer always takes the tab you see, even when the agent has just moved to another one.
