@@ -237,16 +237,16 @@ describe('a blocked device, over the older networking', () => {
     expect([...gate.passed].sort()).toEqual([...HANDSHAKE, ...TRANSFER].sort())
     for (const [method, why] of said) if (!gate.passed.has(method)) expect(why, method).toBe('blocked')
     expect(await refusal(session.rpcResult(kept as RpcId, { deadlineMs: 15_000 }))).toBe('blocked')
-    // The download is refused and on the record, once.
+    // The download is refused, told to the record each time, and on it once.
     const { audit } = t.owner.net.runtime()
     const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'threads.create').length
-    const calls = () => audit.reads(t.callerNode).reduce((sum, total) => sum + total.calls, 0)
-    const before = calls()
+    const told = vi.spyOn(audit, 'refused')
     expect(await refusal(download())).toBe('forbidden')
     // `blob.get` itself, with nothing asked before it: this computer still expects that result.
     ;(t.caller.bridge.artifacts as unknown as { expected: Map<RpcId, object> }).expected.set(rpc, { method: 'threads.create', target: t.node })
     for (let asked = 0; asked < 2; asked++) expect(await refusal(session.getBlob(made.ref.stream, made.ref.blob))).toBe('forbidden')
-    expect([rows(), calls() - before]).toEqual([1, 3])
+    expect(told.mock.calls).toEqual(Array(3).fill([t.callerNode, 'threads.create', 'blocked']))
+    expect(rows()).toBe(1)
     gate.stop()
   }, 120_000)
 })
