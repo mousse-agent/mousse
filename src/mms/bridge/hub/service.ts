@@ -631,7 +631,9 @@ export class BridgeHub {
     queryOnly: boolean,
     signal: AbortSignal
   ): Promise<unknown> {
-    if (request.state === 'failed') return fail(request.error ?? 'internal')
+    // Nothing keeps a read's answer, or its refusal: asked for again, it is sent again.
+    const read = !HUB_METHODS[request.method].mutating
+    if (request.state === 'failed' && !read) return fail(request.error ?? 'internal')
     const deadline = createCallDeadline(this.clock, request.deadlineMs, signal)
     try {
       const link = await this.link(request.target, request.method, deadline.signal).catch(
@@ -639,8 +641,6 @@ export class BridgeHub {
           throw this.explained(deadline.mapError(error), request.target, request.method)
         }
       )
-      // Nothing keeps a read's answer: asked for again, it is sent again.
-      const read = !HUB_METHODS[request.method].mutating
       if (request.state === 'completed' && !read)
         return await this.resolve(
           request.wireResult,
@@ -650,9 +650,12 @@ export class BridgeHub {
           deadline.remainingMs
         )
       const first = request.state === 'prepared' && !queryOnly
-      if (first)
+      // Under an id of its own: the first try may still be running there, and a session takes an id once at a time.
+      const sent = read && !first ? { ...request, id: newId('rpc'), idem: null } : request
+      if (first || read)
         this.options.db.transaction(() => {
           request.state = 'unknown'
+          delete request.error
           request.updatedAt = this.clock.now()
           this.save(request)
           this.options.db.checkpoint('bridge.hub.attempt.beforeCommit')
@@ -662,8 +665,8 @@ export class BridgeHub {
       try {
         const value = first || read
           ? await link.client.rpc(link.method, link.params(request.params), {
-              id: request.id,
-              ...(request.idem ? { idem: request.idem } : {}),
+              id: sent.id,
+              ...(sent.idem ? { idem: sent.idem } : {}),
               deadlineMs: deadline.remainingOrThrow(),
               signal: deadline.signal
             })
@@ -676,9 +679,8 @@ export class BridgeHub {
         this.held(request.target, request.method)
         this.options.db.transaction(() => {
           request.state = 'completed'
-          request.wireResult = value
+          if (!read) request.wireResult = value
           dropStagedData(request)
-          delete request.error
           request.updatedAt = this.clock.now()
           this.save(request)
           this.options.db.checkpoint('bridge.hub.result.beforeCommit')
@@ -687,7 +689,7 @@ export class BridgeHub {
         return await this.resolve(
           value,
           link.client,
-          request,
+          sent,
           deadline.signal,
           deadline.remainingMs
         )

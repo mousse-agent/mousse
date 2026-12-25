@@ -241,7 +241,10 @@ describe('a blocked device, over the older networking', () => {
     const rows = () => audit.recent(1_000, t.callerNode).filter((row) => row.kind === 'refused' && row.method === 'threads.create').length
     const calls = () => audit.reads(t.callerNode).reduce((sum, total) => sum + total.calls, 0)
     const before = calls()
-    for (let asked = 0; asked < 3; asked++) expect(await refusal(download())).toBe('forbidden')
+    expect(await refusal(download())).toBe('forbidden')
+    // `blob.get` itself, with nothing asked before it: this computer still expects that result.
+    ;(t.caller.bridge.artifacts as unknown as { expected: Map<RpcId, object> }).expected.set(rpc, { method: 'threads.create', target: t.node })
+    for (let asked = 0; asked < 2; asked++) expect(await refusal(session.getBlob(made.ref.stream, made.ref.blob))).toBe('forbidden')
     expect([rows(), calls() - before]).toEqual([1, 3])
     gate.stop()
   }, 120_000)
