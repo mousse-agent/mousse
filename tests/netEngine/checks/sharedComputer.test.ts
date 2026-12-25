@@ -135,7 +135,7 @@ describe('phase1a.shared-computer', () => {
     const dOnB = await pairWith(link, b, 'mac-d')
 
     // B opens a terminal on D.
-    await step(undefined, () => link.ask('allowTerminal', { name: 'mac-d', endpoint: b.endpoint }))
+    await step(undefined, () => link.ask('own', { name: 'mac-d', endpoint: b.endpoint }))
     await step(undefined, () => fabric.connect(b, dOnB))
     const path = await step(undefined, () => link.ask('folder'))
     const project = await step(undefined, () => b.dispatch('projects.open', { node: dOnB, path }))

@@ -3,6 +3,7 @@ import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
+import { isUnplaced } from '../net/store/people'
 import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
@@ -682,7 +683,11 @@ export class BridgeProfileService {
       localBots: () => services.personalBots?.service,
       marks: services.botMarks,
       onTransferred: () => void this.remoteBots.reconcile(),
-      blocked: (node) => rt.policy.isBlocked(node),
+      // Turned Off here. One nobody was asked about yet, as a computer that is only used from here, is not refused.
+      blocked: (node) => {
+        const person = rt.people.personOf(node)
+        return person.level === 'off' && !isUnplaced(person, node)
+      },
       offersClosed: (listener) => services.botOfferAccess.onClosed(listener),
       online: (node) => this.router.isOnline(node),
       openBrowserView: (node) => this.peers.openBrowserView(node, 'bot'),

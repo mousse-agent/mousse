@@ -47,7 +47,6 @@ describe.runIf(REAL_HELPER)('phase1a.path-switch', () => {
     await fabric.restartEngine(callerComputer)
     callerComputer.engine.onEvent((event) => callerEvents.push(event))
     await fabric.connect(callerComputer, ownerOnCaller)
-    await pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, terminal: true })
     const node = pair.ownerOnCaller
     const project = await pair.dispatch('projects.open', { node, path: pair.folder() })
     projectId = (project.project ?? project).id

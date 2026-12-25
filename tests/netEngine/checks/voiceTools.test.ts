@@ -15,6 +15,7 @@ import type { NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
 import type { VoiceValues } from '../../../src/shared/voiceAsk'
 import { VendorAdapter, callTool } from '../../run/appToolVendorFixture'
+import { give, own } from '../../access/people'
 import { Fabric, type Computer } from './harness'
 
 /** Reads a steer at once, as a provider that takes one in the middle of its turn does. */
@@ -91,7 +92,6 @@ describe('voice tools in a voice chat held on another computer', () => {
     bots.publish(BOT, bots.save(definition).draftHash)
     bots.approve(BOT, botManifestDigest(definition.permissions))
     host.mms.botDeviceAccess.set(BOT, { mode: 'chosen', nodes: [...onHost.values()] })
-    await host.dispatch('netEngine.workOnThreads', { enabled: true }, true)
     threadId = host.mms.threads.createThread('Voice').id
     for (const viewer of [listener, bystander]) {
       const node = hostOn.get(viewer)!
@@ -235,13 +235,14 @@ describe('voice tools in a voice chat held on another computer', () => {
     try {
       const outcome = await waiting(300, () => speak(chat, async (tool) => {
         if (chat === 'bot') host.mms.botDeviceAccess.set(BOT, { mode: 'chosen', nodes: [onHost.get(bystander)!] })
-        else await host.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+        else give(host, onHost.get(listener)!, 'off')
         return tool('voice_settings_set', { speed: 3 })
       }))
       expect(outcome).toMatchObject({ isError: true })
       expect(asks(listener)).toHaveLength(before)
       expect(open.values.speed).toBe(1)
     } finally {
+      own(host, onHost.get(listener)!)
       open.close()
     }
   }, 60_000)
