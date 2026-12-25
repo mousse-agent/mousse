@@ -34,6 +34,8 @@ interface Try {
   upload: string
   /** Bytes the computer holds. */
   sent: number
+  /** The link broke since the computer said how much it holds; its service may have started again and hold none. */
+  unsure: boolean
   text: Promise<string>
   failed: boolean
   stop: AbortController
@@ -95,7 +97,7 @@ export class RecordingSender {
   private start(): Try {
     this.catchUp = this.shown
     const stop = new AbortController()
-    const next: Try = { upload: `rec_${crypto.randomUUID()}`, sent: 0, failed: false, stop, text: Promise.resolve('') }
+    const next: Try = { upload: `rec_${crypto.randomUUID()}`, sent: 0, unsure: false, failed: false, stop, text: Promise.resolve('') }
     const fail = (error: unknown): never => {
       next.failed = true
       stop.abort()
@@ -112,10 +114,13 @@ export class RecordingSender {
     return next
   }
 
-  private async listen({ upload, stop }: Try): Promise<string> {
-    const answer = await this.through(stop.signal, () =>
-      this.port.call('speech.listen', { upload, ...this.params }, { signal: stop.signal, onProgress: (data) => this.show(data, stop.signal) })
-    )
+  private async listen(next: Try): Promise<string> {
+    const { upload, stop } = next
+    const ask = () => this.port.call('speech.listen', { upload, ...this.params }, { signal: stop.signal, onProgress: (data) => this.show(data, stop.signal) })
+    const answer = await this.through(stop.signal, ask, () => {
+      next.unsure = true
+      this.wake()
+    })
     const { text } = answer as { text?: unknown }
     return typeof text === 'string' ? text : ''
   }
@@ -130,15 +135,20 @@ export class RecordingSender {
     this.onWords({ settled, open })
   }
 
-  /** Sends what is waiting as soon as the piece before it is there, so a slow link makes larger pieces by itself. */
+  /**
+   * Sends what is waiting as soon as the piece before it is there, so a slow link makes larger pieces by itself. Goes on
+   * until the text is here: a computer that let the recording go gets all of it again, also after the stop.
+   */
   private async send(next: Try): Promise<void> {
     const { upload, stop } = next
+    let ended = false
     for (;;) {
       if (stop.signal.aborted) return
-      if (next.sent === this.length && this.stoppedAt === undefined) {
+      if (next.sent === this.length && (this.stoppedAt === undefined || (ended && !next.unsure))) {
         await new Promise<void>((resolve) => { this.wake = resolve })
         continue
       }
+      next.unsure = false
       const at = next.sent
       const piece = this.sound.slice(at, Math.min(this.length, at + PIECE_BYTES))
       const end = this.stoppedAt !== undefined && at + piece.length === this.length
@@ -147,12 +157,12 @@ export class RecordingSender {
       // The computer holds less than it did: its service started again, so its words start again too.
       if (bytes < at) this.catchUp = this.shown
       next.sent = Math.min(bytes, this.length)
-      if (end && next.sent === this.length) return
+      ended = end && next.sent === this.length
     }
   }
 
   /** Makes `call` until it gets through. A call that ran a while says the link was there meanwhile. */
-  private async through(signal: AbortSignal, call: () => Promise<unknown>): Promise<unknown> {
+  private async through(signal: AbortSignal, call: () => Promise<unknown>, broke?: () => void): Promise<unknown> {
     let away: number | undefined
     for (;;) {
       const started = Date.now()
@@ -160,6 +170,7 @@ export class RecordingSender {
         return await call()
       } catch (error) {
         if (signal.aborted || !this.port.linkBroke(error)) throw error
+        broke?.()
         const now = Date.now()
         if (away === undefined || now - started > PATIENCE_MS) away = now
         if (this.stoppedAt !== undefined && now - Math.max(away, this.stoppedAt) >= PATIENCE_MS) throw error

@@ -4,6 +4,7 @@ import {
   PHONE_SPEECH_MAX_JOBS,
   PHONE_SPEECH_MAX_UNREAD_BYTES,
   PHONE_SPEECH_MAX_UPLOADS,
+  PHONE_SPEECH_UNREAD_WAIT_MS,
   PHONE_SPEECH_WORK_MS,
   SPEECH_HOST_FRESH_MS,
   SPEECH_HOST_WAIT_MS,
@@ -107,10 +108,13 @@ export class SpeechRelay {
   private readonly waiters = new Map<string, Waiter>()
   private readonly cancelNotices = new Map<string, Set<string>>()
   private readonly recordings = new Map<string, Recording>()
-  private lastWaitAt = Number.NEGATIVE_INFINITY
+  private lastWaitAt: number
   private ended = false
 
-  constructor(private readonly clock: SpeechRelayClock) {}
+  constructor(private readonly clock: SpeechRelayClock) {
+    // A service that just started: a window that was open comes back in a moment.
+    this.lastWaitAt = clock.now()
+  }
 
   /** True while a window waits for work or waited moments ago. */
   hostAttached(): boolean {
@@ -256,7 +260,8 @@ export class SpeechRelay {
   /**
    * Turns the recording `upload` into text while `node` sends it: a window's words go to `options.progress` as they
    * come, and its text is the answer. Asked again under the same name (the link broke), the new call gets the words so
-   * far and goes on; the call before it ends.
+   * far and goes on; the call before it ends. A link that breaks does not end a call here: `options.signal` does when the
+   * device loses its access, and the recording goes with it.
    */
   async listen(
     node: string,
@@ -290,7 +295,7 @@ export class SpeechRelay {
   /**
    * Adds sound that starts at byte `at` of a recording, and answers how much of it is here. What came before is
    * accepted again without change; sound after a gap is not taken, so the sender goes on from the answer. The answer
-   * waits while the window has too much left to read.
+   * waits a little while the window has too much left to read, and never so long that the link seems broken.
    */
   async appendUpload(
     node: string,
@@ -300,7 +305,10 @@ export class SpeechRelay {
     end: boolean
   ): Promise<PhoneSpeechUploaded | PhoneSpeechRefusal> {
     const key = uploadKey(node, upload)
-    const recording = this.recordings.get(key) ?? this.startRecording(key, node)
+    const known = this.recordings.get(key)
+    // Nothing is held for a recording whose start is not here.
+    if (!known && at > 0) return { ok: true, bytes: 0 }
+    const recording = known ?? this.startRecording(key, node)
     if (!recording) return refusal('busy', 'Too many recordings are being sent at once.')
     if (at > recording.bytes) return { ok: true, bytes: recording.bytes }
     const fresh = data.subarray(recording.bytes - at)
@@ -311,8 +319,14 @@ export class SpeechRelay {
     if (end) recording.end = true
     this.touch(recording)
     this.wakeReaders(recording)
-    while (!recording.settled && recording.parts.reduce((sum, part) => sum + part.byteLength, 0) > PHONE_SPEECH_MAX_UNREAD_BYTES)
+    let waited = false
+    const timer = this.clock.setTimeout(() => {
+      waited = true
+      this.wakeReaders(recording)
+    }, PHONE_SPEECH_UNREAD_WAIT_MS)
+    while (!waited && !recording.settled && recording.parts.reduce((sum, part) => sum + part.byteLength, 0) > PHONE_SPEECH_MAX_UNREAD_BYTES)
       await new Promise<void>((resolve) => recording.waiting.add(resolve))
+    timer.cancel()
     return { ok: true, bytes: recording.bytes }
   }
 

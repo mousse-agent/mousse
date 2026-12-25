@@ -21,7 +21,7 @@ function computer() {
   link.promise.catch(() => undefined)
   let up = true
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
-  const state = { refuse: null as object | null, jobs: 0 }
+  const state = { refuse: null as object | null, jobs: 0, /** Holds the text back until it resolves. */ slow: null as Promise<void> | null }
 
   const work = async (own: SpeechRelay): Promise<void> => {
     for (;;) {
@@ -40,6 +40,7 @@ function computer() {
             const { active } = await own.progress('window', id, { type: 'words', settled: heard.slice(0, -1).join(' '), open: heard.slice(-1).map((byte) => ` ${byte}`).join('') })
             if (!active) return
           }
+          await state.slow
           own.finish('window', id, state.refuse ?? { ok: true, text: heard.join(' ') })
         })()
       }
@@ -141,6 +142,28 @@ describe('a recording sent while it is made', () => {
     expect(shown).toEqual(['1 2', '1 2 3', '1 2 3 4'])
     expect(await recording.finish()).toBe('1 2 3 4')
     expect(there.state.jobs).toBe(2)
+  })
+
+  it.each([['goes on there', 1], ['starts again there', 2]])('a link that breaks between the last sound and the text loses nothing when the service %s', async (_name, jobs) => {
+    const slow = Promise.withResolvers<void>()
+    there.state.slow = slow.promise
+    await say(1, 2)
+    await say(3)
+    const text = recording.finish()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(there.calls.at(-1)).toMatchObject({ method: 'speech.upload', params: { end: true } })
+    there.cut()
+    if (jobs === 2) there.restart()
+    await vi.advanceTimersByTimeAsync(2_000)
+    there.mend()
+    await vi.advanceTimersByTimeAsync(2_000)
+    slow.resolve()
+    expect(await text).toBe('1 2 3')
+    expect(there.state.jobs).toBe(jobs)
+    // Nothing more is sent once the text is here.
+    const sent = there.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(there.calls).toHaveLength(sent)
   })
 
   it('gives up a while after the stop when the link stays away, and the same recording can be sent again', async () => {

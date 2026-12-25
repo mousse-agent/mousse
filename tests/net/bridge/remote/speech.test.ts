@@ -18,8 +18,11 @@ import {
   PHONE_SPEECH_IDLE_MS,
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_MAX_UNREAD_BYTES,
+  PHONE_SPEECH_MAX_UPLOADS,
+  PHONE_SPEECH_UNREAD_WAIT_MS,
   PHONE_SPEECH_WORK_MS,
-  PHONE_SPEECH_UPLOAD_CHUNK_CHARS
+  PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
+  SPEECH_HOST_FRESH_MS
 } from '../../../../src/shared/speechRelay'
 
 /** A clock whose timers run only when the test advances it. */
@@ -392,7 +395,10 @@ describe('recordings transcribed while they are made', () => {
 
   it('holds no sound it has never had, so a device whose computer started again sends all of it', async () => {
     const relay = new SpeechRelay(new ManualClock())
-    expect(await send(relay, 4000, [1])).toEqual({ ok: true, bytes: 0 })
+    // Each asks under its own name, and none of them takes a place among the recordings sent at once.
+    for (let index = 0; index < PHONE_SPEECH_MAX_UPLOADS; index++)
+      expect(await call(relay, 'speech.upload', { upload: `rec_1234567${index}`, at: 4000, data: piece([1]) })).toEqual({ ok: true, bytes: 0 })
+    expect(await call(relay, 'speech.upload', { upload: 'rec_another1', at: 0, data: piece([1]) })).toEqual({ ok: true, bytes: 1 })
   })
 
   it('stops the window when no sound comes for a while, when the call is cancelled and when the recording is thrown away', async () => {
@@ -432,9 +438,26 @@ describe('recordings transcribed while they are made', () => {
     expect(taken).toBe(true)
   })
 
-  it('says when no window is open', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    expect(await call(relay, 'speech.listen', about)).toMatchObject({ ok: false, code: 'no_host' })
+  it.each([['in the middle', undefined], ['at the end', true]] as const)('answers a piece %s after a while though the window reads nothing, so the link does not seem broken', async (_name, end) => {
+    const { relay, clock, id } = await listening()
+    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
+    const last = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1], end)
+    // The window reads no more after the end, so it never makes room then.
+    if (end) expect(await relay.audio('window-a', id, 0)).toMatchObject({ end: true })
+    clock.advance(PHONE_SPEECH_UNREAD_WAIT_MS)
+    expect(await Promise.race([last, flush()])).toEqual({ ok: true, bytes: PHONE_SPEECH_MAX_UNREAD_BYTES + 1 })
+  })
+
+  it('says when no window is open, and waits for one when the service just started', async () => {
+    const clock = new ManualClock()
+    const relay = new SpeechRelay(clock)
+    const answer = call(relay, 'speech.listen', about)
+    const [job] = await heard(nextJobs(relay))
+    relay.take('window-a', job.id)
+    relay.finish('window-a', job.id, { ok: true, text: 'hello' })
+    expect(await answer).toEqual({ ok: true, text: 'hello' })
+    clock.advance(SPEECH_HOST_FRESH_MS)
+    expect(await call(relay, 'speech.listen', { ...about, upload: 'rec_another1' })).toMatchObject({ ok: false, code: 'no_host' })
   })
 })
 

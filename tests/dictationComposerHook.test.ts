@@ -178,6 +178,28 @@ describe('the composer microphone', () => {
     root = createRoot(host)
   })
 
+  it('ends the work on a stopped recording when the composer goes away before its text, and not after it', async () => {
+    mocks.dictationNode = 'studio'
+    const text = Promise.withResolvers<string>()
+    const live = { ending: vi.fn(), cancel: vi.fn(), finish: () => ({ captured: Promise.resolve(), text: text.promise }) }
+    mocks.listenThere.mockResolvedValue(live)
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    expect(dictation.transcribing).toBe(true)
+    await act(async () => root.unmount())
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+
+    root = createRoot(host)
+    await act(async () => root.render(createElement(Probe)))
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    await act(async () => text.resolve('Ask not.'))
+    expect(transcripts).toEqual(['Ask not.'])
+    await act(async () => root.unmount())
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+    root = createRoot(host)
+  })
+
   it('a recording that fails after the stop leaves the words heard so far in the box, and says it failed', async () => {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     const text = Promise.withResolvers<string>()

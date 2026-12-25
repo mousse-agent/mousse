@@ -118,6 +118,8 @@ export const PHONE_SPEECH_UPLOAD_CHUNK_CHARS = 48 * 1024
 export const PHONE_SPEECH_MAX_UPLOADS = 4
 /** Sound the window has not read yet, past which the next piece waits: a recording has no limit, what is held here has. */
 export const PHONE_SPEECH_MAX_UNREAD_BYTES = 2_000_000
+/** How long a piece then waits for room before it is answered anyway; well under the deadline of its call. */
+export const PHONE_SPEECH_UNREAD_WAIT_MS = 5_000
 /**
  * A recording is let go when nothing of it came for this long: its device is gone for good, or it has the text by now.
  * Longer than a device keeps trying after its link broke, so a recording outlives a lost link.

@@ -14,7 +14,7 @@ const { listenThere } = await import('../src/renderer/dictation/listenThere')
 
 const RATE = 16_000
 const shown: Array<[string | null, boolean]> = []
-const mic = { send: (_samples: Float32Array): void => undefined, closed: false }
+const mic = { send: (_samples: Float32Array): void => undefined, closed: false, flushed: Promise.resolve() }
 const start = (holdSeconds?: number) =>
   listenThere('studio', {} as MediaStream, {
     onWords: (words, current) => shown.push([words && words.settled + words.open, current]),
@@ -22,7 +22,7 @@ const start = (holdSeconds?: number) =>
     capture: async (_stream, rate, onSamples) => {
       expect(rate).toBe(RATE)
       mic.send = onSamples
-      return { flush: async () => undefined, close: () => { mic.closed = true } }
+      return { flush: () => mic.flushed, close: () => { mic.closed = true } }
     }
   })
 const sound = (seconds: number) => new Float32Array(seconds * RATE)
@@ -31,6 +31,7 @@ beforeEach(() => {
   senders.length = 0
   shown.length = 0
   mic.closed = false
+  mic.flushed = Promise.resolve()
 })
 
 describe('dictation heard by another computer', () => {
@@ -47,6 +48,20 @@ describe('dictation heard by another computer', () => {
     mic.send(sound(0.1))
     expect(await live.finish().text).toBe(`${0.5 * RATE * 2} bytes`)
     expect(mic.closed).toBe(true)
+  })
+
+  it('stays cancelled when Cancel comes while the last sound of a stop is still coming in', async () => {
+    const live = await start()
+    mic.send(sound(1))
+    const last = Promise.withResolvers<void>()
+    mic.flushed = last.promise
+    const { text } = live.finish()
+    const finish = vi.spyOn(senders[0]!, 'finish')
+    live.cancel()
+    last.resolve()
+    expect(await text).toBe('')
+    expect(senders[0]!.cancel).toHaveBeenCalledOnce()
+    expect(finish).not.toHaveBeenCalled()
   })
 
   it('keeps each voice turn apart, and sends none that is dropped before it holds enough', async () => {

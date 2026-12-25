@@ -29,6 +29,7 @@ export async function listenThere(
   type Turn = ReturnType<typeof freshTurn>
   let current = freshTurn()
   let listening = true
+  let cancelled = false
 
   const open = (turn: Turn) =>
     (turn.sender ??= sendRecording(node, { mimeType: PHONE_SPEECH_PCM }, (words) =>
@@ -69,10 +70,12 @@ export async function listenThere(
         listening = false
         pcm.close()
       })
-      return { captured, text: captured.then(() => finishTurn(current)) }
+      // A cancel while the last sound came in: sending it would start the recording again.
+      return { captured, text: captured.then(() => (cancelled ? '' : finishTurn(current))) }
     },
     cancel: () => {
       listening = false
+      cancelled = true
       current.sender?.cancel()
       pcm.close()
     }

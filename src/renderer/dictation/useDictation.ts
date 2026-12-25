@@ -34,7 +34,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const liveRef = useRef<LiveTranscription | null>(null)
   /** The model the live recording runs on, so its text is cleaned up for that model even if the choice changes. */
   const liveSelectionRef = useRef<DictationRoute | null>(null)
-  /** Such a recording in its tail after the stop: Cancel or unmount drops it before it is finished. */
+  /** Drops such a recording between its stop and its text: Cancel or unmount ends the work on it. */
   const tailRef = useRef<(() => void) | null>(null)
   const recordingChunksRef = useRef<Blob[]>([])
   const recordingTimerRef = useRef<number | null>(null)
@@ -317,7 +317,6 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       }
       tailRef.current = drop
       const finished = (microphone ? finishMicrophone(microphone, () => dropped) : Promise.resolve()).then(() => {
-        if (tailRef.current === drop) tailRef.current = null
         // Cancelled during the tail: the live capture is already dropped, and nothing is transcribed.
         return dropped ? { captured: Promise.resolve(), text: Promise.resolve('') } : live.finish()
       })
@@ -329,7 +328,11 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => finished.then(({ text }) => text).then((text) => postProcessDictation(text, liveSelection)), ticket)
+      const text = finished.then(({ text }) => text)
+      // Until the text is here, leaving the composer ends the work on it.
+      const settled = () => { if (tailRef.current === drop) tailRef.current = null }
+      void text.then(settled, settled)
+      void transcribe(() => text.then((heard) => postProcessDictation(heard, liveSelection)), ticket)
       return
     }
     const recorder = mediaRecorderRef.current
