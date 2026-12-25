@@ -21,7 +21,7 @@ import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } f
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from './olderComputer'
-import { currentSpeechPreferences, type RemoteSpeechModel } from './speechPreferences'
+import { currentSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel } from './speechPreferences'
 
 export { RemoteSpeechError }
 
@@ -193,20 +193,16 @@ export async function deleteRemoteSpeechModel(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Gets the dictation model `node` runs for this computer ready, when that is safe there: on an older computer it could
- * stop a dictation that is running with another model. That is asked every time, since the computer may have come back
- * older. Only a help: with any doubt, or once another computer is chosen, nothing is sent, and the first words wait for
- * the model.
+ * Gets the dictation model `node` runs for this computer ready, unless another computer is chosen first. The service
+ * sends it only where it cannot stop a dictation (`registerSpeechRemoteMethods.ts`).
  */
-export async function warmRemoteDictation(node: string): Promise<void> {
-  try {
-    const { warmKeepsListening } = await fetchRemoteSpeechOptions(node, 'dictation')
-    if (warmKeepsListening !== true || currentSpeechPreferences().dictationNode !== node) return
-    const model = modelAskedOf(node, 'dictation')?.model
-    await remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) })
-  } catch {
-    // The dictation that follows says what is wrong.
-  }
+export function warmRemoteDictation(node: string): void {
+  const model = modelAskedOf(node, 'dictation')?.model
+  const stop = new AbortController()
+  const unfollow = useSpeechPreferences.subscribe(({ preferences }) => preferences.dictationNode !== node && stop.abort())
+  void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }, { signal: stop.signal })
+    .catch(() => undefined)
+    .finally(unfollow)
 }
 
 const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code)
