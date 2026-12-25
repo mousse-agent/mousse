@@ -246,7 +246,7 @@ describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (se
       readers: readerSources(t.owner, () => person)
     })
     const open: OpenView = (caller, channel, subject, after, current) => views.open(subject, (caller as { node: never }).node, channel, after, current)
-    const view = new ReaderView(t.owner)
+    const view = new ReaderView(t.owner, () => person)
     const make = (name: string, project: typeof mine, below?: string) => {
       const { id } = threads.createThread(name, project.id, project.path, { started: true, worktreeEnabled: false })
       if (below) threads.updateThreadMeta(id, { lineage: { parentThreadId: below, rootThreadId: below, relationship: 'subagent' } })
@@ -296,18 +296,18 @@ describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (se
     }
     threads.setThreadArchived(followed, false)
     const sorted = (state: ReaderLists | undefined) => state && { ...state, threads: [...state.threads].sort((a, b) => (a.id < b.id ? -1 : 1)) }
-    const fresh = () => sorted(view.lists(person))
+    const fresh = () => sorted({ kind: 'reader', projects: view.projects(), threads: view.threads() })
     // The times that moved alone go with the next look around, so they are left out here.
     const untimed = (state: ReaderLists | undefined) => state && { ...state, threads: state.threads.map((row) => ({ ...row, updatedAt: '' })) }
     await agree(() => untimed(fresh()), [() => untimed(sorted(shown))], [lists.reader])
-    await agree(() => view.thread(person, followed), [() => thread?.thread], [one.reader])
+    await agree(() => view.thread(followed), [() => thread?.thread], [one.reader])
     expect(shown!.threads.length).toBeGreaterThan(3)
     expect(shown!.projects).toEqual([{ id: mine.id, name: mine.name, order: 0 }])
-    expect(view.subagents(person, followed).map((row) => [row.id, row.projectId])).toContainEqual([helper, mine.id])
+    expect(view.subagents(followed).map((row) => [row.id, row.projectId])).toContainEqual([helper, mine.id])
 
-    const found = await view.search(person, 'pelican', 200)
+    const found = await view.search('pelican', 200)
     expect(found.map((hit) => hit.threadId)).toContain(followed)
-    expect(await view.messages(person, followed, `m-${followed}`)).toEqual({ messages: [] })
+    expect(await view.messages(followed, `m-${followed}`)).toEqual({ messages: [] })
     const received = lists.received() + one.received() + JSON.stringify(found)
     for (const secret of ['Hidden', others.id, ...ids.others]) expect(received).not.toContain(secret)
 

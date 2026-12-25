@@ -95,7 +95,9 @@ function computer() {
         handedFiles: [full({ id: 'hf_1', name: 'report.md', path: `/home/${SECRET}/report.md`, size: 12 }, ['realPath', 'kept', 'edited'])],
         presentationParts: [{ type: 'applet', reference: full({ appletId: 'chart', revisionId: 'rev_1', title: 'Logins per day' }, ['sourceHash', 'description']) }]
       }),
-      message('m4', -17, { content: from.text, origin: full({ kind: 'agent', body: { head: from.head, tail: from.tail } }, ['threadId', 'title', 'runId']) }),
+      // An agent's, from before who sent it was kept, and one that only that tells.
+      message('m4', -17, { content: from.text }),
+      message('m4a', -17, { content: 'Now look at the word in other word', origin: full({ kind: 'agent', body: { head: 0, tail: 0 } }, ['threadId', 'title', 'runId']) }),
       message('m5', -16, { role: 'system', content: `Changed by an agent in thread other-thread` }),
       message('m6', -15, { content: 'other word is done', settleNotice: [full({}, ['threadId', 'title'])] }),
       message('m7', -14, { content: `${SECRET} context word`, hidden: true }),
