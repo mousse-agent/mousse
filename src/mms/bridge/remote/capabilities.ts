@@ -55,7 +55,7 @@ export const BRIDGE_REMOTE_METHODS = {
   // The limits of each provider this computer's Usage page lists, with the account each belongs to as the provider
   // reports it (`deviceUsageLimits.ts`): shares left and resets, never a key, proxy, amount or path.
   'usage.limits': { capability: 'read', mutating: false, ephemeral: true },
-  // The secret requests (`secret_request`) of a thread or a bot (`botId`), answered by the device's person as at a window here. The ledger
+  // A thread's secret requests (`secret_request`), answered by the device's person as at a window here. The ledger
   // matches a retry of `answer` without its value (`remoteLedgerMatch`), so net.db keeps no trace of it.
   'secrets.requests.list': { capability: 'read', mutating: false, ephemeral: true },
   'secrets.requests.answer': { capability: 'chat', mutating: true },

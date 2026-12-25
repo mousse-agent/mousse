@@ -170,7 +170,8 @@ export const BOT_EVENT_REFS = Object.freeze({
   'bots.activity': { bots: ['botId'] },
   'bots.reply': { bots: ['botId'], text: ['text'] },
   'bots.usage': { bots: ['botId'] },
-  'voice.ask': { bots: ['botId'] }
+  'voice.ask': { bots: ['botId'] },
+  'secrets.requests.changed': { bots: ['botId'] }
 } satisfies Record<string, EventRefs>)
 export type BotEventType = keyof typeof BOT_EVENT_REFS
 
@@ -295,8 +296,8 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'questions.updated': KEYS,
   'questions.pending': KEYS,
   'questions.cleared': KEYS,
-  // Given to a window with the thread's qualified id; nothing else travels.
-  'secrets.requests.changed': { threads: ['threadId'] },
+  // Given to a window with the qualified id of the thread, or (`BOT_EVENT_REFS`) of the bot; nothing else travels.
+  'secrets.requests.changed': { threads: ['threadId'], bots: ['botId'] },
   'subagents.updated': KEYS,
   'agents.updated': KEYS,
   'tasks.updated': KEYS,

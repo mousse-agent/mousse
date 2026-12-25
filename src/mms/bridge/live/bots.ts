@@ -96,7 +96,7 @@ export interface BotStreamEvents {
   'bots.reply': BotReplyEvent
   /** What the bot's voice tool asks of the device its owner talks on: a notice, to that device only. */
   'voice.ask': VoiceAsk
-  /** The bot's open secret cards changed (`opened`: a new one): a notice, read again with `secrets.requests.list`. */
+  /** The bot's open secret cards changed (`opened`: a new one): a notice, read again with `bots.secrets.requests.list`. */
   'secrets.requests.changed': { botId: string; opened?: true }
 }
 
