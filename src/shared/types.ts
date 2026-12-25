@@ -2193,6 +2193,8 @@ export interface SteerWaitState {
   /** The queued messages that wait, oldest first. */
   messageIds: string[]
   reason: SteerWaitReason
+  /** The provider has been offered the messages and has not answered: Send now is only off (`interruptible`) until it does. */
+  offered?: true
   /** When this wait began. */
   since: string
 }

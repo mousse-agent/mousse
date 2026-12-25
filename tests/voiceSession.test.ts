@@ -743,7 +743,7 @@ describe('what was not heard of a reply', () => {
     const opened = async (first: string) => {
       useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
       send.mockResolvedValue(undefined)
-      session = new VoiceSession({ target: { ...createThreadVoiceTarget('thread', send), noteHeard }, onChange: vi.fn() })
+      session = new VoiceSession({ target: { ...createThreadVoiceTarget(useAppStore, 'thread', send), noteHeard }, onChange: vi.fn() })
       await expect(session.start()).resolves.toBe(true)
       say(first)
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())

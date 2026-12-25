@@ -1,5 +1,5 @@
 import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
-import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
+import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
 import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
 /**
@@ -64,15 +64,59 @@ export const isOnItsWay = (item: QueuedMessage): boolean => isOptimisticQueueIte
 export const unansweredSendOf = (item: QueuedMessage): UnansweredSend | undefined => (item as SendingQueueItem).unanswered
 
 /**
- * The queued message the steer chord sends now from an empty composer: the first one that waits and can be sent
- * now. Messages still on their way, being sent, or fixed steer items (a subagent result, another process's steer) are
- * skipped, as their Send now is.
+ * What a press of the steer chord in an empty composer is for: the live turn's wait, with every steer in it; a queued
+ * message; one still on its way to the queue (`arriving`, its copy here); or one whose Send now is already on
+ * its way (`sending`), for which there is nothing to do.
  */
-export function nextSteerableQueueItem(
-  items: readonly QueuedMessage[],
-  busyIds: Readonly<Record<string, boolean>>
-): QueuedMessage | undefined {
-  return items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer' && !busyIds[item.id])
+export type SendNowTarget = { wait: SteerWaitState } | { itemId: string } | { arriving: QueuedMessage } | 'sending'
+
+/** Whether two readings of a turn's wait are the same wait (`SteerWaitState.waitRev`). */
+export const sameSteerWait = (a: SteerWaitState | null | undefined, b: SteerWaitState | null | undefined): boolean =>
+  Boolean(a && b && a.runId === b.runId && a.waitRev === b.waitRev)
+
+/**
+ * What the steer chord in an empty composer is for: the newest message that waits, by when it was sent, whatever its
+ * place in the queue. The press belongs to that message also while it is on its way here or its Send now is, so a quick
+ * press never sends an older one in its place. Only a message that cannot be sent now for a reason that lasts gives way
+ * to the next newest: a send its computer has not answered, one open in its editor, a fixed steer item (a subagent
+ * result, another process's steer), a workflow command, a wait that cannot be interrupted. What a person sent goes
+ * before what an agent or a schedule sent, even when that is newer.
+ */
+export function newestToSendNow(
+  { items, steers, busyIds, editDraft, interrupting }: {
+    items: readonly QueuedMessage[]
+    steers: readonly QueuedMessage[]
+    busyIds: Readonly<Record<string, boolean>>
+    editDraft: Pick<QueueEditDraft, 'itemId'> | null
+    interrupting: SteerWaitState | null
+  },
+  { wait, taken = [], sendingSteers = [] }: {
+    wait?: SteerWaitState
+    /** Steers the agent has (`TurnState.steersTaken`): they wait no more. */
+    taken?: readonly string[]
+    /** When each steer the composer sent that is still on its way was sent. */
+    sendingSteers?: readonly string[]
+  }
+): SendNowTarget | undefined {
+  const inQueue = (item: QueuedMessage): SendNowTarget | undefined => {
+    if (isOptimisticQueueItem(item)) return unansweredSendOf(item) ? undefined : item.intent === 'steer' ? 'sending' : { arriving: item }
+    if (busyIds[item.id] || item.state === 'steering') return 'sending'
+    const fixed = item.state !== 'pending' || item.intent === 'steer' || item.workflowInvocationId || item.id === editDraft?.itemId
+    return fixed ? undefined : { itemId: item.id }
+  }
+  const inReply = (item: QueuedMessage): SendNowTarget | undefined => {
+    if (taken.includes(item.id)) return undefined
+    // Its wait has not shown yet, its Send now was pressed, or the provider has not answered an offer of it.
+    if (!wait?.messageIds.includes(item.id) || wait.offered || sameSteerWait(wait, interrupting)) return 'sending'
+    return wait.reason.interruptible ? { wait } : undefined
+  }
+  // A send waits for the one before it, so what is still on its way is newer than all its computer has, by any clock.
+  const waiting = [
+    ...sendingSteers.map((at) => ({ target: 'sending' as const, person: true, local: true, at })),
+    ...items.map((item) => ({ target: inQueue(item), person: isPersons(item), local: isOptimisticQueueItem(item), at: item.enqueuedAt })),
+    ...steers.map((item) => ({ target: inReply(item), person: isPersons(item), local: false, at: item.enqueuedAt }))
+  ].filter((entry) => entry.target)
+  return waiting.sort((a, b) => Number(b.person) - Number(a.person) || Number(b.local) - Number(a.local) || Date.parse(b.at) - Date.parse(a.at))[0]?.target
 }
 
 /**
@@ -112,6 +156,9 @@ export function editedQueuedContent(item: Pick<QueuedMessage, 'content' | 'origi
   const guidance = isPersonsReviewQuestion(item.content, item.origin) ? item.content.slice(0, item.content.length - words.length) : ''
   return guidance + queuedContentWithText(words, text)
 }
+
+/** Whether a person sent it: the question of a review they started carries the origin of a task, and is theirs. */
+const isPersons = (item: QueuedMessage): boolean => !item.origin || isPersonsReviewQuestion(item.content, item.origin)
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
 export function canEditQueued(item: QueuedMessage): boolean {

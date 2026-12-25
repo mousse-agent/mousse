@@ -80,7 +80,7 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
               Steer
             </span>
           )}
-          {waiting ? <SteerWaitLine wait={waiting} threadId={steerWait?.threadId} /> : null}
+          {waiting ? <SteerWaitLine wait={waiting} /> : null}
           {holding ? <span className="steer-hold-wait is-late" title="Goes in at the agent's next step.">· Waiting for next step</span> : null}
         </div>
       )}

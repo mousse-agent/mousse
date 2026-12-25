@@ -318,10 +318,10 @@ export interface ChatComposerProps {
    */
   onSend: (skillMode?: SkillChatMode, options?: { steer?: boolean }) => void
   /**
-   * The steer chord in an empty composer while a reply runs: sends the next queued message into the reply now.
-   * Returns whether one was sent.
+   * The steer chord in an empty composer while a reply runs: Send now on the newest message that waits (queued, or
+   * steered and not read yet). Returns whether the press was for one.
    */
-  onSteerQueued?: () => boolean
+  onSendNewestNow?: () => boolean
   /** What the send button says it does, when the parent sends somewhere other than the thread (see `ComposerFooter`). */
   sendLabel?: string
   onStop?: () => void
@@ -526,7 +526,7 @@ export function ChatComposer({
   isTextValid,
   plainMentions,
   onSend,
-  onSteerQueued,
+  onSendNewestNow,
   sendLabel,
   onStop,
   lastPrompt,
@@ -2227,11 +2227,13 @@ export function ChatComposer({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       if (readOnly) return
+      // One press, one action: a held chord's repeats must not go on to stop the command the message now waits for.
+      if (e.repeat && isSteerKey(e, platform)) return
       // During a run Enter follows the thread's send mode and Ctrl+Enter (Cmd+Enter on macOS) does the other one;
       // Alt+Enter, the earlier steer key, still steers. With no run every Enter sends.
-      // With nothing typed, the chord sends the next queued message now, as Send now on it does: also while an
-      // approved command still runs (the turn can be stopped but does not count as running).
-      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSteerQueued?.()) {
+      // With nothing typed, the chord does Send now on the newest message that waits: also while an approved command
+      // still runs (the turn can be stopped but does not count as running).
+      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSendNewestNow?.()) {
         markSteerKey()
         return
       }

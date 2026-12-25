@@ -397,6 +397,10 @@ describe('queued messages in the conversation', () => {
     await key(next, { key: 'Enter', ctrlKey: true })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'a')
+    // Held down past that moment, the same press still sends nothing more.
+    ;(await import('../../src/renderer/lib/steerKey')).forgetSteerKey()
+    await key(next, { key: 'Enter', ctrlKey: true, repeat: true })
+    expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
   })
 
   it('puts a message back in the queue when Send now is refused', async () => {

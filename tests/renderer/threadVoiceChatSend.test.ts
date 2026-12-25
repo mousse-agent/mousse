@@ -103,10 +103,10 @@ afterEach(() => {
 })
 
 /** Opens the thread and starts voice chat from its empty composer; returns what voice chat sends through. */
-async function startVoiceChat() {
+async function startVoiceChat(sideThreadId?: string) {
   stubBridge()
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-  await act(async () => root.render(createElement(OrchestratorChat)))
+  await act(async () => root.render(createElement(OrchestratorChat, sideThreadId ? { sideThreadId } : {})))
   await settle()
   await act(async () => { button('Voice chat')!.click() })
   // The session's code loads on the first click, after voice chat already shows as started: in a busy test worker
@@ -177,6 +177,21 @@ describe('a spoken turn in a thread', () => {
     await settle()
     expect(refusal).toBeInstanceOf(Error)
     expect(composer().value).toBe('turn on the hall lights')
+  })
+
+  it('says so when the last words said in a side panel are refused after it closed: they wait in that chat’s box', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+    const now = new Date().toISOString()
+    useAppStore.setState((state) => ({ threads: [...state.threads, { id: 'helper', name: 'Helper', createdAt: now, updatedAt: now, startedAt: now, order: 1 }] as never }))
+    orchestrator.sendToThread = vi.fn(async () => { throw new Error('Its provider is off') })
+    const target = await startVoiceChat('helper')
+    await act(async () => { root.render(createElement(ToastHost)) })
+    await act(async () => { await target.send('read the next page', { spoken: true }).catch(() => undefined) })
+    await settle()
+    expect(vi.mocked(orchestrator.sendToThread as (threadId: string) => unknown).mock.calls.map(([threadId]) => threadId)).toEqual(['helper'])
+    expect(useAppStore.getState().composerDrafts).toEqual({ helper: 'read the next page' })
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1)
   })
 
   it.each([
