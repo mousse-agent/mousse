@@ -47,7 +47,7 @@ export const BRIDGE_HUB_SUBCOMMANDS = [
 ] as const
 /** Whether `bridge <subcommand>` is one of the Hub's. */
 export const isBridgeHubCommand = ({ subcommand }: Pick<ParsedArgs, 'subcommand'>): boolean =>
-  (BRIDGE_HUB_SUBCOMMANDS as readonly (string | undefined)[]).includes(subcommand)
+  (BRIDGE_HUB_SUBCOMMANDS as readonly unknown[]).includes(subcommand)
 export type BridgeHubCliRequest =
   | { method: BridgeHubLocalMethod; params: BridgeHubLocalParams[BridgeHubLocalMethod] }
   /** `bridge attach`: a thread of another computer, by its qualified id, shown until stopped. */

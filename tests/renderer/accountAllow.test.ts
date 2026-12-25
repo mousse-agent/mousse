@@ -8,7 +8,6 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineAccount, NetEngineAccountApproval, NetEngineStatus } from '../../src/shared/netEngine/local'
 
 const toasts = vi.hoisted(() => [] as Array<{ title?: string; message?: string; tone?: string; durationMs?: number }>)
@@ -104,10 +103,10 @@ describe('the card for a phone on the account', () => {
     current = status({ approvals: [CARD] })
     await mount(createElement(AccountAllowHost))
     expect(text()).toMatch(/Identity fingerprint\s*A1B2C3/)
-    await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.includes('Full control')))
+    await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((el) => el.textContent?.includes('Full')))
     await click(button('Allow'))
     expect(calls).toEqual([
-      ['netEngine.account.answer', { request: CARD.request, choice: 'allow', access: accessPreset('full').fields }]
+      ['netEngine.account.answer', { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'full' } }]
     ])
   })
 
@@ -146,7 +145,7 @@ describe('Also allow on (account trust §16)', () => {
     expect(calls).toEqual([
       [
         'netEngine.account.answer',
-        { request: CARD.request, choice: 'allow', access: accessPreset('work').fields, computers: [LAPTOP.endpoint] }
+        { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'read' }, computers: [LAPTOP.endpoint] }
       ]
     ])
   })
@@ -156,7 +155,7 @@ describe('Also allow on (account trust §16)', () => {
     await mount(createElement(AccountAllowHost))
     for (const box of boxes()) await click(box)
     await click(button('Allow'))
-    expect(calls).toEqual([['netEngine.account.answer', { request: CARD.request, choice: 'allow', access: accessPreset('work').fields }]])
+    expect(calls).toEqual([['netEngine.account.answer', { request: CARD.request, choice: 'allow', whose: { name: CARD.name, level: 'read' } }]])
   })
 
   it('is not on the card when the account names no other computer', async () => {

@@ -1,5 +1,5 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
-import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
+import type { BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { AccessThere } from '../../shared/netEngine/deviceAccess'
@@ -312,37 +312,6 @@ export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'm
 /** What Allow does, for its tooltip. */
 export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
   return `Allow connects ${name} here. It can read this computer’s threads.`
-}
-
-/** What one device may do on one computer, in either direction. */
-export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal' | 'editor' | 'bots'> & {
-  maxPermissionMode?: PermissionMode
-  /** Which threads its agents may change; a person's own calls are not limited by it. */
-  agentReach?: AgentReach
-}
-/** What a device may do with bots (`botLevelOf`), as the tooltip names it. */
-const BOT_LEVEL_WORDS: Record<BotLevel, string> = { off: 'off', use: 'use (chat, answers, reading)', full: 'full' }
-/** Which threads a device's agents may change, as Limits names it. */
-const AGENT_REACH_WORDS: Record<AgentReach, string> = { none: 'none', launched: 'only threads they started', all: 'all threads' }
-
-/**
- * One short line for what a device may do, and every item on or off for its tooltip. A phone keeps the phone API, so
- * its work on threads is not called Works on threads (the grant it never holds).
- */
-export function accessWords(access: DeviceAccess, { phone = false }: { phone?: boolean } = {}): { line: string; detail: string } {
-  const work = phone ? 'Uses threads' : 'Works on threads'
-  const parts = [access.work ? work : access.threads ? 'Reads threads' : '', access.terminal ? 'terminals' : '', access.editor ? 'editor' : '', access.bots !== 'off' ? 'bots' : ''].filter(Boolean)
-  const mode = access.work && access.maxPermissionMode ? `, up to ${describePermissionMode(access.maxPermissionMode)}` : ''
-  const detail = [
-    `Threads: ${access.work ? `${phone ? 'starts and sends to them' : 'works on them'}${mode}` : access.threads ? 'reads them' : 'none'}`,
-    ...(access.work && access.agentReach ? [`Agents change: ${AGENT_REACH_WORDS[access.agentReach]}`] : []),
-    `Terminals: ${access.terminal ? 'on' : 'off'}`,
-    `Editor connections: ${access.editor ? 'on' : 'off'}`,
-    `Bots: ${BOT_LEVEL_WORDS[access.bots]}`
-  ].join('\n')
-  // Agents that may change no thread is the one limit a person working there would not expect.
-  if (access.work && access.agentReach === 'none') parts.push('agents read only')
-  return { line: parts.length ? parts.join(' · ') : 'Nothing', detail }
 }
 
 /** Hover text: the connection in use and every known route with its last result. */

@@ -364,7 +364,6 @@ describe('opening a folder of another computer', () => {
       for (const [error, failureReason] of [
         [router('computer_offline'), 'offline'],
         [router('computer_forbidden', { reason: 'blocked' }), 'blocked'],
-        [router('computer_forbidden', { reason: 'setting_off' }), 'setting_off'],
         [router('computer_forbidden', { reason: 'capability' }), 'capability'],
         [router('computer_outdated'), 'unsupported'],
         [router('rate_limited'), 'rate_limited'],

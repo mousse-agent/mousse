@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
 - On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
 - Closing Mousse to install an update no longer hangs on an error box when a browser page is open in the side panel.

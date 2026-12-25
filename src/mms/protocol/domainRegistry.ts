@@ -35,7 +35,7 @@ export interface BridgeCaller {
   readonly user: string
   readonly maxPermissionMode: PermissionMode
   /**
-   * This computer gives that device Full control (`accessPresetOf(policy) === 'full'`), read when the call started: it
+   * That device's person has Full here, read when the call started: it
    * has shell access as the owner here, so the folder rules for other computers (hidden, credential, home and Mousse
    * data folders) don't hold its folder picks back.
    */

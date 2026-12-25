@@ -5,9 +5,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
-import { accessPreset } from '../../src/shared/net/accessPresets'
-import type { BridgeAccessMine, BridgeNodePolicy } from '../../src/shared/net/local'
-import { accessChoice, accessOptions, accessThereWords } from '../../src/renderer/components/netEngine/page/accessWords'
+import type { BridgeAccessMine } from '../../src/shared/net/local'
+import { accessThereWords } from '../../src/renderer/components/netEngine/page/accessWords'
 import { connectionReport } from '../../src/renderer/components/netEngine/page/diagnostics'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
@@ -46,21 +45,8 @@ const ownRelay = (state: 'registered' | 'retrying') => status({ relays: { availa
 const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
 
 describe('what this computer may do on the other one', () => {
-  const says = (fields: Partial<BridgeAccessMine>) =>
-    accessThereWords({ state: 'known', access: { v: 1, blocked: false, threads: true, bots: 'use', ...accessPreset('full').fields, ...fields } as BridgeAccessMine })
-
-  it.each<[string, Partial<BridgeAccessMine>]>([
-    ['Full control', {}],
-    ['Custom', { maxPermissionMode: 'default' }],
-    ['Custom', { agentReach: 'launched' }],
-    ['Custom', { terminal: false }],
-    ['Work on threads', accessPreset('work').fields],
-    ['View and chat', accessPreset('view').fields],
-    // Its owner lets no other computer work there, whatever this one's own limits are.
-    ['View and chat', { work: false, terminal: false, editor: false }],
-    ['Nothing', { threads: false }]
-  ])('says %s only when the device’s own limits do', (words, fields) => {
-    expect(says(fields)).toBe(words)
+  it.each([['off', 'No access'], ['read', 'Read-only'], ['full', 'Full']] as const)('says the level it said, %s', (level, words) => {
+    expect(accessThereWords({ state: 'known', access: { v: 1, level, isMe: false } as BridgeAccessMine })).toBe(words)
   })
 })
 
@@ -262,20 +248,5 @@ describe('what someone types to add a computer', () => {
     ['', undefined]
   ])('%j', (typed, read) => {
     expect(readTyped(typed)).toEqual(read)
-  })
-})
-
-describe('what a device may do, as its card shows it', () => {
-  const at = (fields: Partial<BridgeNodePolicy>): BridgeNodePolicy => ({ blocked: false, ...accessPreset('work').fields, bots: 'use', ...fields })
-  it.each([
-    ['a phone let in with Work on threads', at({}), true, 'work'],
-    ['a phone with Full access, whatever its other switches', at({ maxPermissionMode: 'full' }), true, 'full'],
-    ['a phone that only reads', at({ work: false, maxPermissionMode: 'full' }), true, 'view'],
-    ['a computer with switches that match none', at({ maxPermissionMode: 'full' }), false, 'custom'],
-    ['a computer with Full control', at(accessPreset('full').fields), false, 'full']
-  ] as const)('%s', (_name, policy, phone, choice) => {
-    expect(accessChoice(policy, phone)).toBe(choice)
-    // What is shown can always be picked.
-    expect(accessOptions(phone, choice).map((option) => option.value)).toContain(choice)
   })
 })

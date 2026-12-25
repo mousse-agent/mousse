@@ -11,6 +11,7 @@ import { buildRunOnOptions, canMoveTo, canPickComputer, runOnWithProject } from 
 import type { NodeId } from '../../src/shared/net'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusKind } from '../../src/shared/netEngine/computerStatus'
 import type { AccessThere } from '../../src/shared/netEngine/deviceAccess'
+import type { Level } from '../../src/shared/people'
 
 const MINI = 'n-mini' as NodeId
 const status = (kind: ComputerStatusKind, side: 'there' | 'here' = 'there') =>
@@ -20,34 +21,29 @@ const mini = (kind: ComputerStatusKind, there?: AccessThere, side?: 'there' | 'h
   return { node: MINI, name: 'Mac mini', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, source: 'engine', state: deviceStateOf(computerStatus), computerStatus, ...(there ? { there } : {}) }
 }
 const none = { state: 'none' } as const
-const waiting = { state: 'waiting', level: 'work' } as const
-const level = (now: 'none' | 'view' | 'work' | 'full' | 'custom', more: object = {}): AccessThere => ({ kind: 'level', level: now, lower: [], raise: [], ask: none, ...more })
+const waiting = { state: 'waiting', level: 'full' } as const
+const level = (now: Level, more: object = {}): AccessThere => ({ kind: 'level', level: now, isMe: false, raise: [], ask: none, ...more })
 const row = (device: Device, node?: NodeId) => buildRunOnOptions({ localName: 'Studio', devices: [device], node }).find((option) => option.id === MINI)
 
 describe('Run on, for a computer this one knows', () => {
   it.each<[string, Device, string | undefined, boolean]>([
-    ['it lets this one work', mini('online', level('work')), undefined, false],
     ['it lets this one do everything', mini('online', level('full')), undefined, false],
-    ['its own settings, with threads', mini('online', level('custom')), undefined, false],
-    ['its own settings, without threads', mini('online', level('custom', { noWork: true })), 'View and chat', true],
-    ['it lets this one only look', mini('online', level('view')), 'View and chat', true],
-    ['it gives this one nothing', mini('online', level('none')), 'No access', true],
-    ['it never let this one in', mini('not_used', level('none')), 'No access', true],
-    ['it refused this one', mini('denied', level('none')), 'No access', true],
-    ['it was asked', mini('online', level('none', { ask: waiting })), 'Asked', true],
-    ['it was asked for more', mini('online', level('view', { ask: waiting })), 'Asked', true],
-    ['it was asked for more than work', mini('online', level('work', { ask: { state: 'waiting', level: 'full' } })), undefined, false],
-    ['it said no', mini('online', level('none', { ask: { state: 'declined', level: 'work' } })), 'No access', true],
-    ['no computer works there', mini('online', { kind: 'off', ask: none }), 'Turned off', true],
+    ['it lets this one only look', mini('online', level('read')), 'Read-only', true],
+    ['it gives this one nothing', mini('online', level('off')), 'No access', true],
+    ['it never let this one in', mini('not_used', level('off')), 'No access', true],
+    ['it refused this one', mini('denied', level('off')), 'No access', true],
+    ['it was asked', mini('online', level('off', { ask: waiting })), 'Asked', true],
+    ['it was asked for more', mini('online', level('read', { ask: waiting })), 'Asked', true],
+    ['it said no', mini('online', level('off', { ask: { state: 'declined', level: 'full' } })), 'No access', true],
     ['it added this one over SSH', mini('not_used', { kind: 'unavailable', why: 'one_way', ask: none }), 'One way', true],
     ['the pairing ended', mini('denied', { kind: 'unavailable', why: 'link', ask: none }), 'Needs pairing', true],
     ['it runs an older Mousse', mini('update', { kind: 'unavailable', why: 'link', ask: none }), 'Needs an update', true],
     ['this one runs an older Mousse', mini('update', undefined, 'here'), 'Needs an update', true],
-    ['it is off, with access', mini('offline', { kind: 'offline', last: 'work', ask: none }), 'Offline', false],
-    ['it is off, never let this one in', mini('not_used', { kind: 'offline', last: 'none', ask: none }), 'Offline', false],
-    ['it is connecting', mini('connecting', { kind: 'offline', last: 'work', ask: none }), 'Connecting…', false],
+    ['it is off, with access', mini('offline', { kind: 'offline', last: 'full', ask: none }), 'Offline', false],
+    ['it is off, never let this one in', mini('not_used', { kind: 'offline', last: 'off', ask: none }), 'Offline', false],
+    ['it is connecting', mini('connecting', { kind: 'offline', last: 'full', ask: none }), 'Connecting…', false],
     ['it has not said yet', mini('online', { kind: 'reading', ask: none }), undefined, false],
-    ['it has none, and is asked again', mini('online', { kind: 'reading', last: 'none', ask: none }), 'No access', true]
+    ['it has none, and is asked again', mini('online', { kind: 'reading', last: 'off', ask: none }), 'No access', true]
   ])('%s', (_, device, note, fix) => {
     const option = row(device)!
     expect({ note: option.note, fix: !!option.fix, disabled: option.disabled }).toEqual({ note, fix, disabled: note !== undefined })
@@ -61,8 +57,8 @@ describe('Run on, for a computer this one knows', () => {
   it('never leaves one out, and never offers one it has no access to', () => {
     const theres: Array<AccessThere | undefined> = [
       undefined,
-      ...(['none', 'view', 'work', 'full', 'custom'] as const).flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind): AccessThere => ({ kind, last: now, ask: none }))]),
-      { kind: 'offline', ask: none }, { kind: 'reading', ask: none }, { kind: 'off', ask: none },
+      ...(['off', 'read', 'full'] as const).flatMap((now) => [level(now), level(now, { ask: waiting }), ...(['offline', 'reading'] as const).map((kind): AccessThere => ({ kind, last: now, ask: none }))]),
+      { kind: 'offline', ask: none }, { kind: 'reading', ask: none },
       { kind: 'unavailable', why: 'link', ask: none }, { kind: 'unavailable', why: 'one_way', ask: none }
     ]
     for (const kind of ['offline', 'connecting', 'online', 'update', 'denied', 'not_used'] as const)
@@ -75,28 +71,24 @@ describe('Run on, for a computer this one knows', () => {
         else {
           expect(kind).toBe('online')
           const now = there?.kind === 'level' ? there.level : there?.kind === 'reading' || there?.kind === 'offline' ? there.last : undefined
-          expect(['work', 'full', 'custom', undefined]).toContain(now)
+          expect(['full', undefined]).toContain(now)
         }
       }
   })
 
-  it('says to ask for access, and names the switch there only when that is what is off', () => {
+  it('says to ask for access', () => {
     const refusing = buildRunOnOptions({ localName: 'Studio', devices: [mini('online', { kind: 'reading', ask: none })], notSharing: new Set([MINI]) })
     const reasons = [
       refusing.find(({ id }) => id === MINI)?.reason,
-      row(mini('online', level('none')))?.reason,
+      row(mini('online', level('off')))?.reason,
       editorConnectionHelp({ failure: 'blocked', computer: 'Mac mini' }).tip
     ]
-    for (const reason of reasons) {
-      expect(reason).toContain('Settings, Devices')
-      expect(reason).not.toMatch(/let my other devices|block/iu)
-    }
-    expect(row(mini('online', { kind: 'off', ask: none }))?.reason).toContain('Let my other devices work here')
+    for (const reason of reasons) expect(reason).toContain('Settings, Devices')
   })
 
   it('lists the ones to run on first, then those that need something, then those to wait for', () => {
     const named = (name: string, device: Device): Device => ({ ...device, name, node: name as NodeId })
-    const devices = [named('off', mini('offline')), named('asks', mini('online', level('none'))), named('works', mini('online', level('work')))]
+    const devices = [named('off', mini('offline')), named('asks', mini('online', level('off'))), named('works', mini('online', level('full')))]
     expect(buildRunOnOptions({ localName: 'Studio', devices }).map(({ name }) => name)).toEqual(['Studio', 'works', 'asks', 'off'])
   })
 
@@ -104,14 +96,14 @@ describe('Run on, for a computer this one knows', () => {
     'with a project whose place there is "%s", keeps the row: %s',
     (place, kept) => {
       const places: DraftProjectPlaces = { source: { id: 'p1', name: 'app', path: '/p1' }, here: true, computers: new Map([[MINI as string, place]]), unlisted: 'no' }
-      const options = runOnWithProject(buildRunOnOptions({ localName: 'Studio', devices: [mini('online', level('none'))] }), places)
+      const options = runOnWithProject(buildRunOnOptions({ localName: 'Studio', devices: [mini('online', level('off'))] }), places)
       expect(options.find(({ id }) => id === MINI)?.note).toBe(kept ? 'No access' : undefined)
     }
   )
 
   it('says the same in Add to machine, not that its projects could not be read', () => {
     const places: DraftProjectPlaces = { source: { id: 'p1', name: 'app', path: '/p1' }, here: true, computers: new Map([[MINI as string, 'failed']]), unlisted: 'no' }
-    expect(addTargets([mini('online', level('none'))], places)).toMatchObject([{ node: MINI, reason: 'Mac mini hasn’t given this computer access' }])
-    expect(addTargets([mini('online', level('work'))], places)[0]).not.toHaveProperty('reason')
+    expect(addTargets([mini('online', level('off'))], places)).toMatchObject([{ node: MINI, reason: 'Mac mini hasn’t given this computer access' }])
+    expect(addTargets([mini('online', level('full'))], places)[0]).not.toHaveProperty('reason')
   })
 })

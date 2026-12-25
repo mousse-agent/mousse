@@ -13,10 +13,10 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-/** Both computers may work on threads on the other; nothing runs on a phone, so nothing is said of that way. */
+/** Both computers have Full on the other; nothing runs on a phone, so nothing is said of that way. */
 export const accessOf = (fields: Pick<Partial<NetEngineDevice>, 'deviceKind'> = {}): DeviceAccess => ({
-  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'], ask: { state: 'none' } } }),
-  here: { level: 'work', change: 'now' }
+  ...(fields.deviceKind ? {} : { there: { kind: 'level', level: 'full', isMe: false, raise: [], ask: { state: 'none' } } }),
+  here: { level: 'full', change: 'now' }
 })
 
 export const device = (fields: Partial<NetEngineDevice> & { node: string }): NetEngineDevice => ({
@@ -28,13 +28,13 @@ export const device = (fields: Partial<NetEngineDevice> & { node: string }): Net
   ...fields
 })
 
-export const POLICY: BridgeNodePolicy = { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, work: true, agentReach: 'launched', bots: 'use' }
+export const POLICY: BridgeNodePolicy = { blocked: false, maxPermissionMode: 'full', terminal: true, editor: true, work: true, agentReach: 'all', bots: 'full' }
 
 type Params = Record<string, unknown> | undefined
 
 export function daemon(initial: Partial<NetEngineStatus> = {}, answers: Record<string, (params: any) => unknown> = {}) {
   const state: { status: NetEngineStatus } = {
-    status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], workOnThreads: true, ...initial }
+    status: { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], ...initial }
   }
   const calls: Array<[string, Params]> = []
   const changed = new Set<(change: { profileId?: string }) => void>()

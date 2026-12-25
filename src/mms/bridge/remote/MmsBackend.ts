@@ -180,10 +180,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     private readonly revision: () => number = () => 0,
     /** Where this computer keeps credentials and settings (the user's home, the platform, tool folders). */
     private readonly folderRules: () => FolderRuleEnvironment = currentFolderEnvironment,
-    /** The highest permission mode this computer lets a device run a turn in (`net_node_policy`); absent for a build without limits. */
+    /** The highest permission mode this computer lets a device run a turn in; absent for a build without limits. */
     private readonly deviceLimit?: (node: NodeId) => PermissionMode,
     /**
-     * Whether this computer gives the device Full control (`accessPresetOf(policy) === 'full'`): it already has shell
+     * Whether the device's person has Full here: it already has shell
      * access as the owner here, so the hidden, credential, home and Mousse-data folder rules don't hold it back. The
      * network and device path refusal stays for every device. Absent: no device has it.
      */
