@@ -9,7 +9,7 @@ import { accountQuestion } from '../accountPhones'
 import { useShownInvitation } from '../inviteAsks'
 import { answerCalls, type AskAnswer, type DeviceAsk } from './asks'
 import { DeviceIcon } from './marks'
-import { levelAnswer, LevelQuestion, NOT_ANSWERED, whoseAnswer, WhoseQuestion, type LevelDraft } from './Whose'
+import { levelAnswer, LevelQuestion, useWhose, type LevelDraft } from './Whose'
 
 /** What a device asks, in one sentence. */
 export const askTitle = (ask: DeviceAsk, people: PeopleView | undefined): string => {
@@ -44,16 +44,16 @@ export function AskBox({
 }) {
   // It is asked right here: no notification for it.
   useShownInvitation(ask.invitation)
-  const [draft, setDraft] = useState(NOT_ANSWERED)
   const [level, setLevel] = useState<LevelDraft>({})
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const asked = useWhose(people, busy)
   const known = ask.kind === 'access' ? personOf(people, [ask.node]) : undefined
   const more = known && !isMe(known.id) ? known : undefined
   const computers = ask.kind === 'account' ? (status?.account?.computers ?? []) : []
   const change = levelAnswer(level)
-  const whose = more ? change && more.id : whoseAnswer(draft, people?.people ?? [])
+  const whose = more ? change && more.id : asked.whose
   const answer = async (yes: AskAnswer) => {
     setBusy(true)
     setError('')
@@ -101,7 +101,7 @@ export function AskBox({
           <LevelQuestion value={level} tickable={people!.tickable} disabled={busy} onChange={setLevel} />
         </div>
       ) : (
-        <WhoseQuestion value={draft} people={people} disabled={busy} onChange={setDraft} />
+        asked.question
       )}
       {computers.length > 0 && (
         <fieldset className="ask-also">

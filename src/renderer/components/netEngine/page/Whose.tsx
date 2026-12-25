@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { ME, type ProjectScope } from '../../../../shared/accessByPerson'
 import { isPersonName, LEVELS, PERSON_NAME_MAX, type Level, type PeopleView, type PersonRow, type Whose } from '../../../../shared/people'
 import { FULL_WORDS, isMe, LEVEL_WORDS, levelWords, NO_PROJECT } from '../../../lib/people'
@@ -198,4 +198,16 @@ export function WhoseQuestion({
       )}
     </div>
   )
+}
+
+/** The question on its own, as every form that pairs has it: what it shows, the answer once there is one, and whether that lets the device use this computer. */
+export function useWhose(people: PeopleView | undefined, disabled?: boolean): { question: ReactNode; whose?: Whose; letsIn: boolean } {
+  const [draft, setDraft] = useState(NOT_ANSWERED)
+  const whose = whoseAnswer(draft, people?.people ?? [])
+  const level = typeof whose === 'string' ? people?.people.find((person) => person.id === whose)?.level : whose?.level
+  return {
+    question: <WhoseQuestion value={draft} people={people} disabled={disabled} onChange={setDraft} />,
+    ...(whose === undefined ? {} : { whose }),
+    letsIn: whose !== undefined && level !== 'off'
+  }
 }
