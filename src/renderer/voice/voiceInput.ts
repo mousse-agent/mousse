@@ -10,6 +10,7 @@ import type { DictationRoute } from '../speech/speechRoute'
 import { encodeWav } from '../speechRelay/audioEncoding'
 import { startTurnDetector, type TurnDetectorEvent } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
+import { writeVoiceNames, writeVoiceWords } from './voiceNames'
 
 const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
 const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
@@ -208,7 +209,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     prepareToListen(selection)
     if (selection.source !== 'provider') {
       const feed = {
-        onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words) },
+        onWords: (words: LiveWords | null, current: boolean) => { if (current) onWords(words && writeVoiceWords(words)) },
         capture: async (_stream: MediaStream, _rate: number, onSamples: (samples: Float32Array) => void) => {
           appendLive = onSamples
           // Only voice input owns the worklet. Live transcription consumes its selected frames.
@@ -301,7 +302,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         announced = false
         consecutive = 0
       }
-      if (live) return live.flush(liveSamples)
+      if (live) return writeVoiceNames(await live.flush(liveSamples))
       const frames = recording.splice(0)
       const overflow = recordingOverflow
       recordingOverflow = false
@@ -315,7 +316,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
         offset += frame.length
       }
       const wav = new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' })
-      return transcribeRecording(wav, selection as DictationSelection, undefined, signal, { postProcess: false })
+      return writeVoiceNames(await transcribeRecording(wav, selection as DictationSelection, undefined, signal, { postProcess: false }))
     },
     close: () => {
       detector.close()
