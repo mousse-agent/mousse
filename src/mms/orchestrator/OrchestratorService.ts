@@ -305,7 +305,6 @@ import {
   isPermissionMode,
   isStricter,
   LOOSER_THREAD,
-  narrowPermissionMode,
   normalizePermissionMode,
   type PermissionMode
 } from '../../shared/permissionMode'
@@ -398,6 +397,7 @@ import {
   holdQueueAfterStop,
   liftStopHold,
   orderAfterStop,
+  savedModeOf,
   reorderByHand,
   listClaimedQueue,
   listPendingQueue,
@@ -7648,7 +7648,6 @@ export class OrchestratorService extends EventEmitter {
 
   /** `gitBacked`: {@link projectGitBacked} of the project, read by the caller before the receipt lookup. */
   private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender; workerModel?: ProviderSelection }, gitBacked: boolean): AgentThreadIntent {
-    const engine = this.runEngine
     // No project: a standalone thread, in the folder its runtime keeps for it, which has no worktree.
     const project = input.projectId === null ? null : this.projectManager?.getProject(input.projectId)
     if (project === undefined) throw new Error(`Project ${input.projectId} was not found. Use a project ID from thread_list, or projectId null for No project. No thread was created.`)
@@ -9989,8 +9988,53 @@ export class OrchestratorService extends EventEmitter {
         const policy = this.runEngine.previousBinding(thread.id, '', instanceOf(thread))?.policy
         return policy?.requestedPermissionMode === mode ? policy.permissionMode : undefined
       },
-      write: (threadId, mode) => { store.updateThreadMeta(threadId, { permissionMode: mode }, { touch: false }) }
+      write: (threadId, mode) => { store.updateThreadMeta(threadId, { permissionMode: mode }, { touch: false }) },
+      written: () => this.stopStricterWork()
     })
+  }
+
+  /**
+   * Once, with `writeExistingThreadModes`: until now a waiting message, a paused turn or one a restart carries on could
+   * have a stricter mode than its thread. It would run in the thread's mode now, so it is dropped or stopped instead, and
+   * its thread says why. What brings a result (`inboxIds`, a settle notice) stays.
+   */
+  private stopStricterWork(): void {
+    const engine = this.runEngine
+    const strictly = (threadId: string, held: unknown, stop: (words: string) => string | undefined): void => {
+      try {
+        if (!isPermissionMode(held) || !this.threadStore?.getThread(threadId) || this.botRoleOf(threadId)) return
+        const mode = this.threadPermissionMode(threadId)
+        if (!isStricter(held, mode)) return
+        const text = stop(`${describePermissionMode(held)}, and this thread runs in ${describePermissionMode(mode)}`)
+        if (text) this.noteInThread(threadId, text)
+      } catch (error) {
+        console.warn('work held to a stricter mode than its thread could not be stopped', { threadId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const carried = new Set<string>()
+    for (const threadId of engine.queue.threadIds()) {
+      for (const item of engine.queue.list(threadId)) {
+        if (item.runId) carried.add(item.runId)
+        if ((item.state !== 'pending' && item.state !== 'steering') || item.inboxIds || item.settleNotice || item.subagentNotice) continue
+        const held = savedModeOf(item) ?? (item.workflowInvocationId ? this.workflowChat?.savedMode(item.workflowInvocationId, threadId) : undefined)
+        strictly(threadId, held, (words) => {
+          this.removeQueuedItem(threadId, item.id)
+          // A paused turn's own item: the turn ends below.
+          return item.internal ? undefined : `Not sent: this message was to run in ${words}. Send it again if you still want it.\n\n${item.content}`
+        })
+      }
+    }
+    for (const run of engine.store.listNonTerminalRuns()) {
+      if (carried.has(run.runId)) continue
+      const before = run.outcome?.continuationOf
+      const start = engine.outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start').at(-1)
+      const binding = engine.bindingForRun(run.runId) ?? (before ? engine.bindingForRun(before) : run.source === RESTART_SOURCE ? engine.previousBinding(run.threadId, run.runId) : undefined)
+      strictly(run.threadId, savedModeOf(start?.payload) ?? binding?.policy.permissionMode, (words) => {
+        engine.stopRuns([run], 'stricter_than_thread')
+        this.pauseEndedWithoutTurn(run.threadId)
+        return `Stopped: this work ran in ${words}. Send a message to carry on.`
+      })
+    }
   }
 
   /**
@@ -10576,7 +10620,7 @@ export class OrchestratorService extends EventEmitter {
       : permissionMode
     const fork = this.threadStore.createThread(title, sourceThread.projectId, undefined, {
       id: creation.threadId, modelOverride: override, permissionMode: forkMode,
-      ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: forkMode } } } : {}),
+      ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title } } } : {}),
       forkMessages: [...inherited.map(({ modelSelection: _model, ...message }) => message), marker],
       // A person can still choose another mode until the fork's own first message.
       firstSendPending: true,

@@ -183,7 +183,6 @@ export class RemoteThreadLaunches {
         instanceId: record.instanceId,
         model: record.model,
         effort: record.effort,
-        permissionMode: record.permissionMode,
         remoteThreadId,
         mark,
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})

@@ -40,7 +40,7 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { describePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { withFileLock } from './fileLock'
@@ -635,10 +635,11 @@ export class ScheduledJobStore {
         if (opens) job.permissionMode = narrowPermissionMode(...held, this.defaultMode())
         else {
           delete job.permissionMode
-          const mode = job.threadId && held.length ? threadMode(job.threadId) : undefined
+          // A job in a thread's worktree finds its thread as it runs.
+          const mode = job.threadId ? threadMode(job.threadId) : 'full'
           const ranIn = narrowPermissionMode(...held)
-          if (mode && !job.bot && !job.draft && job.state !== 'completed' && isStricter(ranIn, mode))
-            Object.assign(job, pauseFields(job, `It ran in ${describePermissionMode(ranIn)}, and its thread runs in ${describePermissionMode(mode)}. Resume it to run it in the thread's mode.`))
+          if (held.length && !job.bot && !job.draft && job.state !== 'completed' && isStricter(ranIn, mode))
+            Object.assign(job, pauseFields(job, `It was held to ${describePermissionMode(ranIn)}. Resume it to run it in its thread's mode.`))
         }
         changed += 1
       }

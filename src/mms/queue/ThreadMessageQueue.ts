@@ -11,6 +11,7 @@ import type {
   QueuedMessageState,
   ThreadSetupFailure
 } from '../../shared/types'
+import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
@@ -310,6 +311,12 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
   }
 }
 
+/** The mode a message or a turn was saved with before its thread alone had one. */
+export function savedModeOf(saved: unknown): PermissionMode | undefined {
+  const mode = (saved as { permissionMode?: unknown } | null | undefined)?.permissionMode
+  return isPermissionMode(mode) ? mode : undefined
+}
+
 /** Normalize and clone a durable queue snapshot (drops invalid entries). */
 export function normalizeQueuedMessages(raw: unknown, threadId?: string): QueuedMessage[] {
   if (!Array.isArray(raw)) return []
@@ -383,7 +390,9 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       // Only a steer is bound to a run, whoever owns it now (waiting, handed to the provider, or uncertain).
       ...(intent === 'steer' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
       ...(intent === 'steer' && typeof item.inboxEffectId === 'string' && item.inboxEffectId ? { inboxEffectId: item.inboxEffectId } : {}),
-      ...(origin ? { origin } : {})
+      ...(origin ? { origin } : {}),
+      // Only on a row from before a mode was its thread's alone: read once, as the profile starts (`savedModeOf`).
+      ...(savedModeOf(item) ? { permissionMode: savedModeOf(item) } : {})
     })
   }
   return sortQueue(out)

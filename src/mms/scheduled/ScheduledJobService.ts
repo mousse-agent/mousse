@@ -24,7 +24,6 @@ import {
   starterOfOccurrence
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
-import type { PermissionMode } from '../../shared/permissionMode'
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'

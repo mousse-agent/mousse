@@ -217,12 +217,6 @@ export interface HarnessGateway {
    */
   botSandbox(instanceId: string): BotSandboxSupport | undefined
   /**
-   * The permission mode `bind` would record for a thread asking for `requested` (the mode itself, a
-   * stricter fallback with the reason, or a refusal). Reads, binds nothing; used to tell the agent
-   * about a change before the turn is admitted.
-   */
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode
-  /**
    * Refuses (`permission_mode_unenforceable`) a mode the instance doesn't have now, read as a turn reads it. An unknown
    * instance refuses nothing here: its turn says what is wrong with it.
    */
@@ -368,7 +362,7 @@ export interface BindInput {
   /** Shorthand for `policy.approvals`. */
   approvals?: RunPolicy['approvals']
   /**
-   * The permission mode the turn asks for (its thread's, narrowed by the turn's own limit). The
+   * The permission mode the turn asks for (its thread's). The
    * binding records the mode the instance can enforce: this one, the nearest stricter one, or the
    * bind is refused with `permission_mode_unenforceable`. Absent reads as the profile default.
    */
@@ -2173,11 +2167,6 @@ export class Harness implements HarnessGateway {
     const supported = supportedPermissionModes(caps, limits)
     const agent = record ? this.displayName(record) : 'This provider'
     return { effective: effectivePermissionMode(requested, supported, { agent, ...(limits ? { limits } : {}) }), supported }
-  }
-
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode {
-    const record = this.recordOrUndefined(resolved.instanceId)
-    return this.resolvePermissionMode(record, record ? this.recordCaps(record) : resolved.caps, requested, cwd ?? undefined).effective
   }
 
   requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void {

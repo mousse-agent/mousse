@@ -1,5 +1,5 @@
 import { isComputerErrorCode } from '../../shared/bridge/computerErrors'
-import { describePermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import { isNetErrorCode, NET_ERRORS, type NodeId } from '../../shared/net'
 import type { LlmProviderOption } from '../../shared/settings'
 import type { ComposerSkill } from '../../shared/composerCommands'
@@ -81,10 +81,9 @@ export interface RemoteDefaultModel {
   name?: string
 }
 
-/** What a turn written from this computer runs in on the other one: its default mode, and the most it lets this device have. */
+/** The mode a thread of the other computer starts in when nobody picks one. */
 export interface RemotePermission {
   defaultMode: PermissionMode
-  limit?: PermissionMode
 }
 
 /**
@@ -104,16 +103,12 @@ export interface RemoteComposerOptions {
 }
 
 /**
- * The permission mode a thread of another computer will run its next turn in, and the most this device may pick
- * there. A thread with a mode of its own has it; one without follows that computer's default, not this one's. The
- * device limit caps both. While that computer's rules are not known the mode is the strictest, since showing a looser
- * one than will run would misreport what the agent may do.
+ * The permission mode of a thread of another computer: its own, or for one that has none yet that computer's default,
+ * not this one's. While that default is not known it is the strictest, since showing a looser one than will run would
+ * misreport what the agent may do.
  */
-export function remotePermissionView(input: { threadMode?: PermissionMode; permission?: RemotePermission }): { mode: PermissionMode; limit?: PermissionMode } {
-  const { permission } = input
-  const base = input.threadMode ?? permission?.defaultMode ?? 'ask'
-  const limit = permission?.limit
-  return { mode: limit ? narrowPermissionMode(base, limit) : base, ...(limit ? { limit } : {}) }
+export function remotePermissionMode(threadMode: PermissionMode | undefined, permission: RemotePermission | undefined): PermissionMode {
+  return threadMode ?? permission?.defaultMode ?? 'ask'
 }
 
 /**

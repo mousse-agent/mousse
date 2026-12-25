@@ -232,7 +232,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   }
   /**
    * `threads.create` for an agent on another of the user's computers (a routed call marked as an agent's, `remoteAgent.ts`):
-   * the thread records the agent that started it and is held to `permissionMode` from the start. Only the owner's routed
+   * the thread records the agent that started it and has `permissionMode` from the start. Only the owner's routed
    * API calls it; a phone's call never carries the mark (`dto.ts` takes exact keys, and `executeFor` refuses it).
    */
   async createThreadForAgent(

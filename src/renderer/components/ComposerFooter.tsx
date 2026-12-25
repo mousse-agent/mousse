@@ -103,8 +103,6 @@ export interface ComposerPermissionProps {
   settled: boolean
   /** The first message is being admitted with the mode selected at Send. */
   disabled?: boolean
-  /** The most a thread's computer lets this device use. */
-  ceiling?: PermissionMode
   onSelect: (mode: PermissionMode) => void
 }
 

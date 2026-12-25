@@ -58,11 +58,9 @@ export interface RemoteThreadStart {
   instanceId: string | null
   model: string | null
   effort?: string
-  /** The most the work may run in there, before that computer's limit for this one narrows it. */
-  permissionMode: PermissionMode
   /** The far thread when an earlier step made it (or a follow-up on an existing thread); null before. */
   remoteThreadId: string | null
-  /** The agent mark of every write; empty for an unmarked start (a remote subagent on an older computer). */
+  /** The agent mark of every write, with the mode of the agent that starts the thread: the thread gets it there. */
   mark: Record<string, RoutedAgentMark>
   /** What is sent once the thread is set up; none for a thread that only needs to exist. */
   message?: {
@@ -136,7 +134,6 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
       ...(start.subagent && Object.keys(start.mark).length > 0 ? { subagent: true } : {}),
       ...(start.readOnly && start.subagent && Object.keys(start.mark).length > 0 ? { readOnly: true } : {}),
       ...(start.instanceId ? { model: { instanceId: start.instanceId, model: start.model ?? '', ...(start.effort ? { effort: start.effort } : {}) } } : {}),
-      permissionMode: start.permissionMode,
       ...start.mark
     }, keys.create)
     const thread = isRecord(created) && isRecord(created.thread) ? created.thread : undefined

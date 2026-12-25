@@ -570,7 +570,6 @@ export class RemoteSubagents {
         instanceId: record.instanceId,
         model: record.model,
         effort: record.effort,
-        permissionMode: record.permissionMode,
         remoteThreadId: record.remoteThreadId,
         mark: this.markOf(record),
         message: {

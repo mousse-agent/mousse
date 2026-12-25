@@ -120,7 +120,7 @@ import { composerCreatesThread, prepareComposerThread } from '../lib/createCompo
 import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
-import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionMode, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer, useComputersStore } from '../lib/computers'
 import { useBotsStore } from '../stores/botsStore'
 import { threadTaggableBots } from '../lib/composerBotChips'
@@ -2966,18 +2966,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteProjectMode = remoteProjectDefaults?.permissionMode ?? undefined
   // A new chat there with no mode picked and none set for its project starts in the mode last picked for that computer.
   const rememberedRemoteMode = remoteNode && createsThread && !remoteProjectMode ? lastPickedMode : undefined
-  // Every mode there is held to that computer's default and its limit for this device: until its rules are read the chip
-  // shows no mode, as for this computer's unread default (`modeUnread`), and a first message waits for them.
+  // Until that computer's default is read the chip shows no mode, as for this computer's unread default (`modeUnread`),
+  // and a first message waits for it.
   const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
   const remoteMode = remoteNode
-    ? remotePermissionView({
-        threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
-        permission: remoteOptions.loaded ? remoteOptions.permission : undefined
-      })
+    ? remotePermissionMode(
+        pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
+        remoteOptions.loaded ? remoteOptions.permission : undefined
+      )
     : undefined
   // Before the first message, the mode is one the chosen model has: what is shown is what the thread gets.
   const modelListing = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider }))
-  const wantedMode = remoteMode ? remoteMode.mode : permissionMode
+  const wantedMode = remoteMode ?? permissionMode
   const shownPermissionMode = modeSettled ? wantedMode : modeOnModel(wantedMode, modelListing)
   // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
   const chipPermissionMode = firstSendMode ?? shownPermissionMode
@@ -3409,7 +3409,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, settled: modeSettled, disabled: permissionPickDisabled, ceiling: remoteMode?.limit, onSelect: handlePermissionSelect }}
+              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, settled: modeSettled, disabled: permissionPickDisabled, onSelect: handlePermissionSelect }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {

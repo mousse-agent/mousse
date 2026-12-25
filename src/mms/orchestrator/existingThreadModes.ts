@@ -16,6 +16,8 @@ export interface ExistingThreadModesDeps {
   /** The mode the thread's last turn on its model ran in when it asked for `mode`; undefined when none did. */
   lastRanIn: (thread: Thread, mode: PermissionMode) => PermissionMode | undefined
   write: (threadId: string, mode: PermissionMode) => void
+  /** Every thread has its mode: what waits in a stricter one is stopped (`OrchestratorService.stopStricterWork`). */
+  written: () => void
 }
 
 /**
@@ -57,6 +59,7 @@ export function writeExistingThreadModes(deps: ExistingThreadModesDeps): number 
       console.warn('a thread\'s permission mode could not be written; the next start tries again', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
   }
+  deps.written()
   if (!failed) writeFileSync(done, `${new Date().toISOString()}\n`)
   return modes.length - failed
 }

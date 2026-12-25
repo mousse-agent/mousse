@@ -1052,12 +1052,6 @@ export interface ChatMessage {
    * migration. Legacy messages omit this and are treated as `agent`.
    */
   mode?: ChatMode
-  /**
-   * Permission mode the turn ran in (the effective one) when this user turn was sent. Stored on
-   * visible user messages and silent permission-change notices so a mid-thread change is detected
-   * on later turns, including after a restart. Legacy messages omit this and read as the default.
-   */
-  permissionMode?: PermissionMode
   kind?:
     | 'message'
     /** Legacy: how older threads stored a Plan-mode reply. Its content is the reply's text and shows as a plain reply. */
@@ -1367,8 +1361,6 @@ export interface QueuedMessage {
    * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
-  /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */
-  permissionMode?: PermissionMode
   /** Who sent it, or last edited it. */
   starter: Starter
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
@@ -1376,9 +1368,8 @@ export interface QueuedMessage {
   /** The daemon received this message from its own GUI or CLI. */
   localSender?: true
   /**
-   * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text, and
-   * only when the run's mode is no stricter than the item's own; any other run that meets the item reverts it
-   * to a pending message, so a promotion never reaches a run it was not checked against.
+   * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text; any other run
+   * that meets the item reverts it to a pending message, so a promotion never reaches a run it was not made for.
    */
   steerRunId?: string
   /**
@@ -1737,7 +1728,7 @@ export interface ThreadStartedFrom {
    * `hidden` is set when that agent's create asked to hide the thread here. It shows all the same: only a personal bot's
    * is hidden, once its first message names the bot (#2004, #2003).
    */
-  agent?: { thread: string; title: string; mode: PermissionMode; subagent?: true; hidden?: true }
+  agent?: { thread: string; title: string; subagent?: true; hidden?: true }
 }
 
 /** The computer a thread's latest routed message came from. */

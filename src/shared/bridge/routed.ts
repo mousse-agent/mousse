@@ -250,7 +250,7 @@ export interface RoutedAgentMark {
   title: string
   /** How many agent messages in a row this call is (the sender's own count plus one). The owner takes the larger of it and its own. */
   hops: number
-  /** The mode the sender runs in. The owner narrows it further and never widens anything by it. */
+  /** The mode the sender runs in: a thread it makes there has it, and it gives no work to a thread in a looser one. */
   mode: string
   /** Whether a webhook request started the sender's work (`rootedInWebhook`), so whether it started what this call starts. */
   webhookRooted: boolean

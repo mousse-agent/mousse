@@ -4074,6 +4074,11 @@ export class MmsProfileServices {
     // Before any turn starts.
     const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
     if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
+    try {
+      this.scheduledStore.dropModeLimits((threadId) => this.orchestrator.threadPermissionMode(threadId))
+    } catch (error) {
+      console.warn('jobs with a mode of their own beside their thread\'s could not be changed', error instanceof Error ? error.message : String(error))
+    }
     this.requests.assertAccepting()
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.

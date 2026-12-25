@@ -27,12 +27,14 @@ interface Receipt {
   /** Who sent the command: the workflow it starts is theirs. */
   starter: Starter
   params: WorkflowRunStartParams
-  /** The mode the run is held to, worked out when the command was sent (#338). */
+  /** On a command sent before its thread alone had a mode (`savedMode`). */
   permissionMode?: PermissionMode
   integrity: string
 }
 export interface WorkflowChatExecutor {
   prepare(threadId: string, input: OrchestratorSendRequest, source: WorkflowChatSource, starter: Starter): Promise<OrchestratorSendRequest>
+  /** The mode a waiting command was held to before its thread alone had one. */
+  savedMode(invocationId: string, threadId: string): PermissionMode | undefined
   execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun>
   observe(run: WorkflowChatRun, signal: AbortSignal, terminalOnly?: boolean): Promise<{ snapshot: WorkflowRunSnapshot; aborted: boolean }>
 }
@@ -112,6 +114,10 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     const receipt: Receipt = { ...body, integrity: sha256Utf8(stableStringify(body)) }
     atomicWriteJsonSync(this.path(input.requestId), receipt)
     return { ...input, workflowInvocationId: input.requestId }
+  }
+
+  savedMode(invocationId: string, threadId: string): PermissionMode | undefined {
+    return this.read(invocationId, threadId).permissionMode
   }
 
   async execute(invocationId: string, threadId: string, original: string, signal: AbortSignal): Promise<WorkflowChatRun> {

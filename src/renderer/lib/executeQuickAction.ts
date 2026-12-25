@@ -14,7 +14,7 @@ import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorksp
 import { boundSendRefusal, sameModel, sendIsFirst, setupRefusalLine } from './threadSetup'
 import { modeOnModel } from '../components/ComposerPermissionPicker'
 import { computerComposerOptions, readComputerModels } from './computerModels'
-import { remotePermissionView } from './remoteComputers'
+import { remotePermissionMode } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { NodeId } from '../../shared/net'
 
@@ -60,7 +60,7 @@ export class SetupRefusedError extends Error {
 /**
  * What the first message of a chat runs on (`expect`), as the composer's Send binds it: the thread's model, and the
  * mode this message chooses for it: the one picked for the chat, else the thread's own, else the last picked, else the
- * default of the computer that runs it, held to what that computer lets this device use and to what the model has.
+ * default of the computer that runs it, held to what the model has.
  * `model` is given to the thread first, only on the revision last read. A refusal sends nothing (`SetupRefusedError`);
  * null when the chat was left meanwhile.
  */
@@ -71,7 +71,7 @@ async function firstExpectation(basis: Thread, wanted: { model?: ModelOverride; 
   const thread = wanted.model && !sameModel(basis.modelOverride, wanted.model) ? await withModel(basis, wanted.model, stillVisible) : basis
   if (!thread) return null
   const mode = wanted.pickedMode ?? thread.permissionMode ?? wanted.lastMode
-  const shown = node ? remotePermissionView({ threadMode: mode, permission }).mode : mode ?? normalizePermissionMode(wanted.defaultMode)
+  const shown = node ? remotePermissionMode(mode, permission) : mode ?? normalizePermissionMode(wanted.defaultMode)
   const model = thread.modelOverride
   return {
     permissionMode: modeOnModel(shown, model && listedProviders(node, thread.projectId).find((entry) => listingServes(entry, model))),

@@ -4,7 +4,6 @@ import { isRepeatClick } from '../lib/repeatClick'
 import {
   describePermissionMode,
   effectivePermissionMode,
-  isStricter,
   supportedPermissionModes,
   type PermissionLimits,
   type PermissionMode
@@ -21,8 +20,6 @@ export interface PermissionControl {
   agent: string
   caps?: Pick<HarnessCaps, 'toolControl' | 'autoPermissionMode'>
   limits?: PermissionLimits
-  /** The most another computer lets this device use; no mode above it is offered. */
-  ceiling?: PermissionMode
   onSelect: (mode: PermissionMode) => void
 }
 
@@ -41,10 +38,10 @@ function modeDescription(mode: PermissionMode, agent: string, sandboxOff: boolea
 }
 
 /** The modes the menu offers, strictest first: those the model has, without the thread's own once it has started. */
-export function offeredModes({ mode, settled, caps, limits, ceiling }: Pick<PermissionControl, 'mode' | 'settled' | 'caps' | 'limits' | 'ceiling'>): PermissionMode[] {
+export function offeredModes({ mode, settled, caps, limits }: Pick<PermissionControl, 'mode' | 'settled' | 'caps' | 'limits'>): PermissionMode[] {
   // Without a snapshot yet the instance is assumed able: the daemon still refuses what it cannot enforce.
   return supportedPermissionModes(caps ?? { toolControl: 'exact' }, limits)
-    .filter((entry) => !(settled && entry === mode) && !(ceiling && isStricter(ceiling, entry)))
+    .filter((entry) => !(settled && entry === mode))
 }
 
 /**
