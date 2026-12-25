@@ -125,6 +125,9 @@ const METHODS: Readonly<Record<string, AccessClass>> = {
   'speech.upload': 'speech',
   'speech.speak': 'speech',
   'speech.warm': 'speech',
+  // Voice Learning's switch and model: reading them is speech, changing what this computer sends to a model is work.
+  'speech.learning': 'speech',
+  'speech.setLearning': 'work',
 
   // ---------------------------------------------------------------- Bridge: artifacts, hub
   // The method an artifact is for is checked again, with its own class, whenever the artifact is opened or read.

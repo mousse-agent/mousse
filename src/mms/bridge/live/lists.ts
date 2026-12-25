@@ -113,6 +113,7 @@ export class ListsSource implements LiveSource {
   private models?: string
   private devices?: string
   private groups?: string
+  private voiceLearning?: string
   private groupsAudience?: string
   private sink?: LiveSink
 
@@ -127,7 +128,7 @@ export class ListsSource implements LiveSource {
 
   constructor(
     private readonly services: ListsServices,
-    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'> } = {}
+    private readonly revisions: { models?: ModelListRevisionPort; devices?: ModelListRevisionPort; groups?: Pick<GroupsMark, 'revision' | 'onChange' | 'shared' | 'audience'>; voiceLearning?: ModelListRevisionPort } = {}
   ) {}
 
   full(reader: NodeId): ListsState {
@@ -139,6 +140,7 @@ export class ListsSource implements LiveSource {
       bots: this.botsOf(this.bots.value, reader),
       ...(this.models ? { models: this.models } : {}),
       ...(this.devices ? { devices: this.devices } : {}),
+      ...(this.voiceLearning ? { voiceLearning: this.voiceLearning } : {}),
       ...(this.groups && this.revisions.groups?.shared(reader) ? { groups: this.groups } : {})
     }
   }
@@ -201,7 +203,7 @@ export class ListsSource implements LiveSource {
           for (const row of this.rows.values()) if (row.namesBot) this.sendRow(row)
         })
       )
-    for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups])
+    for (const revision of [this.revisions.models, this.revisions.devices, this.revisions.groups, this.revisions.voiceLearning])
       if (revision) disposers.push(revision.onChange(part('revisions')))
 
     const look = setInterval(() => {
@@ -473,6 +475,8 @@ export class ListsSource implements LiveSource {
     const devices = this.revisions.devices?.revision()
     if (models !== this.models) this.sink!.change('models', 'lists.models', (this.models = models) ?? null)
     if (devices !== this.devices) this.sink!.change('devices', 'lists.devices', (this.devices = devices) ?? null)
+    const voiceLearning = this.revisions.voiceLearning?.revision()
+    if (voiceLearning !== this.voiceLearning) this.sink!.change('voiceLearning', 'lists.voiceLearning', (this.voiceLearning = voiceLearning) ?? null)
     this.lookAtGroups()
   }
 

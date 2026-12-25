@@ -117,6 +117,8 @@ export interface ListsState {
    * it says nothing of a Group. Only for a reader on the same Mousse ID.
    */
   groups?: string
+  /** Moves when Voice Learning's switch or model changes, so the reader asks for them again (`speech.learning`). */
+  voiceLearning?: string
 }
 
 /** One change of the lists: a thread's row (none: it left the lists), or one of the other parts, whole. */
@@ -127,6 +129,7 @@ export type ListsChange =
   | { type: 'lists.models'; data: string | null }
   | { type: 'lists.devices'; data: string | null }
   | { type: 'lists.groups'; data: string | null }
+  | { type: 'lists.voiceLearning'; data: string | null }
 
 /** The lists after `changes`. `held` is left as it is, and what did not change keeps its object. */
 export function applyLists(held: ListsState, changes: readonly LiveChange[]): ListsState {
@@ -153,6 +156,9 @@ export function applyLists(held: ListsState, changes: readonly LiveChange[]): Li
         break
       case 'lists.groups':
         next.groups = change.data ?? undefined
+        break
+      case 'lists.voiceLearning':
+        next.voiceLearning = change.data ?? undefined
         break
     }
   }
