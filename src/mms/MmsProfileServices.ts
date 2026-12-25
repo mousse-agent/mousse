@@ -1677,7 +1677,7 @@ export class MmsProfileServices {
       this.scheduled.on('jobRemoved', (_jobId: string, job: ScheduledJob) => {
         if (job.bot) personalBots.scheduleRemoved(job.bot.botId, job.bot.scheduleId, { tellMe: tellMeOf(job) })
       })
-      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input), deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node) })
+      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input) })
       // Each tick also brings the inbox's bot runs up to date, so their items appear without the page open.
       this.scheduled.setTickHook(async (now) => {
         await personalBots.maintain(now)
@@ -1711,6 +1711,11 @@ export class MmsProfileServices {
       this.scheduledStore.stampMissingPermissionCeilings((job) => this.orchestrator.scheduledCreatorCeiling(job.threadId))
     } catch (error) {
       console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
+    }
+    try {
+      this.scheduledStore.dropDeviceLimits()
+    } catch (error) {
+      console.warn('jobs an earlier version held to a device\'s limit could not be paused', error instanceof Error ? error.message : String(error))
     }
     // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
@@ -1792,7 +1797,6 @@ export class MmsProfileServices {
       managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
-      deviceOf: (activationId) => this.personalBots?.ownerDevice(activationId),
       ownerBegan: (threadId) => this.personalBots?.tools.activationOf(threadId)?.outside !== true,
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
       // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.

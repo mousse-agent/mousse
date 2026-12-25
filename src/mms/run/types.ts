@@ -15,7 +15,6 @@ export interface SteerTurnPayload {
   inboxIds?: string[]
   origin?: AgentOrigin
   permissionMode?: PermissionMode
-  deviceLimit?: PermissionMode
   sentFrom?: ThreadSentFrom
   localSender?: true
   spoken?: true

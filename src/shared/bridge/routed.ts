@@ -656,8 +656,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.noteHeard': chat('thread', ['threadId', 'parts'], KEYS, { required: ['parts'] }),
   // The answer of the device a voice chat runs on to its agent's voice tools (`voice.ask`), as the owner asked it.
   'threads.voiceAnswer': chat('thread', ['threadId', 'askId', 'values'], KEYS, { required: ['askId', 'values'] }),
-  // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
-  // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
+  // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it.
   'threads.goal': chat('thread', ['threadId', 'action', 'text'], KEYS, { required: ['action'] }),
   // Version 2: `attachments`, images sent with the answers by question id, which may be staged.
   'orchestrator.answerQuestions': chat('thread', ['threadId', 'requestId', 'answers', 'attachments', ROUTED_STAGED_KEY], KEYS, {
@@ -1143,7 +1142,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
   // there, never in its own store. The list answers only automations another computer may see: no bot's, and none
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
-  // send; the owner holds the job's ceiling to the limit it set for the calling computer.
+  // send.
   'automations.list': read('computer', [], AUTOMATION_INDEX, { via: 'domain' }),
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is

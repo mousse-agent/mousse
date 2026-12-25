@@ -184,12 +184,12 @@ export const JOB_BY_JOB_ID: MethodRefFields = Object.freeze<MethodRefFields>({ k
 
 /**
  * What a scheduled job (`ScheduledJob`) at each of `at` names besides the threads and projects the key rule finds: its id
- * and its draft's, its bot (`bot`, `heldTo`, a draft's `botId` and `who`), and the hidden thread of a draft's manager.
+ * and its draft's, its bot (`bot`, a draft's `botId` and `who`), and the hidden thread of a draft's manager.
  */
 export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'threads' | 'pointers'> {
   return {
     jobs: at.flatMap((job) => [`${job}.id`, `${job}.draft.draftId`]),
-    bots: at.flatMap((job) => [`${job}.bot.botId`, `${job}.heldTo.botId`, `${job}.draft.botId`, `${job}.draft.who.botId`]),
+    bots: at.flatMap((job) => [`${job}.bot.botId`, `${job}.draft.botId`, `${job}.draft.who.botId`]),
     threads: at.map((job) => `${job}.draft.managerThreadId`),
     // The thread that made it (`createdBy`, with its computer), and as an agent's schedule tools name it (`createdByThread`).
     pointers: at.flatMap((job) => [`${job}.createdBy`, `${job}.createdByThread`])

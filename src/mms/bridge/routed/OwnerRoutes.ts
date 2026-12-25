@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { REFUSAL_WORDS, type PeopleMethod } from '../../../shared/people'
 import { isRestoreReview } from '../../../shared/promptHistory'
-import { DeviceLimits } from '../../access/deviceLimits'
 import { PeopleHost } from '../../access/people'
 import { isReadCall } from '../../access/reachable'
 import { readerAnswer } from '../../access/readerAnswers'
@@ -373,14 +372,11 @@ export class OwnerRoutes {
   /** The terminals other computers opened here, who opened them, and when each has to end. */
   readonly terminals: RoutedTerminals
   private readonly clock: Pick<Clock, 'now'>
-  private readonly limits: DeviceLimits
   constructor(private readonly options: OwnerRoutesOptions) {
-    this.limits = new DeviceLimits(options.people)
     this.backend = new MmsRemoteBackend(
       options.services,
       () => options.services.protocolSequence(),
       undefined,
-      (node) => this.limits.get(node).maxPermissionMode,
       (node) => options.people.personOf(node).level === 'full'
     )
     this.clock = options.clock ?? systemClock
@@ -392,11 +388,8 @@ export class OwnerRoutes {
       name: options.deviceName
     })
     options.services.routedTerminals = this.terminals
-    // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
-    options.services.orchestrator.remoteSenderPolicy = (node) => this.limits.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
-      policy: this.limits,
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
     this.people = options.host ?? new PeopleHost(options.services)
@@ -1287,7 +1280,7 @@ export class OwnerRoutes {
   /**
    * The connection a routed call runs with: a person on another of the user's computers. It is never
    * `gui` (so nothing meant for a window on this computer, such as direct saves, opens to it), holds
-   * the capability a `/workflow` command needs, and carries the computer's limit for turns and rules.
+   * the capability a `/workflow` command needs.
    */
   private handlerContext(context: RpcContext, slot?: TerminalClaim): HandlerContext {
     const { services, people } = this.options
@@ -1303,7 +1296,6 @@ export class OwnerRoutes {
       bridgeCaller: {
         node,
         user: context.caller.user,
-        maxPermissionMode: this.limits.get(node).maxPermissionMode,
         ...(people.personOf(node).level === 'full' ? { fullControl: true } : {}),
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})

@@ -259,6 +259,9 @@ function spentBotOnce(job: ScheduledJob): boolean {
   return Boolean(job.bot) && job.schedule.kind === 'once' && job.state === 'completed'
 }
 
+/** Why `dropDeviceLimits` paused a job. */
+const DEVICE_LIMIT_GONE = 'It was made from another device, with a limit that no longer exists. Resume it to run it in its own mode.'
+
 function pauseFields(job: ScheduledJob, reason?: string, resumeAt?: string): Partial<ScheduledJob> {
   return {
     enabled: false,
@@ -538,12 +541,11 @@ export class ScheduledJobStore {
       createThread: input.createThread,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
-      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
+      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,
       starter: readStarter(input.starter),
-      ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
       accessCap: input.accessCap,
@@ -652,6 +654,27 @@ export class ScheduledJobStore {
       }
       if (stamped > 0) this.saveJobs(jobs)
       return stamped
+    })
+  }
+
+  /**
+   * Jobs an earlier version held to a device's limit, which is gone: the limit is dropped and one that is on is paused
+   * with a note, so nothing it could not do before runs until somebody resumes it, whose job it is then. A job without
+   * one is not touched, so this is safe to run on every start. Returns how many jobs it changed.
+   */
+  dropDeviceLimits(): number {
+    return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
+      const jobs = this.listJobs()
+      let changed = 0
+      for (const job of jobs as Array<ScheduledJob & { heldTo?: unknown; bot?: { device?: unknown } }>) {
+        if (job.heldTo === undefined && job.bot?.device === undefined) continue
+        delete job.heldTo
+        if (job.bot) delete job.bot.device
+        if (job.enabled) Object.assign(job, pauseFields(job, DEVICE_LIMIT_GONE))
+        changed += 1
+      }
+      if (changed > 0) this.saveJobs(jobs)
+      return changed
     })
   }
 
@@ -1006,14 +1029,11 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string, starter: Starter, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
+  keepJob(id: string, starter: Starter): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
-      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
-      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
-      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
       return this.updateJob(id, { expiresAt: undefined, starter })
     })
   }
