@@ -591,7 +591,7 @@ describe('thread.db maintenance lane and quiesce', () => {
       }
       return false
     }
-    expect(engine.checkpoint(dir, statSync(join(dir, 'thread.db')).ino, swap)).toEqual({ skipped: true })
+    expect(engine.checkpoint(dir, statSync(join(dir, 'thread.db'), { bigint: true }).ino, swap)).toEqual({ skipped: true })
     engine.closeAll()
     expect(swapped).toBe(true)
     expect(readFileSync(join(dir, 'thread.db')).equals(replacement)).toBe(true)
@@ -601,7 +601,7 @@ describe('thread.db maintenance lane and quiesce', () => {
     const dir = join(out, 'checkpoint-missing')
     mkdirSync(dir, { recursive: true })
     const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
-    expect(engine.checkpoint(dir, 1)).toEqual({ skipped: true })
+    expect(engine.checkpoint(dir, 1n)).toEqual({ skipped: true })
     expect(existsSync(join(dir, 'thread.db'))).toBe(false)
   })
 

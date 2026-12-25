@@ -290,6 +290,18 @@ export const BOT_METHODS = {
   },
   'bots.secrets.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]), refs: BY_BOT },
   'bots.secrets.revoke': { level: 'use', local: chat(['botId', 'shareId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'shareId', BOT_PERSON_KEY]), refs: BY_BOT },
+  // The secrets the bot asks for (`secret_request`), whichever of its turns asked: a person at a Mousse window reads the
+  // open cards and answers them, here or on another device, as `/secform` above. `value` goes once into the secret store
+  // of the bot's computer and is left out of the request ledger's match. No reply holds it; a refusal is a reply
+  // (`{ ok: false, code, error }`), so the device knows nothing was kept.
+  'bots.secrets.requests.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]), refs: BY_BOT },
+  'bots.secrets.requests.answer': {
+    level: 'use',
+    local: chat(['botId', 'requestId', 'value', 'keep'], SECRET_SHARE_CALLERS),
+    remote: { ...chats(['botId', 'requestId', 'value', 'keep', BOT_PERSON_KEY]), secret: ['value'] }, refs: BY_BOT
+  },
+  'bots.secrets.requests.useSaved': { level: 'use', local: chat(['botId', 'requestId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'requestId', BOT_PERSON_KEY]), refs: BY_BOT },
+  'bots.secrets.requests.decline': { level: 'use', local: chat(['botId', 'requestId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'requestId', BOT_PERSON_KEY]), refs: BY_BOT },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }), refs: BY_BOT },
 

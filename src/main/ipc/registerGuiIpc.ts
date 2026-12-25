@@ -610,7 +610,7 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.modelRoute': 'route',
   'providers.instances.setModelRoute': 'route',
   'providers.instances.addPreview': '.',
-  'providers.instances.computerSignIns': 'agents',
+  'providers.instances.computerSignIns': 'state',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
@@ -1636,6 +1636,7 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.botPresence') target('groups:bot-presence', { profileId: binding.profileId })
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
@@ -3161,7 +3162,9 @@ export function registerGuiIpc(
       event.sender.send(channel, data)
     }
     warmStart?.noteProfile(binding.profileId)
-    const promise = bootstrapPresentation(guiMms, currentPresentation(), target, {
+    const presentation = currentPresentation()
+    presentation.enterProfile(binding.profileId)
+    const promise = bootstrapPresentation(guiMms, presentation, target, {
       isCurrent,
       onTurnSnapshot: syncDaemonTurnSnapshot,
       // A new window opens on the thread this profile's window showed last, as its warm start showed it.
@@ -4975,7 +4978,7 @@ export function registerGuiIpc(
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
-  const computerSignIns = instanceCommand('providers.instances.computerSignIns', 'agents')
+  const computerSignIns = instanceCommand('providers.instances.computerSignIns', 'state')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -5023,7 +5026,7 @@ export function registerGuiIpc(
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
   registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
-  registerHandler('providers:instances:computerSignIns', async () => computerSignIns({}))
+  registerHandler('providers:instances:computerSignIns', async (_e, input: unknown) => computerSignIns(objectParams(input)))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

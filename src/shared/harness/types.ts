@@ -593,13 +593,9 @@ export interface AddPreview {
 }
 
 /**
- * `providers.instances.computerSignIns`: one agent's own copy on this computer, whether or not an entry uses it.
+ * `providers.instances.computerSignIns`: an agent's own copy on this computer, whether or not an entry uses it.
  * `signed_in` means a new entry could run on that sign-in as it is; `unknown` that the agent did not say.
  */
-export interface ComputerSignIn {
-  driver: HarnessDriverKind
-  state: ComputerSignInState
-}
 export type ComputerSignInState = 'not_installed' | 'signed_in' | 'signed_out' | 'unknown'
 
 /** How an Add option signs in once added: a pasted key, a browser sign-in, or the environment's credentials. */

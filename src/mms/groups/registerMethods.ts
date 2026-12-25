@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotPresence, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupSendGuard, GroupService } from './GroupService'
@@ -382,6 +382,8 @@ export function registerGroupBotBindings(
     bindings: import('./bots/bindings').BotBindings
     groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
+    /** Which bound bots can be reached now (`GroupBotRunner.presence`). */
+    presence?: () => GroupBotPresence[]
     /** What that bot could be let use in a Group (`BotEngine.groupToolOptions`). */
     tools?: (mousseBotId: string) => Promise<GroupBotTool[]>
     /** Its notes of a Group, for the account signed in now (`GroupNotes`); undefined while that is not known. */
@@ -411,9 +413,10 @@ export function registerGroupBotBindings(
       return {}
     },
     async handle(context, _params, binding) {
-      const { bindings, memory } = await local(context, binding?.profileId)
+      const { bindings, memory, presence } = await local(context, binding?.profileId)
       const account = memory?.()?.account
-      return large.answer(context.connection, { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }) })
+      const reached = presence?.()
+      return large.answer(context.connection, { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }), ...(reached ? { presence: reached } : {}) })
     }
   })
   domains.register<GroupBotBindingRecord>({

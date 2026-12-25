@@ -38,7 +38,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
       setFrozen(undefined)
       if (next.state === 'committed') {
         setPickerOpen(false)
-        await useGroupsStore.getState().refresh()
+        await useGroupsStore.getState().reread()
       }
     } catch (err) {
       const code = (err as { code?: string })?.code
@@ -108,7 +108,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
         setActive(result)
         if (result.state === 'committed') {
           setPickerOpen(false)
-          await useGroupsStore.getState().refresh()
+          await useGroupsStore.getState().reread()
         }
       } catch (err) {
         const code = (err as { code?: string })?.code
