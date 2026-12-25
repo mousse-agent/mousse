@@ -1,5 +1,5 @@
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
+import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
 import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
 /**
@@ -63,16 +63,38 @@ export const isOnItsWay = (item: QueuedMessage): boolean => isOptimisticQueueIte
 
 export const unansweredSendOf = (item: QueuedMessage): UnansweredSend | undefined => (item as SendingQueueItem).unanswered
 
+/** What Send now acts on: the live turn's wait, with every steer in it, or one queued message. */
+export type SendNowTarget = { wait: SteerWaitState } | { itemId: string }
+
+/** Whether two readings of a turn's wait are the same wait (`SteerWaitState.waitRev`). */
+export const sameSteerWait = (a: SteerWaitState | null | undefined, b: SteerWaitState | null | undefined): boolean =>
+  Boolean(a && b && a.runId === b.runId && a.waitRev === b.waitRev)
+
 /**
- * The queued message the steer chord sends now from an empty composer: the first one that waits and can be sent
- * now. Messages still on their way, being sent, or fixed steer items (a subagent result, another process's steer) are
- * skipped, as their Send now is.
+ * What the steer chord sends now from an empty composer: the newest message that waits, by when it was sent, whatever
+ * its place in the queue. It is a steer the turn has not read, when its wait offers Send now, or a queued message. One
+ * that cannot be sent now gives way to the next newest: on its way, being changed or sent, open in its editor, a fixed
+ * steer item (a subagent result, another process's steer), a workflow command, a wait that cannot be interrupted or
+ * is being interrupted. What a person sent goes before what an agent or a schedule sent, even when that is newer.
  */
-export function nextSteerableQueueItem(
-  items: readonly QueuedMessage[],
-  busyIds: Readonly<Record<string, boolean>>
-): QueuedMessage | undefined {
-  return items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer' && !busyIds[item.id])
+export function newestToSendNow(
+  { items, steers, busyIds, editDraft, interrupting }: {
+    items: readonly QueuedMessage[]
+    steers: readonly QueuedMessage[]
+    busyIds: Readonly<Record<string, boolean>>
+    editDraft: Pick<QueueEditDraft, 'itemId'> | null
+    interrupting: SteerWaitState | null
+  },
+  wait: SteerWaitState | undefined
+): SendNowTarget | undefined {
+  const queued = items.filter((item) => !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer' &&
+    !item.workflowInvocationId && !busyIds[item.id] && item.id !== editDraft?.itemId)
+  const waiting = wait?.reason.interruptible && !sameSteerWait(wait, interrupting)
+    ? steers.filter((item) => wait.messageIds.includes(item.id))
+    : []
+  const [newest] = [...queued, ...waiting].sort((a, b) => Number(!b.origin) - Number(!a.origin) || Date.parse(b.enqueuedAt) - Date.parse(a.enqueuedAt))
+  if (!newest) return undefined
+  return wait && waiting.includes(newest) ? { wait } : { itemId: newest.id }
 }
 
 /**

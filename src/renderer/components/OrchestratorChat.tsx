@@ -53,7 +53,7 @@ import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
 import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
-import { nextSteerableQueueItem, type SendingQueueItem } from '../lib/queuedContent'
+import { newestToSendNow, type SendingQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
 import { cachedContextUsage, contextUsageKey, rememberContextUsage } from '../lib/threadContextUsage'
@@ -3421,12 +3421,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
               onSend={(skillMode, options) => void handleSend(skillMode, options)}
-              onSteerQueued={() => {
+              onSendNewestNow={() => {
                 // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
-                const next = nextSteerableQueueItem(queue.items, queue.busyIds)
-                if (!next) return false
-                void queue.steer(next.id)
+                const target = newestToSendNow(queue, activeThreadId ? useAppStore.getState().turnStates[activeThreadId]?.steerWait : undefined)
+                if (!target) return false
+                void ('wait' in target ? queue.interrupt(target.wait) : queue.steer(target.itemId))
                 return true
               }}
               onStop={() => void handleStop()}

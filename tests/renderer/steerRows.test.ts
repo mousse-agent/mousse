@@ -371,6 +371,36 @@ describe("steers the live turn has not read", () => {
     expect(interruptButton()?.textContent).toBe('Send now')
   })
 
+  it('the chord in an empty composer sends the newest message that waits: queued into the reply, then through the wait, once for a press', async () => {
+    const useAppStore = await store()
+    const chord = async (repeat = false) => {
+      const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+      await act(async () => {
+        input.focus()
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat, bubbles: true, cancelable: true }))
+      })
+      await settle(3)
+    }
+    await running()
+    const [one, two] = [queued('q-1', 'one', { enqueuedAt: earlier(20) }), queued('q-2', 'two', { enqueuedAt: earlier(10) })]
+    await listQueue([one, two])
+    await settle()
+    await chord()
+    expect(promoteToSteer.mock.calls).toEqual([['thread-a', 'q-2']])
+
+    // It waits for the running command: a held key leaves it at that, a second press cuts in.
+    await listQueue([{ ...two, intent: 'steer', state: 'steering', steerRunId: 'run-4' }, one])
+    const steerWait = { ...wait({ kind: 'tool', calls: [{ callId: 'c1', name: 'Bash' }], interruptible: true }, 5), messageIds: ['q-2'] }
+    await act(async () => { useAppStore.setState({ turnStates: { 'thread-a': { phase: 'tool_running', turnId: 'run-4', steerWait } } as never }) })
+    await settle(3)
+    await chord(true)
+    expect(interrupt).not.toHaveBeenCalled()
+    await chord()
+    expect(interrupt.mock.calls).toEqual([[{ threadId: 'thread-a', runId: 'run-4', waitRev: 5 }]])
+    expect(interruptButton()?.textContent).toBe('Sending…')
+    expect(promoteToSteer).toHaveBeenCalledTimes(1)
+  })
+
   it('a message whose delivery is uncertain shows "May have been delivered" with Resend and Dismiss, and nothing sends it by itself', async () => {
     await running()
     await listQueue([queued('q-9', 'did it get this?', { state: 'uncertain' })])
