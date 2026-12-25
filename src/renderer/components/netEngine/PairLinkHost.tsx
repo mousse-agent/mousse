@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { beginProfileSwitch } from '../../lib/providerSnapshots'
@@ -89,8 +90,9 @@ export function PairLinkHost() {
   }
 
   if (!choice) return null
-  return (
-    <Modal open title="Which profile joins?" onClose={() => setChoice(undefined)}>
+  // Over first-run setup too, which covers the app.
+  return createPortal(
+    <Modal open title="Which profile joins?" className="pair-link-overlay" onClose={() => setChoice(undefined)}>
       <div className="engine-profile-choice" role="group" aria-label="Profiles">
         {choice.profiles.map((profile) => (
           <button
@@ -106,6 +108,7 @@ export function PairLinkHost() {
           </button>
         ))}
       </div>
-    </Modal>
+    </Modal>,
+    document.body
   )
 }
