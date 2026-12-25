@@ -369,18 +369,16 @@ export function registerNetEngineMethods(
               await engine.retry(p.node)
               return engine.status()
             case 'netEngine.remove':
-              engine.pairing().refuseManaged(p.node)
               await removal(binding!.profileId, {
                 node: p.node,
                 running: p.running,
-                remove: async (ask) => {
-                  // "Also from": taken off the owner's other computers first, while its id is still known here.
-                  if (p.hosts) {
+                remove: (ask) =>
+                  engine.removeOwn(p.node, ask, async () => {
+                    // "Also from": taken off the owner's other computers first, while its id is still known here.
+                    if (!p.hosts) return
                     const { identity, name } = engine.device(p.node)
                     await engine.plus.removeEverywhere(identity, name, p.hosts)
-                  }
-                  await engine.removeDevice(p.node, ask)
-                }
+                  })
               })
               return engine.status()
             case 'netEngine.address.add':

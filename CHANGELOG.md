@@ -59,6 +59,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new chat no longer starts on a speech model of your own server, such as Whisper. You can still pick one yourself.
 - When dictation or read aloud runs on another computer, you can now pick which of its models this computer uses. The choice made on that computer stays as it is. Both computers need this version.
 - Settings, Speech is now one short page. Picking a model also picks where it runs: on this computer, on another of yours, or online. "Browse all models" lists every model with its languages, size or price, and one click downloads it or switches to it. Voice chat's settings moved here from Pill.
+- You can now take a computer or phone off your Mousse ID with Unlink or Remove in Devices, and nothing links it again. Before, you had to do it on the website. When your Mousse ID can't be reached, Devices says so and nothing changes.
 - OpenRouter's speech models now show even when one of its two lists doesn't answer. Before, one silent list could hide the models of both and make saving a key take a minute.
 - OpenRouter and servers you add yourself now offer their speech models too, for typing with your voice and for reading aloud. If a server doesn't say what a model does, you choose.
 - After a Stop, you can edit an earlier message, switch between its versions, or use Undo and Redo while a message still waits. The waiting message stays there until you send, edit or remove it. Before, Mousse told you to wait for a reply that never came.
@@ -649,6 +650,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
+- Away from home, your computers find each other through the relay in about half a second, not two.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

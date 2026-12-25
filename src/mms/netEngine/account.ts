@@ -36,6 +36,17 @@ export const ACCOUNT_REQUEST_PREFIX = 'account-'
 /** What Remove on a device of the Mousse ID reads as (the helper answers `managed_by_account`). */
 export const MANAGED_BY_ACCOUNT_TEXT = 'This device is on your Mousse ID. Unlink it from there on the website.'
 
+/** Why the server did not take a device off the Mousse ID (`account.device.remove`, by its answer): nothing changed. */
+export function accountLeaveError(code: string | undefined, name: string): NetError {
+  const text =
+    code === 'rate_limited'
+      ? `${name} is still here: too many devices left your Mousse ID in the last hour. Try again later.`
+      : code === undefined || ['unreachable', 'no_list', 'not_linked', 'timeout'].includes(code)
+        ? `${name} is still here: this computer can't reach your Mousse ID now. Try again when it is online.`
+        : `${name} is still here: your Mousse ID couldn't remove it. Try again, or unlink it on the website.`
+  return new NetError(code === undefined || code === 'unreachable' || code === 'no_list' ? 'peer_offline' : 'internal', text, { details: { reason: code ?? 'helper' } })
+}
+
 /** What `account.unblock` fails with, in plain words. */
 const UNBLOCK_TEXT: Record<string, string> = {
   bad_request: "That phone couldn't be unblocked. Try again.",
@@ -600,6 +611,11 @@ export class EngineAccount {
       }
     })()
     return this.reading
+  }
+
+  /** Whether the account's last list names the device with this key. */
+  lists(identity: string): boolean {
+    return this.computers.some((item) => item.identity === identity) || this.phones.some((item) => item.id === identity)
   }
 
   private async readOnce(helper: EngineHelper): Promise<void> {

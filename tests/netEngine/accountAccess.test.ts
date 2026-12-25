@@ -167,13 +167,6 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
     expect(await opens(desk, attic)).toBeTruthy()
   })
 
-  it('is no computer to remove while the Mousse ID links it', async () => {
-    const { desk, attic } = await working('managed')
-    const node = nodeOf(desk, attic)
-    await expect(desk.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
-    expect(await opens(desk, attic)).toBeTruthy()
-  })
-
   it.each(['here', 'there'] as const)('is gone once it signs out %s, and nothing calls it any more', async (where) => {
     const { desk, attic, account } = await working(`out-${where}`)
     const node = nodeOf(desk, attic)

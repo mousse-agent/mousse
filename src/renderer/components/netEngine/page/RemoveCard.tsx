@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
-import { ExternalLink } from '../../../lib/icons'
-import { openPlusDevices } from '../usePlusAccount'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
 import { deliberate } from './parts'
@@ -12,8 +10,8 @@ const list = (names: readonly string[]): string =>
 
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
- * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID is
- * unlinked from that on the website.
+ * computers of this owner have the device too, one tick takes it off them as well. A device of the Mousse ID leaves
+ * that too, and a failure to reach it is told on the page, with nothing changed.
  */
 export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => void }) {
   const page = usePage()
@@ -34,6 +32,14 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
     }
   }, [hand, identity, node])
 
+  const remove = () => {
+    onClose()
+    const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
+    void page.change(
+      `${name} is removed`,
+      view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
+    )
+  }
   if (view.fromAccount)
     return (
       <>
@@ -43,34 +49,18 @@ export function RemoveBox({ view, onClose }: { view: DeviceView; onClose: () => 
           <button type="button" className="settings-btn" onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="settings-btn danger"
-            onClick={deliberate(() => {
-              openPlusDevices(page.status?.plus)
-              onClose()
-            })}
-          >
-            <ExternalLink size={14} aria-hidden="true" /> Unlink on the website
+          <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(remove)}>
+            Unlink
           </button>
         </div>
       </>
     )
-
-  const remove = () => {
-    onClose()
-    const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
-    void page.change(
-      `${name} is removed`,
-      view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
-    )
-  }
   return (
     <>
       <b>Remove {name}?</b>
       <p className="dp-muted">
-        {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'} To use it again, pair it
-        again.
+        {view.online ? 'It disconnects now, here and on it.' : 'It’s gone from here now. It drops this computer when it’s next online.'}
+        {view.engine?.onAccount && ' It leaves your Mousse ID too, so every computer drops it.'} To use it again, pair it again.
       </p>
       {hosts.length > 0 && (
         <label className="dp-tick">

@@ -1,8 +1,7 @@
 /**
  * One table over every way a link can be made and end: paired by hand, by the Mousse ID account, or both; removed here,
  * removed there, or not; blocked here or not; the other computer reachable or off meanwhile. Each case says what BOTH
- * computers list, that nothing brings a removed pairing back, that what the Mousse ID links stays linked until the
- * account ends it, and that pairing the two again always leaves one entry on each side that works in both directions.
+ * computers list, that nothing brings a removed device back, one that Remove took off the Mousse ID too, and that pairing the two again always leaves one entry on each side that works in both directions.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
@@ -37,16 +36,14 @@ const BY_HAND: Record<Ended, Expected> = {
   there: { here: 'removed_there', there: 'nothing', access: 'kept', row: 'same' },
   not: { here: 'device', there: 'device', access: 'kept', row: 'new' }
 }
-/** Remove is refused where only the Mousse ID links the two: nothing changes. */
-const BY_ACCOUNT: Expected = BY_HAND.not
-/** Remove ends what was paired by hand: the Mousse ID links the two on, and the access here is a new device's. */
-const BY_BOTH: Record<Ended, Expected> = {
-  here: { here: 'device', there: 'device', access: 'new', row: 'new' },
-  there: { here: 'device', there: 'device', access: 'kept', row: 'new' },
+/** Remove takes the other one off the Mousse ID: it is signed out there, and nothing is left to tell it. */
+const BY_ACCOUNT: Record<Ended, Expected> = {
+  here: { here: 'nothing', there: 'nothing', access: 'new', row: 'new' },
+  there: { here: 'nothing', there: 'nothing', access: 'kept', row: 'new' },
   not: BY_HAND.not
 }
-const expected = (made: Made, ended: Ended): Expected =>
-  made === 'by hand' ? BY_HAND[ended] : made === 'by Mousse ID' ? BY_ACCOUNT : BY_BOTH[ended]
+/** Remove ends both: off the Mousse ID, and what was paired by hand as for one paired by hand alone. */
+const expected = (made: Made, ended: Ended): Expected => (made === 'by Mousse ID' ? BY_ACCOUNT : BY_HAND)[ended]
 
 const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
   (['here', 'there', 'not'] as Ended[]).flatMap((ended) =>
@@ -71,6 +68,7 @@ describe('every way a link is made and ends', () => {
   let grants = 9_500
   /** Both helpers let the other in on the Mousse ID account's list, and their services read it. */
   function account(...both: [Computer, Computer]): void {
+    for (const on of both) fabric.network.takenOff.delete(on.endpoint)
     for (const [host, caller] of [both, [both[1], both[0]] as const]) {
       const grant = (grants += 1)
       // The helper keeps one grant for a device: the account's takes the place of its own, whose connections close.
@@ -177,10 +175,8 @@ describe('every way a link is made and ends', () => {
     const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]
     if (!reachable) await fabric.away(other)
     if (ended !== 'not') {
-      const removal = remover.dispatch('netEngine.remove', { node: rowFor(remover, other)!.localId }, true)
-      if (made === 'by Mousse ID') await expect(removal).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
-      else await removal
-      if (made === 'by hand') expect(remover.mms.netEngine.status().devices).toEqual([])
+      await remover.dispatch('netEngine.remove', { node: rowFor(remover, other)!.localId }, true)
+      expect(remover.mms.netEngine.status().devices).toEqual([])
     }
     if (!reachable) await fabric.back(other)
     const want = expected(made, ended)
@@ -190,7 +186,7 @@ describe('every way a link is made and ends', () => {
     await eventually(asExpected)
     if (ended === 'not') expect(policy(here!, node)).toMatchObject({ blocked, terminal: true })
 
-    // The account that still lists both, and a restart, bring nothing back.
+    // The account's list read again, and a restart, bring nothing back.
     listAgain(here!, there!)
     await Promise.all([fabric.restartEngine(here!), fabric.restartEngine(there!)])
     listAgain(here!, there!)
