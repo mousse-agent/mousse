@@ -672,7 +672,8 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       }
       case 'warm':
         // On an older computer it could stop a dictation that is running there with another model.
-        if (kind === 'dictation' && !(await readOffer()).warmKeepsListening) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
+        if (kind === 'dictation' && (await readOffer())?.warmKeepsListening !== true) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
+        if (stop.signal.aborted) return cancelled()
         answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
         break
       case 'speak': {

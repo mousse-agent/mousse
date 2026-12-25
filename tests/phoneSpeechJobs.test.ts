@@ -433,19 +433,65 @@ describe('phone speech jobs', () => {
       expect(await safe(routed({ 'speech.options': there }), 'dictation')).toBeUndefined()
     })
 
-    it('sends a dictation warm-up on only while the chosen computer says it leaves dictation running, asked each time', async () => {
-      const there = { ok: true, takesModel: true, kind: 'dictation', selection: null, providers: [], local: [] }
-      const answers: Record<string, unknown> = { 'speech.options': { ...there, warmKeepsListening: true } }
-      const fake = routed(answers)
-      const warm = () => runPhoneSpeechJob(fromPhone(job('warm', 'dictation')), fake.deps, io().io)
-      const sent = () => fake.calls.filter((call) => call.method === 'speech.warm').length
-      expect(await warm()).toEqual({ ok: true })
-      expect(sent()).toBe(1)
-      // The computer now chosen, or the one that came back, is older.
-      answers['speech.options'] = there
-      expect(await warm()).toMatchObject({ ok: false, code: 'unavailable' })
-      expect(await warm()).toMatchObject({ ok: false, code: 'unavailable' })
-      expect(sent()).toBe(1)
+    describe('a dictation warm-up passed on, which on an older computer could stop a dictation', () => {
+      const safe = { ok: true, takesModel: true, warmKeepsListening: true, kind: 'dictation', selection: null, providers: [], local: [] }
+      const older = { ...safe, warmKeepsListening: undefined }
+      const refused = (code: string) => () => Promise.reject(Object.assign(new Error('refused'), { code }))
+      const warm = (fake: { deps: PhoneSpeechDeps }, channel = io().io) => runPhoneSpeechJob(fromPhone(job('warm', 'dictation')), fake.deps, channel)
+      const warmed = (fake: ReturnType<typeof routed>) => fake.calls.filter((call) => call.method === 'speech.warm').map((call) => call.node)
+
+      it('goes only while that computer says it is safe, asked each time', async () => {
+        const answers: Record<string, unknown> = { 'speech.options': safe }
+        const fake = routed(answers)
+        expect(await warm(fake)).toEqual({ ok: true })
+        answers['speech.options'] = older
+        expect(await warm(fake)).toMatchObject({ ok: false, code: 'unavailable' })
+        expect(await warm(fake)).toMatchObject({ ok: false, code: 'unavailable' })
+        expect(warmed(fake)).toEqual([MAC])
+      })
+
+      it.each([
+        ['it does not say', older],
+        ['it says something else', { ...safe, warmKeepsListening: 'yes' }],
+        ['it answers nothing', () => null],
+        ['it refuses', { ok: false, code: 'no_host', error: 'Mousse is not open.' }],
+        ['it took the permission away', refused('computer_forbidden')],
+        ['its session ended', refused('stale_generation')],
+        ['it is offline', refused('computer_offline')]
+      ])('is skipped with an answer when %s', async (_name, answer) => {
+        const fake = routed({ 'speech.options': answer })
+        expect(await warm(fake)).toMatchObject({ ok: false, code: expect.any(String) })
+        expect(warmed(fake)).toEqual([])
+      })
+
+      it('goes to the computer that answered when "Run on" changes meanwhile, and the next one asks the new computer', async () => {
+        const STUDIO = 'nod_studio'
+        const answers: Record<string, unknown> = {}
+        const fake = routed(answers)
+        answers['speech.options'] = () => {
+          fake.setPreferences({ dictationNode: STUDIO })
+          return safe
+        }
+        expect(await warm(fake)).toEqual({ ok: true })
+        answers['speech.options'] = older
+        expect(await warm(fake)).toMatchObject({ ok: false, code: 'unavailable' })
+        expect(fake.calls.map((call) => [call.node, call.method])).toEqual([[MAC, 'speech.options'], [MAC, 'speech.warm'], [STUDIO, 'speech.options']])
+      })
+
+      it('is not sent once the phone left while that computer was asked', async () => {
+        const left = new AbortController()
+        const fake = routed({ 'speech.options': () => { left.abort(); return safe } })
+        expect(await warm(fake, io(left.signal).io)).toMatchObject({ ok: false })
+        expect(warmed(fake)).toEqual([])
+      })
+
+      it('holds up no reading aloud while that computer does not answer', async () => {
+        const left = new AbortController()
+        const fake = routed({ 'speech.options': () => new Promise(() => undefined) })
+        void warm(fake, io(left.signal).io)
+        expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hello.' })), fake.deps, io().io)).toEqual({ ok: true })
+        left.abort()
+      })
     })
 
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
