@@ -7833,6 +7833,7 @@ export class OrchestratorService extends EventEmitter {
       id: intent.threadId,
       // Listed from the first write, never an empty draft the app's "New chat" would take over.
       started: true,
+      firstSendPending: true,
       // Only `new_worktree` is recorded: `project` on a Git project still edits in a worktree of its own (`runsIn`).
       ...(intent.worktreeEnabled ? { worktreeEnabled: true } : {}),
       ...(intent.modelOverride ? { modelOverride: intent.modelOverride } : {}),
@@ -10879,7 +10880,7 @@ export class OrchestratorService extends EventEmitter {
       ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: forkMode } } } : {}),
       forkMessages: [...inherited.map(({ modelSelection: _model, ...message }) => message), marker],
       // A person can still choose another mode until the fork's own first message.
-      firstSendPending: !creation.startedBy && !creation.remoteAgent,
+      firstSendPending: true,
       ...(sideFolder || sourceThread.worktreeEnabled === undefined ? {} : { worktreeEnabled: sourceThread.worktreeEnabled }),
       ...(sideChat ? {
         lineage: { parentThreadId: sourceThread.id, rootThreadId: sourceThread.lineage?.rootThreadId ?? sourceThread.id, relationship: 'side' as const },

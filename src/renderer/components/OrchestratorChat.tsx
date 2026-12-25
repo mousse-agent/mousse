@@ -2786,7 +2786,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       showToast({
         key: `model-without-mode:${activeThreadId}`,
         tone: 'error',
-        message: sendErrorLine(error),
+        // Its first sentence: the button says the rest.
+        message: sendErrorLine(error).split(/(?<=\.) /)[0]!,
         action: { label: `Fork in ${describePermissionMode(mode)}`, run: () => forkThread({ permissionMode: mode, model }) }
       })
     })

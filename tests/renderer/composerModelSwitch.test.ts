@@ -187,7 +187,7 @@ describe('the model picker keeps the model that was picked', () => {
 })
 
 describe('a model without the mode of the thread', () => {
-  it('stays unpicked, says which modes it has, and offers the fork onto it in the nearest one', async () => {
+  it('stays unpicked, says so in one sentence, and offers the fork onto it in the nearest one', async () => {
     const codex = { instanceId: 'codex', llmProvider: 'openai-codex' }
     const refusal = 'Codex has no Auto-accept edits. It has Ask before acting and Full access.'
     stubBridge({ models: [...catalog(), {
@@ -207,7 +207,8 @@ describe('a model without the mode of the thread', () => {
     await act(async () => { host.ownerDocument.querySelector<HTMLButtonElement>('.model-picker-row-main')!.click() })
     await settle()
     expect(shownModel()).toBe('Model: Opus 5.5')
-    expect(document.querySelector('.ui-toast')?.textContent).toContain(refusal)
+    expect(document.querySelector('.ui-toast')?.textContent).toContain('Codex has no Auto-accept edits.')
+    expect(document.querySelector('.ui-toast')?.textContent).not.toContain('It has')
     const action = [...document.querySelectorAll<HTMLButtonElement>('.ui-toast button')].find((button) => button.textContent === 'Fork in Ask before acting')!
     await act(async () => { action.click() })
     expect(fork).toHaveBeenCalledWith('thread-a', { permissionMode: 'ask', model: { ...codex, model: 'gpt' } })

@@ -2712,10 +2712,12 @@ export class ThreadDataStore extends EventEmitter {
     if (thread.startedAt) return true
 
     let hasMessages = false
+    let empty = false
     let threadDir: string | null = null
     try {
       threadDir = this.resolveThreadDir(thread)
       hasMessages = this.messageCountAt(threadDir) > 0
+      empty = !hasMessages
     } catch {
       // Project path may be unavailable; fall through to title-based detection.
     }
@@ -2725,7 +2727,9 @@ export class ThreadDataStore extends EventEmitter {
 
     const updated: ThreadMeta = {
       ...thread,
-      startedAt: thread.updatedAt || new Date().toISOString()
+      startedAt: thread.updatedAt || new Date().toISOString(),
+      // Listed for its title only: its first message is still to come, and chooses its mode.
+      ...(empty ? { firstSendPending: true as const } : {})
     }
     if (threadDir) {
       try {
@@ -2736,6 +2740,7 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     thread.startedAt = updated.startedAt
+    if (empty) thread.firstSendPending = true
     this.patchListCache({ ...thread, ...updated })
     return true
   }

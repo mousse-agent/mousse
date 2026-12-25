@@ -17,7 +17,7 @@ import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi/engines/rpc'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { adapterDriver, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { HarnessCaps } from '../../src/shared/harness/types'
-import { PERMISSION_MODES, type PermissionLimits, type PermissionMode } from '../../src/shared/permissionMode'
+import { PERMISSION_MODES, permissionModeSettled, type PermissionLimits, type PermissionMode } from '../../src/shared/permissionMode'
 import type { ModelOverride, ProviderDriverKind } from '../../src/shared/providerInstances'
 import type { Thread } from '../../src/shared/types'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
@@ -133,7 +133,7 @@ describe('the first message of a chat made early', () => {
     expect(w.mode(thread.id)).toBe('ask')
   })
 
-  it('chooses it on a person\'s fork too, which has not run yet; a fork an agent made keeps the mode it was made in', async () => {
+  it('chooses it on a fork too, which has not run yet, whoever made it; an agent\'s message runs in the mode it was made in', async () => {
     const w = world()
     const thread = await w.create({ model: agent('claude').model, permissionMode: 'ask' })
     await w.ranIn(thread.id)
@@ -143,8 +143,27 @@ describe('the first message of a chat made early', () => {
     await expect(w.ranIn(threadId, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
 
     const byAgent = await w.d.engine.forkThread({ sourceThreadId: thread.id, clientRequestId: 'by-agent', startedBy: { threadId: thread.id } })
-    await expect(w.ranIn(byAgent.threadId, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    // An agent's message names no mode (`expect` is a person's), so it runs in the fork's own, which is then fixed.
+    await w.d.orch.send({ content: 'Go' }, false, { threadId: byAgent.threadId, starter: 'local', clientRequestId: 'first-by-agent', awaitMode: 'ack' })
+    await vi.waitFor(() => expect(permissionModeSettled(w.d.store.getThread(byAgent.threadId)!)).toBe(true))
     expect(w.mode(byAgent.threadId)).toBe('ask')
+
+    const second = await w.d.engine.forkThread({ sourceThreadId: thread.id, clientRequestId: 'by-agent-2', startedBy: { threadId: thread.id } })
+    expect(await w.ranIn(second.threadId, 'full')).toBe('full')
+  })
+
+  it('chooses it on an empty thread that is listed for its title, as /new and the command line make', async () => {
+    const w = world()
+    const thread = await w.create({ name: 'Plan the trip', model: agent('claude').model, permissionMode: 'ask' })
+    const listed = () => w.d.store.getThread(thread.id)!
+    // What a list read from disk does with it.
+    expect(w.d.store.isThreadStarted(thread.id)).toBe(true)
+    expect(listed().startedAt).toBeDefined()
+    expect(permissionModeSettled(listed())).toBe(false)
+    expect(await w.ranIn(thread.id, 'full')).toBe('full')
+    expect(w.mode(thread.id)).toBe('full')
+    expect(permissionModeSettled(listed())).toBe(true)
+    await expect(w.ranIn(thread.id, 'ask')).rejects.toMatchObject({ code: 'thread_settings_changed' })
   })
 
   it('is refused in a mode the model lacks, and starts nothing', async () => {
