@@ -653,6 +653,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full control it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - With Full control on another of your computers, you can choose which of its bots each device can use, in Settings → Devices there.
+- A browser of another computer that you watch or control now stays open when the connection to that computer changes, for example from a relay to your home network. Before, it said "Reconnecting" and you had to take control again.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
