@@ -21,21 +21,6 @@ const radio = (label: string) =>
   [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((row) => row.querySelector('.engine-choice-label')?.textContent === label)
 
 describe('how other devices reach this computer', () => {
-  it.each([false, true])('controls thread access from This computer with Bridge enabled=%s', async (enabled) => {
-    const label = "Let my other devices work on this device's threads"
-    const toggle = () => host.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)
-    const d = daemon({ workOnThreads: true }, {
-      'net.status': () => ({ enabled, self: { isAuthority: true }, keystore: 'unlocked', workOnThreads: false })
-    })
-    await mount()
-    expect(toggle()?.getAttribute('aria-checked')).toBe('true')
-    await click(toggle()!)
-    expect(d.called('netEngine.workOnThreads')).toEqual([{ enabled: false }])
-    await d.change({ workOnThreads: false })
-    expect(toggle()?.getAttribute('aria-checked')).toBe('false')
-    expect(host.textContent).toContain('no other device can open or change this device’s threads')
-  })
-
   it('saves Reach through the daemon, tests a route, and says a failed test may be the network', async () => {
     const d = daemon(
       {

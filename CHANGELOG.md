@@ -6,14 +6,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings, Speech can show another of your computers again: pick it at the top to see and change the models, voice and speed it uses itself.
+- What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
+- A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer, or shown on only some of your devices, is private now: choose Show on my other devices in its menu to share it.
+- A message someone else sent, or you sent from another device, now says who it is from, also while it waits, when it joined a running reply and in threads on another computer.
 - A new message in a Group now shows a notification on your computer, with who wrote it. Click it to open the channel. Muted channels stay quiet, and Settings has a switch for all of them.
 - Voice chat on your computer now also uses the names you listed under "Names to spell right".
 - Names you listed under "Names to spell right" now also work with speech models that take no list. "Tailskill" becomes Tailscale and "Open Code" becomes OpenCode.
 - A thread that a thread on another of your computers started can now ask that thread a question while it works, and gets the answer as a message. If the thread that started it is deleted or archived, it is told.
 - Voice chat now says the last sentence of a message as soon as the message is finished. Before, it could wait up to a second first.
+- With a speech model on your computer, the final words of a dictation or voice message come sooner. Words shown while you speak no longer hold them up.
 - A message from another computer no longer slips into a reply you started here. It waits and gets a reply of its own, and so does yours in a reply started there.
+- The first reply after Mousse restarts comes sooner in long chats, and the rest of the app no longer freezes for seconds while it starts.
 - Work that another computer starts here can no longer reach your other computers through this one. It is told to start there instead.
-- Blocking a computer, or taking away its right to work here, now also ends its goals, schedules and wake-ups here, not only its replies and queued messages.
+- Taking Full away from someone, or removing their device, now also ends their goals, schedules and wake-ups here, not only their replies and queued messages.
+- A computer you signed out or removed elsewhere, such as a lost laptop, can no longer do anything here, and its work here stops. If it signs in to your Mousse ID again, it can do what it could before.
+- A paused automation now says why it is paused.
 - In a thread with its own worktree, the Files panel no longer shows the project folder's files for a moment at the end of every turn.
 - Watching a browser page from your phone or another computer, the first picture after its size changes is now the page at its new size, so a tap lands where you see it. Before, it could be the old one.
 - On a computer without a screen, a browser page no longer stays without a picture for agents and phones when its first picture was cancelled.
@@ -33,9 +41,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Add provider now finds Codex when you search for "ChatGPT", and no longer calls your first one "Codex 2". Close it and you are back where you were.
 - In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
+- Starting voice chat on your phone now gets the speech models on your computer ready right away. Before, the computer refused, so the first answer was slow.
 - Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
+- Starting voice chat again within five minutes no longer waits for the voice to load.
 - A bot running on Codex now gets its saved memory back when Codex shortens a long chat. Before, it could go on for many turns without it.
+- Starting voice chat on another device no longer cuts off words being written down on this computer with another speech model.
 - A bot's browser on another of your computers now shows live, and every click, key and scroll there lands at once. Before, a click could take more than a second or do nothing. Both computers need this version.
 - When you press Resume or Hand back on a browser of another computer and the connection drops just then, the agent now goes on by itself. Before, it could wait for two minutes.
 - Take control on a browser of another computer always takes the tab you see, even when the agent has just moved to another one.
@@ -659,8 +671,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With nothing typed, Ctrl+Enter (Cmd+Enter on a Mac) now sends your newest waiting message at once. If it then waits for a command, press it again to stop the command. Before, it sent the oldest queued one.
 - With several long threads of another computer open, new messages to it no longer get stuck. Before, that computer could refuse everything new for minutes while it still showed as connected.
 - A picture in a chat of another computer no longer says that computer is offline while it is online. One that could not be shown is tried again when you open the chat again.
-- Settings → Devices of another of your computers now looks as it does on that computer. With Full control it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
-- With Full control on another of your computers, you can choose which of its bots each device can use, in Settings → Devices there.
+- Settings → Devices of another of your computers now looks as it does on that computer. With Full there it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

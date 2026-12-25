@@ -44,8 +44,7 @@ describe("a bot's recovery of a run a restart cut off", () => {
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? 'activation' : undefined),
       botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha', look: { colour: 'teal', accessory: 'crown', eyes: 'heart' } } : undefined),
-      ownerTurn: () => ({}),
-      ownerDevice: () => undefined
+      ownerTurn: () => ({})
     })
     const orch = d.orch as unknown as {
       sendToThreadAsAgent(threadId: string, input: { content: string }, options: Record<string, unknown>): Promise<{ runId: string; replayed?: boolean }>

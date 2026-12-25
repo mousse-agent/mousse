@@ -5,7 +5,6 @@ import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
 import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -285,19 +284,9 @@ export interface BotSchedule {
  * What started an activation: the Bots tab or a schedule occurrence. Activations saved by older
  * builds may carry other kinds (the removed Channels feature); they are read like these, by `input`.
  */
-/**
- * Where the owner wrote from in a chat turn ("use your threads"): `limit`, the narrowest permission limit of another
- * device whose message started or continued the turn (a phone or computer held below Full access). What the bot starts
- * or messages in that turn is held to it. Absent: the owner wrote in this computer's own window. Older builds ignore it.
- */
+/** The other device the owner wrote from (`node`). Absent: this computer's own window. */
 export interface BotOwnerTurn {
-  limit?: PermissionMode
-  /**
-   * The other device the message came from (its Net node id). A chat activation it queued that has not started is not
-   * delivered once that device can no longer reach the bot (`docs/bots.md`, Which devices reach a bot). Older builds
-   * ignore it.
-   */
-  node?: string
+  node: string
   /**
    * The other device takes offered messages for its own bots (`BOT_OFFERS_VERSION`, issue #2490): its window's router
    * said so with the owner's message. A chat turn it started may offer it a message (`bot_offer`). `2`: it also reports
@@ -309,48 +298,6 @@ export interface BotOwnerTurn {
    * (`BOT_OFFER_RUN_KEY`): the turn's offers carry it back. Kept with `offers: 2` only.
    */
   run?: string
-  /**
-   * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
-   * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.
-   */
-  readOnly?: true
-}
-
-/** A device as it is saved (`BotOwnerTurn` with a known limit). */
-export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
-
-/** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
-export const UNREADABLE_DEVICE: SavedDevice = { limit: 'ask', readOnly: true }
-
-/**
- * A saved device (a trigger's `owner`, a reminder's, a schedule's) as this build reads it: undefined when none was saved.
- * One that is there but can't be read (not an object, `{}`, an unknown or empty limit) is read-only
- * (`UNREADABLE_DEVICE`): a bad value never reads as this computer's own, held to no device.
- */
-export function savedDevice(value: unknown): SavedDevice | undefined {
-  if (value === undefined || value === null) return undefined
-  const saved = (typeof value === 'object' && !Array.isArray(value) ? value : {}) as { limit?: unknown; node?: unknown; readOnly?: unknown }
-  const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
-  if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
-  return { limit: saved.limit, ...node }
-}
-
-/**
- * The narrower of two saved devices, for what several turns took part in (a bot's job): none is the widest (this
- * computer's own); between two, the lower limit and that device's node (the first's on a tie); read-only if either is.
- */
-export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | undefined): SavedDevice | undefined {
-  if (!a) return b
-  if (!b) return a
-  const pick = isStricter(b.limit, a.limit) ? b : a
-  if (a.readOnly || b.readOnly) return { ...UNREADABLE_DEVICE, ...(pick.node ? { node: pick.node } : {}) }
-  return { limit: pick.limit, ...(pick.node ? { node: pick.node } : {}) }
-}
-
-/** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
-export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | undefined {
-  if (!owner?.limit) return undefined
-  return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
 /**
@@ -380,8 +327,7 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
   | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
-  /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
-  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
+  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or

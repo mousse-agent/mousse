@@ -68,7 +68,7 @@ export class OtherComputerBotRefusal extends Error {
 /**
  * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): read from what this
  * computer keeps of each computer's bots feed (`RemoteBotRegistry`), and a message sent to the bot's computer, which
- * checks this computer's bot access there and each bot's Devices. Composed with Bridge; absent while it is not.
+ * checks this computer's bot access there and whether the bot is private. Composed with Bridge; absent while it is not.
  */
 export interface OtherComputersBotsPort {
   /** The bots this computer may message on the other computers, and where each computer stands. Never waits on a computer. */

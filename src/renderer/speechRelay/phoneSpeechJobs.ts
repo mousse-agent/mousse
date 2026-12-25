@@ -39,7 +39,7 @@ import type { LiveWords } from '../dictation/liveWords'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
 import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
-import { goneText, speechRoute } from '../speech/speechRoute'
+import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import { base64ToBytes, bytesToBase64, encodeWav } from './audioEncoding'
@@ -208,16 +208,18 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
   // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
   const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
+  const node = speechNode(kind, preferences, selection)
   return {
     ok: true,
     takesModel: true,
     kind,
     selection: publicSelection(selection),
+    ...(node ? { runsOn: preferences.names[node] ?? 'another computer' } : {}),
     ...(voice ? { voice } : {}),
     ...(voiceIds.length && new TextEncoder().encode(JSON.stringify(voiceIds)).length <= MAX_VOICE_BYTES ? { modelVoices: voiceIds } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false }),
+      : { reduceNoise: false, warmKeepsListening: true as const }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
@@ -671,7 +673,13 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         return await listen(io, (onWords) => route.listen(node, about, onWords))
       }
       case 'warm':
-        answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
+        if (kind === 'dictation') {
+          // On an older computer it could stop a dictation that is running there with another model. One that is safe
+          // takes a named model, so it is asked once, never again without the name as an older one is (`call`).
+          if ((await readOffer())?.warmKeepsListening !== true) return refuse('unavailable', `${name} needs a Mousse update before its dictation model can be loaded ahead.`)
+          if (stop.signal.aborted) return cancelled()
+          answer = await route.call(node, PHONE_SPEECH_METHODS.warm, { kind, ...named }, { signal: stop.signal })
+        } else answer = await call(PHONE_SPEECH_METHODS.warm, { kind, ...named })
         break
       case 'speak': {
         // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.

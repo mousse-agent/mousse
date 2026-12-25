@@ -11,7 +11,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { GitHubService } from '../../../../src/mms/git/GitHubService'
 import { GitHubAccount } from '../../../../src/mms/git/GitHubAccount'
 import type { GitOperationEvent } from '../../../../src/shared/types'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -108,29 +107,22 @@ describe('Clone on another computer', () => {
     expect(existsSync(join(folder, 'older', 'web-app', 'README.md'))).toBe(true)
   }, 60_000)
 
-  it("refuses a folder in the owner's data folder or one that is not empty, and makes nothing", async () => {
+  it("refuses a folder that is not empty, and makes nothing", async () => {
     const cloned = cloneMakesFolder()
     const full = join(folder, 'full')
     mkdirSync(full, { recursive: true })
     writeFileSync(join(full, 'notes.txt'), 'mine')
     const refusals = [
-      join(homeOf.get(t.owner)!, 'web-app'),
       full,
       // A folder that is not there yet is made by the clone; a file in the way is not replaced.
       join(full, 'notes.txt', 'web-app'),
-      'relative/web-app',
-      // Hidden folders: the clone itself, or the folder it goes in.
-      join(folder, '.web-app'),
-      join(folder, '.private')
+      'relative/web-app'
     ]
-    mkdirSync(join(folder, '.private'), { recursive: true })
-    refusals.push(join(folder, '.private', 'web-app'))
     for (const path of refusals) {
       const refused = await t.refused(t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path }))
       expect(refused.message, path).toBeTruthy()
     }
     expect(cloned).not.toHaveBeenCalled()
-    expect(existsSync(join(homeOf.get(t.owner)!, 'web-app'))).toBe(false)
     expect(readdirSync(full)).toEqual(['notes.txt'])
   }, 60_000)
 
@@ -148,108 +140,48 @@ describe('Clone on another computer', () => {
     expect((await t.refused(t.dispatch('sourceControl.projectSource', { projectId: project.id }))).code).toBe('not_found')
   }, 60_000)
 
-  it('caps a project permission default on the computer that runs the new thread', async () => {
-    const path = join(folder, 'limited-project')
-    mkdirSync(path)
-    const owned = t.owner.projects.openProject(path)
-    t.owner.projects.setSettings(owned.id, { permissionMode: 'full' })
-    const projectId = t.qualified(owned.id)
-    const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
-    const before = policy.get(t.callerNode)
-    try {
-      policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
-      const { thread } = await t.dispatch('threads.create', { name: 'Capped new thread', projectId })
-      expect(thread.permissionMode).toBe('accept_edits')
-      expect(t.owner.projects.getProject(owned.id)?.threadDefaults?.permissionMode).toBe('full')
-      expect((await t.refused(t.dispatch('projects.setSettings', { projectId, permissionMode: 'full' }))).code)
-        .toBe('permission_mode_above_ceiling')
-
-      await t.dispatch('projects.setSettings', { projectId, permissionMode: null })
-      expect((await t.dispatch('threads.create', { name: 'Inherits profile default', projectId })).thread.permissionMode).toBeUndefined()
-    } finally {
-      policy.set(t.callerNode, { maxPermissionMode: before.maxPermissionMode })
-    }
-  }, 60_000)
-
-  it("lists the owner's folders by name to browse, without hidden ones or its data folder", async () => {
+  it("lists the owner's folders by name to browse, without files", async () => {
     mkdirSync(join(folder, 'dev'), { recursive: true })
-    mkdirSync(join(folder, '.secret'), { recursive: true })
     writeFileSync(join(folder, 'file.txt'), 'x')
     const listed = await t.dispatch('folders.browse', { node: t.node, path: folder })
     const names = listed.folders.map((entry: { name: string }) => entry.name)
     expect(names).toContain('dev')
-    expect(names).not.toContain('.secret')
     expect(names).not.toContain('file.txt')
-    const refused = await t.refused(t.dispatch('folders.browse', { node: t.node, path: homeOf.get(t.owner)! }))
-    expect(refused.code).toBe('forbidden')
-    // A hidden folder named outright, or a folder inside one, is refused like it is left out of the list.
-    mkdirSync(join(folder, '.secret', 'inner'), { recursive: true })
-    for (const path of [join(folder, '.secret'), join(folder, '.secret', 'inner')]) {
-      expect((await t.refused(t.dispatch('folders.browse', { node: t.node, path }))).code, path).toBe('forbidden')
-    }
   }, 60_000)
 
-  it('a device with Full control there browses and clones into hidden folders and the data folder and opens a project there; one that works on threads does not', async () => {
-    const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
-    const before = policy.get(t.callerNode)
+  it('somebody with Full browses and clones into hidden folders and the data folder and opens a project there', async () => {
     const hidden = join(folder, '.full-control')
     mkdirSync(join(hidden, 'inner'), { recursive: true })
     const ownerHome = homeOf.get(t.owner)!
-    // A folder in the owner's data folder: opened as a project only by a device with Full control.
     const inData = join(ownerHome, 'full-control-project')
     mkdirSync(inData, { recursive: true })
     const names = (listed: { folders: Array<{ name: string }> }) => listed.folders.map((entry) => entry.name)
-    try {
-      policy.set(t.callerNode, { work: true, terminal: false, editor: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
-      expect(names(await t.dispatch('folders.browse', { node: t.node, path: folder }))).not.toContain('.full-control')
-      expect((await t.refused(t.dispatch('folders.browse', { node: t.node, path: hidden }))).code).toBe('forbidden')
-      expect((await t.refused(t.dispatch('folders.browse', { node: t.node, path: ownerHome }))).code).toBe('forbidden')
-      await t.refused(t.dispatch('projects.open', { node: t.node, path: inData }))
-
-      policy.set(t.callerNode, { work: true, terminal: true, editor: true, maxPermissionMode: 'full', agentReach: 'all' })
-      expect(names(await t.dispatch('folders.browse', { node: t.node, path: folder }))).toContain('.full-control')
-      expect(names(await t.dispatch('folders.browse', { node: t.node, path: hidden }))).toEqual(['inner'])
-      expect((await t.dispatch('folders.browse', { node: t.node, path: ownerHome })).path).toBe(realpathSync(ownerHome))
-      cloneMakesFolder()
-      const destination = join(hidden, 'web-app')
-      await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
-      await t.dispatch('projects.open', { node: t.node, path: inData })
-      expect(t.owner.projects.listProjects().map((project) => project.path)).toEqual(expect.arrayContaining([destination, realpathSync(inData)]))
-    } finally {
-      policy.set(t.callerNode, { work: before.work, terminal: before.terminal, editor: before.editor, maxPermissionMode: before.maxPermissionMode, agentReach: before.agentReach })
-    }
+    expect(names(await t.dispatch('folders.browse', { node: t.node, path: folder }))).toContain('.full-control')
+    expect(names(await t.dispatch('folders.browse', { node: t.node, path: hidden }))).toEqual(['inner'])
+    expect((await t.dispatch('folders.browse', { node: t.node, path: ownerHome })).path).toBe(realpathSync(ownerHome))
+    cloneMakesFolder()
+    const destination = join(hidden, 'web-app')
+    await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
+    await t.dispatch('projects.open', { node: t.node, path: inData })
+    expect(t.owner.projects.listProjects().map((project) => project.path)).toEqual(expect.arrayContaining([destination, realpathSync(inData)]))
   }, 60_000)
-  it('gives the one-time code only to the computer that started Connect, not to one that only views', async () => {
+
+  it('gives the one-time code only to the computer that started Connect', async () => {
     const operation = { id: 'op1', phase: 'code' as const, code: 'AB12-CD34', url: 'https://github.com/login/device' }
     const signingIn = { id: 'github' as const, name: 'GitHub', state: 'signed-out' as const, operation }
     vi.spyOn(GitHubAccount.prototype, 'status').mockResolvedValue(signingIn)
     vi.spyOn(GitHubAccount.prototype, 'connect').mockResolvedValue(signingIn)
-    // Started elsewhere: this computer, with view access only, sees that a sign-in waits, not its code.
+    // Started elsewhere: this computer sees that a sign-in waits, not its code.
     const viewed = await t.dispatch('sourceControl.status', { node: t.node })
     expect(viewed.providers[0].operation).toEqual({ id: 'op1', phase: 'code' })
-    await t.policy({ terminal: true })
-    try {
-      // Started from here: the code comes back, and with every status read after it.
-      expect((await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })).operation).toEqual(operation)
-      expect((await t.dispatch('sourceControl.status', { node: t.node })).providers[0].operation).toEqual(operation)
-    } finally {
-      await t.policy({ terminal: false })
-    }
+    // Started from here: the code comes back, and with every status read after it.
+    expect((await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })).operation).toEqual(operation)
+    expect((await t.dispatch('sourceControl.status', { node: t.node })).providers[0].operation).toEqual(operation)
   }, 60_000)
 
-  it('connects GitHub there only while that computer lets this one use its terminal', async () => {
+  it('connects GitHub there, with a one-time code', async () => {
     const connected = vi.spyOn(GitHubAccount.prototype, 'connect').mockResolvedValue({ id: 'github', name: 'GitHub', state: 'connected', account: 'me' })
-    await t.policy({ terminal: false })
-    const refused = await t.refused(t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' }))
-    expect(refused.message).toMatch(/terminal/)
-    expect(connected).not.toHaveBeenCalled()
-    await t.policy({ terminal: true })
-    try {
-      const status = await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })
-      expect(status).toMatchObject({ state: 'connected', account: 'me' })
-      expect(connected).toHaveBeenCalledWith(expect.objectContaining({ via: 'device' }))
-    } finally {
-      await t.policy({ terminal: false })
-    }
+    expect(await t.dispatch('sourceControl.connect', { node: t.node, provider: 'github' })).toMatchObject({ state: 'connected', account: 'me' })
+    expect(connected).toHaveBeenCalledWith(expect.objectContaining({ via: 'device' }))
   }, 60_000)
 })

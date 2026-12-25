@@ -205,6 +205,8 @@ export interface PhoneSpeechOptions {
   ok: true
   kind: PhoneSpeechKind
   selection: PhoneSpeechSelection | null
+  /** The computer that runs this for it, by name: it does not use `selection` itself then, until a model is chosen on it. */
+  runsOn?: string
   /** Read aloud only: the voice the computer reads with for the selected model. */
   voice?: string
   /** Read aloud only: saved playback speed on the computer. */
@@ -217,6 +219,11 @@ export interface PhoneSpeechOptions {
   serveRemoteSpeech?: boolean
   /** The computer runs the model a request names (`NamedSpeechModel`); absent from one that always uses its own choice. */
   takesModel?: true
+  /**
+   * Dictation only: `speech.warm` never stops a transcription that is running here with another model. A phone sends no
+   * dictation warm-up to a computer without this.
+   */
+  warmKeepsListening?: true
   /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
   modelVoices?: string[]
   /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { NetError } from '../../../shared/net/errors'
 import { isSshParked, type NetEngineSshParked } from '../../../shared/netEngine/local'
+import type { Whose } from '../../../shared/people'
 import { HELPER_FAILED, helperCode, helperWhy } from '../helper/appChannel'
 import type { EngineHelper } from '../helper/connections'
 import { engineLimits } from '../limits'
@@ -69,9 +70,8 @@ export interface SshAddPort {
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
   /** Waits for the removals of `endpoint` under way here, before that lock is taken. */
   settled?(endpoint: string): Promise<void>
-  /** The owner adds a computer blocked earlier: the block ends. */
-  unblock?(node: EnginePeerRow['localId']): void
-  isBlocked?(node: EnginePeerRow['localId']): boolean
+  /** Saves whose the computer of `node` is, once it is added. */
+  place(node: EnginePeerRow['localId'], whose: Whose): void
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
   /** The owner trusted the host key of `routeId` (`host`): parked logins to that host may be tried again. */
@@ -193,6 +193,8 @@ export interface SshChoice {
   newLabel?: string
   /** The shell session 1 learned; this add's own when not given. */
   shell?: SshShell
+  /** Whose that computer is; unset, it stays whose it was. */
+  whose?: Whose
 }
 
 /** Whether an unfinished add is for the same login and profile as this Connect. */
@@ -351,16 +353,15 @@ export class SshAdd {
   async connect(choice: SshChoice): Promise<EnginePeerRow> {
     if (!choice.selector === !choice.newLabel)
       throw new NetError('bad_request', 'Pick a profile.', { details: { reason: 'bad_request' } })
-    const blocked = this.port.peers.all().map((row) => row.localId).filter((node) => this.port.isBlocked?.(node))
     const open = this.port.peers.inState('ssh_requested').find((row) => sameAdd(row.ssh, choice))
     if (open) {
       const under = this.preparings.get(open.localId)
       if (under) return under
       const { routeId } = open.ssh!
-      const row = this.port.peers.update(open.localId, { ssh: { ...open.ssh!, ...routeOf(choice, this.shellFor(choice.routeId)) } })!
+      const row = this.port.peers.update(open.localId, { ssh: { ...open.ssh!, ...routeOf(choice, this.shellFor(choice.routeId)), whose: choice.whose } })!
       if (routeId !== choice.routeId) this.forgetRoute(routeId)
       try {
-        return await this.prepare(row, blocked)
+        return await this.prepare(row)
       } catch (error) {
         // That request is over at B (removed there, or too old): this Connect asks anew.
         const reason = error instanceof NetError ? reasonOf(error) : undefined
@@ -381,12 +382,13 @@ export class SshAdd {
         requestId,
         issuedAt: Math.floor(this.port.now()),
         ...(choice.selector ? { selector: choice.selector } : { newLabel: choice.newLabel }),
-        ...routeOf(choice, this.shellFor(choice.routeId))
+        ...routeOf(choice, this.shellFor(choice.routeId)),
+        whose: choice.whose
       },
       pairedAt: Date.now()
     })
     this.port.changed()
-    return this.prepare(row, blocked)
+    return this.prepare(row)
   }
 
   /** The requests being asked now, by row. */
@@ -401,13 +403,11 @@ export class SshAdd {
 
   /**
    * Session 2 and what follows it, for a row in `ssh_requested` (Connect, or a repeat): one at a time per row.
-   * `blocked`: the devices that were blocked as the owner pressed Connect. Only those blocks end with it: one set while
-   * the add ran, or before it is asked again, stays.
    */
-  prepare(row: EnginePeerRow, blocked: ReadonlyArray<EnginePeerRow['localId']> = []): Promise<EnginePeerRow> {
+  prepare(row: EnginePeerRow): Promise<EnginePeerRow> {
     const under = this.preparings.get(row.localId)
     if (under) return under
-    const run = this.prepareOnce(row, blocked)
+    const run = this.prepareOnce(row)
       .catch((error: unknown) => {
         this.unprepared(row.localId, error instanceof NetError ? reasonOf(error) : undefined)
         throw error
@@ -460,7 +460,7 @@ export class SshAdd {
     }
   }
 
-  private async prepareOnce(row: EnginePeerRow, blocked: ReadonlyArray<EnginePeerRow['localId']>): Promise<EnginePeerRow> {
+  private async prepareOnce(row: EnginePeerRow): Promise<EnginePeerRow> {
     const ssh = row.ssh
     if (!ssh?.routeId) throw new NetError('bad_request', 'Not an SSH add.', { details: { reason: 'bad_request' } })
     if (ssh.everConnected || ssh.removed)
@@ -488,15 +488,16 @@ export class SshAdd {
     if (!/^[0-9a-f]{2,}$/i.test(identity)) throw refusal('remote_failed', 'It named no computer.', ssh.host)
     const name = typeof reply.name === 'string' && reply.name ? reply.name : (ssh.host ?? row.name)
     const selector = typeof reply.selector === 'string' ? reply.selector : ssh.selector
+    const { whose, ...asked } = ssh
     const journal: EngineSshJournal = {
-      ...ssh,
+      ...asked,
       ...(selector ? { selector } : {}),
       shell,
       startsAtLogin: reply.starts_at_login === true
     }
     // A removal of that computer here takes the same lock: neither undoes the other.
     await this.port.settled?.(identity)
-    const work = () => this.record(row, identity, name, journal, blocked)
+    const work = () => this.record(row, identity, name, journal, whose)
     return this.port.exclusive ? this.port.exclusive(identity, work) : work()
   }
 
@@ -509,7 +510,7 @@ export class SshAdd {
     identity: string,
     name: string,
     journal: EngineSshJournal,
-    blocked: ReadonlyArray<EnginePeerRow['localId']>
+    whose: Whose | undefined
   ): Promise<EnginePeerRow> {
     const { peers } = this.port
     // The owner removed this row here while B answered: nothing is recorded over the removal.
@@ -544,7 +545,11 @@ export class SshAdd {
     const saved = now
       ? peers.absorb([row.localId], now.localId, joinedOverSsh(now, journal))!
       : this.recordNew(row, identity, name, journal)
-    if (blocked.includes(saved.localId) || !this.port.isBlocked?.(saved.localId)) this.port.unblock?.(saved.localId)
+    try {
+      if (whose !== undefined) this.port.place(saved.localId, whose)
+    } catch {
+      // That person went while B answered: its owner here is asked again, on the Devices page.
+    }
     if (now?.ssh?.routeId && now.ssh.routeId !== journal.routeId) this.forgetRoute(now.ssh.routeId)
     this.port.changed()
     helper.claim(identity)
@@ -555,7 +560,7 @@ export class SshAdd {
 
   /**
    * The row of a computer with none here: the request's own, or, when that computer ended the last pairing, that one's.
-   * Either has the access its owner chose for that computer before.
+   * Either is whose that computer was before.
    */
   private recordNew(row: EnginePeerRow, identity: string, name: string, journal: EngineSshJournal): EnginePeerRow {
     const { peers } = this.port

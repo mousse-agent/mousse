@@ -251,7 +251,7 @@ describe('who may have a file copied into a thread', () => {
       id: `conn-${clientType}`,
       capabilities: new Set<string>(),
       clientType,
-      ...(bridge ? { bridgeCaller: { node: 'other-computer', user: 'me', maxPermissionMode: 'full' as const } } : {})
+      ...(bridge ? { bridgeCaller: { node: 'other-computer', user: 'me' } } : {})
     }
   } as never, method, params)
   const sent = () => join(mms.threads.getThreadDir(threadId), 'sent-files')

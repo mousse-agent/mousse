@@ -246,7 +246,7 @@ describe('ordinary sends to bot threads', () => {
     expect(() => orch.enqueueForThread('bot-thread', { content: 'later', mode: 'agent' }, { starter: 'local' })).toThrow(expect.objectContaining(readOnly))
     expect(() => orch.steerActiveTurn('nudge', 'bot-thread', 'local')).toThrow(expect.objectContaining(readOnly))
     const effect = await queuedBotRun('bot-steer')
-    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1', undefined, undefined, undefined, undefined, { starter: 'local' })).rejects.toMatchObject(readOnly)
+    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1', undefined, undefined, undefined, { starter: 'local' })).rejects.toMatchObject(readOnly)
     expect(runTurn).not.toHaveBeenCalled()
   })
 
@@ -314,7 +314,7 @@ describe('a bot subagent in the turn executor', () => {
     engine.markRunning(sent.runId)
     const accepted = await engine.requestBotDelegation({
       parentThreadId: 'bot-work', parentRunId: sent.runId, childThreadId: 'sub-1', newChild: true, clientRequestId: 'botsub:1',
-      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', access: null, readOnly: false }, subagent: { title: 'Prices' }
+      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', readOnly: false }, subagent: { title: 'Prices' }
     })
     return { parentRunId: sent.runId, accepted, effect: outbox.listForRun(accepted.childRunId).find((effect) => effect.kind === 'turn.start')! }
   }

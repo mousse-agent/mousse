@@ -1,5 +1,5 @@
 import { isComputerErrorCode } from '../../shared/bridge/computerErrors'
-import { describePermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import { isNetErrorCode, NET_ERRORS, type NodeId } from '../../shared/net'
 import type { LlmProviderOption } from '../../shared/settings'
 import type { ComposerSkill } from '../../shared/composerCommands'
@@ -81,15 +81,13 @@ export interface RemoteDefaultModel {
   name?: string
 }
 
-/** What a turn written from this computer runs in on the other one: its default mode, and the most it lets this device have. */
+/** What a turn written from this computer runs in on the other one, in a thread with no mode of its own. */
 export interface RemotePermission {
   defaultMode: PermissionMode
-  limit?: PermissionMode
 }
 
 /**
- * What another computer's composer offers: its models, the one it would pick by default, its permission rules for this
- * device, its skills and where its threads compact.
+ * What another computer's composer offers: its models, the one it would pick by default, its default permission mode, its skills and where its threads compact.
  */
 export interface RemoteComposerOptions {
   providers: LlmProviderOption[]
@@ -104,27 +102,12 @@ export interface RemoteComposerOptions {
 }
 
 /**
- * The permission mode a thread of another computer will run its next turn in, and the most this device may pick
- * there. A thread with a mode of its own has it; one without follows that computer's default, not this one's. The
- * device limit caps both. While that computer's rules are not known the mode is the strictest, since showing a looser
- * one than will run would misreport what the agent may do.
+ * The permission mode a thread of another computer will run its next turn in. A thread with a mode of its own has it;
+ * one without follows that computer's default, not this one's. While that isn't known the mode is the strictest, since
+ * showing a looser one than will run would misreport what the agent may do.
  */
-export function remotePermissionView(input: { threadMode?: PermissionMode; permission?: RemotePermission }): { mode: PermissionMode; limit?: PermissionMode } {
-  const { permission } = input
-  const base = input.threadMode ?? permission?.defaultMode ?? 'ask'
-  const limit = permission?.limit
-  return { mode: limit ? narrowPermissionMode(base, limit) : base, ...(limit ? { limit } : {}) }
-}
-
-/**
- * The highest mode the picker offers: the stricter of a subagent's lineage ceiling and the device limit, with the
- * words that say which one holds it down.
- */
-export function remotePermissionCeiling(lineage: PermissionMode | undefined, limit: PermissionMode | undefined, computer: string): { ceiling?: PermissionMode; reason?: string } {
-  if (limit === undefined) return lineage === undefined ? {} : { ceiling: lineage }
-  if (lineage !== undefined && isStricter(lineage, limit)) return { ceiling: lineage }
-  return { ceiling: limit, reason: `${computer} lets this device use ${describePermissionMode(limit)} at most. Raise the limit for this device on ${computer}, in Settings, Devices.` }
-}
+export const remotePermissionMode = ({ threadMode, permission }: { threadMode?: PermissionMode; permission?: RemotePermission }): PermissionMode =>
+  threadMode ?? permission?.defaultMode ?? 'ask'
 
 /**
  * Why a file, folder or project reference can't go to a chat that runs on `node` (another computer; none for this one):

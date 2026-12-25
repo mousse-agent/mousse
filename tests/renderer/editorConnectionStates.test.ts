@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * The editor item of a thread that runs on another computer, mounted: what a click on it comes to for each
- * state of the connection, and what Ask does. The daemon and the main process are replaced by `window.mousse`.
+ * state of the connection, and what asking for more does. The daemon and the main process are replaced by `window.mousse`.
  * Every state is one terse line and one action; longer words are a tooltip or sit behind a link.
  */
 import { act, createElement } from 'react'
@@ -27,6 +27,8 @@ vi.mock('../../src/renderer/stores/editorsStore', () => {
 })
 vi.mock('../../src/renderer/lib/computers', () => ({
   UNKNOWN_COMPUTER_NAME: 'Another computer',
+  useComputersStore: Object.assign((select: (value: { devices: unknown[] }) => unknown) => select({ devices: state.devices }), { getState: () => ({ devices: state.devices }) }),
+  refreshComputers: async () => undefined,
   useComputers: () => ({ loaded: true, routed: true, byNode: {}, devices: state.devices }),
   useComputer: () => undefined
 }))
@@ -71,8 +73,8 @@ describe('the editor item when the thread in view changes', () => {
 
   it('does not show what an open started in the previous thread came to', async () => {
     let refuse!: () => void
-    const openRemote = vi.fn(() => new Promise<RemoteOpenResult>((resolve) => { refuse = () => resolve({ ok: false, reason: 'connection', failure: 'editor_off' }) }))
-    ;(window as unknown as { mousse: unknown }).mousse = { editors: { openRemote, askAccess: vi.fn(), list: async () => [code] } }
+    const openRemote = vi.fn(() => new Promise<RemoteOpenResult>((resolve) => { refuse = () => resolve({ ok: false, reason: 'connection', failure: 'capability' }) }))
+    ;(window as unknown as { mousse: unknown }).mousse = { editors: { openRemote, list: async () => [code] } }
     const remote = (id: string) => ({ id, node: NODE, projectId: 'project-1' })
     useAppStore.setState({ profileId: 'p1', threads: [remote(THREAD), remote(`${NODE}:t2`)] as never, activeThreadId: THREAD })
     act(() => root.render(createElement(OpenInEditor)))
@@ -88,5 +90,32 @@ describe('the editor item when the thread in view changes', () => {
     expect(host.textContent).not.toContain('Checking')
     expect(buttons()).toContain('Open in VS Code')
     expect(buttons().some((label) => label?.startsWith('Ask'))).toBe(false)
+  })
+
+  it('an editor refused for the level there asks for Full, waits, and opens once it is given', async () => {
+    const request = vi.fn(async () => ({}))
+    const openRemote = vi.fn(async (): Promise<RemoteOpenResult> => ({ ok: false, reason: 'connection', failure: 'capability' }))
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request }, editors: { openRemote, list: async () => [code] } }
+    useAppStore.setState({ profileId: 'p1', threads: [{ id: THREAD, node: NODE, projectId: 'project-1' }] as never, activeThreadId: THREAD })
+    const there = async (level: string, ask: object = { state: 'none' }) => {
+      state.devices = [state.devices[0]!, { ...state.devices[1], there: { kind: 'level', level, isMe: false, raise: level === 'full' ? [] : ['full'], ask } }]
+      act(() => root.render(createElement(OpenInEditor, { key: 'same' })))
+      await settle()
+    }
+    const press = async (label: string) => {
+      await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === label)!.click())
+      await settle()
+    }
+    await there('read')
+    await press('Open in VS Code')
+    expect(host.textContent).toContain('Needs Full on')
+    await press('Ask for Full')
+    expect(request).toHaveBeenCalledWith('netEngine.access.ask', { node: NODE, level: 'full' })
+    await there('read', { state: 'waiting', level: 'full' })
+    expect(host.textContent).toContain('Asked · waiting')
+    expect(buttons()).not.toContain('Ask for Full')
+    await there('full')
+    await press('Open')
+    expect(openRemote).toHaveBeenCalledTimes(2)
   })
 })

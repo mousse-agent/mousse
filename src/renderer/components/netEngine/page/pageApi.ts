@@ -1,8 +1,9 @@
 import { createContext, useContext } from 'react'
 import type { NetEngineStatus } from '../../../../shared/netEngine/local'
+import type { PeopleView } from '../../../../shared/people'
 import type { PlatformRequestMethod } from '../../../../shared/platform'
 import type { DeviceView } from './deviceView'
-import type { Place } from './place'
+import { HERE, type Place } from './place'
 
 /** One request the page makes, as `platformRequest.request` takes it. */
 export interface PageCall {
@@ -16,6 +17,8 @@ export interface PageApi {
   place: Place
   /** This computer's networking, with the addresses it knows; none on another computer's page. */
   status?: NetEngineStatus
+  /** Whose the devices are; undefined until it was read. */
+  people?: PeopleView
   /**
    * Whether the page can make this request: a control whose request it can't make isn't drawn. On this computer's own
    * page it can make them all.
@@ -48,6 +51,9 @@ export function usePage(): PageApi {
   if (!page) throw new Error('A part of the Devices page is outside it')
   return page
 }
+
+/** The same for a part that is used outside the page too: there it is this computer's. */
+export const usePlace = (): Place => useContext(Context)?.place ?? HERE
 
 /** Whether the one thing a stopped link needs can be done from this page. */
 export function canFix(page: PageApi, view: DeviceView): boolean {

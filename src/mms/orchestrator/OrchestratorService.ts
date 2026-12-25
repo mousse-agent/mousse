@@ -18,7 +18,7 @@ import type { TerminalReadHost } from '../run/mcp/appTools/host'
 import { maskedCopy, maskInPlace, type SecretMasker } from '../secrets/secretMasking'
 import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turnMarkerText } from './contextHandoff'
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
-import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
+import { goalNote, hadDeviceLimit, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
 import type { WebPictures } from '../webPictures/WebPictures'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
@@ -41,7 +41,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { addRetrySent, joinKept, keepTogether, keptAgain, readKeptMessages, sameMessage, SETUP_RETRY_FILE, takeRetrySent, writeKeptMessages, type KeptMessage, type RetrySent } from './keptMessages'
 import { setupFailureDetail, setupFailureFix, setupFailureReason, THREAD_SETUP_FAILED } from '../../shared/setupFailure'
 import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
-import type { UserAction } from '../git/gitPolicy'
+import { untilAborted, type UserAction } from '../git/gitPolicy'
 import {
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
@@ -131,10 +131,10 @@ import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
 import { botMessage } from '../run/mcp/appTools/agentMessage'
 
 /**
- * The owner's bot behind a start, message or Stop ("use your threads"): its id and name, the chat turn (activation) it
- * acts in, and the limit of the other device whose message started or continued that turn (absent: this computer).
+ * The owner's bot behind a start, message or Stop ("use your threads"): its id and name, and the chat turn (activation)
+ * it acts in.
  */
-type BotSender = { botId: string; name: string; look?: BotLook; activationId: string; limit?: PermissionMode }
+type BotSender = { botId: string; name: string; look?: BotLook; activationId: string }
 import { createHash, randomUUID } from 'node:crypto'
 import type { MessageQueue } from '../run/MessageQueue'
 import { decompose } from '../data/threadDb/collections'
@@ -196,7 +196,6 @@ import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLa
 import type { WorkExit } from '../access/workExit'
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal, type RemoteCaller, type RemoteTarget, type RemoteUncertain } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
-import { deviceModeLimit, deviceModeLimitNote, deviceModeLimitResult, deviceModeLimitToolNote, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ParentMessages, parentMessageId, type ParentMessage } from '../run/ParentMessages'
 import { StartedThreadMessages, fromStartedThread } from './StartedThreadMessages'
@@ -288,7 +287,6 @@ import {
   type AnsweredQuestion,
   type ScheduledRunAgent,
   type ScheduledJob,
-  type ScheduledJobHeldTo,
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
   TURN_STOPPED_TEXT,
@@ -316,7 +314,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
-import { comesFromBot, inboxCauses, rootedInWebhook, runEngineTreeFacts, runLineage, startingRows } from '../run/webhookProvenance'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts, runLineage, startingRows } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -1791,10 +1789,9 @@ export class OrchestratorService extends EventEmitter {
    * A schedule tool an agent on another computer runs on this profile's jobs (a marked `scheduled.*` call,
    * `remoteAgent.ts`): this computer's own schedule tools, with the rules an agent here has. Its jobs are filed under its
    * thread there (qualified) and record that computer (`createdBy.node`); each runs no wider than `mode`, the sender's
-   * mode narrowed to the limit this computer set for its device. It sees only the jobs this computer shares with that
-   * computer (`shares`), and a job it starts is checked first (`checkStart`). A new job needs the call's clientRequestId
-   * (the calling computer always sends one, its tool call's id when the agent gave none), so two creates never read as
-   * one. A refusal is thrown with the tool's own words.
+   * mode. It sees only the jobs this computer shares with that computer (`shares`). A new job needs the call's
+   * clientRequestId (the calling computer always sends one, its tool call's id when the agent gave none), so two creates
+   * never read as one. A refusal is thrown with the tool's own words.
    */
   async scheduleForRemoteAgent(
     tool: string,
@@ -1804,9 +1801,7 @@ export class OrchestratorService extends EventEmitter {
       mark: RoutedAgentMark
       mode: PermissionMode
       actor: AgentActor
-      checkThread: (threadId: string, why: 'bind' | 'run') => void
       shares: (job: ScheduledJob) => boolean
-      checkStart: (job: ScheduledJob) => void
     }
   ): Promise<unknown> {
     const owner = qualifyId(from.node, from.mark.thread)
@@ -1818,9 +1813,7 @@ export class OrchestratorService extends EventEmitter {
       node: from.node,
       private: false,
       limits: () => ({ permissionCeiling: from.mode }),
-      checkThread: from.checkThread,
       shares: from.shares,
-      checkStart: from.checkStart,
       record: () => undefined,
       actor: from.actor,
       requestId: (given) => {
@@ -2401,11 +2394,6 @@ export class OrchestratorService extends EventEmitter {
   private readonly joinTurns = new Map<string, Promise<void>>()
   /** Chains whose person's answer is being carried out: a second answer meanwhile is refused (issue #1443). */
   private readonly answeringChains = new Set<string>()
-  /**
-   * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
-   * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
-   */
-  remoteSenderPolicy?: (node: string) => { blocked: boolean; work: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -3569,7 +3557,7 @@ export class OrchestratorService extends EventEmitter {
       const write = { msgId: item.id, transcript: [message] }
       const consumed = item.origin?.kind === 'agent' && item.runId && item.runId !== runId
         ? this.consumeAgentJoin(item, item.runId, token, runId, write)
-        : queue.markConsumed(item.id, token, write)
+        : this.consumeSteer(item, token, runId, write)
       if (!consumed) continue
       read = true
       // The notices it carried are read by this run: their rows go back to the effect that delivered them, taken.
@@ -3619,6 +3607,16 @@ export class OrchestratorService extends EventEmitter {
       if (engine.getRun(ownRunId)?.status === 'queued') engine.markTerminal(ownRunId, 'cancelled', { interruptedBy: 'user', joinedRunId: runId })
       if (item.clientRequestId) engine.store.recordSteerDelivery(item.threadId, item.clientRequestId, item.id, runId)
       if (item.sentFrom?.node) engine.store.appendEvent({ threadId: item.threadId, runId, type: 'run.joined_from', payload: { node: item.sentFrom.node } })
+      return true
+    })
+  }
+
+  /** Run `runId` read a steer: with the row's `consumed`, a person's message is recorded as theirs on it (`threads.senders`), by the device it came from; none for this one. */
+  private consumeSteer(item: QueuedMessage, token: string, runId: string, write: Parameters<RunEngine['queue']['markConsumed']>[2]): boolean {
+    const engine = this.runEngine
+    return engine.store.db.transaction(() => {
+      if (!engine.queue.markConsumed(item.id, token, write)) return false
+      if (item.sentFrom?.node || item.localSender) engine.store.appendEvent({ threadId: item.threadId, runId, type: 'run.joined_from', payload: { message: item.id, ...(item.sentFrom ? { node: item.sentFrom.node } : {}) } })
       return true
     })
   }
@@ -3907,14 +3905,13 @@ export class OrchestratorService extends EventEmitter {
     })
   }
 
-  /** Queues a goal turn and makes sure it runs after whatever runs now, at no more than the goal's limit. */
+  /** Queues a goal turn and makes sure it runs after whatever runs now. */
   private queueGoalTurn(threadId: string, turn: GoalTurn): void {
     const session = this.getOrCreateSession(threadId)
     const mode = getLastUserChatMode(session.messages) ?? 'agent'
-    const limit = turn.permissionMode ? { permissionMode: turn.permissionMode } : {}
     // The next goal turns say only "continue"; the goal itself reaches the model in the note every goal turn starts with.
-    if (turn.visible) this.enqueueForThread(threadId, { content: turn.text, mode }, { source: GOAL_SOURCE, starter: turn.starter, ...limit })
-    else this.enqueueForThread(threadId, { content: CONTINUE_TEXT, mode }, { source: GOAL_SOURCE, starter: turn.starter, internal: true, ...limit })
+    if (turn.visible) this.enqueueForThread(threadId, { content: turn.text, mode }, { source: GOAL_SOURCE, starter: turn.starter })
+    else this.enqueueForThread(threadId, { content: CONTINUE_TEXT, mode }, { source: GOAL_SOURCE, starter: turn.starter, internal: true })
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
   }
@@ -3931,31 +3928,31 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Startup: goals the previous daemon left working are stopped before any queue drains (`ThreadGoals.recoverAtStartup`),
-   * except where the restart carries the thread's work on (`keepsWorking`).
+   * except where the restart carries the thread's work on (`keepsWorking`). One an earlier version held to a device's
+   * limit always stops: that limit is gone, and whoever continues the goal decides anew.
    */
   private recoverGoalsOnce(keepsWorking: (threadId: string) => boolean = () => false): void {
     if (this.goalsRecovered || !this.threadStore) return
     this.goalsRecovered = true
     try {
-      this.goals.recoverAtStartup(this.threadStore.listAllThreads().filter((thread) => !keepsWorking(thread.id)))
+      this.goals.recoverAtStartup(this.threadStore.listAllThreads().filter((thread) => !keepsWorking(thread.id) || hadDeviceLimit(thread.goal)))
     } catch (error) {
       console.warn('goals cut off by a restart could not be recovered', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
   /**
-   * `threads.goal`: what the composer's `/goal` and the goal marker do. `limit`: the most another computer's device may
-   * run turns in here (a routed call); a goal it sets, adopts or continues keeps every turn it starts within it. Its
-   * turns are `starter`'s, whoever did that last.
+   * `threads.goal`: what the composer's `/goal` and the goal marker do. A goal's turns are `starter`'s, whoever set,
+   * adopted or continued it last.
    */
-  threadGoal(threadId: string, action: 'show' | 'set' | 'adopt' | 'clear' | 'continue' | 'stop', starter: Starter, text?: string, limit?: PermissionMode): { goal: Thread['goal'] | null; text?: string } {
-    if (action === 'set') return { goal: this.goals.set(threadId, text ?? '', starter, limit) }
-    if (action === 'adopt') return { goal: this.goals.adopt(threadId, text ?? '', starter, limit) }
+  threadGoal(threadId: string, action: 'show' | 'set' | 'adopt' | 'clear' | 'continue' | 'stop', starter: Starter, text?: string): { goal: Thread['goal'] | null; text?: string } {
+    if (action === 'set') return { goal: this.goals.set(threadId, text ?? '', starter) }
+    if (action === 'adopt') return { goal: this.goals.adopt(threadId, text ?? '', starter) }
     if (action === 'clear') {
       this.goals.clear(threadId)
       return { goal: null }
     }
-    if (action === 'continue') return { goal: this.goals.continue(threadId, starter, limit) }
+    if (action === 'continue') return { goal: this.goals.continue(threadId, starter) }
     if (action === 'stop') {
       // The goal stops first, so the turn the Stop ends does not queue the next one.
       this.goals.stopped(threadId)
@@ -4047,10 +4044,6 @@ export class OrchestratorService extends EventEmitter {
       webhookRooted: (runId) => this.webhookRooted(runId),
       titleOf: (threadId) => this.titleOf(threadId),
       setRunsOn: (threadId, runsOn) => { this.threadStore?.updateThreadMeta(threadId, { runsOn }, { touch: false }) },
-      modeSet: (threadId, runsOn) => {
-        const parent = this.threadStore?.getThread(threadId)?.lineage?.parentThreadId
-        if (parent) this.noteDeviceModeLimit(parent, runsOn, runsOn.modeLimit)
-      },
       setModel: (threadId, model) => {
         const thread = this.threadStore?.getThread(threadId)
         if (thread && !isDeepStrictEqual(thread.modelOverride, model)) this.threadStore?.updateThreadMeta(threadId, { modelOverride: model }, { touch: false })
@@ -4081,11 +4074,8 @@ export class OrchestratorService extends EventEmitter {
       exit: () => this.workExit,
       starterOf: (runId) => engine.store.starterOf(runId),
       mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
-        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey, record.permissionMode) === true,
-      launched: (record) => {
-        this.noteRemoteLaunch(record)
-        this.noteDeviceModeLimit(record.launcherThreadId, record, this.launchModeLimit(record))
-      }
+        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey) === true,
+      launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
     this.remoteLaunches.start()
@@ -6036,20 +6026,20 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Steer a specific run. Only the thread's active run receives the text; anything else is ignored. */
-  async steerRun(runId: string, text: string, clientRequestId: string, threadId: string | undefined, actor: AgentSender | undefined, ceiling: PermissionMode | undefined, deviceLimit: PermissionMode | undefined, sender: TurnSender, spoken?: true): Promise<CommandResult> {
+  async steerRun(runId: string, text: string, clientRequestId: string, threadId: string | undefined, actor: AgentSender | undefined, ceiling: PermissionMode | undefined, sender: TurnSender, spoken?: true): Promise<CommandResult> {
     const engine = this.runEngine
     const target = threadId ?? engine.getRun(runId)?.threadId
     if (!target) return { status: 'ignored', reason: 'run_not_found', runId, sequence: 0 }
     this.assertNotBotThread(target)
     this.assertAnsweredAsSteer(target, sender)
     const origin = actor ? agentOriginOf(actor) : undefined
-    // An agent's sender and mode, or a linked device's permission limit, travel with the text.
+    // An agent's sender and mode travel with the text.
     const result = await engine.dispatch({
       kind: 'steer', threadId: target, clientRequestId, runId,
       ...(actor ? { actor, ceiling } : {}),
       delivery: {
         text, ...sender,
-        ...(origin ? { origin, permissionMode: ceiling ?? 'ask' } : deviceLimit ? { deviceLimit } : {}),
+        ...(origin ? { origin, permissionMode: ceiling ?? 'ask' } : {}),
         ...(spoken && !origin ? { spoken: true } : {})
       }
     })
@@ -6111,21 +6101,16 @@ export class OrchestratorService extends EventEmitter {
    * What a job created or changed by an agent's run may run in: the permission mode the run is bound to, whoever
    * started it, so a job is never wider than the agent that made it.
    */
-  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJobHeldTo } {
-    // The owner's bot ("schedule work in your threads") makes jobs as it starts threads: in Full access, or no wider than
-    // the device its owner wrote from, which the job keeps so each run is held to that device then too. A turn of a bot
+  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode } {
+    // The owner's bot ("schedule work in your threads") makes jobs as it starts threads: in Full access. A turn of a bot
     // that may not act on threads gets Ask.
     const turn = this.appToolTurns.get(caller.runId)
     if (turn?.bot && turn.threadId === caller.threadId) {
-      let owned: { limit?: PermissionMode } | undefined
-      let heldTo: ScheduledJobHeldTo | undefined
       try {
-        owned = this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId)
-        heldTo = owned ? this.botThreads?.ownerDevice?.(turn.bot.activationId) : undefined
+        return { permissionCeiling: this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId) ? 'full' : 'ask' }
       } catch {
-        owned = undefined
+        return { permissionCeiling: 'ask' }
       }
-      return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask', ...(owned && heldTo ? { heldTo } : {}) }
     }
     return { permissionCeiling: this.runPermissionMode(caller.runId) }
   }
@@ -6650,7 +6635,7 @@ export class OrchestratorService extends EventEmitter {
       setThreadHidden: (threadId, hidden, options) => this.setThreadHiddenAsAgent(threadId, hidden, options),
       updateSubagentAccess: (threadId, _access, options) => this.liftSubagentReadOnly(threadId, options),
       steerRun: (threadId, runId, text, options) => this.steerRunAsAgent(threadId, runId, text, options),
-      assertBotMayDirect: (threadId, actor) => this.assertBotMayDirect(threadId, actor),
+      assertBotMayDirect: (actor) => { this.botSenderOf(actor, 'thread_send') },
       steerStrategyOf: (threadId) => {
         const caps = this.capabilitiesForThread(threadId)
         return caps ? steerStrategy(caps, this.runEngine.getActiveRun(threadId) ?? null) : null
@@ -6708,8 +6693,8 @@ export class OrchestratorService extends EventEmitter {
       return { ok: false, reason: 'unknown' }
     }
     const { actor } = options
-    // The owner's bot answers with "use your threads" (`botSenderOf`), as the owner's delegate: held to Full access, or to
-    // the device its owner wrote from, and to every other part of the rule an agent is (the provider's own checks, never
+    // The owner's bot answers with "use your threads" (`botSenderOf`), as the owner's delegate: held to Full access,
+    // and to every other part of the rule an agent is (the provider's own checks, never
     // "always").
     const bot = actor.remote ? undefined : this.botSenderOf(actor, 'approval_respond')
     // The bot that started this thread (`supervisorOf`), answering from its own turn (never a subagent of its work) while it
@@ -6734,7 +6719,7 @@ export class OrchestratorService extends EventEmitter {
       toolCallId: actor.toolCallId,
       // The mode of the run, and of its thread now when that is stricter: a tighter mode applies to the next turn, but an
       // answer for another thread acts like a rule and stops at once, as a rule does.
-      permissionMode: bot ? (supervising ? this.narrowedOrAsk(bot.limit ?? 'full', threadId) : bot.limit ?? 'full') : this.answeringMode(actor)
+      permissionMode: bot ? (supervising ? this.narrowedOrAsk('full', threadId) : 'full') : this.answeringMode(actor)
     }
     const settled = this.questions.settle(requestId, answers, answerer)
     if (settled.ok) {
@@ -7109,19 +7094,10 @@ export class OrchestratorService extends EventEmitter {
   private async sendToThreadAsAgentOnce(threadId: string, input: { content: string }, options: AgentSendOptions): Promise<AgentSendResult> {
     const engine = this.runEngine
     // A bot's thread sends only as the owner's bot, with "use your threads" held by the turn that sends (or, for a thread
-    // it just started, by the creation that carries it, whose mode was already held to the turn's device).
-    let turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    // it just started, by the creation that carries it).
+    const turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
     const savedSend = !options.bot && !options.actor.remote && this.assertOwnerAskLaunch(options.clientRequestId, turnBot)
-    if (savedSend && turnBot) turnBot = this.limitOwnerAskLaunch(options.clientRequestId, turnBot)
-    const bot: { botId: string; name: string; look?: BotLook; limit?: PermissionMode } | undefined = options.bot ?? turnBot
-    // A turn another device's message started runs no wider than that device may: a message into a thread that runs
-    // wider is refused, so a phone held to Ask never gets a Full access turn through its bot.
-    if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId))) {
-      const message = `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`
-      if (savedSend && !engine.store.getReceipt(options.clientRequestId))
-        throw new McpToolError('mousse_conflict', message, { conflict: 'device_limit', noEffect: true })
-      throw new DomainRpcError('device_limit', message)
-    }
+    const bot: { botId: string; name: string; look?: BotLook } | undefined = options.bot ?? turnBot
     // A repeat that joined an earlier copy of its message replays that copy (Continue's own send never is one).
     const joined = bot || options.chainHold ? undefined : this.joinedSend(threadId, options.clientRequestId)
     if (joined) return this.replayJoined(threadId, input, options, joined)
@@ -7145,7 +7121,7 @@ export class OrchestratorService extends EventEmitter {
     threadId: string,
     input: { content: string },
     options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number; joinRunning?: boolean; continuation?: AgentSendOptions['continuation']; predecessor?: string },
-    ctx: { bot?: { botId: string; name: string; limit?: PermissionMode }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
+    ctx: { bot?: { botId: string; name: string }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
   ): Promise<AgentSendResult> {
     const engine = this.runEngine
     const { bot, sender, letter, mode, joinMode } = ctx
@@ -7179,7 +7155,7 @@ export class OrchestratorService extends EventEmitter {
       false,
       {
         threadId,
-        ...(joins ? { joinRunning: { ceiling: bot ? bot.limit ?? 'full' : this.senderMode(sender) } } : {}),
+        ...(joins ? { joinRunning: { ceiling: bot ? 'full' : this.senderMode(sender) } } : {}),
         ...(options.joinRunning !== undefined ? { agentFirst: true as const } : {}),
         source: 'mcp',
         starter: this.agentStarter(sender),
@@ -7410,7 +7386,7 @@ export class OrchestratorService extends EventEmitter {
     threadId: string,
     chainId: string,
     answer: 'continue' | 'stop',
-    opts: { holdId?: string; deviceLimit?: PermissionMode } = {}
+    opts: { holdId?: string } = {}
   ): Promise<{ chainId: string; sent: number; stopped: number; failed: number }> {
     const engine = this.runEngine
     const { chains } = engine
@@ -7422,22 +7398,10 @@ export class OrchestratorService extends EventEmitter {
     const batch = opts.holdId === undefined ? undefined : chains.getHold(opts.holdId)
     if (opts.holdId !== undefined && (batch?.chainId !== chainId || batch.status !== 'held'))
       throw new CommandRejection('hold_settled', 'These messages were already answered. The card shows what waits now.')
-    // A person on another computer lets nothing run above what this computer allows their device.
-    const limit = opts.deviceLimit
-    const aboveLimit = (hold: ChainHoldRecord): PermissionMode | undefined => {
-      if (!limit || hold.kind !== 'work') return undefined
-      const mode = this.senderMode((hold.payload as HeldWork).actor)
-      return isStricter(limit, mode) ? mode : undefined
-    }
     // A message from an agent on a computer this one has blocked since is never sent: Stop is the only answer to it.
     const blocked = answer === 'continue' ? chains.heldFor(chainId).map((hold) => this.blockedSender(hold)).find(Boolean) : undefined
     if (blocked)
       throw new DomainRpcError('conflict', `A waiting message came from an agent on ${blocked}, which this computer blocks now, so it cannot be sent. Stop it instead.`, { threadId, reason: 'sender_blocked' })
-    if (answer === 'continue' && limit) {
-      const mode = chains.heldFor(chainId).map(aboveLimit).find(Boolean)
-      if (mode)
-        throw new DomainRpcError('permission_mode_above_ceiling', `A waiting message would run with ${describePermissionMode(mode)}, and the computer that runs this thread lets this device allow ${describePermissionMode(limit)} at most. Continue it on that computer, or Stop it here.`, { threadId, limit, reason: 'device_limit' })
-    }
     const counts = { chainId, sent: 0, stopped: 0, failed: 0 }
     this.answeringChains.add(chainId)
     try {
@@ -7453,13 +7417,11 @@ export class OrchestratorService extends EventEmitter {
       // Until nothing is held: a message the chain sends meanwhile is held behind these, and goes after them.
       for (let hold = chains.heldFor(chainId)[0]; hold; hold = chains.heldFor(chainId)[0]) {
         const current = hold
-        // One held meanwhile above the device's limit stays held, with its card, for an answer that may send it.
-        if (aboveLimit(current)) break
         try {
           if (current.kind === 'work') {
             const work = current.payload as HeldWork
-            // A sender on another computer: sent as that computer's message was, the first of the new budget, in no more
-            // than its device may run now (`senderMode`), and not at all once blocked.
+            // A sender on another computer: sent as that computer's message was, the first of the new budget,
+            // and not at all once blocked.
             if (this.blockedSender(current)) throw new Error('The computer that sent it is blocked here now.')
             const sent = work.actor.remote
               ? await this.sendForRemoteAgent(work.threadId, work.input, {
@@ -7586,17 +7548,15 @@ export class OrchestratorService extends EventEmitter {
     return actor.remote ? readStarter(actor.remote.node) : this.runEngine.store.starterOf(actor.runId)
   }
 
-  /** The most an agent's message may do: its own run's mode here, or for a sender on another computer the mode it was held to. */
+  /** The most an agent's message may do: its own run's mode here, or for a sender on another computer the mode it runs in there. */
   private senderMode(actor: AgentActor): PermissionMode {
-    if (!actor.remote) return this.runPermissionMode(actor.runId)
-    const limit = this.remoteSenderPolicy?.(actor.remote.node).maxPermissionMode
-    return limit ? narrowPermissionMode(actor.remote.mode, limit) : actor.remote.mode
+    return actor.remote ? actor.remote.mode : this.runPermissionMode(actor.runId)
   }
 
   /** The name of the computer a held message's agent is on, when this computer blocks it now. */
   private blockedSender(hold: ChainHoldRecord): string | undefined {
     const remote = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
-    return remote && this.remoteSenderPolicy?.(remote.node).blocked ? remote.computer : undefined
+    return remote && !this.runEngine.store.mayStart(readStarter(remote.node)) ? remote.computer : undefined
   }
 
   /**
@@ -7728,7 +7688,6 @@ export class OrchestratorService extends EventEmitter {
     let bot = this.botSenderOf(options.actor, 'thread_create')
     const key = options.clientRequestId
     const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
-    if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     // Whether the project is a Git repository, read ahead without blocking, so the receipt is looked up, planned and
     // recorded below with nothing awaited in between. Only for a request not seen before.
     const fresh = !engine.store.getReceipt(key)
@@ -7756,15 +7715,13 @@ export class OrchestratorService extends EventEmitter {
     if (ownerAskLaunch) {
       const refreshed = this.botSenderOf(options.actor, 'thread_create')
       this.assertOwnerAskLaunch(key, refreshed)
-      if (refreshed) bot = { ...refreshed, limit: narrowPermissionMode(bot?.limit ?? 'full', refreshed.limit ?? 'full') }
+      if (refreshed) bot = refreshed
     }
     const stored = engine.store.getReceipt(key)
     let intent: AgentThreadIntent
     if (stored) {
       const earlier = readAgentThreadReceipt(stored)
       if (!earlier || (!ownerAskLaunch && stored.threadId !== options.actor.threadId) || earlier.fingerprint !== fingerprint) throw this.creationKeyConflict(key)
-      if (ownerAskLaunch && bot?.limit && narrowPermissionMode(earlier.intent.permissionMode, bot.limit) !== earlier.intent.permissionMode)
-        throw new McpToolError('mousse_scope_denied', 'This turn has a lower device limit than the saved launch.')
       intent = earlier.intent
     } else {
       // Everything that can refuse does so here, before anything is recorded or made.
@@ -7820,9 +7777,9 @@ export class OrchestratorService extends EventEmitter {
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
     const modelOverride = this.agentThreadModel(input, options.actor.threadId, project?.id ?? null, options.bot !== undefined, options.workerModel)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
-    // "Use your threads" gives a bot Full access for new threads, subject to its turn's device and delegation limits.
+    // "Use your threads" gives a bot Full access for new threads.
     const permissionMode = options.bot
-      ? options.bot.limit ?? 'full'
+      ? 'full'
       : narrowPermissionMode(profileMode, this.runPermissionMode(options.actor.runId))
     // From an agent on another computer, the first message counts as the next agent message in a row: a creation cannot
     // start what the limit would stop. Here it is one message of the creator's chain: past the budget the thread is still
@@ -8020,7 +7977,6 @@ export class OrchestratorService extends EventEmitter {
     const callerThreadId = options.actor.threadId
     let bot = this.botSenderOf(options.actor, 'thread_create')
     const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
-    if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     const refuse = (code: string, message: string, extra: Omit<Extract<AgentRemoteThreadResult, { status: 'refused' }>, 'status' | 'code' | 'message'> = {}): AgentRemoteThreadResult =>
       ({ status: 'refused', code, message, ...(!engine.store.getReceipt(key) ? { noEffect: true } : {}), ...extra })
     // Read at every call, a retry's too: a computer the user turned off since is not reached again.
@@ -8033,9 +7989,6 @@ export class OrchestratorService extends EventEmitter {
       const receipt = engine.store.getReceipt(key)
       const earlier = receipt?.commandKind === REMOTE_THREAD_COMMAND ? (receipt.result as { fingerprint?: unknown } | null)?.fingerprint : undefined
       if ((!ownerAskLaunch && receipt?.threadId !== callerThreadId) || earlier !== fingerprint) throw this.creationKeyConflict(key)
-      if (ownerAskLaunch && bot?.limit && narrowPermissionMode(stored.permissionMode, bot.limit) !== stored.permissionMode)
-        throw new McpToolError('mousse_scope_denied', 'This turn has a lower device limit than the saved launch.')
-
       const before = stored.state
       return this.remoteThreadResult(await launches.launch(key), before === 'launched' || before === 'abandoned')
     }
@@ -8108,8 +8061,7 @@ export class OrchestratorService extends EventEmitter {
         selection = botThreadModelChoice(listed.snapshots, pick, { driver })
       }
     }
-    // The target narrows the launcher's authority to the limit it set for this computer.
-    const permissionMode = bot ? bot.limit ?? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
+    const permissionMode = bot ? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
     const title = input.title?.trim() || 'New Thread'
     // A bot's first message there shows its name and face, decided once here so every attempt sends the same message.
     const senderBot = bot && input.firstMessage !== undefined ? await this.routedBotFor(computer, bot) : undefined
@@ -8167,11 +8119,10 @@ export class OrchestratorService extends EventEmitter {
    */
   private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool, requestKey?: string): RoutedAgentMark {
     // The owner's bot ("use your threads", `botSenderOf`) acts there as it does here: its own first message in a row, in
-    // Full access or no wider than the device its owner wrote from (that computer narrows it to its own limit).
-    let bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
-    if (requestKey && this.assertOwnerAskLaunch(requestKey, bot) && bot)
-      bot = this.limitOwnerAskLaunch(requestKey, bot)
-    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full', webhookRooted: this.webhookRooted(actor.runId) }
+    // Full access.
+    const bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
+    if (requestKey) this.assertOwnerAskLaunch(requestKey, bot)
+    if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: 'full', webhookRooted: this.webhookRooted(actor.runId) }
     let hops = 1
     if (counts) hops = this.withAgentHops(actor).hops ?? 1
     else {
@@ -8290,7 +8241,7 @@ export class OrchestratorService extends EventEmitter {
     target: RemoteTarget,
     input: { atRunOrdinal?: number | 'latest_stable'; title?: string },
     options: { clientRequestId: string; actor: AgentActor }
-  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain> {
+  ): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
     const engine = this.runEngine
     const key = options.clientRequestId
     const fingerprint = JSON.stringify([target.node, target.remoteThreadId, input.atRunOrdinal ?? 'latest_stable', input.title ?? null])
@@ -8311,9 +8262,6 @@ export class OrchestratorService extends EventEmitter {
     const forked = await service.fork(target, { ...input, clientRequestId: key }, { idem: key, mark })
     if (forked.status !== 'done') return forked
     const remoteMode = isPermissionMode(forked.permissionMode) ? forked.permissionMode : null
-    // A fork is also held to its source's mode, so only one that sits at that computer's limit is put down to it.
-    const modeLimit = remoteMode && forked.limit === remoteMode ? deviceModeLimit(normalizePermissionMode(mark.mode), remoteMode) : undefined
-    this.noteDeviceModeLimit(options.actor.threadId, { node: target.node, computerName: target.computer }, modeLimit)
     engine.store.db.transaction(() => {
       if (engine.remoteLaunches.get(key)) return
       engine.remoteLaunches.create({
@@ -8335,7 +8283,7 @@ export class OrchestratorService extends EventEmitter {
       })
       engine.remoteLaunches.update(key, { remoteThreadId: forked.remoteThreadId, state: 'launched', ...(remoteMode ? { remoteMode } : {}) })
     })
-    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), ...(modeLimit ? { modeLimit } : {}), replayed: forked.replayed }
+    return { status: 'done', threadId: qualifyId(target.node, forked.remoteThreadId), computer: target.computer, ...(forked.transferId ? { transferId: forked.transferId } : {}), ...(remoteMode ? { permissionMode: remoteMode } : {}), replayed: forked.replayed }
   }
 
   /**
@@ -8431,52 +8379,17 @@ export class OrchestratorService extends EventEmitter {
     if (outcome.ok === 'pending' || !record.remoteThreadId)
       return { status: 'uncertain', computer: record.computerName, message: `${record.computerName} has not confirmed the thread yet (${outcome.ok === 'pending' ? outcome.message : 'no answer'}). Mousse keeps trying; call thread_create again with the same clientRequestId to learn the thread, never with a new one.` }
     const first = record.firstMessageState
-    const limit = this.launchModeLimit(record)
     return {
       status: 'launched',
       threadId: qualifyId(record.node, record.remoteThreadId),
       computer: record.computerName,
       title: record.title,
       permissionMode: record.remoteMode,
-      ...(limit ? { modeLimit: limit } : {}),
       model: record.instanceId && record.model ? { instanceId: record.instanceId, model: record.model, ...(record.effort ? { effort: record.effort } : {}) } : null,
       ...(record.remoteRunId ? { runId: record.remoteRunId } : {}),
       ...(first === 'none' ? {} : { firstMessage: first === 'sent' || first === 'failed' ? first : 'uncertain' }),
       ...(record.lastError && first !== 'sent' && first !== 'none' ? { firstMessageReason: record.lastError } : {}),
       replayed
-    }
-  }
-
-  /**
-   * The mode a launch got when that computer's limit for this one made it stricter than the launcher's. Its create there
-   * narrows the mode to that limit and nothing else, except an older launch that took that computer's own default.
-   */
-  private launchModeLimit(record: RemoteLaunchRecord): DeviceModeLimit | undefined {
-    return record.remoteMode && !record.inheritDefault ? deviceModeLimit(record.permissionMode, record.remoteMode) : undefined
-  }
-
-  /** What the chat of each thread last said about each computer's limit (`noteDeviceModeLimit`). */
-  private readonly modeLimitNotes = new Map<string, string>()
-
-  /**
-   * Tells the person, in the chat of the thread that started work on another computer, that it runs there in a stricter
-   * mode than was asked, and where that is changed. Said once while it stays so: again after work there ran as asked, and
-   * once more after a restart. A bot's chat is not written to; its tool's answer tells the bot.
-   */
-  private noteDeviceModeLimit(threadId: string, on: { node: string; computerName: string }, limit: DeviceModeLimit | undefined): void {
-    const key = `${threadId}\n${on.node}`
-    if (!limit) {
-      this.modeLimitNotes.delete(key)
-      return
-    }
-    const text = deviceModeLimitNote(limit, on.computerName)
-    const thread = this.threadStore?.getThread(threadId)
-    if (!thread || thread.botOwned || this.isExpired(threadId) || this.modeLimitNotes.get(key) === text) return
-    this.modeLimitNotes.set(key, text)
-    try {
-      this.sessionAls.run(this.getOrCreateSession(threadId), () => this.addSystemMessage(text, undefined, 'warning'))
-    } catch (error) {
-      console.warn('the note of another computer\'s limit could not be written', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -8982,25 +8895,12 @@ export class OrchestratorService extends EventEmitter {
    * A note that joins a run that is live (`thread_send` intent note, once `thread_steer`). A running turn cannot be
    * narrowed, so a caller whose permission mode is stricter than the one the run is bound to is refused: its words would
    * run with more authority than the caller itself has. A run bound to a stricter mode than the caller's takes the steer.
-   * The owner's bot steers with "use your threads" (`botSenderOf`), as its message does: in the thread's own mode, or no
-   * wider than the device its owner wrote from, labelled as the bot's words.
+   * The owner's bot steers with "use your threads" (`botSenderOf`), as its message does: in the thread's own mode,
+   * labelled as the bot's words.
    */
-  /**
-   * A personal bot's note to a thread it started (`thread_send` with intent `note`): its turn must hold `thread_send`,
-   * and a turn another device's message started directs no thread that runs wider than that device may, as its message
-   * would be refused (`device_limit`).
-   */
-  private assertBotMayDirect(threadId: string, actor: AgentActor): void {
-    const bot = this.botSenderOf(actor, 'thread_send')
-    if (bot?.limit && isStricter(bot.limit, this.storedPermissionMode(threadId)))
-      throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(bot.limit)}).`)
-  }
-
   private async steerRunAsAgent(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult> {
     const engine = this.runEngine
-    let bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
-    // A saved ask's work that joins a running turn is held to the limit the owner saved the ask with, as its send is.
-    if (bot && options.clientRequestId.startsWith(OWNER_ASK_REQUEST_PREFIX)) bot = this.limitOwnerAskLaunch(options.clientRequestId, bot)
+    const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
     // A steer settles what waits on the owner there (a question, an approval): a bot leaves those to them, with the same
     // words as a message it may not send.
     // An agent on another computer can't see what waits here, so its note never settles it either.
@@ -9021,11 +8921,11 @@ export class OrchestratorService extends EventEmitter {
     // The comparison with the run's own mode is made by the engine, inside the transaction that accepts the
     // steer, against the binding it reads there: a run that has not bound its turn yet is refused, and the
     // sender's mode travels with the steer wherever it ends up (SPEC §15.1).
-    const callerMode = bot ? bot.limit ?? 'full' : this.senderMode(sender)
+    const callerMode = bot ? 'full' : this.senderMode(sender)
     const letter = bot ? this.botLetter(sender, bot, text) : this.agentLetter(sender, text)
     // A bot steering a thread it started, or one working for its owner's saved ask, steers as the owner's Steer does.
     if (bot && options.asOwner) letter.sender = { ...letter.sender, asOwner: true }
-    const result = await this.steerRun(runId, letter.content, options.clientRequestId, threadId, letter.sender, callerMode, undefined, { starter: this.agentStarter(sender), ...(sender.remote ? { sentFrom: { node: sender.remote.node } } : {}) })
+    const result = await this.steerRun(runId, letter.content, options.clientRequestId, threadId, letter.sender, callerMode, { starter: this.agentStarter(sender), ...(sender.remote ? { sentFrom: { node: sender.remote.node } } : {}) })
     if (step && result.status === 'rejected') engine.chains.release(step)
     if (result.status === 'rejected' && result.reason === 'ceiling_exceeded') return { status: 'ceiling_exceeded', callerMode, targetMode: this.runPermissionMode(runId) }
     return this.agentRunCommandResult(engine, threadId, runId, result)
@@ -9087,17 +8987,15 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A routed `orchestrator.abort` marked as an agent's. A run an agent of the calling computer started (an agent's run
-   * that records that computer) is stopped; any other only with `anyRun` (a Stop of a named run) on a thread `reaches`
-   * lets the calling computer's agents change. Either way the Stop ends everything below the thread too, so every thread
-   * there where a person's work runs must be one `reaches` lets them change. Anything else, such as a person's turn, is
-   * left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop (running
+   * that records that computer) is stopped; any other only with `anyRun` (a Stop of a named run). Either way the Stop
+   * ends everything below the thread too. Anything else, such as a person's turn, is left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop (running
    * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction). A Stop that names no run,
    * of a subagent's thread whose last turn has ended, ends the background work that turn left, as on one computer.
    */
   async stopForRemoteAgent(
     threadId: string,
     runId: string | undefined,
-    options: { clientRequestId: string; actor: AgentActor; anyRun?: boolean; reaches?: (threadId: string) => boolean }
+    options: { clientRequestId: string; actor: AgentActor; anyRun?: boolean }
   ): Promise<{ stopped: boolean; runId?: string; left?: 'run_not_active' | 'not_started_by_this_computer' }> {
     const remote = options.actor.remote
     if (!remote) throw new Error('stopForRemoteAgent needs an agent on another computer.')
@@ -9106,9 +9004,7 @@ export class OrchestratorService extends EventEmitter {
     const stoppable = live?.threadId === threadId && (live.status === 'paused' || engine.getActiveRun(threadId)?.runId === live.runId)
     const run = stoppable ? live : runId ? undefined : this.endedRunWithWork(threadId, remote.node)
     if (!run) return { stopped: false, left: 'run_not_active' }
-    const reaches = options.reaches ?? (() => false)
-    const mayStopThread = this.runComesFromAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
-    if (!mayStopThread || !this.reachesBelow(engine, threadId, remote.node, reaches))
+    if (!options.anyRun && !this.runComesFromAgentOf(run, remote.node))
       return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
     const result = await this.stopThread(threadId, 'agent', { ...(stoppable ? { runId: run.runId } : {}), clientRequestId: options.clientRequestId, actor: options.actor })
     return { stopped: stoppable ? result.status === 'stopped' : result.ok, runId: run.runId }
@@ -9121,17 +9017,6 @@ export class OrchestratorService extends EventEmitter {
     const work = this.backgroundWork(threadId)
     if (!work.busy && !work.items.length) return undefined
     return this.runEngine.listRuns(threadId, { limit: 50 }).find((run) => run.status !== 'queued')
-  }
-
-  /**
-   * Whether every thread below `threadId` that its Stop reaches (`RunEngine.stopSubtree`) and that runs a person's work (a
-   * run that is not an agent's, and that a Stop ends: running or paused) is one `reaches` lets the agent change. Work an
-   * agent started there is part of what the Stop is for.
-   */
-  private reachesBelow(engine: RunEngine, threadId: string, node: string, reaches: (threadId: string) => boolean): boolean {
-    const subtree = engine.subtreeDepths(threadId)
-    return engine.store.listNonTerminalRuns().every((run) =>
-      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId) || this.runComesFromAgentOf(run, node))
   }
 
   /**
@@ -9203,16 +9088,16 @@ export class OrchestratorService extends EventEmitter {
     const turn = this.appToolTurns.get(actor.runId)
     if (!turn?.bot || turn.threadId !== actor.threadId || !turn.bot.appTools.has(tool)) throw refused
     // Only a turn that may act on threads (a run, or a chat turn its owner started), as the bot's own records say.
-    let owned: { limit?: PermissionMode } | undefined
+    let owned = false
     try {
-      owned = this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId)
+      owned = Boolean(this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId))
     } catch {
-      owned = undefined
+      owned = false
     }
     if (!owned) throw refused
     const bot = this.botThreads?.botOf?.(actor.threadId)
     if (!bot) throw refused
-    return { ...bot, activationId: turn.bot.activationId, ...(owned.limit ? { limit: owned.limit } : {}) }
+    return { ...bot, activationId: turn.bot.activationId }
   }
 
   /**
@@ -9230,11 +9115,6 @@ export class OrchestratorService extends EventEmitter {
     if (!bot || !this.botThreads?.ownerAskLaunchAllowed?.(bot.botId, bot.activationId, key))
       throw new McpToolError('mousse_scope_denied', 'The saved launch is not assigned to this turn.')
     return true
-  }
-
-  private limitOwnerAskLaunch(key: string, bot: BotSender): BotSender {
-    const limit = this.botThreads?.ownerAskLaunchLimit?.(bot.botId, key)
-    return limit ? { ...bot, limit: narrowPermissionMode(bot.limit ?? 'full', limit) } : bot
   }
 
   /**
@@ -9415,19 +9295,10 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /**
-   * Whether work of `starter` may begin now, as run `runId` when it has one. What a bot does for somebody asks only that
-   * they reach the bot.
-   */
-  private mayStart(starter: Starter, runId?: string | null): boolean {
-    const { store } = this.runEngine
-    return store.mayStart(starter) || (typeof runId === 'string' && comesFromBot(this.runEngine, runId) && store.mayStart(starter, 'bot'))
-  }
-
   /** Ends the queued run of a `turn.start` whose starter may not work here any more; true when it did. */
   private refusedStart(effect: EffectRecord): boolean {
     const { runId } = (effect.payload ?? {}) as { runId?: unknown }
-    if (typeof runId !== 'string' || this.mayStart(this.runEngine.store.starterOf(runId), runId)) return false
+    if (typeof runId !== 'string' || this.runEngine.store.mayStart(this.runEngine.store.starterOf(runId))) return false
     this.markRun(runId, (engine, id) => {
       if (engine.getRun(id)?.status === 'queued') engine.markTerminal(id, 'cancelled', { error: 'starter_not_allowed' })
     })
@@ -9746,10 +9617,9 @@ export class OrchestratorService extends EventEmitter {
    * hands the rows to the queued turn it becomes.
    */
   private executeTurnSteerEffect(effect: EffectRecord): void {
-    const { runId, threadId, text, inboxIds, origin, permissionMode, deviceLimit, spoken, ...sender } = effect.payload as SteerTurnPayload
+    const { runId, threadId, text, inboxIds, origin, permissionMode, spoken, ...sender } = effect.payload as SteerTurnPayload
     // An agent's steer always carries its sender's mode; one that lost it (a damaged payload) reads as the strictest.
-    // A person's steer from another computer carries that computer's limit.
-    const limit = origin ? (isPermissionMode(permissionMode) ? permissionMode : 'ask') : isPermissionMode(deviceLimit) ? deviceLimit : undefined
+    const limit = origin ? (isPermissionMode(permissionMode) ? permissionMode : 'ask') : undefined
     const engine = this.runEngine
     // A steer of a run that a Stop came after belongs to the work that was stopped: it delivers nothing and
     // makes no work (its rows were acknowledged by the Stop).
@@ -10352,9 +10222,9 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Sets a thread's permission mode. A subagent's mode never exceeds its lineage's ceiling. Applies
-   * from the next turn: a running turn and a pending approval are not touched.
+   * from the next turn: a running turn and a pending approval are not touched. `by`: the other computer it came from.
    */
-  setThreadPermissionMode(threadId: string, mode: PermissionMode, by?: { node: string; maxPermissionMode: PermissionMode }, opts: { ifRevision?: number } = {}): Thread {
+  setThreadPermissionMode(threadId: string, mode: PermissionMode, by?: string, opts: { ifRevision?: number } = {}): Thread {
     const store = this.threadStore
     if (!store) throw new Error('Permission modes need the thread store')
     const thread = store.getThread(threadId)
@@ -10362,13 +10232,10 @@ export class OrchestratorService extends EventEmitter {
     const ceiling = this.permissionCeilingFor(threadId)
     if (isStricter(ceiling, mode))
       throw new DomainRpcError('permission_mode_above_ceiling', `This subagent cannot run above ${describePermissionMode(ceiling)}: a thread it belongs to is set to it.`, { threadId, ceiling })
-    // A person on another of the user's computers sets modes up to the limit this computer gave that device.
-    if (by && isStricter(by.maxPermissionMode, mode))
-      throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(by.maxPermissionMode)} at most. To allow more, raise the limit for this device on that computer, in Settings, Devices.`, { threadId, limit: by.maxPermissionMode, reason: 'device_limit' })
     const previous = thread.permissionMode
     const updated = store.updateThreadMeta(threadId, { permissionMode: mode }, { touch: false, ...(opts.ifRevision !== undefined ? { ifRevision: opts.ifRevision } : {}) })
     try {
-      this.runEngine.store.appendEvent({ threadId, type: 'thread.permission_mode', payload: { from: previous ?? null, to: mode, ceiling, ...(by ? { node: by.node } : {}) } })
+      this.runEngine.store.appendEvent({ threadId, type: 'thread.permission_mode', payload: { from: previous ?? null, to: mode, ceiling, ...(by ? { node: by } : {}) } })
     } catch (error) {
       console.warn('permission mode change could not be recorded as an event', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -11991,8 +11858,7 @@ export class OrchestratorService extends EventEmitter {
     // A read-only subagent there is held in that computer's copy of this repository: with none, there is no folder to hold it in.
     if (!prior && input.readOnly && !farProjectId)
       return refuse('read_only_needs_folder', `A read-only subagent on ${computer.name} reads its copy of this repository, and this thread has no project. Start it from a thread in a project, or leave readOnly out.`)
-    // Never looser than the thread's mode or the run that asks. No fixed cap: the other computer narrows it to the
-    // limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
+    // Never looser than the thread's mode or the run that asks.
     const permissionMode = narrowPermissionMode(this.requestedPermissionMode(parentThreadId), this.runPermissionMode(parentRunId))
     const remoteModel = input.model?.trim() || undefined
     const title = input.title?.trim() || undefined
@@ -12056,13 +11922,11 @@ export class OrchestratorService extends EventEmitter {
       this.threadStore?.updateThreadMeta(accepted.childThreadId, { name: `${value.title ?? 'Subagent'} (not started)` }, { touch: false })
       return refuse(launched.code, `${computer.name} did not start the subagent: ${launched.message}`)
     }
-    const limited = launched.ok === true ? this.subagentModeLimit(accepted.childThreadId) : undefined
     return {
       ...value,
       access: input.readOnly ? 'read-only' as const : 'full' as const,
-      ...limited?.fields,
       note: launched.ok === true
-        ? `Started on ${computer.name}.${limited ? ` ${limited.note}` : ''} Mousse sends you the result when it finishes; end your turn.`
+        ? `Started on ${computer.name}. Mousse sends you the result when it finishes; end your turn.`
         : `Sent to ${computer.name}, which has not confirmed it yet (${launched.message}). Mousse keeps trying and sends you the result; end your turn.`
     }
   }
@@ -12443,15 +12307,7 @@ export class OrchestratorService extends EventEmitter {
       await engine.cancelDelegation(accepted.delegationId).catch(() => [])
       return refuse(launched.code, `${remote!.computerName(base?.node ?? '')} did not take the follow-up: ${launched.message}`)
     }
-    const value = this.followUpValue(delegation, target.title, {})
-    const limited = launched.ok === true ? this.subagentModeLimit(target.childThreadId) : undefined
-    return limited ? { ...value, ...limited.fields, note: `${limited.note} ${value.note}` } : value
-  }
-
-  /** What the call that starts a task on another computer says when that computer's limit made its mode stricter. */
-  private subagentModeLimit(childThreadId: string) {
-    const runsOn = this.threadStore?.getThread(childThreadId)?.runsOn
-    return runsOn?.modeLimit && { fields: deviceModeLimitResult(runsOn.modeLimit, runsOn.computerName), note: deviceModeLimitToolNote(runsOn.modeLimit, runsOn.computerName) }
+    return this.followUpValue(delegation, target.title, {})
   }
 
   /**
@@ -12942,7 +12798,7 @@ export class OrchestratorService extends EventEmitter {
         if (restore && rows.length) engine.inbox.markPendingAgain(rows.map((row) => row.inboxId))
       })
     }
-    const refused = !this.mayStart(engine.store.starterOf(payload.runId), payload.runId)
+    const refused = !engine.store.mayStart(engine.store.starterOf(payload.runId))
     if (refused || engine.isFenced(payload.runId)) {
       // A Stop of this thread came after the wake was admitted, or its starter may not work here any more: its notices
       // belong to the work that was stopped.
@@ -14667,13 +14523,6 @@ export class OrchestratorService extends EventEmitter {
     return markSentNow(promoteQueuedMessageToSteer(items, itemId, { steerRunId: runId, ...(limit ? { permissionMode: limit } : {}) }).items, itemId)
   }
 
-  /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
-  private turnAwaitsBinding(session: ThreadSession): boolean {
-    const runId = session.activeTurn?.runId
-    if (!session.activeTurn) return true
-    return Boolean(runId && !this.runEngine.bindingForRun(runId))
-  }
-
   /**
    * The run a promotion waits for: the thread's active run, when the message carries a mode limit (its own, or the
    * caller's) and that run has not bound its turn yet, so its mode is not known. Undefined when the promotion can be
@@ -14904,7 +14753,7 @@ export class OrchestratorService extends EventEmitter {
    * chat mode alone leaves it the agent's. `expectedRevision` is checked under the queue lock; a message already steering a
    * turn or started is refused.
    */
-  editQueuedItem(threadId: string, itemId: string, patch: { content?: string; mode?: ChatMode }, opts: TurnSender & { expectedRevision?: string; permissionMode?: PermissionMode }): QueuedMessage {
+  editQueuedItem(threadId: string, itemId: string, patch: { content?: string; mode?: ChatMode }, opts: TurnSender & { expectedRevision?: string }): QueuedMessage {
     const session = this.getOrCreateSession(threadId)
     let edited: QueuedMessage | undefined
     let droppedRun: string | undefined
@@ -14912,11 +14761,9 @@ export class OrchestratorService extends EventEmitter {
       assertQueueRevision(items, opts?.expectedRevision)
       const current = items.find((entry) => entry.id === itemId)
       const takesOver = patch.content !== undefined && current?.origin?.kind === 'agent'
-      // An edit from another computer leaves the message no looser than that computer's limit, whoever queued it
-      // (the text is the editor's now), and records where the text came from.
-      const limit = opts?.permissionMode ? strictestMode(current?.permissionMode, opts.permissionMode) : undefined
+      // The text is the editor's now: an edit from another computer records where it came from.
       const anonymousEdit = patch.content !== undefined && !opts?.sentFrom && !opts?.localSender
-      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter: opts.starter, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(limit ? { permissionMode: limit } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
+      const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, starter: opts.starter, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
       // The message keeps the run it was queued with, which is the editor's from now on.
       if (result.item.runId) this.runEngine.store.setQueuedRunStarter(result.item.runId, opts.starter)
       edited = result.item
@@ -15078,9 +14925,9 @@ export class OrchestratorService extends EventEmitter {
     // A bot's thread is driven by its owner and its bot engine: no queue command of an agent reaches it, its own turn included.
     this.assertNotBotThread(threadId)
     // The owner's bot changes their threads' queues with "use your threads" (`botSenderOf`), as it messages them: its words
-    // labelled as the bot's, held to the thread's own mode, or no wider than the device its owner wrote from.
+    // labelled as the bot's, held to the thread's own mode.
     const bot = actor.remote ? undefined : this.botSenderOf(actor, QUEUE_TOOL_OF[command.op])
-    const callerMode = bot ? bot.limit ?? 'full' : this.runPermissionMode(actor.runId)
+    const callerMode = bot ? 'full' : this.runPermissionMode(actor.runId)
     const letterOf = (content: string, labelled: boolean): { content: string; sender: AgentSender } => {
       if (bot) return this.botLetter(botSenderHops(actor), bot, content)
       const sender = this.withAgentHops(actor)
@@ -17173,28 +17020,22 @@ export class OrchestratorService extends EventEmitter {
   steerThreadOrEnqueue(
     threadId: string,
     text: string,
-    // `permissionMode`: a device's limit. It travels with the text wherever it ends up: a steer the running turn
-    // never reads, or one that has to wait, becomes a turn of its own at no more than the limit. A steer the turn
-    // does read joins that turn at its mode (the limit cannot narrow a turn that is running).
-    opts: TurnSender & { source?: string; permissionMode?: PermissionMode; spoken?: true }
+    opts: TurnSender & { source?: string; spoken?: true }
   ): { steered: boolean; queued: boolean; item?: QueuedMessage } {
     this.assertNotBotThread(threadId)
     this.assertAnsweredAsSteer(threadId, opts)
     // A person's steer while a turn of this thread runs here is a queue item sent now: it is taken once, by its id,
     // and a turn that never reads it (a Stop, the turn ending as it lands) puts it back first in the queue and takes
-    // its copy out of the turn, as for a queued message. A device's limit keeps the steer of its own below once the turn
-    // has bound its mode; until then (it is still set up) the text waits in the queue with the limit, after anything sent
-    // now before it, and joins the turn once its mode is known.
+    // its copy out of the turn, as for a queued message.
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
-    if (text.trim() && (!opts?.permissionMode || !session || this.turnAwaitsBinding(session)) && session?.isTurnRunning() && !session.stopping && !session.abortRequested) {
+    if (text.trim() && session?.isTurnRunning() && !session.stopping && !session.abortRequested) {
       // The answer is complete and the turn only saves it: the text is the next turn, first in the queue, and says so.
       const followUp = Boolean(session.activeTurn?.inputClosed)
       const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source ?? 'steer',
         starter: opts.starter,
         sentFrom: opts?.sentFrom,
-        localSender: opts?.localSender,
-        ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {})
+        localSender: opts?.localSender
       })
       try {
         if (this.promoteQueueItem(threadId, item.id).ok) return followUp ? { steered: false, queued: true, item } : { steered: true, queued: false, item }
@@ -17203,16 +17044,15 @@ export class OrchestratorService extends EventEmitter {
       }
       return { steered: false, queued: true, item }
     }
-    if (this.steerThread(threadId, text, undefined, undefined, undefined, opts?.permissionMode, opts, opts?.spoken ? { spoken: true } : undefined)) {
+    if (this.steerThread(threadId, text, undefined, undefined, undefined, undefined, opts, opts?.spoken ? { spoken: true } : undefined)) {
       return { steered: true, queued: false }
     }
-    // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue, with the
-    // device's limit.
+    // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue.
     // A turn somebody else started takes none of it either: the text waits its turn in the queue.
     const turn = session?.activeTurn
     const closed = turn?.inputClosed === true
     if (turn && text.trim() && (closed || !this.runEngine.store.sharesRun(turn.runId ?? null, opts.starter))) {
-      this.enqueueLateSteer(threadId, text, undefined, undefined, turn.runId, undefined, opts?.permissionMode, opts, closed, opts?.spoken)
+      this.enqueueLateSteer(threadId, text, undefined, undefined, turn.runId, undefined, undefined, opts, closed, opts?.spoken)
       return { steered: false, queued: true }
     }
     // A compaction has no turn to join either, and a steer never stops it: the text waits in the queue as a message
@@ -17222,7 +17062,6 @@ export class OrchestratorService extends EventEmitter {
       const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source,
         starter: opts.starter,
-        ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
         sentFrom: opts?.sentFrom,
         localSender: opts?.localSender
       })
@@ -17233,7 +17072,7 @@ export class OrchestratorService extends EventEmitter {
     // (`executeTurnSteerEffect`): it runs after the continue turn and the pause stays, as a message sent now does.
     const paused = this.runEngine.store.getPausedRun(threadId)
     if (paused && text.trim()) {
-      this.enqueueLateSteer(threadId, text, undefined, undefined, paused.runId, undefined, opts?.permissionMode, opts, false, opts?.spoken)
+      this.enqueueLateSteer(threadId, text, undefined, undefined, paused.runId, undefined, undefined, opts, false, opts?.spoken)
       return { steered: false, queued: true }
     }
     return { steered: false, queued: false }
@@ -17241,7 +17080,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** Admit a remote turn before handing it the execution lease and its streaming callbacks. */
   private async recordRemoteRun(threadId: string, starter: Starter, verifiedOwner?: true): Promise<string> {
-    if (!this.mayStart(starter)) throw new DomainRpcError('starter_not_allowed', 'This device may not start work here any more.')
+    if (!this.runEngine.store.mayStart(starter)) throw new DomainRpcError('starter_not_allowed', 'This device may not start work here any more.')
     const result = await this.runEngine.dispatch({ kind: 'send', threadId, clientRequestId: `remote:${uuidv4()}`, source: 'remote', starter, ...(verifiedOwner ? { sentByOwner: true as const } : {}) })
     if (result.status !== 'accepted') throw new DomainRpcError(result.reason, `Remote turn could not start: ${result.reason}.`)
     return result.runId
@@ -18409,6 +18248,9 @@ export class OrchestratorService extends EventEmitter {
     // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
     // workspace and its snapshots are prepared below, instead of after them.
     this.warmTurnProvider(session, input, opts)
+    // The records recovery checks below, read off the event loop meanwhile: thousands of them on a long thread.
+    const journalDirectory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
+    const journalRead = journalDirectory ? new ThreadJournal(journalDirectory, { readOnly: true }).readAhead() : undefined
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {
@@ -18471,6 +18313,15 @@ export class OrchestratorService extends EventEmitter {
     const recoveryManager = recoveryDirectory ? new ThreadWorkspaceManager(recoveryDirectory) : undefined
     // A thread recording into a hidden store is looked up without blocking; only then does this wait before the lease.
     const recoveryWorkspace = recoveryManager ? recoveryManager.load() ?? await loadSnapshotWorkspaceMetadataAsync(recoveryDirectory!) : undefined
+    if (journalRead) {
+      // Before the lease, so no other writer waits for the read. A Stop ends the wait, not the read.
+      await untilAborted(journalRead, setupSignal).catch(() => undefined)
+      if (setupSignal.aborted) {
+        if (this.lifecycle.signal.aborted || this.isShutdownAbort(opts?.externalSignal?.reason)) return requeueUnstarted()
+        return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
+      }
+      turnBoundaryMark(session.threadId, 'journal')
+    }
     // The thread's lease is taken before its state is changed.
     let lease: ThreadLeaseHandle | null = session.executionLease
     if (session.threadId !== '__unbound__') {
@@ -20233,18 +20084,10 @@ export class OrchestratorService extends EventEmitter {
       this.scheduleQueueDrain(session, opts)
       return
     }
-    // A goal turn starts within the goal's limit as it is now, also one queued before a device continued the goal.
-    if (item.source === GOAL_SOURCE) {
-      const goalLimit = strictestMode(item.permissionMode, this.goals.permissionLimit(session.threadId))
-      if (goalLimit) item = { ...item, permissionMode: goalLimit }
-    }
-    // A device's message starts within what the device may do here now, also one queued before that was lowered.
-    const sender = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node) : undefined
-    if (sender) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, sender.maxPermissionMode) }
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it). So is one
     // whose starter may not work here any more.
-    if (!this.mayStart(item.starter, item.runId) || (item.stopGeneration !== undefined && item.stopGeneration < currentStopGeneration(this.runEngine.store, session.threadId))) {
+    if (!this.runEngine.store.mayStart(item.starter) || (item.stopGeneration !== undefined && item.stopGeneration < currentStopGeneration(this.runEngine.store, session.threadId))) {
       this.refuseFencedQueueItem(session, item, claimToken)
       this.scheduleQueueDrain(session, opts)
       return
@@ -20694,7 +20537,7 @@ export class OrchestratorService extends EventEmitter {
     // An expired thread is being archived: Retry starts nothing in it.
     if (session.threadId && this.isExpired(session.threadId)) return false
     const request = session.failedConnectionRequest
-    // A request sent under a device's limit is retried under it, whoever presses Retry, and stays its sender's.
+    // A request sent under a mode of its own is retried under it, whoever presses Retry, and stays its sender's.
     const limit = session.failedConnectionLimit ?? undefined
     session.failedConnectionRequest = null
     session.failedConnectionLimit = null

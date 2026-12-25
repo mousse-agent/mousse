@@ -132,7 +132,7 @@ describe('phase1a.pair-both-ways', () => {
         try {
           // The join itself may end with the stop.
           await caller
-            .dispatch('netEngine.join', { ticket: invite.uri }, true)
+            .dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
             .catch(() => undefined)
           await step(undefined, () =>
             expect.poll(() => hit, { timeout: 60_000, interval: 50 }).toBe(true)

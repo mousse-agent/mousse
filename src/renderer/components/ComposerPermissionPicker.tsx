@@ -22,8 +22,6 @@ export interface PermissionControl {
   limits?: PermissionLimits
   /** A subagent's lineage ceiling; absent for a thread nobody delegated. */
   ceiling?: PermissionMode
-  /** Why nothing above `ceiling` is offered, when it is not a subagent's lineage (a thread of another computer: the device limit). */
-  ceilingReason?: string
   onSelect: (mode: PermissionMode) => void
 }
 
@@ -62,7 +60,7 @@ export interface PermissionChoice {
  * Auto on an agent without an auto mode, and, for a subagent, never a mode above its lineage's ceiling.
  */
 export function permissionChoice(control: Omit<PermissionControl, 'onSelect'>): PermissionChoice {
-  const { mode, agent, caps, limits, ceiling, ceilingReason } = control
+  const { mode, agent, caps, limits, ceiling } = control
   // Without a snapshot yet the instance is assumed able: the daemon still refuses what it cannot enforce.
   const supported = supportedPermissionModes(caps ?? { toolControl: 'exact' }, limits)
   const autoOffered = supported.includes('auto')
@@ -72,7 +70,7 @@ export function permissionChoice(control: Omit<PermissionControl, 'onSelect'>): 
   const offered = approvesItself ? PERMISSION_MODES.filter((entry) => entry === 'full') : PERMISSION_MODES.filter((entry) => entry !== 'auto' || autoOffered)
   const blocked: Partial<Record<PermissionMode, string>> = {}
   for (const entry of offered) {
-    if (ceiling !== undefined && isStricter(ceiling, entry)) blocked[entry] = ceilingReason ?? 'A thread this subagent belongs to is set lower.'
+    if (ceiling !== undefined && isStricter(ceiling, entry)) blocked[entry] = 'A thread this subagent belongs to is set lower.'
   }
   return {
     offered,

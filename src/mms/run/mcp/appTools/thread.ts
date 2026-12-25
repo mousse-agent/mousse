@@ -30,7 +30,6 @@ import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/pe
 import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
 import { isDirectForkDelegation, isDirectReviewWork } from '../../delegation/forkedSubagent'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
-import { deviceModeLimitResult, deviceModeLimitToolNote } from '../../../../shared/bridge/deviceLimit'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../../shared/threadRef'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import {
@@ -885,8 +884,6 @@ const SEND_CONFLICTS: Readonly<Record<string, string>> = {
   // Older computers can still refuse a repeat when they receive a routed send.
   duplicate_message:
     'The receiving computer refused the same text sent recently. If your earlier call failed or timed out, call again with the same clientRequestId to get its result.',
-  device_limit:
-    "Your owner wrote to you from a device this computer holds below that thread's access, so you can't send to it in this turn. Ask your owner to send it from the computer, or to message the thread themselves.",
   // A bot's recovery of a run a restart cut off (`RunEngine.continuationRefusal`): nothing was sent.
   continuation_exists:
     'The run a restart cut off there was already carried on (by your owner\'s Continue or another turn), so nothing was sent. Read the thread; send again to add to the run that carries it on.',
@@ -1117,12 +1114,10 @@ function localTarget(args: Record<string, unknown>, caller: McpCaller): { thread
 /** A refusal about a thread on another computer, as the tool returns it: its code says which reason it was. */
 function remoteRefusal(error: unknown): ToolOutcome | undefined {
   if (!(error instanceof RemoteThreadRefusal)) return undefined
-  // What else the refusal names: the reach that computer gave this one (outside_agent_reach), the computers a name could be.
-  const details = (error.details ?? {}) as { reach?: unknown; level?: unknown; computers?: unknown }
+  // What else the refusal names: the computers a name could be.
+  const details = (error.details ?? {}) as { computers?: unknown }
   return remoteRefused(error.code, error.message, {
     ...(error.computer ? { computer: error.computer } : {}),
-    ...(details.reach !== undefined ? { reach: details.reach } : {}),
-    ...(details.level !== undefined ? { level: details.level } : {}),
     ...(details.computers !== undefined ? { computers: details.computers } : {})
   })
 }
@@ -1331,7 +1326,7 @@ function threadCreateSchemas(properties: Record<string, JsonSchema>, agentOverri
  * What the descriptions of the five tools say about a thread on another computer. Each refusal there names its code and
  * says why in its own text, so the codes are not listed here; the one a person has to change is.
  */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer). Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer, whose person chose which threads this computer\'s agents may change (by default only the ones they started). A refusal says why; outside_agent_reach holds until the person there changes it: tell the user, and try again only when they say so, or once in a later turn.'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer). Reading it works as that computer shares it with this one; a change there (send, steer, Stop) works as here. A refusal says why.'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -1683,7 +1678,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         return json({ to: 'thread', computer: starter.computer, ...asked, note: `The thread on ${starter.computer} that started this one gets it as soon as the two computers are connected. Carry on unless you need its answer: then end your turn, and the answer comes as a message in this thread.` })
       }
       if (starter)
-        throw new McpToolError('mousse_scope_denied', `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
+        throw new McpToolError('mousse_scope_denied', starter.mine
+          ? `The user opened this thread from ${starter.computer}, so no thread there started it. If you need one there, message it with thread_send.`
+          : `A person opened this thread from ${starter.computer}, so there is no thread to ask. Start this from a thread on ${starter.computer}.`)
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread), a thread a personal bot started (to that bot) or a thread another computer\'s thread started, in a turn from there (to that thread), has one. Ask the user with question_ask instead.')
     }
     const requestId = toolRequestId(args, ctx)
@@ -1737,7 +1734,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       return refused('invalid_arguments', `A message to a bot is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent.`)
     const self = host.selfNode?.()
     const place = taggedBotPlace(tagged.botId, self)
-    // A later turn cannot bypass the device limits on the turn that tagged the bot, if one did, or its own.
+    // Every computer that wrote in the turn that tagged the bot, if one did, or in this one is checked.
     const currentWriters = writersOf(engine, ctx.turn.runId)
     const tagWriters = tagged.runId === undefined ? [] : writersOf(engine, tagged.runId)
     if (!tagWriters || !currentWriters)
@@ -2033,7 +2030,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
       return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message, ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
     }
-    const { status: _status, modeLimit, ...launched } = result
+    const { status: _status, ...launched } = result
     const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
       threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage, runId: launched.runId,
       ...(launched.firstMessage === 'failed' ? { failure: 'failed' } : launched.firstMessage === 'sent' ? {} : { uncertain: true })
@@ -2049,18 +2046,17 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       : watchSent(there.id, requestKey, actor, launched.runId!, ctx, { node: there.node })
     return json({
       ...launched,
-      ...(modeLimit ? deviceModeLimitResult(modeLimit, launched.computer) : {}),
       ...watched,
       ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
       ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
       link: linkOf(launched.threadId),
-      note: (launched.firstMessage === 'failed'
+      note: launched.firstMessage === 'failed'
         ? `The thread exists on ${launched.computer}, but its first message was not delivered: ${launched.firstMessageReason ?? 'refused'}.`
         : launched.firstMessage === 'uncertain'
           ? `The thread exists on ${launched.computer}; ${launched.computer} has not confirmed the first message yet. Mousse keeps trying under the same key, so do not send it again: call thread_create again with the same clientRequestId to learn what became of it.`
           : `Started on ${launched.computer}. Its questions and approvals wait on that computer.${bot
             ? ' Your chat lists it.'
-            : ` It shows in that computer's sidebar.`}`) + (modeLimit ? ` ${deviceModeLimitToolNote(modeLimit, launched.computer)}` : '')
+            : ` It shows in that computer's sidebar.`}`
     })
   }
   /**
@@ -2104,8 +2100,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       computer: forked.computer,
       ...(forked.transferId ? { transferId: forked.transferId } : {}),
       ...(forked.permissionMode ? { permissionMode: forked.permissionMode } : {}),
-      ...(forked.modeLimit ? deviceModeLimitResult(forked.modeLimit, forked.computer) : {}),
-      note: `The fork is on ${forked.computer}, started by you, and shows in its sidebar. It starts when it gets its first message: send it one with thread_send.${forked.modeLimit ? ` ${deviceModeLimitToolNote(forked.modeLimit, forked.computer)}` : ''}`
+      note: `The fork is on ${forked.computer}, started by you, and shows in its sidebar. It starts when it gets its first message: send it one with thread_send.`
     })
   })
   const archiveOnComputer = (threadId: string, archived: boolean, requestId: string, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
@@ -2326,10 +2321,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   }
   /**
    * The refusals of a bot's message to a thread of another computer after which it answers over that thread's link
-   * (`replyBack`): this computer never calls that one (paired one way), or that computer's person lets this computer's
-   * agents change only the threads they started there. Each sent nothing.
+   * (`replyBack`): this computer never calls that one (paired one way). It sent nothing.
    */
-  const REPLY_BACK_CODES: ReadonlySet<string> = new Set(['computer_not_used', 'outside_agent_reach'])
+  const REPLY_BACK_CODES: ReadonlySet<string> = new Set(['computer_not_used'])
   /**
    * Whether a thread's work joins the target's running reply: unless it asks for a turn of its own (`queue: true`). A
    * personal bot's message joins by its own rules (`botJoinRunning`) on this computer and waits on another. One that
@@ -2641,10 +2635,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     assertNotBotThread(host, threadId, 'thread_send')
     if (bot) {
       assertTakesWork(host, threadId)
-      // A note from the bot that started the thread may direct its work: held to what the bot's message may reach.
+      // A note from the bot that started the thread may direct its work as its message does.
       if (!host.assertBotMayDirect) return notAvailable('thread_send with a note')
       try {
-        host.assertBotMayDirect(threadId, actorOf(ctx))
+        host.assertBotMayDirect(actorOf(ctx))
       } catch (error) {
         throw sendConflict(error) ?? error
       }
@@ -2718,8 +2712,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const result = await host.remoteThreads!.interrupt(target, runId, { clientRequestId: `thread_interrupt:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, actor: actorOf(ctx) })
     if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: result.message })
     if (result.status === 'left') {
-      if (result.left === 'not_started_by_this_computer')
-        throw new McpToolError('mousse_scope_denied', `Run ${runId} on ${target.computer} was left running. An agent here stops a run there only when an agent of this computer started it or ${target.computer} lets this computer's agents change that thread, and only while no person's work in a thread below it is outside the threads they may change (the person there chose which; an older Mousse there stops only runs this computer's agents started). Only a person there stops it.`, { conflict: 'not_started_by_this_computer' })
       throw new McpToolError('mousse_conflict', `Run ${runId} is not the thread's active (or paused) run on ${target.computer}; nothing was stopped. Read the thread again.`, { conflict: 'run_not_active', expectedRunId: runId })
     }
     return json({ threadId: target.threadId, computer: target.computer, runId: result.runId ?? runId, stopped: true })
@@ -3807,7 +3799,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_archive',
-      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. You may archive a thread you started once its work is merged or dropped, and any other when the user asks. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise).',
+      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. You may archive a thread you started once its work is merged or dropped, and any other when the user asks. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer.',
       botDescription: 'Archive one of your owner\'s threads, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. You may archive a thread you started once its work is merged or dropped, and any other when your owner asks. archived: false unarchives it again. Archiving stops everything the thread still runs, so a thread with anything still going (a turn, a background command, a wake-up, a question to your owner) is refused, and the refusal names each one: stop it first with thread_stop, or tell your owner.',
       inputSchema: {
         type: 'object',
@@ -4044,8 +4036,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_create',
-      description: `Start a new thread in a project, or with projectId null in No project (a folder of its own, never a worktree; runsIn own_folder). Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow — including an unrelated side task or bug you will report back on, even when the person calls it a thread, or out of their sight — start a subagent instead (kind "subagent"). message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result from another project (same-project work with notify is refused unless userRequestedThread: true — use kind "subagent" instead): Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice).`,
-      botDescription: `Start a regular thread your owner can open, in one of their projects (its ID from thread_list) or in No project (projectId null), with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Owner work is tracked as their ask (yours, or one Mousse saves), its job and item together. You are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. It uses the model your owner set for your work, or the slot's you give. If it isn't available on the target computer, the thread uses that computer's default. When your owner asks for a specific model, pass instanceId and model (and maybe effort) from thread_list with includeModels. If the requested model isn't available, tell your owner what the tool says. The thread starts with Full access within the limit of the device your owner wrote from. The owner can answer approvals in your chat. Use request_answer for a request your permissions let you answer. Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Use the same ask to check an uncertain launch. Use retryFrom only when your owner asks for another attempt and the earlier job has ended. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it starts with Full access within both devices' limits. The owner can answer the thread's approvals in your chat. Set notify with its message to wake here when it finishes, as for a thread here, or read it with thread_read. Its threadId is qualified (<computer id>:<thread id>).`,
+      description: `Start a new thread in a project, or with projectId null in No project (a folder of its own, never a worktree; runsIn own_folder). Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow — including an unrelated side task or bug you will report back on, even when the person calls it a thread, or out of their sight — start a subagent instead (kind "subagent"). message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result from another project (same-project work with notify is refused unless userRequestedThread: true — use kind "subagent" instead): Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice).`,
+      botDescription: `Start a regular thread your owner can open, in one of their projects (its ID from thread_list) or in No project (projectId null), with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Owner work is tracked as their ask (yours, or one Mousse saves), its job and item together. You are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. It uses the model your owner set for your work, or the slot's you give. If it isn't available on the target computer, the thread uses that computer's default. When your owner asks for a specific model, pass instanceId and model (and maybe effort) from thread_list with includeModels. If the requested model isn't available, tell your owner what the tool says. The thread starts with Full access. The owner can answer approvals in your chat. Use request_answer for a request your permissions let you answer. Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Use the same ask to check an uncertain launch. Use retryFrom only when your owner asks for another attempt and the earlier job has ended. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it starts with Full access. The owner can answer the thread's approvals in your chat. Set notify with its message to wake here when it finishes, as for a thread here, or read it with thread_read. Its threadId is qualified (<computer id>:<thread id>).`,
       ...threadCreateSchemas({
           projectId: { type: ['string', 'null'], description: 'Required here: a project ID from thread_list (it lists every project with its ID; never a name), or null for No project, a thread in a folder of its own. With computer: a project of that computer (thread_list with computer lists them; its plain or qualified id). The thread starts in it directly: it needs no project here and no matching Git remote. null starts it in no project there.' },
           computer: { type: 'string', description: 'Start the thread on another of the user\'s computers: a name from computer_list. It runs there in that computer\'s copy of this thread\'s repository, under its agents, or in no project there when projectId is null or this thread has none.' },

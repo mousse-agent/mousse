@@ -1,8 +1,6 @@
 /**
  * `/goal` on a thread of another computer (issue #2202): a window here sets, adopts and continues the goal there through
- * the routed `threads.goal`, and every turn the goal starts runs at no more than the limit that computer gives this
- * device, however the thread is set. A person at that computer who continues the goal lifts the limit. An owner from
- * before the row says to update it.
+ * the routed `threads.goal`, and every turn the goal starts runs in the thread's own mode. An owner from before the row says to update it.
  *
  * Two real daemons over a real Net session; the owner's turns run on a scripted provider (hand-authored: it proves
  * Mousse's side only) whose agent never reports, so each goal ends stuck after two goal turns.
@@ -27,8 +25,6 @@ let hold = Promise.withResolvers<void>()
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  // The owner lets this device run turns in Ask at most.
-  await t.policy({ maxPermissionMode: 'ask' })
   t.owner.orchestrator.setHarness(testHarness({
     adapters: [piAdapter(async (input) => {
       if (input.prompt === 'hold') await hold.promise
@@ -67,19 +63,18 @@ const atOwner = (method: string, params: Record<string, unknown>) =>
   }, method, params)
 
 describe('a goal set from another computer', () => {
-  it('runs every turn the device sets or continues at no more than its limit, and a person there lifts the limit', async () => {
+  it('runs every turn it is set or continued for in the thread\'s own mode', async () => {
     const thread = fullThread('Set from here')
     const id = t.qualified(thread.id)
 
     await t.dispatch('threads.goal', { threadId: id, action: 'set', text: 'Ship it' })
     await stuckAfter(thread.id, 2)
-    expect(goalTurnModes(thread.id)).toEqual(['ask', 'ask'])
+    expect(goalTurnModes(thread.id)).toEqual(['full', 'full'])
 
     await t.dispatch('threads.goal', { threadId: id, action: 'continue' })
     await stuckAfter(thread.id, 4)
-    expect(goalTurnModes(thread.id)).toEqual(['ask', 'ask', 'ask', 'ask'])
+    expect(goalTurnModes(thread.id)).toEqual(['full', 'full', 'full', 'full'])
 
-    // Continued by a person at that computer: its turns run in the thread's own mode again.
     await atOwner('threads.goal', { threadId: thread.id, action: 'continue' })
     await stuckAfter(thread.id, 6)
     expect(goalTurnModes(thread.id).slice(4)).toEqual(['full', 'full'])

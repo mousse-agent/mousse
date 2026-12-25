@@ -40,6 +40,8 @@ export interface StarterThread {
   thread: boolean
   /** Whether that computer started the thread's first turn and this one too. */
   sameStarter: boolean
+  /** Whether that computer is one of the owner's own, so that this thread reaches it directly. */
+  mine: boolean
 }
 
 /** The most named of one thread at once; its next ones follow as these are taken. One held there keeps no other thread's back. */
@@ -66,7 +68,8 @@ export class ParentMessages {
     const from = thread?.startedFrom
     if (!from || thread.startedByBot || thread.lineage) return undefined
     const starters: Starter[] = [this.store.firstStarterOf(threadId), this.store.starterOf(runId)]
-    return { node: from.node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => this.store.sameStarter(starter, from.node as NodeId)) }
+    const node = from.node as NodeId
+    return { node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => this.store.sameStarter(starter, node)), mine: this.store.sameStarter('local', node) }
   }
 
   /** Keeps a message for the thread that started its thread, named by `parentMessageId`. */

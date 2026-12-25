@@ -302,6 +302,10 @@ export interface AutomationItem {
   computer: AutomationComputer
 }
 
+/** That an automation is paused, and why when that is known. */
+export const pausedText = ({ pausedBy, pausedReason }: Pick<AutomationItem, 'pausedBy' | 'pausedReason'>): string =>
+  pausedBy === 'bot' ? `${pausedReason ?? 'Paused'} · the bot is paused` : pausedReason ? `Paused: ${pausedReason}` : 'Paused'
+
 /** A computer that owns automations: this one (`local`), or another of the person's computers (`node`). */
 export interface AutomationComputer {
   name: string
