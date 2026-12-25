@@ -290,8 +290,10 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'secrets.requests.changed': {
-      // Only the thread id: a window reads the thread's open secret cards itself.
+      // Only the id of the thread, or of a bot of another computer: a window reads its open secret cards itself.
+      const { botId } = (event.data ?? {}) as { botId?: unknown }
       if (threadId != null) broadcast('secrets:requestsChanged', { threadId })
+      else if (typeof botId === 'string') broadcast('secrets:requestsChanged', { botId })
       return true
     }
     case 'secrets.shares.changed': {
