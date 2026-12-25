@@ -63,8 +63,8 @@ export function registerVoiceLearningMethods(domains: DomainHandlerRegistry, ser
   for (const method of VOICE_LEARNING_METHODS)
     domains.register({
       method, refs: 'none', scope: 'profile', capability: 'voiceLearning.v1',
-      validate: (value) => {
-        const { profileId, ...params }: Record<string, unknown> = domainObject(value ?? {}, ['profileId', ...FIELDS[method]])
+      validate: (value): Record<string, unknown> => {
+        const { profileId, ...params } = domainObject(value ?? {}, ['profileId', ...FIELDS[method]])
         if (method === 'voiceLearning.set' && !changeOf(params)) throw new DomainRpcError('invalid_params', 'Not a Voice Learning change')
         if (method === 'voiceLearning.remove' && (!isId(params.term) || !isId(params.heard))) throw new DomainRpcError('invalid_params', 'Name the correction to remove')
         return { ...params, ...(profileId === undefined ? {} : { profileId }) }
