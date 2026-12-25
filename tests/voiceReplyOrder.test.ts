@@ -169,6 +169,56 @@ it('the last line of a reply that stays open is said while the agent thinks or w
   expect(spoken).toEqual([FULL, CLEAN, 'All tests passed.'])
 })
 
+it('a message written to its end is said at once, and only once', async () => {
+  await ask()
+  show(writes('a1', FULL))
+  await wait(100)
+  expect(spoken).toEqual([])
+  show(wrote('a1', FULL))
+  // The voice's own time and nothing more: the turn goes on, with no tool and no next line to tell.
+  await wait(VOICE_MS + FULL.length * CHAR_MS + 200)
+  expect(spoken).toEqual([FULL])
+  show(wrote('a1', FULL), writes('a2', CLEAN))
+  ends('t1')
+  await wait(20_000)
+  expect(spoken).toEqual([FULL, CLEAN])
+})
+
+it.each([
+  { what: 'a reply cut short by a stop', last: () => row('a1', { content: FULL, streaming: false, incomplete: true }) },
+  { what: 'a message closed in the middle of a sentence', last: () => wrote('a1', 'The build failed bec') }
+])('$what is not taken for a finished line', async ({ last }) => {
+  await ask()
+  show(writes('a1', last().content))
+  await wait(100)
+  show(last())
+  await wait(VOICE_MS + 400)
+  expect(spoken).toEqual([])
+})
+
+it.each([
+  { how: 'replaced', last: 'No.' },
+  { how: 'moved into a part the chat only shows', last: '```chat-only\nYes.\n```' }
+])('words $how just before their message is finished are not sent to the voice as finished', async ({ last }) => {
+  await ask()
+  show(writes('a1', 'Yes.'))
+  await wait(100)
+  show(writes('a1', last))
+  show(wrote('a1', last))
+  await wait(VOICE_MS + 'Yes.'.length * CHAR_MS + 100)
+  expect(spoken).toEqual([])
+})
+
+it('a finished message written before the words just said is not read as their answer', async () => {
+  await ask()
+  show(writes('a1', FULL))
+  await wait(100)
+  await say('Two.')
+  show(wrote('a1', FULL))
+  await wait(5_000)
+  expect(spoken).toEqual([])
+})
+
 it.each([
   { where: 'in a sentence', before: 'The build failed bec', after: 'ause the disk was full.', heard: [FULL] },
   { where: 'in a code block', before: `${FULL}\n\n\`\`\`\n# Free some room. Then build.`, after: `\nnpm run clean\n\`\`\`\n\n${CLEAN}`, heard: [FULL, CLEAN] }
