@@ -6198,6 +6198,24 @@ it.each([
   expect(document.activeElement).toBe(field)
 })
 
+it('finishes saving a setting although Retry is pressed meanwhile', async () => {
+  const { untouched, push } = await writing('channel')
+  const written = Promise.withResolvers<void>()
+  const mute = api['groups.channels.mute'].bind(api)
+  vi.spyOn(api, 'groups.channels.mute').mockImplementation(async (input) => (await written.promise, mute(input)))
+  await click('Mute notifications')
+  vi.spyOn(api, 'groups.info').mockRejectedValueOnce(coded('timeout'))
+  await push(revised())
+  await settle()
+  await click('Retry')
+  await settle()
+  expect(find('Retry')).toBeUndefined()
+  await act(async () => written.resolve())
+  await settle()
+  expect(useGroupsStore.getState()).toMatchObject({ busy: false, view: { channel: { muted: true } } })
+  untouched()
+})
+
 it('closes Channel info while a setting is still being saved, and saves it', async () => {
   await writing('channel')
   const details = holdDetails()

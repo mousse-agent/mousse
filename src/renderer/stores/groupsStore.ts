@@ -722,7 +722,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   let visibilityListener: (() => void) | undefined
   let inFlightOpen: { key: string; owner: number; nav: number; promise: Promise<void> } | null = null
   let relists = 0
-  let newestRead: Promise<void> = Promise.resolve()
+  let readsOver = 0
+  const waitingForRead: (() => void)[] = []
   let session = 0,
     navigation = 0,
     read = 0
@@ -869,11 +870,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     return summaryOf(info, before.hosted)
   }
 
-  /** Reads the open Group again over what is shown. Done when the newest such read is: an older one gives way to it. */
+  /** Reads the open Group again over what is shown. Done when the newest such read is, however long an older one takes. */
   function readOver(target: Target | null): Promise<void> {
-    const mine: Promise<void> = load(target, true, true, false, true).then(() => (newestRead === mine ? undefined : newestRead))
-    newestRead = mine
-    return mine
+    const turn = ++readsOver
+    return new Promise((done) => {
+      waitingForRead.push(done)
+      void load(target, true, true, false, true).finally(() => {
+        if (turn === readsOver) for (const answer of waitingForRead.splice(0)) answer()
+      })
+    })
   }
 
   /** `over`: what is shown stays through a list that was behind. Otherwise an editor just asked for waits for the new details. */
@@ -1015,8 +1020,18 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         reading,
         port['groups.channels.info']({ groupId, channelId: channel.channelId }).catch(async (error) => {
           if (lostAccess(codeOf(error))) {
-            await reading
-            channelRefused = true
+            // Hidden at once. Whether only the channel is refused is the Group's to say; without its answer it stays hidden.
+            if (current()) {
+              set({ view: null, panel: null })
+              chat?.forgotten({ groupId, channelId: channel.channelId })
+            }
+            channelRefused = await reading.then(
+              () => true,
+              (failed) => {
+                if (lostAccess(codeOf(failed))) throw failed
+                return false
+              }
+            )
           }
           throw error
         })
@@ -1573,7 +1588,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async reread() {
       const { view, target } = get()
       if (!view || !api?.online()) return get().refresh()
-      set({ refreshing: true, listError: null })
+      set({ refreshing: true, listError: null, channelRetrying: !!get().channelError })
       await readOver(target)
     },
     resumeOwed(word) {

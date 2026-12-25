@@ -758,6 +758,38 @@ it('says why a Group cannot be opened when it was never read here, and opens it 
   expect(state().view?.channel.isGeneral).toBe(true)
 })
 
+it('hides a refused channel before the Group answers, and keeps it hidden when the Group does not', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const group = Promise.withResolvers<never>()
+  api['groups.info'] = () => group.promise
+  api['groups.channels.info'] = async () => {
+    throw { code: 'access_denied' }
+  }
+  const reading = state().reread()
+  await vi.waitFor(() => expect(state().view).toBeNull())
+  group.reject({ code: 'timeout' })
+  await reading
+  refusedInPlace()
+})
+
+it('is ready for the next edit once the newest read is done, also while an older one hangs', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const info = api['groups.info']
+  api['groups.info'] = vi.fn(() => new Promise<never>(() => {}))
+  const saving = state().save(state().view!, { kind: 'mute', muted: true })
+  await vi.waitFor(() => expect(api['groups.info']).toHaveBeenCalled())
+  api['groups.info'] = info
+  await state().reread()
+  await saving
+  expect(state()).toMatchObject({ busy: false, view: { channel: { muted: true } } })
+})
+
 it('shows the newest details when an older read of a change answers last, and stays busy until then', async () => {
   const api = atlas()
   state().activate('p')

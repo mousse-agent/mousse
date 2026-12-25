@@ -432,7 +432,7 @@ export function GroupWorkspace() {
       error={error}
       channelError={channelError}
       channelRetrying={channelRetrying}
-      onRetry={() => void open(view.group.groupId, view.channel.channelId, panel)}
+      onRetry={() => void reread()}
       online={online}
       chat={chat}
       botLook={botLook}
