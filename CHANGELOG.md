@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
+- An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
+- An automation in a thread now runs in that thread's permission mode. One that opens a new thread each time keeps a mode you can change. One that was held to a stricter mode than its thread is paused once, so you decide.
 - What someone may do on your computer now goes with the person, not each device: no access, Read-only or Full. Devices you paired before are asked about once.
 - A bot is now either private, shown only on its own computer, or shown on all your devices and to people you give Full. You no longer pick devices for each bot. One kept to its own computer stays private.
 - A message someone else sent, or you sent from another device, now says who it is from, also when it joined a running reply and in threads on another computer.

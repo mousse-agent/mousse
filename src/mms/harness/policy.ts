@@ -35,14 +35,6 @@ export function botControlLevel(caps: Partial<Pick<HarnessCaps, 'botControl'>>):
   return caps.botControl ?? 'none'
 }
 
-/**
- * Whether the agent has an auto mode of its own that a thread set to Auto runs in. Caps without the key
- * read as `false`: the thread then runs as Auto-accept edits.
- */
-export function autoPermissionModeAvailable(caps: Partial<Pick<HarnessCaps, 'autoPermissionMode'>>): boolean {
-  return caps.autoPermissionMode === true
-}
-
 /** Whether turn and cost budgets hold on the instance. Caps without the key read as `unsupported`. */
 export function budgetsLevel(caps: Partial<Pick<HarnessCaps, 'budgets'>>): HarnessCaps['budgets'] {
   return caps.budgets ?? 'unsupported'

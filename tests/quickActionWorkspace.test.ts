@@ -226,7 +226,7 @@ describe('a quick action in a chat that runs on another computer', () => {
     const mousse = stubMousse(created, 'full')
     const applyModel = vi.fn(async (_id: string, _model: typeof opus) => ({ ok: false, code: 'thread_settings_changed', message: 'refused', thread: existing }))
     const request = vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
-      ? { providers: [], defaultModel: null, permission: { defaultMode: 'full', limit: 'accept_edits' } }
+      ? { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits' } }
       : new Promise(() => undefined))
     const stubbed = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse
     stubbed.threads.applyModel = applyModel

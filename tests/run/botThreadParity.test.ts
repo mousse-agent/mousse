@@ -203,7 +203,8 @@ describe('a bot uses what a thread\'s agent can', () => {
         pause: vi.fn(),
         trigger: vi.fn(),
         wake: vi.fn(),
-        limits: () => ({ permissionCeiling: 'full' as const })
+        callerMode: () => 'full' as const,
+        threadMode: () => 'full' as const
       } as unknown as AgentScheduleHost
       return { schedules, jobs }
     }

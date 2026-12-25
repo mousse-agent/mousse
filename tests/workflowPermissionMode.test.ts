@@ -1,6 +1,6 @@
 /**
  * Workflows run under a permission mode (#338). A workflow started on a thread is held to that thread's mode; a
- * workflow job to the strictest of its mode, its ceiling and its thread's, so a thread or default loosened after the
+ * workflow job to its thread's, or to its own when it opens a thread for each run, so a default loosened after the
  * job was made never widens a run. The tests read the mode each run was held to from the run itself, and check that a
  * step that writes asks under Ask before changes and runs under Auto-accept edits.
  */
@@ -84,7 +84,7 @@ async function fixture() {
     services.threads.updateThreadMeta(created.id, { permissionMode: mode })
     return created.id
   }
-  /** Made as the page makes it: the ceiling is the mode the person holds now (the thread's, else the default). */
+  /** Made as the page makes it. */
   const createJob = async (input: Record<string, unknown>) =>
     (await rpc.request<{ job: ScheduledJob }>('scheduled.create', { input: { name: 'Workflow job', schedule: { kind: 'interval', minutes: 60 }, ...input } })).job
   /** The workflow run a job's occurrence started, once the occurrence was recorded. */

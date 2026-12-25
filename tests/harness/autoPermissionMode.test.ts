@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLAUDE_CODE_CAPS, claudeCodeCaps } from '../../src/mms/harness/drivers/claudeCode'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS } from '../../src/mms/harness/drivers/codex'
-import { autoPermissionModeAvailable, checkPermissionMode } from '../../src/mms/harness/policy'
+import { checkPermissionMode } from '../../src/mms/harness/policy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
@@ -94,7 +94,6 @@ describe('Auto on the shared permission model', () => {
   })
 
   it('refuses at dispatch a binding recorded in Auto on an instance without an auto mode', () => {
-    expect(autoPermissionModeAvailable({})).toBe(false)
     expect(checkPermissionMode(caps({ autoPermissionMode: true }), { permissionMode: 'auto' }, 'Claude Code')).toEqual({ ok: true })
     expect(checkPermissionMode(caps({ autoPermissionMode: false }), { permissionMode: 'auto' }, 'Claude Code', 'claude'))
       .toMatchObject({ ok: false, error: { code: 'permission_mode_unenforceable', instanceId: 'claude', supportedModes: ['ask', 'accept_edits', 'full'] } })
@@ -188,9 +187,7 @@ describe('the gateway with Auto', () => {
     const { harness, resolved } = fixture()
     const modes: Array<PermissionMode | undefined> = []
     for (const instanceId of ['claude', 'codex', 'claude'] as const) {
-      const preview = harness.previewPermissionMode(resolved(instanceId), 'auto')
       const binding = await harness.bind(resolved(instanceId), { mode: 'agent', permissionMode: 'auto' })
-      expect(preview.mode).toBe(binding.policy.permissionMode)
       modes.push(binding.policy.permissionMode)
     }
     expect(modes).toEqual(['auto', 'ask', 'auto'])

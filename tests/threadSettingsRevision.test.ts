@@ -77,7 +77,7 @@ describe('a send bound to what was shown (expect)', () => {
     return vi.spyOn(mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [] } as never)
   }
 
-  it('runs on the shown model and at most the shown mode, never queues, and refuses anything changed', async () => {
+  it('runs on the shown model in the shown mode, never queues, and refuses anything changed', async () => {
     const thread = await projectThread()
     const set = (await call('threads.setModel', { threadId: thread.id, model: sonnet })).thread
     const withMode = start(thread, 'ask')
@@ -85,7 +85,8 @@ describe('a send bound to what was shown (expect)', () => {
     const expect_ = { permissionMode: 'ask', model: { instanceId: 'claude', llmProvider: set.modelOverride!.llmProvider, model: 'sonnet' }, settingsRevision: withMode.settingsRevision }
     await call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: expect_ })
     expect(turns).toHaveBeenCalledTimes(1)
-    expect(turns.mock.calls[0]![2]).toMatchObject({ permissionMode: 'ask', refuseQueue: true, modelOverride: expect.objectContaining({ instanceId: 'claude', model: 'sonnet' }) })
+    expect(turns.mock.calls[0]![2]).toMatchObject({ refuseQueue: true, modelOverride: expect.objectContaining({ instanceId: 'claude', model: 'sonnet' }) })
+    expect(turns.mock.calls[0]![2]).not.toHaveProperty('permissionMode')
 
     // Each difference is refused before a turn is asked for: the mode, the model, the revision (ABA included).
     await expect(call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { ...expect_, permissionMode: 'full' } })).rejects.toMatchObject({ code: 'thread_settings_changed', details: { permissionMode: 'ask' } })

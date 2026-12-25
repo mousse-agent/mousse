@@ -440,7 +440,7 @@ describe('a usage limit pauses the run', () => {
       const first = await d.orch.send('Do the work', false, { starter: 'local', threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
       await waitFor(() => pi.turns.length === 1, 'the first turn')
       // The live turn takes the steer into its pending text; the limit ends the turn before it is read.
-      expect(d.orch.steerThread(thread.id, 'also check the logs', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
+      expect(d.orch.steerThread(thread.id, 'also check the logs', undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       gate.release()
       await waitFor(() => d.engine.getRun(first.runId!)!.status === 'paused', 'the pause')
       await new Promise((resolve) => setTimeout(resolve, 300))
@@ -560,7 +560,7 @@ describe('a usage limit pauses the run', () => {
   })
 
   describe('the continuation', () => {
-    it('keeps the mode of the run it continues, whatever the thread is set to by then', async () => {
+    it('keeps the chat mode of the run it continues, and runs in its thread\'s permission mode', async () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const thread = d.store.createThread('Planning')
@@ -569,17 +569,14 @@ describe('a usage limit pauses the run', () => {
       const first = await d.orch.send({ content: 'Build it', mode: 'build' }, false, { starter: 'local', threadId: thread.id, clientRequestId: 'build-1' })
       const pausedRun = d.engine.getRun(first.runId!)!
       expect(pausedRun.status).toBe('paused')
-      const mode = d.orch.runPermissionMode(pausedRun.runId)
-
-      // The thread is loosened while the run waits.
-      d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
       await d.orch.resumePausedRun(pausedRun.runId)
       await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
 
       const continued = runsOf(d, thread.id)[1]
       const [start] = effectsOf(d, continued.runId, 'turn.start')
-      expect(start.payload).toMatchObject({ input: { mode: 'build' }, permissionMode: mode })
-      expect(d.orch.runPermissionMode(continued.runId)).toBe(mode)
+      expect(start.payload).toMatchObject({ input: { mode: 'build' } })
+      expect(start.payload).not.toHaveProperty('permissionMode')
+      expect(d.orch.runPermissionMode(continued.runId)).toBe('ask')
     })
   })
 

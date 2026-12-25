@@ -75,7 +75,7 @@ class FakeComputer implements RemoteComputersPort {
     if (this.refuse[method]) throw new DomainRpcError(this.refuse[method], `Studio Mac refused ${method}.`)
     switch (method) {
       case 'threads.create':
-        return { thread: { id: `far-thread-${++this.threads}`, permissionMode: params.permissionMode } }
+        return { thread: { id: `far-thread-${++this.threads}`, permissionMode: (params[ROUTED_AGENT_KEY] as { mode?: PermissionMode } | undefined)?.mode } }
       case 'composer.options':
         return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits' } }
       case 'threads.archive':
@@ -143,7 +143,7 @@ describe('remote subagents (issue #469)', () => {
     }
     await say('go')
     expect(out.started).toMatchObject({ title: 'Mac tester', computer: 'Studio Mac' })
-    expect(mac.calls.find((call) => call.method === 'threads.create')!.params.permissionMode).toBe(mode)
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params[ROUTED_AGENT_KEY]).toMatchObject({ mode })
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
   })

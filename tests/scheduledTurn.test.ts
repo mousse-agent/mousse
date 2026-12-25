@@ -12,11 +12,11 @@ import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mm
 import type { HarnessDriver } from '../src/mms/harness/driver'
 import { adapterDriver } from '../src/mms/run/testkit/harness'
 import { Reconciler } from '../src/mms/run/Reconciler'
-import { jobPermissionRequest } from '../src/mms/scheduled/jobPermission'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
+import type { PermissionMode } from '../src/shared/permissionMode'
 import type { ScheduledJob, ScheduledJobRunRecord } from '../src/shared/types'
 import { gitFoundationFixture } from './fixtures/gitFoundation'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../src/mms/harness/drivers/claudeCode/adapter'
@@ -30,7 +30,7 @@ const PAST = '2026-01-01T00:00:00.000Z'
 const DEAD_OWNER = { pid: 2_147_000_090, processInstanceId: 'dead-daemon' }
 /**
  * A scheduled run's thread works on the project's own checkout unless its job asks for a new worktree
- * (`runIsolatedScheduledJob`). The cases about the level, mode and ceiling a run gets are not about the
+ * (`runIsolatedScheduledJob`). The cases about the mode a run gets are not about the
  * checkout, so their threads are bound to it and skip provisioning an owned worktree each.
  */
 const ON_PRIMARY = { workspaceBinding: { policy: 'primary' as const } }
@@ -74,12 +74,7 @@ describe('scheduled jobs run as turns', () => {
     jobs.setRunProbe(daemon.orch.scheduledRunProbe())
     const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => daemon.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, daemon.store, daemon.projects)
     daemon.orch.setScheduledHooks({
-      onOccurrenceSettled: (event) => service.occurrenceSettled(event),
-      // As a profile wires it: a run takes the mode its job holds when it starts.
-      currentPermissionRequest: (jobId) => {
-        const job = jobs.getJob(jobId)
-        return job ? jobPermissionRequest(job) : undefined
-      }
+      onOccurrenceSettled: (event) => service.occurrenceSettled(event)
     })
     // The rest of boot recovery that a profile runs after the engine's own (the fixture runs the engine's).
     if (options.recover) {
@@ -143,7 +138,6 @@ describe('scheduled jobs run as turns', () => {
       selection: job.selection,
       mode: job.mode,
       permissionMode: job.permissionMode,
-      permissionCeiling: job.permissionCeiling,
       workspace: job.workspace,
       claim: {},
       onThreadChosen: (threadId) => { w.jobs.markClaimThread(job.id, claim.token, threadId) },
@@ -508,7 +502,7 @@ describe('scheduled jobs run as turns', () => {
 
     it('keeps the mode of the job for an occurrence that was admitted but not started when the daemon died', async () => {
       const first = boot([piAdapter(() => 'unused')], { start: false })
-      const { job, claimed } = jobOn(first, { permissionMode: 'ask', permissionCeiling: 'full' })
+      const { job, claimed } = jobOn(first, { permissionMode: 'ask' })
       holdNextStart(first)
       void startByHand(first, claimed).catch(() => undefined)
       await waitFor(() => first.engine.store.listNonTerminalRuns().some((run) => first.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start')), 'the turn.start effect')
@@ -709,166 +703,66 @@ describe('scheduled jobs run as turns', () => {
     })
   })
 
-  describe('a job\'s permission mode and ceiling', () => {
+  describe('the permission mode of a job\'s runs', () => {
     const modeOf = (w: World, record: ScheduledJobRunRecord) => w.engine.bindingForRun(record.runId!)?.policy.permissionMode
-    const setProfileDefault = (w: World, mode: 'ask' | 'accept_edits' | 'full') => {
-      ;(w.orch as any).settingsStore.get().permissions.defaultMode = mode
-    }
-    const threadIn = (w: World, mode: 'ask' | 'accept_edits' | 'full') => {
+    const threadIn = (w: World, mode: PermissionMode) => {
       const project = projectOf(w)
       const thread = w.store.createThread('Target', project.id, project.path, ON_PRIMARY)
       w.store.updateThreadMeta(thread.id, { permissionMode: mode })
-      return { project, thread }
-    }
-    /** A thread whose person-started turn waits for the returned gate, so a scheduled occurrence queues behind it. */
-    const holdThread = async (w: World, pi: ScriptedAdapter, mode: 'ask' | 'accept_edits' | 'full') => {
-      const { project, thread } = threadIn(w, mode)
       w.orch.setThreadModelOverride(thread.id, PI)
-      await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
-      await waitFor(() => pi.turns.length === 1, 'the busy turn')
       return { project, thread }
     }
-    const holdingAdapter = (release: { promise: Promise<void> }) => piAdapter(async (input) => {
-      if (input.prompt.includes('hold')) await release.promise
-      return `pi: ${input.prompt}`
-    })
 
-    it('runs a strict job on a wider thread strictly, and a wider job on a strict thread strictly', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      const wide = threadIn(w, 'full')
-      const strict = threadIn(w, 'ask')
-      const strictJob = addJob(w, { name: 'Strict job', threadId: wide.thread.id, projectId: wide.project.id, permissionMode: 'ask', permissionCeiling: 'full' })
-      const wideJob = addJob(w, { name: 'Wide job', threadId: strict.thread.id, projectId: strict.project.id, permissionMode: 'full', permissionCeiling: 'full' })
+    it.each(['ask', 'full'] as const)('a job in a thread runs in the thread\'s mode (%s), and keeps none of its own', async (mode) => {
+      const w = boot([piAdapter(() => 'pi')])
+      const { project, thread } = threadIn(w, mode)
+      const job = addJob(w, { threadId: thread.id, projectId: project.id, permissionMode: 'accept_edits' })
+      expect(w.jobs.getJob(job.id)?.permissionMode).toBeUndefined()
 
-      await runNow(w, strictJob)
-      const strictRecord = await finished(w, strictJob.id)
-      await runNow(w, wideJob)
-      const wideRecord = await finished(w, wideJob.id)
-
-      expect(modeOf(w, strictRecord)).toBe('ask')
-      expect(modeOf(w, wideRecord)).toBe('ask')
-      // The record shows the mode the run enforced.
-      expect(strictRecord.permissionMode).toBe('ask')
-      expect(wideRecord.permissionMode).toBe('ask')
-      // The job never changes its thread's own mode.
-      expect(w.store.getThread(wide.thread.id)?.permissionMode).toBe('full')
-    })
-
-    it('caps a job with no mode of its own at its ceiling, on a bound thread and on a per-run thread, and never grants more than the thread or profile', async () => {
-      const pi = piAdapter(() => 'pi')
-      const w = boot([pi])
-      setProfileDefault(w, 'accept_edits')
-      const wide = threadIn(w, 'full')
-      const bound = addJob(w, { name: 'Bound', threadId: wide.thread.id, projectId: wide.project.id, permissionCeiling: 'ask' })
-      const perRun = addJob(w, { name: 'Per run', projectId: wide.project.id, permissionCeiling: 'ask' })
-      // A ceiling is a limit, not a grant: a wide ceiling still follows the thread (or the profile default).
-      const wideBound = addJob(w, { name: 'Wide bound', threadId: threadIn(w, 'ask').thread.id, projectId: wide.project.id, permissionCeiling: 'full' })
-      const widePerRun = addJob(w, { name: 'Wide per run', projectId: wide.project.id, permissionCeiling: 'full' })
-
-      const records: Record<string, ScheduledJobRunRecord> = {}
-      for (const job of [bound, perRun, wideBound, widePerRun]) {
-        await runNow(w, job)
-        records[job.name] = await finished(w, job.id)
-      }
-
-      expect(modeOf(w, records.Bound)).toBe('ask')
-      expect(modeOf(w, records['Per run'])).toBe('ask')
-      expect(modeOf(w, records['Wide bound'])).toBe('ask')
-      expect(modeOf(w, records['Wide per run'])).toBe('accept_edits')
-    })
-
-    it.each([
-      ['tightened', 'full', 'ask', 'ask'],
-      ['widened', 'ask', 'full', 'ask']
-    ] as const)('runs a queued occurrence in the stricter of the mode it was admitted with and the mode of the job now: job %s while it waited', async (_label, admittedWith, editedTo, expected) => {
-      const release = gate()
-      const pi = holdingAdapter(release)
-      const w = boot([pi])
-      const { project, thread } = await holdThread(w, pi, 'full')
-      const job = addJob(w, { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, permissionMode: admittedWith, permissionCeiling: 'full' })
-      makeDue(w, job)
-      await w.tick()
-      await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
-      expect(w.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: admittedWith })
-
-      // The job is edited while its occurrence waits. The run has not started, so it takes the narrower of the two.
-      w.jobs.updateJob(job.id, { permissionMode: editedTo })
-      release.resolve()
+      await runNow(w, job)
       const record = await finished(w, job.id)
 
-      expect(modeOf(w, record)).toBe(expected)
-      expect(record.permissionMode).toBe(expected)
+      expect(modeOf(w, record)).toBe(mode)
+      expect(record.permissionMode).toBe(mode)
+      expect(w.store.getThread(thread.id)?.permissionMode).toBe(mode)
     })
 
-    it('keeps a queued strict occurrence strict across a restart', async () => {
-      const first = boot([piAdapter(() => 'unused')], { start: false })
-      const { project, thread } = threadIn(first, 'full')
-      first.orch.setThreadModelOverride(thread.id, PI)
-      const job = addJob(first, { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval', minutes: 10 }, permissionMode: 'ask', permissionCeiling: 'full' })
-      makeDue(first, job)
-      const [claimed] = first.jobs.claimDueJobs()
-      // The state a crash leaves for an occurrence that was admitted and waiting behind a busy thread: its run is
-      // recorded on the claim and its item, carrying the job's mode, is in the durable queue.
-      const { token, occurrenceKey } = claimed.runClaim!
-      first.jobs.markClaimThread(job.id, token, thread.id)
-      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `schedule:${job.id}:${occurrenceKey}`, source: 'schedule' })
-      if (sent.status !== 'accepted') throw new Error('send rejected')
-      first.jobs.markOccurrenceAdmitted(job.id, token, sent.runId)
-      first.orch.enqueueForThread(thread.id, { content: job.prompt, mode: 'agent' }, {
-        starter: 'local',
-        source: 'schedule',
-        runId: sent.runId,
-        permissionMode: 'ask',
-        origin: { kind: 'schedule', jobId: job.id, occurrenceKey, jobName: job.name }
-      })
-      expect(first.engine.queue.list(thread.id)[0]).toMatchObject({ permissionMode: 'ask', runId: sent.runId })
-      killOwner(first, job.id)
-      await first.crash()
+    it('a job that opens a thread for each run gives each its own mode as it is then; an earlier run\'s thread keeps the old one', async () => {
+      const w = boot([piAdapter(() => 'pi')])
+      const job = addJob(w, { projectId: projectOf(w).id, permissionMode: 'ask' })
+      await runNow(w, job)
+      const first = await finished(w, job.id)
+      w.jobs.updateJob(job.id, { permissionMode: 'full' })
+      await runNow(w, w.jobs.getJob(job.id)!)
+      await waitFor(() => w.jobs.getJob(job.id)!.runHistory!.length === 2, 'the second run')
+      const second = await finished(w, job.id)
 
-      const pi = piAdapter((input) => `after restart: ${input.prompt}`)
-      const second = boot([pi], { pid: 2, recover: true })
-      // The restarted daemon drains the thread's saved queue, as a profile does at start.
-      second.orch.recoverAndDrainPendingQueues()
-      const record = await finished(second, job.id)
-
-      expect(record).toMatchObject({ status: 'ok', runId: sent.runId })
-      expect(modeOf(second, record)).toBe('ask')
-      expect(record.permissionMode).toBe('ask')
-      expect(pi.turns).toHaveLength(1)
+      expect([modeOf(w, first), modeOf(w, second)]).toEqual(['ask', 'full'])
+      expect(w.store.getThread(first.threadId!)?.permissionMode).toBe('ask')
+      expect(w.store.getThread(second.threadId!)?.permissionMode).toBe('full')
     })
-  })
 
-  describe('jobs an agent created run no wider than the agent that made them', () => {
-    const mode = (w: World, runId: string | undefined) => w.engine.bindingForRun(runId!)?.policy.permissionMode
-
-    it('holds queued and immediate scheduled turns to the creator’s ceiling', async () => {
+    it('an occurrence that waits in a busy thread\'s queue carries no mode and runs in the thread\'s', async () => {
       const release = gate()
       const pi = piAdapter(async (input) => {
         if (input.prompt.includes('hold')) await release.promise
         return 'pi'
       })
       const w = boot([pi])
-      const project = projectOf(w)
-      const thread = w.store.createThread('Wide', project.id, project.path, ON_PRIMARY)
-      w.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
-      const busy = await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
-      await waitFor(() => pi.turns.some((turn) => turn.prompt.includes('hold')), 'the busy turn')
-      const creator = { threadId: w.store.createThread('Creator', project.id, project.path, ON_PRIMARY).id }
-      const job = addJob(w, { name: 'Queued', threadId: thread.id, projectId: project.id, permissionCeiling: 'accept_edits', createdBy: creator })
-      await runNow(w, job)
+      const { project, thread } = threadIn(w, 'full')
+      await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
+      await waitFor(() => pi.turns.length === 1, 'the busy turn')
+      const job = addJob(w, { threadId: thread.id, projectId: project.id, schedule: { kind: 'interval', minutes: 10 } })
+      makeDue(w, job)
+      await w.tick()
       await waitFor(() => w.jobs.getJob(job.id)?.pendingOccurrence?.state === 'queued', 'the queued occurrence')
+      expect(w.engine.queue.list(thread.id)[0]).not.toHaveProperty('permissionMode')
       release.resolve()
-      const record = await finished(w, job.id)
-      await waitFor(() => w.engine.getRun(busy.runId!)?.status === 'completed', 'the person\'s turn')
-      expect(mode(w, record.runId)).toBe('accept_edits')
-      expect(mode(w, busy.runId)).toBe('full')
-
-      const direct = addJob(w, { name: 'Direct', threadId: thread.id, projectId: project.id, permissionCeiling: 'ask', createdBy: creator })
-      await runNow(w, direct)
-      expect(mode(w, (await finished(w, direct.id)).runId)).toBe('ask')
+      expect(modeOf(w, await finished(w, job.id))).toBe('full')
     })
+  })
 
+  describe('jobs an agent makes', () => {
     describe('what the owner records for a job an agent makes', () => {
       const wireJobs = (w: World) => {
         w.orch.setScheduledJobs({
@@ -882,13 +776,13 @@ describe('scheduled jobs run as turns', () => {
           trigger: (id, starter) => w.jobs.triggerJob(id, starter),
           wake: () => undefined
         } as never)
-        return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.limits({ threadId, runId })
+        return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.callerMode({ threadId, runId })
       }
 
-      it('a run that cannot be read records the narrowest', async () => {
+      it('a run that cannot be read counts as Ask', async () => {
         const w = boot([piAdapter(() => 'pi')])
-        const limits = wireJobs(w)
-        expect(limits('no-thread', 'no-run')).toEqual({ permissionCeiling: 'ask' })
+        const callerMode = wireJobs(w)
+        expect(callerMode('no-thread', 'no-run')).toBe('ask')
       })
     })
   })

@@ -587,7 +587,7 @@ describe('remote composer methods on a real profile', () => {
 
     // 1. Live notice steer (carried + subagentNotice)
     session.activeTurn = { runId: run.runId, abort: new AbortController(), inputClosed: false } as unknown as typeof session.activeTurn
-    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId }, undefined, undefined, { starter: 'local' })).toBe(true)
+    expect(mms.orchestrator.steerThread(thread.id, '<mousse_notice>live steer</mousse_notice>', undefined, { inboxIds: [inboxRow.inboxId], effectId: effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     session.activeTurn = null
 
     // 2. Late notice steer
@@ -598,7 +598,7 @@ describe('remote composer methods on a real profile', () => {
       thread.id,
       '<mousse_notice>late notice</mousse_notice>',
       { inboxIds: [lateRow.inboxId], effectId: lateEffect.effectId },
-      undefined, undefined, undefined, undefined, { starter: 'local' }
+      undefined, undefined, undefined, { starter: 'local' }
     )
 
     // 3. Settle notice

@@ -37,18 +37,18 @@ describe('ScheduledJobStore', () => {
     rmSync(tempHome, { recursive: true, force: true })
   })
 
-  it('keeps who created a job, the creating call\'s key and the limits its runs carry through a reload', () => {
+  it('keeps who created a job, the creating call\'s key and the mode of its runs through a reload', () => {
     const job = store.createJob({
       name: 'By an agent',
       prompt: 'Report',
       schedule: { kind: 'manual' },
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
-      permissionCeiling: 'ask'
+      permissionMode: 'ask'
     })
     const reloaded = new ScheduledJobStore(MousseConfigStore.loadProfile(tempHome)).getJob(job.id)
     expect(reloaded).toMatchObject({
       createdBy: { threadId: 'agent-thread', runId: 'run-1', requestId: 'schedule_create:agent-thread:req-1' },
-      permissionCeiling: 'ask'
+      permissionMode: 'ask'
     })
   })
 
@@ -901,12 +901,12 @@ describe('ScheduledJobService concurrency and occurrences', () => {
 
   describe('Keep on a job an agent created', () => {
     it('removes only its end, starts an ended one again on its schedule, and is refused on a person\'s job', () => {
-      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString(), permissionCeiling: 'ask' })
+      const ended = due('Ended', { createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() - 1000).toISOString(), permissionMode: 'ask' })
       store.claimDueJobs()
       expect(store.getJob(ended.id)).toMatchObject({ state: 'completed' })
       const kept = store.keepJob(ended.id)!
       expect(kept.expiresAt).toBeUndefined()
-      expect(kept).toMatchObject({ state: 'scheduled', permissionCeiling: 'ask', schedule: ended.schedule, createdBy: { threadId: 'agent-thread' } })
+      expect(kept).toMatchObject({ state: 'scheduled', permissionMode: 'ask', schedule: ended.schedule, createdBy: { threadId: 'agent-thread' } })
       const person = due('Person made')
       expect(() => store.keepJob(person.id)).toThrow(/Only an automation an agent added/)
     })
@@ -946,17 +946,17 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     })
   })
 
-  it('hands a job\'s permission ceiling and name to the run, so the run is bound by them', async () => {
+  it('hands the mode of the threads a job opens, and its name, to the run', async () => {
     const ingresses: Array<Record<string, unknown>> = []
-    const job = due('Capped', { createdBy: { threadId: 'agent-thread' }, permissionCeiling: 'accept_edits' })
+    const job = due('Capped', { createdBy: { threadId: 'agent-thread' }, permissionMode: 'accept_edits' })
     serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } }).start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
-    expect(ingresses[0]).toMatchObject({ permissionCeiling: 'accept_edits', jobName: 'Capped' })
+    expect(ingresses[0]).toMatchObject({ permissionMode: 'accept_edits', jobName: 'Capped' })
   })
 
   // Saved by an earlier version, with a limit of the device it was made from.
   it('a job saved with a device\'s limit is paused once with a note, without the limit; resumed, it runs in its own mode', async () => {
-    const held = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full' })
+    const held = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionMode: 'full' })
     const bots = due('Bot\'s', { bot: { botId: 'b1', scheduleId: 's1', createdBy: 'bot' } })
     const off = due('Off already', {})
     const plain = due('Plain', {})
@@ -976,7 +976,7 @@ describe('ScheduledJobService concurrency and occurrences', () => {
 
     store.resumeJob(held.id, 'local')
     expect(store.dropDeviceLimits()).toBe(0)
-    expect(store.getJob(held.id)).toMatchObject({ enabled: true, starter: 'local', permissionCeiling: 'full' })
+    expect(store.getJob(held.id)).toMatchObject({ enabled: true, starter: 'local', permissionMode: 'full' })
   })
 })
 

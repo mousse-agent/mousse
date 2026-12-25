@@ -1208,7 +1208,7 @@ export interface RoutedRefusal {
 
 /**
  * What every routed row answers. A refusal (`thread_not_found`, `queue_conflict`,
- * `permission_mode_above_ceiling`...) is a completed `{ ok: false }`, never `outcome_uncertain`: the
+ * `ceiling_exceeded`...) is a completed `{ ok: false }`, never `outcome_uncertain`: the
  * caller rethrows it as the same error a local call would have raised. Only a crash after the
  * handler started leaves the outcome unknown.
  */

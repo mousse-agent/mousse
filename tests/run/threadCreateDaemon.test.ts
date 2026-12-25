@@ -218,7 +218,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
       expect(w.d.store.getThread(seen.fromDefault.threadId)).toMatchObject({ name: 'New Thread', createdByThreadId: w.parent.id, firstSendPending: true })
       // The person loosens the default: the launched threads, their later turns and their forks keep the creator's mode.
       ;(w.d.orch as unknown as { settingsStore: { get(): { permissions: { defaultMode: string } } } }).settingsStore.get().permissions.defaultMode = 'full'
-      for (const result of Object.values(seen)) expect(w.d.orch.requestedPermissionMode(result.threadId)).toBe(result.permissionMode)
+      for (const result of Object.values(seen)) expect(w.d.orch.threadPermissionMode(result.threadId)).toBe(result.permissionMode)
     })
 
     it('the first turn runs where the result says: in a worktree on a Git project, in the project folder on any other', async () => {

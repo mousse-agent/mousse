@@ -172,11 +172,13 @@ describe('work an agent sends a thread that is writing a reply on another comput
     expect(owner.prompts).toHaveLength(1)
   }, 60_000)
 
-  it('never joins a reply looser than its own mode', async () => {
+  it('gives no work to a thread there in a looser mode: that computer refuses the message, the note and the queued one', async () => {
     const w = await working({ mode: 'ask', reply: 'accept_edits' })
-    const sent = await w.send({ content: 'do more' })
-    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'ceiling_exceeded' })
-    await ranNext(w, sent, 'ask')
+    for (const args of [{ content: 'do more' }, { content: 'do more', queue: true }, { content: 'use v2', intent: 'note', runId: w.reply }])
+      await expect(w.send(args)).rejects.toThrow('That thread may do more than this one.')
+    expect(t.owner.runEngine.queue.list(w.far)).toEqual([])
+    expect(t.owner.runEngine.listRuns(w.far).map((run) => run.runId)).toEqual([w.reply])
+    owner.release()
   }, 60_000)
 
   it('never joins a reply somebody else started there: work runs as a turn of its own, a note is refused', async () => {

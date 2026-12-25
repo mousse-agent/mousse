@@ -533,11 +533,12 @@ export class AutomationDrafts {
       updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.starter, { ownerBegan: editor.ownerBegan })
     } else if ('threadId' in editor && (changes.length || resume)) {
       const patch: Partial<ScheduledJob> = { starter: editor.starter }
+      let makesThread = false
       if (changes.length) {
         const { job: next, problems, reuseThread } = this.build(fields, job)
         if (problems.length) fail(problems.join(' '))
-        const threadId = reuseThread ? job.threadId ?? this.deps.reuseThread({ ...job, projectId: next.projectId }, next.name).id : next.threadId
-        Object.assign(patch, next, { threadId, ...(reuseThread ? { createThread: undefined } : {}) })
+        makesThread = reuseThread && !job.threadId
+        Object.assign(patch, next, { threadId: reuseThread ? job.threadId : next.threadId, ...(reuseThread ? { createThread: undefined } : {}) })
         // A queued PR event only authorizes the binding that received it.
         if (JSON.stringify(next.trigger?.threadEvent) !== JSON.stringify(job.trigger?.threadEvent)) patch.pendingEvent = undefined
         const scheduleChanged = JSON.stringify(next.schedule) !== JSON.stringify(job.schedule)
@@ -551,6 +552,7 @@ export class AutomationDrafts {
       // Taken out of its thread, it opens threads of its own from here on, in the agent's mode.
       if (opensThreads(next) && !opensThreads(job)) next.permissionMode = patch.permissionMode = held
       if (resume || changes.some((key) => key !== 'name')) this.assertMayGive(next, held)
+      if (makesThread) patch.threadId = this.deps.reuseThread(next, next.name).id
       updated = this.deps.update(job.id, patch)
     }
     if (!updated) fail(`No automation ${id}.`)

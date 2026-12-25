@@ -398,7 +398,6 @@ const TERMINAL_ENDS: Record<string, string> = {
 
 const REFUSALS: Record<string, string> = {
   thread_not_found: 'the thread was gone',
-  permission_mode_above_ceiling: 'above the permission mode it may use here',
   queue_conflict: 'the queue had changed',
   forbidden: 'not allowed',
   rate_limited: 'too many at once',

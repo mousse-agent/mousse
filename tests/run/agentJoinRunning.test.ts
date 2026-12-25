@@ -170,8 +170,11 @@ describe('work an agent sends a thread that is writing a reply', () => {
     }
     /** What `thread_send` answers the sender. Its turn may wait behind one a notice started. */
     const send = async (args: Json, opts?: { source?: string; clientRequestId?: string }): Promise<Json> => {
-      let answer: Json | undefined
-      await bossTurn(async (tool) => { answer = await tool('thread_send', { threadId: worker, ...args }) }, opts)
+      let answer: Promise<Json> | undefined
+      await bossTurn(async (tool) => {
+        answer = tool('thread_send', { threadId: worker, ...args })
+        await answer.catch(() => undefined)
+      }, opts)
       await waitFor(() => answer !== undefined, 'the answer of thread_send')
       return answer!
     }
@@ -295,10 +298,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
     expect(sent).toMatchObject({ delivery: 'presented', joinedRunId: reply })
     await settle()
     expect(w.notices()).toEqual([])
-    // Loosened meanwhile: handed back, the message still runs in its sender's mode at most.
-    w.d.store.updateThreadMeta(w.worker, { permissionMode: 'full' })
     await ranAsNextTurn(w, 'too late')
-    expect(w.d.engine.bindingForRun(String(sent.runId))!.policy.permissionMode).toBe('accept_edits')
     await waitFor(() => w.notices().length === 1, 'the notice')
     await settle()
     expect(w.notices()).toHaveLength(1)
@@ -335,15 +335,16 @@ describe('work an agent sends a thread that is writing a reply', () => {
       ['ask', 'accept_edits'],
       ['ask', 'full'],
       ['accept_edits', 'full']
-    ] as const)('from %s into a reply in %s: it waits, and its own turn runs in the sender\'s mode', async (boss, worker) => {
+    ] as const)('from %s to a thread in %s: refused, with nothing queued or sent, also as a note or behind the reply', async (boss, worker) => {
       const w = await world({ boss, worker })
       const reply = await w.working()
       expect(w.d.engine.bindingForRun(reply)!.policy.permissionMode).toBe(worker)
-      const sent = await w.send({ content: 'do more' })
-      expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'ceiling_exceeded', note: expect.stringContaining('looser permission mode') })
+      for (const args of [{ content: 'do more' }, { content: 'do more', queue: true }, { content: 'do more', intent: 'note', runId: reply }])
+        await expect(w.send(args)).rejects.toThrow('That thread may do more than this one.')
       await settle()
-      await ranAsNextTurn(w, 'do more')
-      expect(w.d.engine.bindingForRun(String(sent.runId))!.policy.permissionMode).toBe(boss)
+      expect(w.d.engine.queue.list(w.worker)).toEqual([])
+      expect(w.d.engine.listRuns(w.worker).map((run) => run.runId)).toEqual([reply])
+      expect(w.adapter.read).toEqual([])
     })
 
     it.each([

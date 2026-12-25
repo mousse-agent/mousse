@@ -41,12 +41,14 @@ describe('one owning computer per automation', () => {
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
   }, 60_000)
 
-  it('holds the job to the mode of its thread, or the profile\'s, as one made there', async () => {
-    expect((await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('Too wide', { permissionMode: 'full' }) }))).message).toMatch(/cannot run above/)
+  it('holds the mode of the threads a job opens, and none for a job in a thread', async () => {
+    const opens = await t.dispatch('scheduled.create', { node: t.node, input: manual('Opens threads', { permissionMode: 'full' }) })
+    expect(t.owner.scheduled.getJob(opens.job.id.split(':')[1])).toMatchObject({ permissionMode: 'full' })
     const thread = t.owner.threads.createThread('Full', undefined, undefined, { started: true })
     t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'full' })
-    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Full', { threadId: t.qualified(thread.id), permissionMode: 'full' }) })
-    expect(t.owner.scheduled.getJob(job.id.split(':')[1])).toMatchObject({ permissionMode: 'full', permissionCeiling: 'full' })
+    const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Full', { threadId: t.qualified(thread.id) }) })
+    expect(t.owner.scheduled.getJob(job.id.split(':')[1])).toEqual(expect.objectContaining({ threadId: thread.id, permissionMode: undefined }))
+    await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('Its own mode', { threadId: t.qualified(thread.id), permissionMode: 'ask' }) }))
   }, 60_000)
 
   it('is whoever\'s computer last made, reworded or resumed it; pausing it or turning it off leaves whose it is', async () => {
@@ -208,10 +210,10 @@ describe('Keep and Resend on another computer’s automation', () => {
     const weekly = { kind: 'cron', expr: '0 3 * * 1' }
     const past = new Date(Date.now() - 60_000).toISOString()
     const future = new Date(Date.now() + 86_400_000).toISOString()
-    const running = t.owner.scheduled.createJob({ name: 'Not ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: future, permissionMode: 'full', permissionCeiling: 'full' })
+    const running = t.owner.scheduled.createJob({ name: 'Not ended, full', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: future, permissionMode: 'full' })
     await t.dispatch('automations.keep', { jobId: t.qualified(running.id) })
     expect(t.owner.scheduled.getJob(running.id)?.expiresAt).toBeUndefined()
-    const within = t.owner.scheduled.createJob({ name: 'Ended, ask', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'ask', permissionCeiling: 'ask' })
+    const within = t.owner.scheduled.createJob({ name: 'Ended, ask', prompt: 'x', schedule: weekly, createdBy: { threadId: addedBy.id }, expiresAt: past, permissionMode: 'ask' })
     await t.dispatch('automations.keep', { jobId: t.qualified(within.id) })
     expect(t.owner.scheduled.getJob(within.id)).toMatchObject({ enabled: true })
     expect(t.owner.scheduled.getJob(within.id)?.expiresAt).toBeUndefined()

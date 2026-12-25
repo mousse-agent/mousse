@@ -157,7 +157,7 @@ export async function runScenario(name: string, adapterId: string): Promise<Scen
       const run = activeRun()
       cues += 1
       if (action.action === 'steer') {
-        const result = await orch.steerRun(run.runId, action.text ?? '', `scenario-steer-${cues}`, threadId, undefined, undefined, { starter: 'local' })
+        const result = await orch.steerRun(run.runId, action.text ?? '', `scenario-steer-${cues}`, threadId, undefined, { starter: 'local' })
         if (result.status !== 'accepted') throw new Error(`steer was ${result.status}`)
         await waitFor(() => effectSucceeded('turn.steer', run.runId), 'turn.steer')
       } else if (action.action === 'stop') {

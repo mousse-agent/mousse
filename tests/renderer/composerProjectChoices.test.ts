@@ -593,7 +593,7 @@ describe('a new chat on another computer gets its settings in the same send, or 
   }
 
   /** A new chat for that computer with nothing picked in it, and that computer's composer options. */
-  async function untouchedChatOnOtherComputer(options: { permission: { defaultMode: string; limit?: string }; models?: string[] }) {
+  async function untouchedChatOnOtherComputer(options: { permission: { defaultMode: string }; models?: string[] }) {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     useAppStore.setState({
       projects: [{ ...project(`${NODE}:repo`), node: NODE }],
@@ -624,18 +624,6 @@ describe('a new chat on another computer gets its settings in the same send, or 
     await send('Fix the parser')
     expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'full', model: { model: 'opus' } })
     expect(daemon.sentWith()?.[0]).toBe('full')
-  })
-
-  it('a remembered mode above what that computer lets this device use shows and runs in that limit', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } } })
-    const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask', limit: 'accept_edits' } })
-    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
-    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-permission-chip')!.click() })
-    expect([...document.querySelectorAll('.composer-permission-mode-name')].map((row) => row.textContent)).toEqual(['Ask before acting', 'Auto-accept edits'])
-    await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'accept_edits' })
-    expect(daemon.sentWith()?.[0]).toBe('accept_edits')
   })
 
   it('makes the chat there with the model and Ask in one step, and sends in Ask', async () => {

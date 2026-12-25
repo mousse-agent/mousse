@@ -167,7 +167,7 @@ A thread I opened by hand on somebody else's computer has no thread to ask, so i
 
 ### A turn runs in its thread's mode
 
-**The mode is chosen when a thread starts and stays.** To go on in another mode, fork the thread. Existing threads get the mode they have now written into them once, also those that follow the profile's default. A subagent or new thread gets the mode of the thread that makes it, or a stricter one it asks for. A schedule that opens a new thread each time holds the mode for those, and it can be edited there.
+**The mode is chosen when a thread starts and stays.** To go on in another mode, fork the thread. Existing threads get the mode they have now written into them once, also those that follow the profile's default. A subagent or new thread gets the mode of the thread that makes it. A schedule that opens a new thread each time holds the mode for those, and it can be edited there.
 
 Then two things still lower a turn quietly, and both become refusals:
 
