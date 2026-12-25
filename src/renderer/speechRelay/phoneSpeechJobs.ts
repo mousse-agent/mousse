@@ -76,7 +76,7 @@ export interface PhoneSpeechDeps {
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   /** `names`: the owner speaks, whose own vocabulary is used. */
-  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
+  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean, voice: boolean): Promise<ListeningDictation>
   /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given; `used` gets those written. */
   voiceNames?: {
     learned(): readonly DictationVocabularyTerm[]
@@ -475,7 +475,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true), job.params.voice === true ? deps.voiceNames : undefined)
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true, job.params.voice === true), job.params.voice === true ? deps.voiceNames : undefined)
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
