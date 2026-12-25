@@ -410,8 +410,8 @@ export function AddProviderDialog({
   const selected = choices.find((choice) => choice.key === selectedKey) ?? (step > 0 && picked?.key === selectedKey ? picked : null)
   /** The sign-in method of a model API: the one chosen in its step, else its first. */
   const apiMethod = selected?.kind === 'api' ? (selected.methods.find((entry) => entry === method) ?? selected.methods[0]!) : undefined
-  // Asked when the setup step opens: the computer says which config.toml each setup would read.
   const computer = useComputerSignIns(open ? choices.flatMap((choice) => (choice.kind === 'new' && !choice.target ? [choice.driver] : [])) : [])
+  // Asked when the setup step opens: the computer says which config.toml each setup would read.
   const setupFiles = useSetupFiles(open && step > 0 && selected?.kind === 'new' && selected.setups ? selected : undefined, label)
 
   const choose = (choice: AddChoice) => {
@@ -595,7 +595,7 @@ export function AddProviderDialog({
           Configure manually
         </button>
       )}
-      {/* Left of the main button, which so stays where it is when the computer's answer comes late. */}
+      {/* Left of the main button, so a late answer never moves that one. */}
       {offersComputer && (
         <button type="button" className="btn" disabled={busy !== null} onClick={() => addOnComputer(selected)}>
           Use this computer’s sign-in
