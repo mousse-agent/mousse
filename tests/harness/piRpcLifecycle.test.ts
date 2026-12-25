@@ -380,10 +380,10 @@ const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'n
 const gapStep = (runMs = 300) => ({ ...toolStep(runMs), endMs: 600 })
 
 /**
- * The thread's questions for a turn that asks before a command (Ask): `allowAfterMs` answers Allow that long after
- * asking; `deaf` neither answers nor lets a steer or a withdrawal end the question. A steer's answer rejects.
+ * The thread's questions for a turn that asks before a command (Ask): `allow` answers every open one with Allow;
+ * `deaf` neither answers nor lets a steer or a withdrawal end the question. A steer's answer rejects.
  */
-function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: boolean } = {}) {
+function asker(options: { deaf?: boolean; allowFirst?: boolean } = {}) {
   const asked: string[] = []
   const waiting = new Set<(answer: string | undefined) => void>()
   const permission: PermissionPrompter = {
@@ -397,11 +397,10 @@ function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: bo
       }
       waiting.add(answer)
       wait?.signal?.addEventListener('abort', () => answer(undefined), { once: true })
-      if (options.allowAfterMs !== undefined) setTimeout(() => answer('allow'), options.allowAfterMs)
     })
   }
   const bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' as const, permission }
-  return { bridge, asked }
+  return { bridge, asked, allow: () => [...waiting].forEach((answer) => answer('allow')) }
 }
 
 describe('Pi cuts in (stub Pi)', () => {
@@ -814,7 +813,7 @@ describe('Pi cuts in (stub Pi)', () => {
       const { engine, project } = setup()
       const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { text: 'removed' }], [{ text: 'answered' }]] })
       const t = turn(cwd, { permissionMode: 'ask' })
-      const ask = asker({ allowAfterMs: 1500 })
+      const ask = asker()
       t.host.bridge = ask.bridge
       const h = onHold(t)
       const pending = run(engine, t)
@@ -825,6 +824,7 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(promptsIn(cwd)).toEqual(['hi'])
       expect(commandsIn(cwd)).toEqual(['prompt'])
       // The person allows it on the card: the call runs, and the steer goes in after its result.
+      ask.allow()
       const result = await pending
       expect(result.aborted).toBeFalsy()
       expect(h.record.closed.get('call_1')).not.toMatch(/^Not run/)

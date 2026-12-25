@@ -190,7 +190,7 @@
     "security": "6f4539c345ae2836"
   },
   "devices.read": {
-    "version": 1,
+    "version": 2,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },

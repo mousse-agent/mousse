@@ -19,7 +19,10 @@ export function Uses({ view }: { view: DeviceView }) {
 
 /** The bots of the other computer that this one can use. */
 function Bots({ view }: { view: DeviceView }) {
+  const page = usePage()
   const bots = useBotsStore(useShallow((state) => state.bots.filter((bot) => bot.lives?.node === view.node)))
+  // Which of them another computer can use is between those two.
+  if (page.place.other) return null
   return (
     <Line label="Bots" title={`${view.name} decides which of its bots you can use`}>
       {bots.length ? <Faces bots={bots} /> : <b>None</b>}
@@ -34,14 +37,17 @@ const levelOf = (there: AccessThere): AccessLevelNow | undefined =>
 function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const page = usePage()
   const { name, node } = view
+  const { place } = page
+  const raise = there.kind === 'level' && page.can('netEngine.access.ask') ? there.raise : []
+  const lowers = there.kind === 'level' && page.can('netEngine.access.lower') ? there.lower : []
   const [picked, setPicked] = useState<{ node: string; level: AccessLevel }>()
   const asked = there.ask.state !== 'none' && (
-    <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={() => void page.act('netEngine.access.cancel', { node })} />
+    <Asked name={name} ask={there.ask} away={there.kind === 'offline'} onEnd={page.can('netEngine.access.cancel') ? () => void page.act('netEngine.access.cancel', { node }) : undefined} />
   )
   // What stands in the way of the pairing itself is said between the two cards.
   if (there.kind === 'unavailable' && there.why === 'link') return asked && <div className="dp-uses">{asked}</div>
   if (there.kind === 'unavailable')
-    return <Nothing words={`${name} added this computer over SSH. That lets it use this one, not the other way round.`}>{asked}</Nothing>
+    return <Nothing words={`${name} added ${place.name} over SSH. That lets it use ${place.other ? place.name : 'this one'}, not the other way round.`}>{asked}</Nothing>
   if (there.kind === 'off') return <Nothing words={`No other computer can work on ${name} now. That’s turned on there.`}>{asked}</Nothing>
 
   const level = levelOf(there)
@@ -59,11 +65,11 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
       params: { node, level: to }
     })
   }
-  const words = lowering ? undefined : there.ask.state === 'none' ? hint(name, there, level) : undefined
+  const words = lowering ? undefined : there.ask.state === 'none' ? hint(name, there, level, page.can('netEngine.access.ask')) : undefined
   return (
     <div className="dp-uses">
       <Line big={level === 'none'} label={level === 'none' ? 'No access' : 'Access'} title={level === 'none' ? undefined : `${name} decides this`}>
-        {there.kind === 'level' && there.ask.state !== 'waiting' && (there.raise.length > 0 || there.lower.length > 0) ? (
+        {there.kind === 'level' && there.ask.state !== 'waiting' && (raise.length > 0 || lowers.length > 0) ? (
           <Select<AccessLevelNow>
             size="small"
             align="end"
@@ -115,14 +121,14 @@ function options(name: string, there: Extract<AccessThere, { kind: 'level' }>): 
 }
 
 /** What to know about a level with no request open. */
-function hint(name: string, there: AccessThere, level: AccessLevelNow | undefined): string | undefined {
+function hint(name: string, there: AccessThere, level: AccessLevelNow | undefined, ask: boolean): string | undefined {
   if (there.kind === 'offline') return level === undefined ? `It shows once ${name} is connected.` : level === 'none' ? `${name} isn’t connected right now.` : undefined
-  if (there.kind !== 'level' || level !== 'none') return undefined
+  if (there.kind !== 'level' || level !== 'none' || !ask) return undefined
   return there.raise.length ? `Someone has to say yes on ${name}.` : `${name} can’t be asked right now.`
 }
 
 /** The request to that computer's owner: open, or how it ended until this owner has read it. */
-function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAsk, { state: 'none' }>; away: boolean; onEnd: () => void }) {
+function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAsk, { state: 'none' }>; away: boolean; onEnd?: () => void }) {
   const page = usePage()
   const level = `“${levelName(ask.level)}”`
   const words = {
@@ -135,9 +141,11 @@ function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAs
       <p className="dp-muted">
         {words[ask.state]}
       </p>
-      <TextButton title={ask.state === 'waiting' ? 'Takes the request back' : undefined} disabled={page.busy} onClick={onEnd}>
-        {ask.state === 'waiting' ? 'Cancel' : 'OK'}
-      </TextButton>
+      {onEnd && (
+        <TextButton title={ask.state === 'waiting' ? 'Takes the request back' : undefined} disabled={page.busy} onClick={onEnd}>
+          {ask.state === 'waiting' ? 'Cancel' : 'OK'}
+        </TextButton>
+      )}
     </div>
   )
 }
