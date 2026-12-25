@@ -64,24 +64,30 @@ interface Said {
   conversation: number
 }
 
-/** What was said in voice chat and is new, as it is sent: nothing typed, dictated or written by an agent. */
-const newlySaid = (conversations: readonly Conversation[], since: string, through: string): Said[] =>
-  conversations.flatMap(({ after, messages }, conversation) => messages.flatMap((message, index) =>
-    message.spoken && message.from === 'person' && isNew(message, after, since, through) ? [{ at: message.at, text: clip(message.text), index, conversation }] : []))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+/**
+ * The correction the person makes in a message, typed or said, to something said shortly before. Read on this computer
+ * only, so it looks back past what was read before: what it finds there is not sent.
+ */
+function correctionAt({ messages }: Conversation, index: number, since: string): Correction | undefined {
+  const message = messages[index]!
+  if (message.from !== 'person') return undefined
+  const said = messages.slice(Math.max(0, index - NEAR), index).filter((each) => each.spoken && each.from === 'person' && wasOn(each, since)).at(-1)
+  return said && correctionOf(message.text, said.text)
+}
 
 /**
- * The corrections the person made in what is new, typed or said, each to something said shortly before. Read on this
- * computer only, so it looks back past what was read before: what it finds there is not sent.
+ * What was said in voice chat and is new, as it is sent: nothing typed, dictated or written by an agent, and no
+ * correction that is understood here already.
  */
-function corrections({ after, messages }: Conversation, since: string, through: string): Correction[] {
-  return messages.flatMap((message, index) => {
-    if (message.from !== 'person' || !isNew(message, after, since, through)) return []
-    const said = messages.slice(Math.max(0, index - NEAR), index).filter((each) => each.spoken && wasOn(each, since)).at(-1)
-    const correction = said && correctionOf(message.text, said.text)
-    return correction ? [correction] : []
-  })
-}
+const newlySaid = (conversations: readonly Conversation[], since: string, through: string): Said[] =>
+  conversations.flatMap((each, conversation) => each.messages.flatMap((message, index) =>
+    message.spoken && message.from === 'person' && isNew(message, each.after, since, through) && !correctionAt(each, index, since)
+      ? [{ at: message.at, text: clip(message.text), index, conversation }]
+      : []))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+
+const corrections = (conversation: Conversation, since: string, through: string): Correction[] =>
+  conversation.messages.flatMap((message, index) => (isNew(message, conversation.after, since, through) ? (correctionAt(conversation, index, since) ?? []) : []))
 
 export interface LearningDay {
   /** What the model is sent. */
@@ -105,7 +111,7 @@ export function oneDay(conversations: readonly Conversation[], since: string, th
   for (const { at, text, index, conversation } of all) {
     if (at > reached) break
     // Only more than a day's worth at one instant can still be too long. It cannot be split, so it is cut.
-    const message = { id: `c${conversation}.${index}`, text: text.slice(0, left) }
+    const message = { id: '', text: text.slice(0, left) }
     left -= message.text.length
     const near = latest.get(conversation)
     const exchange = near && index - near.index <= NEAR ? near.exchange : { messages: [] }
@@ -114,7 +120,9 @@ export function oneDay(conversations: readonly Conversation[], since: string, th
     latest.set(conversation, { index, exchange })
   }
   // A message with none said near it shows nothing the model could point out, so it is not sent.
-  return { exchanges: exchanges.filter((exchange) => exchange.messages.length > 1), corrections: conversations.flatMap((conversation) => corrections(conversation, since, reached)), through: reached }
+  const sent = exchanges.filter((exchange) => exchange.messages.length > 1)
+  for (const [count, message] of sent.flatMap((exchange) => exchange.messages).entries()) message.id = String(count + 1)
+  return { exchanges: sent, corrections: conversations.flatMap((conversation) => corrections(conversation, since, reached)), through: reached }
 }
 
 export interface ConversationSources {

@@ -84,7 +84,7 @@ export function VoiceLearningRows({ providers }: { providers: LlmProviderOption[
           anchor="labs-voice-learning-model"
           description={gone
             ? <span className="settings-status-warn">{`${model.label} is not available. Nothing is sent until it is back or you choose another.`}</span>
-            : 'Once a day, what you said in voice chat is sent as text to the model you choose. Unless it runs on your own computer, that goes over the internet, and it can include anything sensitive you said. Typed messages, replies, audio and private threads are not sent.'}
+            : 'Once a day, messages you said in voice chat are sent as text to the model you choose. They can include sensitive things you said, and may travel over the internet. Typed messages, replies, audio and private threads are never sent.'}
           control={
             <SettingsModelPicker
               id="labs-voice-learning-model"

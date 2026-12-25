@@ -40,10 +40,10 @@ const open = () => new VoiceLearningService({
     return ask(model, system, prompt, signal)
   }
 })
-/** A minute later, the person says `text`, then corrects it. */
+/** A minute later, the person says `text`, corrects it, and says something the model is asked about too. */
 const say = (text: string, corrected: string) => {
   now += 60_000
-  said.push({ at: at(now), from: 'person', text, spoken: true }, { at: at(now + 1_000), from: 'person', text: corrected, spoken: true })
+  said.push({ at: at(now), from: 'person', text, spoken: true }, { at: at(now + 1_000), from: 'person', text: corrected, spoken: true }, { at: at(now + 2_000), from: 'person', text: 'Close it', spoken: true })
 }
 /** A model that finds nothing: "I said Mousse" is learned without it, once its request went through. */
 const findsNothing: VoiceLearningDeps['ask'] = async () => '{"corrections":[]}'
@@ -266,8 +266,16 @@ describe('what one day sends', () => {
 
   it('is only what was said in voice chat, while a typed correction is learned here', () => {
     const day = oneDay([{ id: 't', after: at(T), messages: mixed }], at(T), at(T + 99))
-    expect(day.exchanges).toEqual([{ messages: [{ id: 'c0.0', text: 'Open moose SAID' }, { id: 'c0.4', text: 'Close it SAID' }] }])
+    expect(day.exchanges).toEqual([{ messages: [{ id: '1', text: 'Open moose SAID' }, { id: '2', text: 'Close it SAID' }] }])
     expect(day.corrections).toEqual([{ heard: 'moose', meant: 'Mousse' }])
+  })
+
+  it('is not a correction that was said either, once it is understood here', () => {
+    const messages = [message(1, 'Open moose'), message(2, 'I said Mousse'), message(3, 'Close it'), message(4, 'Call Clawed'), message(5, 'I said something else')]
+    const day = oneDay([{ id: 't', after: at(T), messages }], at(T), at(T + 99))
+    expect(texts(day)).toEqual([['Open moose', 'Close it', 'Call Clawed', 'I said something else']])
+    expect(day.corrections).toEqual([{ heard: 'moose', meant: 'Mousse' }])
+    expect(oneDay([{ id: 't', after: at(T), messages: messages.slice(0, 2) }], at(T), at(T + 99)).exchanges).toEqual([])
   })
 
   it('leaves out what was said before it was on, was read already or may still be corrected', () => {

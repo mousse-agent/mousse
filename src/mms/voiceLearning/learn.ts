@@ -7,8 +7,9 @@ import type { LearnedTerm } from '../../shared/voiceLearning'
  * against what it was given, so a wrong, made up or injected answer teaches nothing.
  */
 
-/** One message said in voice chat, as the model reads it. `id` is only this request's. */
+/** One message said in voice chat, as the model reads it. */
 export interface LearningMessage {
+  /** Counts the messages of one request, so the model can name one. It says nothing of where the message is kept. */
   id: string
   text: string
 }
@@ -59,10 +60,13 @@ const COMMON = new Set(
   use used very voice wait want was way we week well went were what when where which while who why will with word words
   work would write mail email message call phone file folder page book list line link name names note number button
   light sound image picture video music song meeting email date hour hours minute minutes morning night monday tuesday
-  wednesday thursday friday saturday sunday money car door food water city country school family friend friends yeah year yes yet you your`.split(/\s+/)
+  wednesday thursday friday saturday sunday zero four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand
+  million billion half quarter third fourth fifth money car door food water city country school family friend friends yeah year yes yet you your`.split(/\s+/)
 )
 
-const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+// Marks belong to their letter: "İ" in lower case is an "i" and one.
+const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu
 const words = (text: string): string[] => text.normalize('NFKC').replaceAll('’', "'").toLowerCase().match(WORD) ?? []
 const phrase = (text: string): string => words(text).join(' ')
 const holds = (text: string, part: string): boolean => ` ${phrase(text)} `.includes(` ${part} `)
@@ -187,16 +191,18 @@ export function readAnswer(text: string): Claim[] {
   })
 }
 
-/** Whether a claim is borne out by the exchange it names: both messages are in it and hold the words. */
-function proven(claim: Claim, exchanges: readonly LearningExchange[]): boolean {
+/** The correction a claim names, when both messages are in one exchange and hold the words. Written as the evidence does. */
+function proven(claim: Claim, exchanges: readonly LearningExchange[]): Correction | undefined {
   const heard = phrase(claim.heard)
   const meant = phrase(claim.meant)
-  if (claim.message === claim.evidence || !mayTeach(heard, meant)) return false
-  return exchanges.some(({ messages }) => {
+  if (claim.message === claim.evidence || !mayTeach(heard, meant)) return undefined
+  for (const { messages } of exchanges) {
     const said = messages.find((message) => message.id === claim.message)
     const evidence = messages.find((message) => message.id === claim.evidence)
-    return !!said && !!evidence && holds(said.text, heard) && holds(evidence.text, meant)
-  })
+    const written = said && evidence && holds(said.text, heard) ? asWritten(evidence.text, meant) : undefined
+    if (written) return { heard, meant: written }
+  }
+  return undefined
 }
 
 /**
@@ -218,7 +224,10 @@ export function learn(profile: LearnedProfile, corrections: readonly Correction[
     found.set(key, entry)
   }
   for (const correction of corrections) add(correction)
-  for (const claim of claims) if (proven(claim, exchanges)) add(claim, claim.message)
+  for (const claim of claims) {
+    const correction = proven(claim, exchanges)
+    if (correction) add(correction, claim.message)
+  }
   const written = new Map(terms.flatMap((term) => term.soundsLike.map((heard) => [phrase(heard), phrase(term.term)] as const)))
   const targets = new Map<string, Set<string>>()
   for (const { heard, meant } of [...found.values(), ...candidates.values()]) {

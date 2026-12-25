@@ -23,7 +23,8 @@ describe("a person's own correction", () => {
     ['Open moose on my phone', 'I said open Mousse on my phone', 'moose', 'Mousse'],
     ['Check the most site repo', 'I meant mousse-site', 'most site', 'mousse-site'],
     ['Ask clawed about it', 'I said Claude', 'clawed', 'Claude'],
-    ['Call O’Conner', 'I said O’Connor', "o'conner", 'O’Connor']
+    ['Call O’Conner', 'I said O’Connor', "o'conner", 'O’Connor'],
+    ['Book a flight to Istanbul', 'I said İstanbul', 'istanbul', 'İstanbul']
   ])('"%s", then "%s": hears %s, writes %s', (said, message, heard, meant) => {
     expect(correctionOf(message, said)).toEqual({ heard, meant })
   })
@@ -38,6 +39,8 @@ describe("a person's own correction", () => {
     ['Open moose', 'It is Mousse'],
     ['Open moose', 'I said Mousse can wait until next week'],
     ['Go to the top', 'I said stop'],
+    ['Start the timer for fifteen minutes', 'I meant fifty'],
+    ['Set it to sixty', 'I said sixteen'],
     ['Make it blue', 'I said red'],
     ['Open the app', 'I said Mousse'],
     ['Open moose', 'Thanks, that works'],
@@ -76,6 +79,11 @@ describe("a model's claim", () => {
     const two = pointed(exchange('Close moose', 'Mousse, please'), 'moose', 'Mousse', one)
     expect(two.terms).toEqual([])
     expect(pointed(exchange('Restart moose', 'Is Mousse up'), 'moose', 'Mousse', two)).toMatchObject({ terms: [{ term: 'Mousse', soundsLike: ['moose'] }], candidates: [] })
+  })
+
+  it('is written as the message that shows it writes it, not as the model does', () => {
+    const three = ['Open moose', 'Close moose', 'Restart moose'].map((said) => exchange(said, 'Mousse is slow'))
+    expect(learn(EMPTY, [], three.map((of) => claim(of, 'moose', 'MOUSSE!!!')), three).terms).toEqual([{ term: 'Mousse', soundsLike: ['moose'] }])
   })
 
   it('and a correction that send one spelling to two words teach neither, and the first one learned stays', () => {
