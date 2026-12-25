@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { keepAttachedFile } from '../src/mms/threadFiles/keepCopy'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
 import { Delegations } from '../src/mms/run/Delegations'
@@ -136,6 +137,7 @@ describe('a deleted thread leaves no copies behind', () => {
   it('a person\'s Delete removes, for the thread and its subagent, the folder of every agent it ran on, its attached files and its text in the run database; no other thread loses anything', async () => {
     const f = await lifecycleHarness()
     try {
+      withBuiltInAgents(f.services.providerInstances)
       // Beside the built-in Claude, Codex and Antigravity: an added Claude entry (its own state folder), Cursor, OpenCode
       // and an ACP agent. Pi's own folder: the Pi row below.
       for (const [id, entry] of [['claude:work', { driver: 'claude', config: { home: 'private' } }], ['cursor', { driver: 'cursor' }], ['opencode', { driver: 'opencode' }], ['acp:grok', { driver: 'acp', config: { displayName: 'grok' } }]] as const)
