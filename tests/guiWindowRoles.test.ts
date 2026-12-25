@@ -465,6 +465,12 @@ it('tells a window that shows Groups which kept messages were deleted, and not t
   expect(pill.webContents.send).not.toHaveBeenCalled()
 })
 
+it('tells a window that shows Groups that a bot there went online or offline', () => {
+  deliver([main, pill], 'ui.notify', { kind: 'groups.botPresence' })
+  expect(main.webContents.send).toHaveBeenCalledWith('groups:bot-presence', { profileId: 'profile' })
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+})
+
 it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
   const settings = { pill: { enabled: true } }
   deliver([pill], 'settings.changed', { settings })

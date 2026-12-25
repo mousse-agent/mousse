@@ -20,7 +20,7 @@ The look follows the Threads tab: the same rows, badge and filter.
 4. **A remote bot works like a local one:** live chat with replies streaming in, files and images both ways, asks and cards, Stop, reactions, its applets and its live browser view.
 5. **The bot's computer goes offline:** its bots stay listed from the last copy, greyed, the face dozing under a moon (idle bots already sleep with a "z"; the moon tells the two apart), the badge struck through. The chat opens read-only; Send and every action that needs the bot's computer are disabled with "<Computer> is offline". Nothing is queued. When the computer is back, the chat goes live again.
 6. **Notifications:** another computer's bot notifies here as a local bot does, with the same grouping, sound limits and withdrawal once read, unless the bot is muted here.
-7. **New bot:** "Lives on" offers each computer where this one has Full bot access. When the owner has more than one device, New bot has a Devices step (below).
+7. **New bot:** "Lives on" offers each computer where this one has Full bot access. When the owner has more than one device, New bot has Devices under More options (below).
 8. **Losing access:** when the bot's computer lowers this device to Off, or takes it off the bot's Devices, the bot leaves the list here with its copy, marks and notifications. A message still queued from here is not delivered (existing: "Not delivered: the device it came from can no longer reach me."). An open chat says the bot is no longer there.
 
 An illustrative mockup of the list, filter, offline row and menu was agreed in the planning chat; the real rows reuse `BotRow`, `BotFace` and `ComputerBadgeView`.
@@ -49,7 +49,7 @@ A setting on each device's row in Settings → Devices on the computer that hold
 
 Each bot's Devices choice (About → Devices) stays the second check: the devices that see this bot at all.
 
-- **A new bot reaches only its own computer.** When the owner has more than one device, New bot has a Devices step to tick others. About changes it later.
+- **A new bot reaches only its own computer.** When the owner has more than one device, New bot has Devices under More options to tick others. About changes it later.
 - **A bot made from another computer** ("Lives on: Mac mini" chosen on the PC) also reaches the device that made it, ticked and locked in the step, so its maker is never shut out. The Devices step lists the target computer's devices, returned by `bots.model.choices` for that computer (device ids are each computer's own).
 - **The list is explicit.** "All my devices" goes away: a device linked later reaches no existing bot until the owner adds it to that bot.
 - **Existing bots on update:** a bot set to "All my devices" becomes a list of the devices linked at that moment, so no one loses access they had and new devices start outside.

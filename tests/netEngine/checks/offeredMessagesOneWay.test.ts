@@ -189,7 +189,7 @@ describe('an offered message over a one-way pairing', () => {
     const runOf = (turn: { trigger: unknown }) => (turn.trigger as { owner?: { run?: string } }).owner?.run
     const offer = (turnId: string, message: string, to: string) => mac.mms.personalBots!.tools.bots!.offer!(loki, turnId, { message, to, requestKey: `k-${Math.random()}` })
     const onMac = (offerId: string) => mac.mms.personalBots!.service.chatList(loki, { limit: 200 }).messages.find((row) => row.id === `bm_offer_${offerId}`)!.cards!.find((card) => card.type === 'offer') as BotOfferCard
-    const ended = async (reason: string) => vi.waitFor(async () => expect(await grantState()).toMatchObject({ active: false, ended: reason }), { timeout: 60_000 })
+    const ended = async (...reasons: string[]) => vi.waitFor(async () => expect(await grantState()).toMatchObject({ active: false, ended: expect.toBeOneOf(reasons) }), { timeout: 60_000 })
 
     it('sends a granted bot\'s offer with no Send, once, and the Mac hears it went; a second window sees it and does nothing else', async () => {
       expect((await allow()).grant).toMatchObject({ active: true, mine: true, recipients: [{ botId: alpha, name: 'Alpha' }] })
@@ -266,7 +266,11 @@ describe('an offered message over a one-way pairing', () => {
       const waiting = offer(turn.id, 'For Beta.', 'Beta')
       try {
         await endIt()
-        await ended(reason)
+        // A bot taken away: its list or its chat may say so first. A chat refused after a change of the connection is
+        // asked for once more, which ends the grant as a drop does. The word shows only until the list has come: the
+        // window then closes that chat.
+        if (reason === 'removed') await ended('removed', 'offline')
+        else await ended(reason)
       } finally {
         await undo()
       }

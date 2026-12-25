@@ -9,7 +9,9 @@ import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
 import { piRpcProfileOptions } from '../../src/mms/harness/drivers/pi/profile'
 import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
 import { resolveReasoning } from '../../src/shared/modelVariants'
+import { openAICompletionsApi } from '@earendil-works/pi-ai/compat'
 import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { pinnedStreams } from '../../src/mms/providers/local/http'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
 // test can say exactly what was sent where (headers and body bytes), and that nothing was sent at all.
@@ -495,26 +497,38 @@ describe('local model servers', () => {
       '/api/v1/models': (_r, res) => json(res, 200, { models: [{ key: 'm', type: 'llm', loaded_instances: [{ config: { context_length: 65536 } }], capabilities: { vision: false, trained_for_tool_use: true, ...(reasoning ? { reasoning } : {}) } }] }),
       '/v1/chat/completions': chat
     })
+    const unsloth = (capabilities: Record<string, unknown>): Record<string, Route> => ({
+      '/api/health': (_r, res) => json(res, 200, { service: 'Unsloth UI Backend' }),
+      '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', context_length: 65536, loaded: true, capabilities: { vision: false, tools: true, ...capabilities } }] }),
+      '/v1/chat/completions': chat
+    })
     const thinking = { capabilities: ['completion', 'thinking'] }
     const caps = (levels: string[]) => ({ chat_template_caps: { supports_reasoning_effort: true, reasoning_effort_levels: levels, reasoning_effort_rejected: [] } })
     const switchOnly = { chat_template_caps: {}, chat_template: '{%- if enable_thinking %}<think>{%- endif %}' }
     const on = { chat_template_kwargs: { enable_thinking: true } }
     const off = { chat_template_kwargs: { enable_thinking: false }, thinking_budget_tokens: 0 }
 
-    const connect = async (fake: Fake) => {
+    const connect = async (fake: Fake, hosted = false) => {
       const { service } = await auth()
-      const connected = await service.local.connect({ address: fake.root })
+      const connected = await service.local.connect({ address: hosted ? `${fake.root}/v1` : fake.root, hosted })
       if (!connected.ok) throw new Error(connected.message)
       const id = connected.providerId
       const listed = () => service.getConfiguredLlmProviders().find((provider) => provider.id === id)!.models[0]!
       /** What a turn at `level` puts on the wire about thinking, and its reply cap. */
       const sent = async (level: string) => {
         await runPiOneShot(service.models, id, oneShot(`m:${level}`), signal())
-        const { reasoning_effort, chat_template_kwargs, thinking_budget_tokens, max_tokens } = JSON.parse(chats(fake).at(-1)!.body) as Record<string, any>
-        return { cap: max_tokens as number, budget: thinking_budget_tokens as number | undefined, said: JSON.parse(JSON.stringify({ reasoning_effort, chat_template_kwargs, ...(thinking_budget_tokens === 0 ? { thinking_budget_tokens } : {}) })) as object }
+        const { reasoning_effort, enable_thinking, chat_template_kwargs, thinking_budget_tokens, max_tokens } = JSON.parse(chats(fake).at(-1)!.body) as Record<string, any>
+        return { cap: max_tokens as number, said: JSON.parse(JSON.stringify({ reasoning_effort, enable_thinking, chat_template_kwargs, ...(thinking_budget_tokens === 0 ? { thinking_budget_tokens } : {}) })) as object }
+      }
+      /** The cap and the thinking budget of a turn's request at `reasoning`, as the Pi child sends it. */
+      const turn = async (reasoning: 'low' | 'high') => {
+        const streams = pinnedStreams(openAICompletionsApi(), () => service.local.pin(id)!)
+        await streams.streamSimple(service.models.getModel(id, 'm')! as never, { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] } as never, { reasoning, apiKey: LOCAL_PLACEHOLDER_KEY, signal: signal() }).result()
+        const { max_tokens, thinking_budget_tokens } = JSON.parse(chats(fake).at(-1)!.body) as Record<string, number>
+        return { cap: max_tokens!, budget: thinking_budget_tokens }
       }
       const picker = () => { const { efforts, defaultEffort, thinkingOff } = listed(); return [efforts, defaultEffort, thinkingOff !== false] }
-      return { service, id, listed, picker, sent }
+      return { service, id, listed, picker, sent, turn }
     }
 
     // Each server's documented answer, what the picker shows (levels, default, whether Off is offered), and the request
@@ -535,7 +549,15 @@ describe('local model servers', () => {
       ['LM Studio naming its levels', lmStudio({ allowed_options: ['off', 'low', 'medium', 'high'], default: 'medium' }), [['low', 'medium', 'high'], 'medium', true],
         { off: { reasoning_effort: 'none' }, high: { reasoning_effort: 'high' } }],
       ['LM Studio with thinking always on', lmStudio({ allowed_options: ['on'], default: 'on' }), [['on'], 'on', false], { on: {}, off: {} }],
-      ['LM Studio that says nothing', lmStudio(), [undefined, undefined, true], { high: {} }]
+      ['LM Studio that says nothing', lmStudio(), [undefined, undefined, true], { high: {} }],
+      ['Unsloth Studio with a switch', unsloth({ reasoning: true, reasoning_style: 'enable_thinking', reasoning_always_on: false }), [['on'], 'on', true], { on: { enable_thinking: true }, off: { enable_thinking: false } }],
+      ['Unsloth Studio with a switch and levels', unsloth({ reasoning: true, reasoning_style: 'enable_thinking_effort', reasoning_effort_levels: ['high', 'max'], reasoning_effort_default: 'max' }), [['high', 'max'], 'max', true],
+        { high: { enable_thinking: true, reasoning_effort: 'high' }, off: { enable_thinking: false } }],
+      ['Unsloth Studio with levels and no off', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['low', 'medium', 'high'] }), [['low', 'medium', 'high'], 'medium', false],
+        { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'low' } }],
+      ['Unsloth Studio with levels and none', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['none', 'low', 'high'], reasoning_effort_default: 'high' }), [['low', 'high'], 'high', true],
+        { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'none' } }],
+      ['Unsloth Studio with thinking always on', unsloth({ reasoning: true, reasoning_style: 'enable_thinking', reasoning_always_on: true }), [undefined, undefined, true], { high: {} }]
     ])('%s', async (_name, routes, shown, requests) => {
       const { id, listed, picker, sent } = await connect(await server(routes))
       expect(picker()).toEqual(shown)
@@ -551,15 +573,47 @@ describe('local model servers', () => {
     it('caps a reply at the room the window leaves, and keeps a quarter of it for the answer at every llama.cpp level', async () => {
       const caps3 = caps(['low', 'medium', 'high'])
       for (const window of [8192, 65536, 262144]) {
-        const { sent, service, id } = await connect(await server(llamaCpp(caps3, window)))
+        const { sent, turn, service, id } = await connect(await server(llamaCpp(caps3, window)))
         expect(service.models.getModel(id, 'm')!.contextWindow).toBe(window)
-        for (const level of ['low', 'high']) {
-          const { cap, budget } = await sent(level)
+        // A title or another single request does not get a turn's room.
+        expect((await sent('high')).cap).toBe(Math.min(window / 4, 8192))
+        for (const level of ['low', 'high'] as const) {
+          const { cap, budget } = await turn(level)
           // pi-ai leaves the prompt and 4,096 tokens free.
           expect(cap, `${window}`).toBeGreaterThan(window - 4096 - 200)
           expect(cap, `${window}`).toBeLessThan(window - 4096)
           expect(budget).toBe(Math.floor(cap * 0.75))
         }
+      }
+    })
+
+    it('LM Studio that stops offering thinking settings takes the levels away and leaves the model room to think', async () => {
+      const studio = await server(lmStudio({ allowed_options: ['off', 'on'], default: 'on' }))
+      const { service, id, listed, turn } = await connect(studio)
+      expect(listed().efforts).toEqual(['on'])
+      studio.route('/api/v1/models', lmStudio()['/api/v1/models']!)
+      expect(await service.local.refresh(id)).toBe(true)
+      expect(listed().efforts).toBeUndefined()
+      expect((await turn('high')).cap).toBe(32768)
+    })
+
+    // A chat with no tools may run on a model whose window nobody knows. An unnamed server on this network may be one that
+    // cuts the chat to fit the reply; a hosted API refuses instead, and is asked for less.
+    it.each([['an unnamed server', false, 8192], ['a hosted API', true, 32768]])('a window that %s does not state', async (_name, hosted, cap) => {
+      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }), '/v1/chat/completions': chat })
+      const { turn } = await connect(api, hosted)
+      expect((await turn('high')).cap).toBe(cap)
+    })
+
+    it('a hosted API that says a model thinks after all gives it room to, whatever it said before or lists beside that', async () => {
+      const list = (fields: Record<string, unknown>): Route => (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', context_length: 131072, ...fields }] })
+      const api = await server({ '/v1/models': list({ capabilities: { reasoning: false } }), '/v1/chat/completions': chat })
+      const { service, id, turn } = await connect(api, true)
+      expect((await turn('high')).cap).toBe(8192)
+      for (const fields of [{ capabilities: { reasoning: true } }, { supports_reasoning: true, supported_parameters: ['max_tokens'] }, { supported_parameters: ['max_tokens', 'reasoning_effort'] }]) {
+        api.route('/v1/models', list(fields))
+        expect(await service.local.refresh(id)).toBe(true)
+        expect((await turn('high')).cap, JSON.stringify(fields)).toBe(32768)
       }
     })
 

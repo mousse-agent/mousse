@@ -13,6 +13,7 @@ import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, Bo
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 import type { SecformExpiry, SecretShareView } from '../../secform'
+import type { SecretKeep, SecretRequestView } from '../../secretRequests'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -46,6 +47,8 @@ export interface BotModelOption {
   efforts: string[]
   credential?: BotPickCredential
   account?: string
+  /** Never billed by use, as far as Mousse can tell (`runsUnbilled`). */
+  unbilled?: true
   /** Other words that name it (catalog id and names, family word), lower case: `use_model` checks the owner said one. */
   names?: string[]
 }
@@ -169,8 +172,10 @@ export const BOTS_PERSONAL_V2_METHODS = [
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.reminders.restore', 'bots.schedules.setPaused', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
-  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
+/** How a bot's secret request was answered: under which name it was kept, or why nothing was, in words without the value. */
+export type BotSecretAnswered = { ok: true; name?: string } | { ok: false; code: 'not_found' | 'invalid' | 'not_saved'; error: string }
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
 /** About → System instructions, as `bots.systemInstructions.get` and `.set` return it. */
@@ -304,6 +309,12 @@ export interface BotsPersonalV2Api {
   'bots.secrets.list': { params: { botId: string }; result: { shares: SecretShareView[] } }
   /** Revoke on a chip: every secret of that form still kept is deleted now. */
   'bots.secrets.revoke': { params: { botId: string; shareId: string }; result: { share: SecretShareView } }
+  /** The secrets the bot waits for (`secret_request`), oldest first, whichever of its turns asked: never a value. */
+  'bots.secrets.requests.list': { params: { botId: string }; result: { requests: SecretRequestView[] } }
+  /** Save securely on a request's card: the value goes once to the secret store of the bot's computer. */
+  'bots.secrets.requests.answer': { params: { botId: string; requestId: string; value: string; keep: SecretKeep }; result: BotSecretAnswered }
+  'bots.secrets.requests.useSaved': { params: { botId: string; requestId: string }; result: BotSecretAnswered }
+  'bots.secrets.requests.decline': { params: { botId: string; requestId: string }; result: BotSecretAnswered }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */
@@ -386,10 +397,11 @@ export interface BotsPersonalV2Api {
   'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
-   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window
+   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none), and `suggested` the
+   * model it starts on without them: one never billed by use, absent when there is none. `node` (a window
    * only): what that other computer offers, for New bot's "Lives on" there; its devices mark this one `caller`.
    */
-  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows } }
+  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick } }
   /**
    * The bots of other computers, not shared with this one, the owner may tag in bot `botId`'s chat, and what became of
    * those tags (`botOutbox.ts`, `BotEngine.reachable`). This computer's own clients only: never another device.

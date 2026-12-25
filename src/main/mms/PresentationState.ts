@@ -5,7 +5,15 @@
 
 export class PresentationState {
   private activeThreadId: string | null = null
+  /** The profile the selection belongs to, once the window opened one. */
+  private profileId: string | null = null
   private readonly sideThreads = new Set<string>()
+
+  /** The window opens `profileId`: a thread it showed in another profile is no selection in this one. */
+  enterProfile(profileId: string): void {
+    if (this.profileId !== null && this.profileId !== profileId) this.activeThreadId = null
+    this.profileId = profileId
+  }
 
   getActiveThreadId(): string | null {
     return this.activeThreadId

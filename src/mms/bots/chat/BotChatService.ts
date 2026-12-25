@@ -28,7 +28,7 @@ import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { isGroupTurnKey, type BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotSecretAnswered, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
@@ -42,7 +42,7 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
-import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
+import { identityChange, REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
@@ -66,7 +66,8 @@ import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/P
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
 import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
-import { SecretRequestError } from '../../secrets/SecretRequests'
+import type { SecretRequestView } from '../../../shared/secretRequests'
+import { SecretRequestError, type SecretRequests } from '../../secrets/SecretRequests'
 import type { SecretShares } from '../../secrets/SecretShares'
 import { secretShareNote } from '../../secrets/secretShareNote'
 
@@ -363,6 +364,8 @@ export class BotChatService {
     now(): number
     /** The models the owner may pick by hand (#673): each ready entry's models that can hold a bot here (`BotModelChooser.pickable`). */
     modelOptions?(): Promise<BotModelOption[]>
+    /** The model New bot starts on while the owner's last bot gives none (`BotModelResolver.suggested`). */
+    suggestedModel?(): Promise<BotModelPick | undefined>
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     canHoldBot?(instanceId: string, policy: RunPolicy, model?: string): Enforceability
@@ -715,6 +718,40 @@ export class BotChatService {
     try {
       return { share: shares.revoke(threadId, shareId) }
     } catch (error) {
+      throw secretRefusal(error)
+    }
+  }
+
+  /** The profile's open secret cards (`SecretRequests`), set with the store above. */
+  private secretRequests?: () => BotSecretRequestsPort
+
+  setSecretRequests(requests: () => BotSecretRequestsPort): void {
+    this.secretRequests = requests
+  }
+
+  /** The secrets the bot waits for (`bots.secrets.requests.list`): all kept with its chat thread, never a value. */
+  secretRequestsList(botId: string): { requests: SecretRequestView[] } {
+    const { threadId } = this.secretHome(botId)
+    return { requests: this.secretRequests?.().list(threadId) ?? [] }
+  }
+
+  /**
+   * A person's answer on one of those cards. What the card shows as a refusal comes back as one (another bot's request
+   * reads as ended); nothing returned or thrown holds the value.
+   */
+  secretRequestsAnswer(botId: string, requestId: string, answer: { value: unknown; keep: unknown } | 'use_saved' | 'decline'): BotSecretAnswered {
+    const { threadId } = this.secretHome(botId)
+    const requests = this.secretRequests?.()
+    if (!requests) throw new BotEngineError('secrets_unavailable', 'Secrets cannot be shared here.')
+    try {
+      if (answer === 'decline') {
+        requests.decline(threadId, requestId)
+        return { ok: true }
+      }
+      const { name } = answer === 'use_saved' ? requests.useSaved(threadId, requestId) : requests.answer(threadId, requestId, answer.value, answer.keep)
+      return { ok: true, name }
+    } catch (error) {
+      if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
       throw secretRefusal(error)
     }
   }
@@ -2088,7 +2125,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const { last: _last, suggested: _suggested, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -2098,9 +2135,10 @@ export class BotChatService {
   /**
    * `bots.model.choices`: what `bots.model.get` offers, before a bot exists (New bot's Runs on). `providers` are every
    * entry's models for the rows' picker, `last` the rows of the owner's newest bot with picks (null where one is not
-   * offered now).
+   * offered now, or its entry signs in another way since), `suggested` the model a bot starts on without them. New bot
+   * keeps Work under More options, so a last Work that may bill by use is not in `last`: nothing out of sight costs.
    */
-  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows }> {
+  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick }> {
     const options = await this.pickableOptions().catch(() => [])
     let listing: LlmProviderOption[] = []
     try {
@@ -2109,10 +2147,15 @@ export class BotChatService {
       // No listing now: the rows offer nothing to pick until it is back.
     }
     const remembered = this.engine.lastPicks()
-    const last = remembered ? shownRows(remembered) : undefined
     const lastMade = this.engine.lastMade()
-    const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
-    // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
+    const lastRow = (row: BotModelSlotKey) => {
+      const pick = remembered?.[row]
+      const option = isPinned(pick) ? offeredOption(options, pick) : undefined
+      return pick && option && !identityChange(pick, option) && (row === 'talk' || option.unbilled) ? shownPick(pick) : null
+    }
+    const model = await this.options.suggestedModel?.().catch(() => undefined)
+    const suggested = model && offeredOption(options, model) ? model : undefined
+    // New bot's Devices: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
@@ -2133,7 +2176,8 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
+      ...(remembered ? { last: { talk: lastRow('talk'), work: lastRow('work') } } : {}),
+      ...(suggested ? { suggested } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
       sandboxOnCreate: true,
@@ -2357,6 +2401,8 @@ export class BotChatService {
 }
 
 /** A `/secform` refusal in words that never repeat what was typed; any other failure (a disk error) by kind only. */
+type BotSecretRequestsPort = Pick<SecretRequests, 'list' | 'answer' | 'useSaved' | 'decline'>
+
 function secretRefusal(error: unknown): BotEngineError {
   if (error instanceof BotEngineError) return error
   if (error instanceof SecretRequestError) return new BotEngineError(error.code === 'invalid' ? 'invalid_params' : 'share_gone', error.message)

@@ -149,9 +149,13 @@ export class AttachedBots {
       message: (message) => this.emitOf(held, 'bots.message', { botId, message }),
       row: (bot) => this.emitOf(held, 'bots.changed', { botId, bot }),
       // The whole chat came: a window that shows it reads it again, for what came while it was not followed.
-      snapshot: () => this.emitOf(held, 'bots.changed', { botId, reread: true }),
+      snapshot: () => {
+        this.emitOf(held, 'bots.changed', { botId, reread: true })
+        this.emitOf(held, 'secrets.requests.changed', { botId })
+      },
       delta: (type, data) => {
         if (type === 'bots.activity' || type === 'voice.ask') this.emitOf(held, type, data as Record<string, unknown>)
+        else if (type === 'secrets.requests.changed') this.emitOf(held, type, { botId })
         else if (type === 'bots.reply') this.emitReply(held, data as BotReplyEvent)
       }
     }
