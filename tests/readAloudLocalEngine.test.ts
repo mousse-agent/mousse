@@ -360,12 +360,27 @@ describe('how long a voice stays loaded', () => {
     end()
     expect(old[0].terminated).toBe(1)
     const live = engines.filter((entry) => !entry.terminated)
+    expect(live).toHaveLength(engines.length - 1)
+    expect(live.length).toBeGreaterThan(0)
     expect(live.every((entry) => entry.speakRequests()[0]?.text === 'Hi.')).toBe(true)
     await answerAll()
     await vi.advanceTimersByTimeAsync(5 * MINUTE - 1)
     expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 0))
     await vi.advanceTimersByTimeAsync(1)
     expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 1))
+  })
+
+  it('leaves the voice alone that was loaded after this one was dropped', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m', 'af_heart')
+    await answerAll()
+    engine.disposeLocalEngine()
+    const endNew = engine.holdLocalEngine('kokoro-82m', 'bm_george')
+    await answerAll()
+    end()
+    await answerAll()
+    expect(engines).toHaveLength(2)
+    expect(engines[1].speakRequests().map((request) => request.voice)).toEqual(['bm_george'])
+    endNew()
   })
 
   it('keeps the voice when a reply was interrupted but the voice has read on since', async () => {

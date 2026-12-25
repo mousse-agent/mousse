@@ -127,6 +127,7 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
   activeSessions++
   const lease = {}
   const workers = ensurePool(model, Infinity, lease)
+  const held = pool
   for (const worker of workers) warmUp(worker, model, voice)
   let released = false
   return () => {
@@ -134,7 +135,7 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
     released = true
     releaseWorkers(lease, workers, new Map())
     // One that took the place of a busy worker has no model loaded yet.
-    if (pool?.model.id === model.id) for (const worker of pool.workers) if (!workers.includes(worker)) warmUp(worker, model, voice)
+    if (pool && pool === held) for (const worker of pool.workers) if (!workers.includes(worker)) warmUp(worker, model, voice)
     activeSessions--
     if (activeSessions === 0 && pool) scheduleIdleDispose()
   }
