@@ -18,6 +18,8 @@
  *   computer from before that, each file ahead of it (`bots.stage`); the bytes of a send of a bot the device no longer
  *   reaches are refused.
  */
+import { execSync } from 'node:child_process'
+import { probe } from '../../../src/mms/netEngine/helper/connections'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -382,14 +384,22 @@ describe('a window’s calls about a bot of another computer', () => {
         ...target, op: 'input', epoch: held.epoch, input: { kind: 'click', x: 0.25, y: 0.5 }
       }))
       await vi.waitFor(() => expect(dropped).toBe(true), { timeout: 10_000 })
+      probe('TEST restart')
       await fabric.restartHelper(viewer)
+      probe('TEST restarted, connect')
       await fabric.connect(viewer, ownerOnViewer)
+      probe('TEST connected')
       expect(await reply).toMatchObject({ code: 'computer_offline' })
       await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
+      probe('TEST last view')
       expect((await view()).frame.control.held).toBe(false)
+      probe('TEST last view ok')
       expect(sent(from).filter(method => method === 'bots.browser.send')).toHaveLength(1)
       expect(input).toHaveBeenCalledTimes(1)
     } finally {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      for (const [name, computer] of [['owner', owner], ['viewer', viewer]] as const)
+        probe(`HELPER LOG ${name} ${computer.endpoint.slice(0, 8)}\n${execSync(`find ${computer.home} -name 'helper.log*' -exec tail -n 60 {} +`, { encoding: 'utf8' })}`)
       fabric.decide = undefined
       input.mockRestore()
       capture.mockRestore()

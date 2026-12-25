@@ -1,3 +1,5 @@
+import { appendFileSync } from 'node:fs'
+export const probe = (...what: unknown[]): void => { if (process.env.PROBE_LOG) appendFileSync(process.env.PROBE_LOG, `${new Date().toISOString()} ${what.map((w) => typeof w === 'string' ? w : JSON.stringify(w)).join(' ')}\n`) }
 import { NetError } from '../../../shared/net/errors'
 import { remoteCallWait } from '../../diagnostics/remoteCallTiming'
 import { logBusy } from '../../log/busy'
@@ -385,6 +387,7 @@ export class HelperConnection implements EngineConnection {
   }
 
   open(label: EngineLabel, method?: string): EngineStream {
+    probe('open', 'conn', this.conn, this.direction, 'to', String(this.endpoint).slice(0, 8), label, method ?? '')
     if (!this.open_) throw new NetError('peer_offline')
     // The wait for a place on this side, if there is one: it ends with the place, a refusal or the stream itself.
     let placed: (() => void) | undefined
@@ -1044,6 +1047,7 @@ export class EngineHelper {
   }
 
   private event(event: Record<string, unknown>): void {
+    if (/^(conn|path|dial|net)\./.test(String(event.ev))) probe('app', String(this.info.identity).slice(0, 8), event)
     if (event.ev === 'path.reopen' && typeof event.from === 'number' && typeof event.conn === 'number') {
       const old = this.connections.get(event.from)
       const next = this.connections.get(event.conn)
