@@ -136,6 +136,15 @@ const errorCode = (error: unknown): string => String((error as { code?: unknown 
 /** Markdown longer than this shows as source: drawing it as a page holds the window for seconds, twice as much for minutes. */
 const MARKDOWN_PAGE_MAX = 512 * 1024
 
+/** Monaco colours the words of no line longer than this; its brackets it does, and every key in such a line then takes seconds. */
+const LONG_LINE = 20_000
+const plainLongLines = (model: ReturnType<Parameters<OnMount>[0]['getModel']>): void => {
+  for (let line = model?.getLineCount() ?? 0; line > 0; line--) {
+    if (model!.getLineLength(line) <= LONG_LINE) continue
+    return model!.updateOptions({ bracketColorizationOptions: { enabled: false, independentColorPoolPerBracketType: false } })
+  }
+}
+
 /** Shown, never changed: text that is not UTF-8 or too large to save, and the copy kept of a file an agent handed over. */
 const readOnlyFile = (file: OpenFileState): boolean => file.notUtf8 === true || file.tooLargeToSave === true || isShownFilePath(logicalFilePath(file.target))
 /** The editor shows the file as it is on disk, with nothing of its own left to save. */
@@ -932,7 +941,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [])
 
   const updateContent = useCallback((value: string) => {
-    if (!selectedKey) return
+    // Going to a file that is only shown, the editor reports that file's text as typed before it hears of the new tab:
+    // taken, it would be saved over the file one came from.
+    if (!selectedKey || selectedKeyRef.current !== selectedKey) return
     const current = filesRef.current[selectedKey]
     if (!current || current.loading || current.initialLoadFailed || readOnlyFile(current) || current.profileId !== useAppStore.getState().profileId) return
     const conflicted = current.saveState === 'conflict'
@@ -1068,6 +1079,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     // A kept model missed changes read from disk while the editor was away: take them, as one undoable edit.
     const key = selectedKeyRef.current
     const model = instance.getModel()
+    plainLongLines(model)
+    instance.onDidChangeModel(() => plainLongLines(instance.getModel()))
     const content = key ? filesRef.current[key]?.content : undefined
     if (key) editorModels.current.add(key)
     if (model && content !== undefined && model.getValue() !== content) {

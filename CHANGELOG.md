@@ -653,6 +653,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Devices of another of your computers now looks as it does on that computer. With Full control it shows how each device is connected, Diagnostics, what the two may do on each other, and what needs you. A device paired twice is listed once.
 - A file you download in the browser panel can now be any size. Before, anything over 50 MB was cancelled, and one whose connection dropped could stay behind half finished.
 - Text files up to 10 MB now open in Files, also from another computer. Before, the limit was 512 KB. Files over about 4 MB are for reading only, and a Markdown file over 512 KB shows as plain text.
+- Switching tabs in Files to a file that is only shown, such as one in an old text encoding, no longer writes its text over the file you came from.
+- A file that is one very long line, such as minified JSON, no longer stalls for seconds at every key in Files.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
