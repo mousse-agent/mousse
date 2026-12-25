@@ -553,7 +553,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
           {activeSection === 'shortcuts' && <ShortcutsSettings key={pageFilter.seq} initialQuery={pageFilter.text} settings={settings} onUpdate={updateSettings} />}
 
-          {activeSection === 'labs' && <LabsSettings settings={settings} onUpdate={updateSettings} />}
+          {activeSection === 'labs' && <LabsSettings settings={settings} providers={options.llmProviders} onUpdate={updateSettings} />}
 
           {activeSection === 'agents' && <AgentsSettings settings={settings} options={options} updateSettings={updateSettings} />}
 
