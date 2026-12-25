@@ -15,6 +15,20 @@
       "expiresAt": "2026-12-25T13:54:12.034Z"
     },
     {
+      "task": "big-files",
+      "session": "pc-0db3bc-cf8426",
+      "machine": "pc-0db3bc",
+      "branch": "big-files",
+      "paths": [
+        "src/mms/files/FileService.ts",
+        "src/main/browser/NativeTabs.ts",
+        "src/shared/browserHostTransport.ts",
+        "src/renderer/components/FilesPanel.tsx"
+      ],
+      "claimedAt": "2026-12-25T15:48:46.823Z",
+      "expiresAt": "2026-12-25T17:48:46.823Z"
+    },
+    {
       "task": "bots-start-quick",
       "session": "pc-0db3bc-4624d8",
       "machine": "pc-0db3bc",
