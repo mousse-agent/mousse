@@ -144,9 +144,9 @@ import { describeStatus } from '../../shared/harness/status'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
-import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
+import { compactNowFailureLine, errorText, isRequestTimeout, nothingToForkLine, readableError, sendErrorLine } from '../lib/errorText'
 import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
-import { showToast, useToastObstruction } from './ui/Toast'
+import { dismissToastByKey, showToast, useToastObstruction } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
@@ -2947,9 +2947,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const forkThread = (options: ThreadForkOptions) => {
     if (!activeThreadId) return
     void window.mousse.threads.fork(activeThreadId, options).catch((error: unknown) => {
-      showToast({ tone: failureTone(error), message: readableError(error, "This thread couldn't be forked. Try again.") })
+      showToast({ tone: failureTone(error), message: nothingToForkLine(error, turnActive) ?? readableError(error, "This thread couldn't be forked. Try again.") })
     })
   }
+  // Its fork is of the thread it was shown for.
+  useEffect(() => () => dismissToastByKey(`model-without-mode:${activeThreadId}`), [activeThreadId])
   const handlePermissionSelect = (mode: PermissionMode) => {
     if (modeSettled) return forkThread({ permissionMode: mode })
     // It waits with the draft until the first message is sent; the next new chat on the same computer starts in it.

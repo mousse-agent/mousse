@@ -2014,7 +2014,7 @@ export interface Thread {
    */
   settingsRevision?: number
   /**
-   * The thread was made for a message a window is about to send, and none has been saved yet. Its first message runs only
+   * The thread was made for a message a window is about to send (a person's fork too), and none has been saved yet. Its first message runs only
    * bound to the settings the window showed (`orchestrator.send` `expect`): a window always binds it, and the service
    * refuses an unbound send from a window while this is set. Cleared when the thread's first message is saved. Listing
    * the thread early (`startedAt`) is for the sidebar only.

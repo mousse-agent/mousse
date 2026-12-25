@@ -99,7 +99,7 @@ export function supportedPermissionModes(caps: Partial<Pick<HarnessCaps, 'toolCo
 }
 
 /**
- * Whether the thread's mode is fixed: its first message was taken, or it is a fork, which has messages from the start.
+ * Whether the thread's mode is fixed: its first message was taken (a fork's own first, after those it was made with).
  * Before that the mode is only a choice, made with the thread or by its first message (`orchestrator.send`
  * `expect.permissionMode`). After it, the way to another mode is a fork.
  */
@@ -112,7 +112,7 @@ export function missingPermissionMode(agent: string, mode: PermissionMode, suppo
   const why = limits?.unavailable?.[mode] ?? (mode === 'full' && limits?.bypassDisabled ? 'Claude Code settings disallow bypassing permissions' : undefined)
   const has = supported.map(describePermissionMode)
   const list = has.length > 1 ? `${has.slice(0, -1).join(', ')} and ${has.at(-1)}` : has[0]
-  return `${agent} has no ${describePermissionMode(mode)}${why ? ` (${why.replace(/\.$/, '')})` : ''}.${list ? ` It has ${list}.` : ''}`
+  return `${agent} has no ${describePermissionMode(mode)}.${list ? ` It has ${list}.` : ''}${why ? ` ${why.replace(/\.$/, '')}.` : ''}`
 }
 
 export type EffectivePermissionMode =

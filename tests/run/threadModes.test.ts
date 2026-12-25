@@ -58,6 +58,8 @@ function world() {
       return adapterDriver(adapter, { ...own, ...(limits ? { runtime: { permissionLimits: () => limits } } : {}) })
     })
   })
+  // The first message saved is what ends a thread's choice, as in the profile.
+  d.orch.setPersistCallback((id) => { if (id) d.store.mutateThreadData(id, () => ({ messages: d.orch.getMessagesForPersistence(id) })) })
   const ctx = {
     mms: {
       threads: d.store, projects: d.projects, orchestrator: d.orch, runEngine: d.engine, harness: d.orch['harness'], providerInstances: instances,
@@ -129,6 +131,20 @@ describe('the first message of a chat made early', () => {
     expect(w.mode(thread.id)).toBe('ask')
     await expect(w.ranIn(thread.id, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
     expect(w.mode(thread.id)).toBe('ask')
+  })
+
+  it('chooses it on a person\'s fork too, which has not run yet; a fork an agent made keeps the mode it was made in', async () => {
+    const w = world()
+    const thread = await w.create({ model: agent('claude').model, permissionMode: 'ask' })
+    await w.ranIn(thread.id)
+    const { threadId } = await w.call<{ threadId: string }>('thread.fork', { sourceThreadId: thread.id, atRunOrdinal: 'latest_stable', permissionMode: 'full' })
+    expect(await w.ranIn(threadId, 'accept_edits')).toBe('accept_edits')
+    expect(w.mode(threadId)).toBe('accept_edits')
+    await expect(w.ranIn(threadId, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
+
+    const byAgent = await w.d.engine.forkThread({ sourceThreadId: thread.id, clientRequestId: 'by-agent', startedBy: { threadId: thread.id } })
+    await expect(w.ranIn(byAgent.threadId, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(w.mode(byAgent.threadId)).toBe('ask')
   })
 
   it('is refused in a mode the model lacks, and starts nothing', async () => {

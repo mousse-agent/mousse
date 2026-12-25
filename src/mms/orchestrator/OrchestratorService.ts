@@ -10782,7 +10782,7 @@ export class OrchestratorService extends EventEmitter {
     const sideFolder = sideChat ? this.threadCheckoutOf(sourceThread.id) : undefined
     const title = sideChat ? 'New chat' : creation.title?.trim() || `Fork of ${sourceThread.name}`.slice(0, 120)
     const override = this.harness.instanceMap.normalize(creation.model ?? source.modelOverride ?? sourceThread.modelOverride)
-    // The source's mode, or the one a person chose for the fork. It has messages, so its mode stays from here.
+    // The source's mode, or the one a person chose for the fork.
     const permissionMode = creation.permissionMode ?? this.requestedPermissionMode(creation.sourceThreadId)
     if (creation.permissionMode || creation.model) this.harness.requirePermissionMode((override ?? this.defaultAgentModel()).instanceId, permissionMode, source.projectCwd)
     // The fork shows the conversation it carries, then where it starts. Its first turn fills the marker in.
@@ -10810,6 +10810,8 @@ export class OrchestratorService extends EventEmitter {
       id: creation.threadId, modelOverride: override, permissionMode: forkMode,
       ...(remote ? { startedFrom: { node: remote.node, agent: { thread: remote.agent.thread, title: remote.agent.title, mode: forkMode } } } : {}),
       forkMessages: [...inherited.map(({ modelSelection: _model, ...message }) => message), marker],
+      // A person can still choose another mode until the fork's own first message.
+      firstSendPending: !creation.startedBy && !creation.remoteAgent,
       ...(sideFolder || sourceThread.worktreeEnabled === undefined ? {} : { worktreeEnabled: sourceThread.worktreeEnabled }),
       ...(sideChat ? {
         lineage: { parentThreadId: sourceThread.id, rootThreadId: sourceThread.lineage?.rootThreadId ?? sourceThread.id, relationship: 'side' as const },

@@ -112,8 +112,8 @@ describe('thread fork (SPEC §16.2)', () => {
     const fork = async (permissionMode?: 'ask' | 'full') => {
       const { threadId } = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: `fork-${permissionMode}`, ...(permissionMode ? { permissionMode } : {}) })
       const forked = d.store.getThread(threadId)!
-      // A fork has messages, so its mode is fixed from the start.
-      expect(permissionModeSettled(forked)).toBe(true)
+      // Still a choice until the fork's own first message.
+      expect(permissionModeSettled(forked)).toBe(false)
       return forked.permissionMode
     }
     expect(await fork()).toBe('accept_edits')
