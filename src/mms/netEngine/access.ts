@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { covers, type AccessAsk } from '../../shared/netEngine/deviceAccess'
 import type { NetEngineAccessAsk } from '../../shared/netEngine/local'
+import type { ProjectScope } from '../../shared/accessByPerson'
 import type { AskedLevel, Level, Whose } from '../../shared/people'
 import { AskedOf, Asking, only, type AskedStanding } from './accessAsks'
 import { helperCode } from './helper/appChannel'
@@ -19,6 +20,12 @@ import {
 import { GRANT_ROLE } from './roles'
 import { USED_AGAIN, directionOf, isPairedState, type EnginePeerRow, type EnginePeerStore } from './store'
 
+/** The level an owner gives the person who asked, in place of the one asked for; `projects` for Read-only. */
+export interface ChosenLevel {
+  level: Level
+  projects?: ProjectScope
+}
+
 /** What a pairing's two directions, and asking for more of either, need from the profile's engine. */
 export interface EngineAccessPort {
   peers: EnginePeerStore
@@ -28,8 +35,8 @@ export interface EngineAccessPort {
   level(node: NodeId): Level
   /** Saves whose `node` is, as the owner said. */
   place(node: NodeId, whose: Whose): void
-  /** Gives whoever has `node` the level they asked for. False when nobody has said whose it is. */
-  raise(node: NodeId, level: AskedLevel): boolean
+  /** What whoever has `node` may do from now on: `asked` at least, or what their owner chose instead. False when nobody has said whose it is. */
+  raise(node: NodeId, asked: AskedLevel, chosen?: ChosenLevel): boolean
   /** The row took a grant: every way it may come over opens. Settles once they did, or could not. */
   granted(node: NodeId): Promise<void>
   /** This computer may use `node` now: its call back on the other computer's connection is attached. */
@@ -554,11 +561,11 @@ export class EngineAccess {
 
   /**
    * The owner answered another computer's request: Not now tells it so; Allow says whose it is, whose level need not be
-   * the one asked for. Without `whose`, the person who has it already gets the level asked for.
+   * the one asked for. Without `whose`, the person who has it already gets the level asked for, or the one `chosen`.
    */
-  async answer(node: NodeId, id: string, yes: boolean, whose: Whose | undefined): Promise<void> {
+  async answer(node: NodeId, id: string, yes: boolean, whose: Whose | undefined, chosen?: ChosenLevel): Promise<void> {
     const request = this.asked.open(node, id)
-    if (yes && whose === undefined && !this.port.raise(node, request.level!)) throw new NetError('bad_request', 'Say whose it is first.')
+    if (yes && whose === undefined && !this.port.raise(node, request.level!, chosen)) throw new NetError('bad_request', 'Say whose it is first.')
     if (yes) await this.let(node, whose)
     this.asked.decide(node, request, yes ? 'allow' : 'not_now')
   }

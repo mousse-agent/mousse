@@ -91,7 +91,7 @@ describe('an offered message over a one-way pairing', () => {
     const invite = await mac.dispatch('netEngine.invite', { way: 'lan' }, true)
     const stop = approveAll(mac)
     try {
-      macOnPc = ((await pc.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)) as { node: NodeId }).node
+      macOnPc = ((await pc.dispatch('netEngine.join', { ticket: invite.uri }, true)) as { node: NodeId }).node
     } finally {
       stop()
     }

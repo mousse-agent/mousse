@@ -84,6 +84,8 @@ export interface EngineSshJournal {
   everConnected?: boolean
   /** A: B removed this computer (`removed`), so A stops repeating. */
   removed?: boolean
+  /** A: whose the owner said B is, until B answers and it is saved. */
+  whose?: Whose
   /** A: whether Mousse on B starts at login, from B's reply. */
   startsAtLogin?: boolean
 }
@@ -149,13 +151,13 @@ export interface EnginePeerRow {
   /**
    * The one direction this pairing has, when it has only one (`in`: the other computer uses this one, through the
    * grant it holds here; `out`: this computer uses it, through the peer record its helper keeps). Unset: both, as
-   * every pairing made before one-way pairing. While the joiner's ceremony runs, `out` means Connect left "Also let
-   * <name> use this computer" unticked: no grant is made and no pairback is sent.
+   * every pairing made before one-way pairing. While the joiner's ceremony runs, `out` means its person
+   * has Off: no grant is made and no pairback is sent.
    */
   ways?: EngineWays
   /**
-   * Joiner, while its ceremony runs: Connect left "Also let <name> use this computer" unticked, so no grant is made
-   * and no pairback is sent, whatever the row held before. Cleared once the row is `connected`.
+   * Joiner, while its ceremony runs: the other computer's person has Off (or nobody said whose it is), so no grant is
+   * made and no pairback is sent, whatever the row held before. Cleared once the row is `connected`.
    */
   oneWay?: boolean
   /**
@@ -286,8 +288,10 @@ export interface EngineLink {
   /** When the ticket's invitation ends, in seconds since 1970. */
   expiresAt?: number
   pending: boolean
-  /** Connect left "Also let <name> use this computer" unticked: once paired, this computer only uses it. */
+  /** Once paired, this computer only uses it: whoever it belongs to may do nothing here. */
   oneWay?: boolean
+  /** Whose the owner said that computer is, saved once paired. */
+  whose?: Whose
 }
 
 /** What a pairing's row may change after it is saved; `null` deletes a stored value. */
@@ -1600,7 +1604,8 @@ function readLink(value: unknown): EngineLink | undefined {
       share: strings(link.share),
       ...(typeof link.expiresAt === 'number' ? { expiresAt: link.expiresAt } : {}),
       pending: link.pending === true,
-      ...(link.oneWay === true ? { oneWay: true } : {})
+      ...(link.oneWay === true ? { oneWay: true } : {}),
+      ...(isWhose(link.whose) ? { whose: link.whose } : {})
     }
   } catch {
     return undefined

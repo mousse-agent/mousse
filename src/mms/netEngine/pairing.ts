@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
-import type { Whose } from '../../shared/people'
+import { isWhose, type Whose } from '../../shared/people'
 import {
   directCode,
   isNetEngineWay,
@@ -128,11 +128,10 @@ export interface JoinOptions {
   confirmed?: string
   /** This computer's tailnet and public routes the owner ticked under "Also share". */
   share?: string[]
-  /**
-   * "Also let <name> use this computer": false pairs one way (no grant here, no pairback). Unset is true, the
-   * pairing both ways every caller made before one-way pairing.
-   */
-  back?: boolean
+  /** The other computer may use this one too. False pairs one way: no grant here, no pairback. */
+  back: boolean
+  /** Whose the other computer is, saved once it is paired; unset, it stays whose it was. */
+  whose?: Whose
 }
 
 /** How often one join is asked for while another connection to that computer takes its place (`askJoin`). */
@@ -290,6 +289,8 @@ export class EnginePairing {
   private readonly directAcks = new Map<string, Promise<void> | true>()
   /** Pair with IP joins run from here, by this computer's id for each. */
   private readonly directJoinList = new Map<string, NetEngineDirectJoin>()
+  /** What the owner said of each join of `directJoinList` typed here: whose it is, and what follows from it. */
+  private readonly directAsked = new Map<string, Pick<JoinOptions, 'whose' | 'share'> & { back: boolean | 'stays' }>()
   /** The join each `join.direct` request (by its id on the app channel) runs. */
   private readonly directRequests = new Map<number, string>()
   private nextDirectJoin = 1
@@ -857,7 +858,7 @@ export class EnginePairing {
    * ceremony runs. Resolves with the row once the host said yes and this computer recorded `joined`; the other
    * direction finishes on its own.
    */
-  async join(link: string, options: JoinOptions = {}): Promise<EnginePeerRow> {
+  async join(link: string, options: JoinOptions = { back: false }): Promise<EnginePeerRow> {
     const facts = readTicket(link)
     // A Send link goes through its code (§5.5).
     if (facts.kind === LINK_KIND) return this.joinLink(facts, options)
@@ -881,7 +882,7 @@ export class EnginePairing {
     await this.settled(facts.host)
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
-    const back = options.back !== false
+    const { back, whose } = options
     const share = back ? (options.share ?? []) : []
     // How it came is kept with the ticket, so a join repeated at a start sends exactly this (`rejoin`).
     const arrival = {
@@ -921,7 +922,7 @@ export class EnginePairing {
         ...(row.state === 'consented' && !row.link ? { ticket, ...arrival } : {})
       })
     else if (serving)
-      peers.journalJoin(facts.invitation, facts.host, serving.localId, { ticket, ...arrival, approved, share, back })
+      peers.journalJoin(facts.invitation, facts.host, serving.localId, { ticket, ...arrival, approved, share, back, ...(whose !== undefined ? { whose } : {}) })
     this.port.changed()
     this.at('consented')
     const waiting = row ? this.joinsWaiting.rows : this.joinsWaiting.journals
@@ -939,7 +940,7 @@ export class EnginePairing {
           if (proven) return proven
           throw error
         })
-      return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
+      return this.joined(row, facts, joined, { share, back, approved, whose, ...(row || !serving ? {} : { older: serving.localId }) })
     } finally {
       // Until the answer moved the row on: a join that failed is the steps' and the next start's to repeat.
       waiting.delete(key)
@@ -985,16 +986,20 @@ export class EnginePairing {
     row: EnginePeerRow | undefined,
     facts: { host: string; invitation: string },
     joined: Record<string, unknown>,
-    share: string[] = [],
-    /**
-     * Whether this ceremony lets the host in here too; left out, a row taken up keeps the setting it has. `stays`: the
-     * owner was not asked, so the host may do here what it could.
-     */
-    back?: boolean | 'stays',
-    approved?: string[],
-    /** The older pairing the join was journaled beside, when it was. */
-    journaledOlder?: NodeId
+    asked: {
+      share?: string[]
+      /**
+       * Whether this ceremony lets the host in here too; left out, a row taken up keeps the setting it has. `stays`: the
+       * owner was not asked, so the host may do here what it could.
+       */
+      back?: boolean | 'stays'
+      approved?: string[]
+      whose?: Whose
+      /** The older pairing the join was journaled beside, when it was. */
+      older?: NodeId
+    } = {}
   ): EnginePeerRow {
+    const { share = [], back, approved, whose, older: journaledOlder } = asked
     this.at('join-replied')
     if (row) this.unfinished.delete(row.localId)
     const identity = typeof joined.identity === 'string' ? joined.identity : facts.host
@@ -1014,6 +1019,7 @@ export class EnginePairing {
     const both = back === undefined || back === true
     if (older && joined.already === true) {
       peers.dropJournal(facts.invitation)
+      this.nowWhose(older.localId, whose)
       return older
     }
     const ceremony = {
@@ -1069,6 +1075,7 @@ export class EnginePairing {
         replaced = true
       }
     }
+    this.nowWhose(saved.localId, whose)
     // Its owner pairs with it again: a block from before ends, unless it is let in here already and this ceremony is
     // only about using it.
     this.helper().claim(identity)
@@ -1242,6 +1249,16 @@ export class EnginePairing {
     }
   }
 
+  /** The computer this owner joined is `whose`'s. One that can't be saved leaves it whose it was, or nobody's. */
+  private nowWhose(node: NodeId, whose: Whose | undefined): void {
+    if (whose === undefined) return
+    try {
+      this.port.place?.(node, whose)
+    } catch {
+      // That person went while the join ran: its owner here is asked again, on the Devices page.
+    }
+  }
+
   /**
    * The row a ceremony with `receipt` takes up: its own (a retry with the same receipt resumes it), or a consent left
    * unfinished. An older pairing (another receipt, past its consent) is none: `replace` retires it.
@@ -1358,10 +1375,11 @@ export class EnginePairing {
       ticketHash: facts.hash,
       invitation: facts.invitation,
       approved: approvedHints(facts.routes),
-      share: options.back === false ? [] : [...new Set(options.share ?? [])],
+      share: options.back ? [...new Set(options.share ?? [])] : [],
       ...(facts.expiresAt !== undefined ? { expiresAt: facts.expiresAt } : {}),
       pending: true,
-      ...(options.back === false ? { oneWay: true } : {})
+      ...(options.back ? {} : { oneWay: true }),
+      ...(options.whose !== undefined ? { whose: options.whose } : {})
     }
     if (this.linkJoins.has(facts.invitation))
       throw new NetError('bad_request', 'This link is being joined already.', {
@@ -1468,6 +1486,7 @@ export class EnginePairing {
         ...(now.ssh ? { ssh: now.ssh } : {}),
         pairedAt: Date.now()
       })
+      this.nowWhose(fresh.localId, link.whose)
       if (!over) this.retired(now)
       this.unfinished.delete(node)
       void this.helper()
@@ -1502,6 +1521,7 @@ export class EnginePairing {
       waysOff: null,
       ...USED_AGAIN
     })!
+    this.nowWhose(node, link.whose)
     this.unfinished.delete(node)
     void this.helper()
       .request('join.ack', { ticket_hash: link.ticketHash })
@@ -1601,15 +1621,16 @@ export class EnginePairing {
   /**
    * Connect on Pair with IP: the address and the code typed. The join runs on its own; its steps, and how it ended,
    * show in `directJoins()` under the id this returns. The code goes to the helper in its canonical form and is kept
-   * nowhere here. Like a QR code's Connect with "Also let" off, this computer only uses the other one.
+   * nowhere here. `asked` is kept until the join ends; one a restart cut short lets nothing in, and is nobody's yet.
    */
-  joinDirect(address: string, typed: string): string {
+  joinDirect(address: string, typed: string, asked: Pick<JoinOptions, 'whose' | 'share'> & { back: boolean | 'stays' } = { back: 'stays' }): string {
     const helper = this.helper()
     const code = directCode(typed)
     if (!code)
       throw new NetError('bad_request', 'Type the 12-character code.', { details: { reason: 'bad_code' } })
     const join = `direct-${this.nextDirectJoin++}`
     this.directJoinList.set(join, { join, address, step: 'connecting' })
+    this.directAsked.set(join, asked)
     this.port.changed()
     let id: number | undefined
     void helper
@@ -1658,6 +1679,7 @@ export class EnginePairing {
     const running = this.directJoinList.get(join)
     if (!running || (!running.done && !running.error)) return
     this.directJoinList.delete(join)
+    this.directAsked.delete(join)
     this.port.changed()
   }
 
@@ -1722,7 +1744,7 @@ export class EnginePairing {
   private directPaired(join: string, answer: Record<string, unknown>): void {
     const running = this.directJoinList.get(join)
     try {
-      const row = this.directRow(answer)
+      const row = this.directRow(answer, this.directAsked.get(join))
       if (running && row) {
         running.done = { node: row.localId, name: row.name }
         delete running.step
@@ -1737,10 +1759,13 @@ export class EnginePairing {
 
   /**
    * A Pair with IP completion (`join.direct`'s reply, `join.direct.ended`, or `join.status` at a start): the host's
-   * row, one way, as a QR code's Connect with "Also let" off makes it; then `join.ack` so it is told only once. A row
+   * row, as a QR code's Connect makes it with what the owner `asked`; then `join.ack` so it is told only once. A row
    * this completion wrote already is only acknowledged.
    */
-  private directRow(paired: Record<string, unknown>): EnginePeerRow | undefined {
+  private directRow(
+    paired: Record<string, unknown>,
+    asked: Pick<JoinOptions, 'whose' | 'share'> & { back: boolean | 'stays' } = { back: 'stays' }
+  ): EnginePeerRow | undefined {
     const identity = typeof paired.identity === 'string' ? paired.identity : undefined
     const invitation = typeof paired.invitation === 'string' ? paired.invitation : undefined
     if (!identity || !invitation) return undefined
@@ -1755,8 +1780,7 @@ export class EnginePairing {
             known?.state === 'consented' ? known : undefined,
             { host: identity, invitation },
             { identity, ...(typeof paired.name === 'string' ? { name: paired.name } : {}) },
-            [],
-            'stays'
+            asked
           )
     this.ackDirect(invitation)
     return row
@@ -2942,6 +2966,7 @@ export class EnginePairing {
     const approved = strings(pending.journal.approved)
     const share = strings(pending.journal.share)
     const back = pending.journal.back !== false
+    const whose = isWhose(pending.journal.whose) ? pending.journal.whose : undefined
     const came =
       pending.journal.arrival === 'link'
         ? { arrival: 'link' as const, ...(typeof pending.journal.confirmed === 'string' ? { confirmed: pending.journal.confirmed } : {}) }
@@ -2967,10 +2992,7 @@ export class EnginePairing {
       undefined,
       { host, invitation: pending.invitation },
       answer,
-      share,
-      back,
-      approved,
-      pending.older
+      { share, back, approved, whose, older: pending.older }
     )
   }
 
@@ -3632,7 +3654,7 @@ function ticketExpiry(ticket: string | undefined): number | undefined {
 }
 
 /**
- * A row this computer had with the host before Connect: one it only used turns both ways when "Also let" is ticked;
+ * A row this computer had with the host before Connect: one it only used turns both ways when its person may do something here;
  * one that lets the host in already stays so (Connect never takes access away). Joining it is this owner adding the
  * use of it again, which a removal of that use no longer holds back.
  */

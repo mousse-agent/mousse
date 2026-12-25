@@ -5,6 +5,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { ME } from '../../src/shared/accessByPerson'
 import type { Whose } from '../../src/shared/people'
 import { give, own, personHere } from '../access/people'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
@@ -376,15 +377,16 @@ describe('typing the address and code of a computer the Mousse ID let in by its 
   })
 })
 
-describe('reading the code of such a computer, without “Also let”', { timeout: 60_000 }, () => {
-  it('takes nothing away either', async () => {
+describe('reading the code of such a computer', { timeout: 60_000 }, () => {
+  it('lets it in by hand, as whoever it was, not only by the Mousse ID', async () => {
     const { desk, attic } = await two('read')
     lets(desk, attic, false)
     await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account' }))
     own(desk, nodeOf(desk, attic))
-    await fabric.pair(attic, desk, { back: false })
+    await fabric.pair(attic, desk)
     await bothWork(desk, attic)
-    await signOutEnds(desk, attic)
+    expect(rowFor(desk, attic)?.source).toBeUndefined()
+    expect(whoIs(desk, attic)).toMatchObject({ id: ME })
   })
 })
 

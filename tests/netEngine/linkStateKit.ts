@@ -1,6 +1,7 @@
 /** What the tests of a device link's state share: computers on one fake network, and what each keeps of the other. */
 import { vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import type { Whose } from '../../src/shared/people'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, type Computer } from './checks/harness'
 
@@ -43,14 +44,14 @@ export function leavesUnused(on: Computer, node: NodeId): void {
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Adds `to` over SSH from `from`, as its window does. */
-export async function sshAdd(fabric: Fabric, from: Computer, to: Computer, host: string): Promise<{ node: NodeId }> {
+export async function sshAdd(fabric: Fabric, from: Computer, to: Computer, host: string, whose?: Whose): Promise<{ node: NodeId }> {
   if (!fabric.network.sshServers.has(host)) await fabric.sshServer(host, to)
   const { routeId } = await from.dispatch('netEngine.ssh.resolve', { target: `me@${host}` }, true)
   const { sha256 } = await from.dispatch('netEngine.ssh.probe', { routeId, host }, true)
   await from.dispatch('netEngine.ssh.trust', { routeId, sha256, host }, true)
   await from.dispatch('netEngine.ssh.profiles', { routeId, host, user: 'me' }, true)
   const selector = to.mms.sshRemote()!.selectorOf(to.mms.netEngine.profileDir)
-  return from.dispatch('netEngine.ssh.connect', { routeId, target: `me@${host}`, host, user: 'me', selector }, true)
+  return from.dispatch('netEngine.ssh.connect', { routeId, target: `me@${host}`, host, user: 'me', selector, ...(whose ? { whose } : {}) }, true)
 }
 
 export function crashOnce(on: Computer, step: string): () => boolean {

@@ -177,8 +177,10 @@ describe('a person who is Off, over the engine', () => {
       const gate = watchGate(t.owner)
       expect(await open(label, { ...first, [id]: theirs[id] }), first.t).toBe(await open(label, { ...first, [id]: gone[id] }))
       gate.stop()
-      // Asked under one name for both: what the other device's is for is not told either.
-      expect(gate.asked.size, first.t).toBe(1)
+      // Asked under one name for both: what the other device's is for is not told either. Views it opens again by itself
+      // meanwhile are none of this.
+      const itsOwn = [...HANDSHAKE, ...Object.values(VIEW_NAMES)]
+      expect([...gate.asked].filter((name) => !itsOwn.includes(name)), first.t).toHaveLength(1)
     }
   })
 

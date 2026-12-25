@@ -39,7 +39,7 @@ async function pairAt(host: Computer, caller: Computer, level: 'read' | 'full'):
       }
   }, 25)
   try {
-    await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+    await caller.dispatch('netEngine.join', { ticket: invite.uri, whose: 'me' }, true)
   } finally {
     clearInterval(timer)
   }

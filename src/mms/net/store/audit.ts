@@ -51,7 +51,7 @@ export const BRIDGE_AUDIT_REFUSED_ROWS_PER_NODE = 1_000
 export const BRIDGE_READ_TOTALS_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
 const PRUNE_EVERY = 50
-/** How long a refusal of the same kind is left out after its row. */
+/** How long a refusal of the same kind is only counted after its row. */
 const REFUSED_AGAIN_MS = HOUR_MS
 
 /**

@@ -169,7 +169,6 @@ export class PeopleHost {
       // Started, then stopped (the helper is away): the row says so, and Remove again finishes it.
       if (again || !this.engineRows().some((row) => row.node === node && row.state === 'removing')) throw asRefusal(error)
     }
-    this.changed()
   }
 
   private saved(work: () => void): void {
@@ -178,7 +177,6 @@ export class PeopleHost {
     } catch (error) {
       throw asRefusal(error)
     }
-    this.changed()
   }
 
   /**
@@ -246,18 +244,6 @@ export class PeopleHost {
       return net.runtime().enrollment.nodeKind(node) === 'computer'
     } catch {
       return false
-    }
-  }
-
-  /** This computer's own windows read their Devices page again. */
-  private changed(): void {
-    try {
-      this.services.events.emit({
-        channel: 'protocol:event',
-        data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.services.profileId } }
-      })
-    } catch {
-      // A window that missed it reads again on focus.
     }
   }
 }

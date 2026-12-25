@@ -479,6 +479,11 @@ export class BridgeProfileService {
       rt.people.onChange(({ nodes }) => {
         for (const node of nodes) this.remote.dropPages(node)
         accessChanged()
+        // Every window of this computer reads its people again, whoever changed them.
+        services.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
+        })
       }),
       // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
       reach.onChange(() => routes.pages.dropAll())

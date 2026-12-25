@@ -112,7 +112,7 @@ describe('phase1a.shared-computer', () => {
     }
     const ticket = await step(undefined, () => link.ask('invite', { name }))
     const joined = await step('not_paired', () =>
-      computer.dispatch('netEngine.join', { ticket }, true)
+      computer.dispatch('netEngine.join', { ticket, whose: 'me' }, true)
     )
     await step('one_way_stuck', () => bothConnected(link, computer, joined.node, name))
     return joined.node

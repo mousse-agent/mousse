@@ -54,7 +54,7 @@ async function joinOneWay(owner: Computer, caller: Computer, approve?: (request:
     stop = () => clearInterval(timer)
   } else stop = approveAll(owner)
   try {
-    return (await caller.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)) as { node: NodeId }
+    return (await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)) as { node: NodeId }
   } finally {
     stop()
   }
@@ -67,7 +67,7 @@ async function joinLink(
   link: { invitation: string; uri: string },
   back: boolean
 ): Promise<{ node: NodeId }> {
-  const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', back }, true)
+  const joined = caller.dispatch('netEngine.join', { ticket: link.uri, arrival: 'link', ...(back ? { whose: 'me' } : {}) }, true)
   await eventually(() =>
     expect(caller.mms.netEngine.status().joins?.find((join) => join.invitation === link.invitation)?.needsCode).toBe(
       true

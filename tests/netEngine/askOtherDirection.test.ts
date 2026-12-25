@@ -71,7 +71,7 @@ async function oneWay(fabric: Fabric, owner: Computer, caller: Computer, options
   const stop = approveAll(owner)
   let joined: { node: NodeId }
   try {
-    joined = await caller.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true)
+    joined = await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
   } finally {
     stop()
   }
