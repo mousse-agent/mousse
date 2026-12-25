@@ -56,6 +56,9 @@ const plusEngine = (plusState: Record<string, unknown>) => ({
   plus: { configured: true, ...plusState }
 })
 let requests: string[]
+/** The profile's bots, and the entry its default model is on. */
+let profileBots: unknown[]
+let defaultEntry: string
 const created = vi.fn()
 
 const settle = async () => {
@@ -100,8 +103,10 @@ function bridge(options: { openFolder?: Project | null } = {}) {
       onSnapshots: () => () => {},
       onOperation: () => () => {},
       catalog: { addOptions: async () => [] },
-      instances: {}
+      // Agents with no entry are still being checked, unless a test answers.
+      instances: { computerSignIns: () => new Promise(() => {}) }
     },
+    settings: { get: async () => ({ provider: { instanceId: defaultEntry } }) },
     projects: { open: async () => options.openFolder ?? null },
     threads: {
       create: async (...args: unknown[]) => {
@@ -113,6 +118,7 @@ function bridge(options: { openFolder?: Project | null } = {}) {
     platformRequest: {
       request: async (method: string) => {
         requests.push(method)
+        if (method === 'bots.personal.list') return { bots: profileBots }
         // A build without Plus answers with networking off.
         if (method === 'netEngine.status') return engine ?? { enabled: false, on: false, helper: { state: 'stopped' }, devices: [], approvals: [] }
         if (method === 'netEngine.plus.signIn') return { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
@@ -138,6 +144,8 @@ async function mount(state: { projects?: Project[]; threads?: unknown[] } = {}) 
 
 beforeEach(() => {
   localStorage.clear()
+  profileBots = []
+  defaultEntry = 'claude'
   created.mockClear()
   requests = []
   entries = [snapshot({ auth: { state: 'signed_out', account: undefined } })]
@@ -431,7 +439,30 @@ describe('Set up Mousse', () => {
     expect(instances.add).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
     expect(instances.remove).toHaveBeenCalledWith('codex')
     expect(instances.signIn).toHaveBeenCalledWith('codex:codex')
-    expect([...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent)).toEqual(['Codex'])
+    expect([...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent).filter((name) => name?.startsWith('Codex'))).toEqual(['Codex'])
+  })
+
+  it.each([
+    ['the default model', () => { defaultEntry = 'codex' }],
+    ['a bot', () => { profileBots = [{ id: 'b1' }] }]
+  ])('keeps the Codex it did not find while %s may run on it, and adds the one it installs beside it', async (_what, use) => {
+    use()
+    const codex = { driver: 'codex', displayName: 'Codex' } as const
+    entries = [snapshot({ ...codex, instanceId: 'codex', install: { state: 'not_installed', canInstall: false }, auth: { state: 'unknown' } })]
+    const instances = window.mousse.providers.instances
+    instances.add = vi.fn(async () => snapshot({ ...codex, displayName: 'Codex 2', instanceId: 'codex:codex', builtIn: false, auth: { state: 'signed_out', canSignIn: true } }))
+    instances.install = vi.fn(async () => ({ operationId: 'op-install', instanceId: 'codex:codex', kind: 'install' as const }))
+    instances.remove = vi.fn(async () => {}) as never
+    instances.signIn = vi.fn(async () => ({ operationId: 'op-in', instanceId: 'codex:codex', kind: 'sign_in' as const }))
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Install')
+    expect(instances.add).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'managed' } })
+    expect(instances.remove).not.toHaveBeenCalled()
+    expect(instances.signIn).toHaveBeenCalledWith('codex:codex')
+    // The kept one no longer offers Install, which would add a third.
+    expect([...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent).filter((name) => name?.startsWith('Codex'))).toEqual(['Codex 2'])
   })
 
   it('recovers from a failed account check without leaving setup', async () => {
@@ -719,6 +750,123 @@ describe('Set up Mousse', () => {
     await click('Start chatting')
     expect(window.mousse.threads.select).toHaveBeenCalledWith('t-draft')
     expect(created).not.toHaveBeenCalled()
+  })
+})
+
+describe('Connect an AI on a profile with no agents added', () => {
+  type State = 'not_installed' | 'signed_in' | 'signed_out' | 'unknown'
+  let answers: Partial<Record<string, State | Promise<State>>>
+  const names = () => [...document.querySelectorAll('.onb-agent-name')].map((row) => row.textContent)
+  const added = (driver: InstanceSnapshot['driver'], displayName: string, patch: Parameters<typeof snapshot>[0] = {}) =>
+    snapshot({ driver, instanceId: `${driver}:1`, displayName, builtIn: false, ...patch })
+  const inRow = async (title: string, name: string) => {
+    const target = [...rowOf(title)!.querySelectorAll('button')].find((item) => item.textContent === name)
+    if (!target) throw new Error(`No ${name} in ${title}`)
+    await act(async () => { target.click() })
+    await settle()
+  }
+  const show = async (who = 'guided') => {
+    const instances = window.mousse.providers.instances
+    instances.computerSignIns = vi.fn(async ({ driver }) => answers[driver] ?? 'unknown') as never
+    await mount()
+    await start(who)
+    if (who === 'guided') await click('Next')
+    return instances
+  }
+  beforeEach(() => {
+    entries = []
+    answers = { claude: 'signed_in', codex: 'signed_out', antigravity: 'not_installed' }
+  })
+
+  it('offers each agent by what this computer says of it, and one with nothing to answer only when it is signed in', async () => {
+    const instances = await show()
+    expect(names()).toEqual(['Claude Code', 'Codex', 'Antigravity'])
+    expect(rowOf('Claude Code')?.textContent).toBe('Claude CodeSigned in on this computerUse')
+    expect(rowOf('Codex')?.textContent).toBe('CodexContinue with ChatGPTSign in')
+    expect(rowOf('Antigravity')?.textContent).toBe('AntigravityContinue with GoogleInstall')
+    expect(vi.mocked(instances.computerSignIns).mock.calls.filter(([input]) => input.driver === 'claude')).toHaveLength(1)
+    act(() => root.unmount())
+    root = createRoot(host)
+    useOnboarding.setState({ open: false, projectId: null })
+    answers.opencode = 'signed_in'
+    await show()
+    expect(names()).toContain('OpenCode')
+  })
+
+  it('shows an agent still being checked on its own, and one that did not answer with Try again', async () => {
+    let answer!: (state: State) => void
+    answers = { claude: new Promise<State>((done) => { answer = done }), codex: 'signed_in', antigravity: 'unknown' }
+    await show()
+    expect(rowOf('Claude Code')?.textContent).toBe('Claude CodeChecking status')
+    expect(rowOf('Codex')?.textContent).toContain('Use')
+    expect(rowOf('Antigravity')?.textContent).toBe('AntigravityDidn’t answerTry againSign in')
+    await act(async () => answer('signed_out'))
+    await settle()
+    expect(rowOf('Claude Code')?.textContent).toContain('Sign in')
+    answers.antigravity = 'signed_in'
+    await inRow('Antigravity', 'Try again')
+    expect(rowOf('Antigravity')?.textContent).toContain('Signed in on this computer')
+  })
+
+  it('Use adds the agent on this computer\'s own sign-in, with no sign-in of its own, and it keeps its place', async () => {
+    answers.codex = 'signed_in'
+    const instances = await show()
+    instances.signIn = vi.fn()
+    instances.add = vi.fn(async ({ driver }) => added(driver, driver === 'codex' ? 'Codex' : 'Claude Code')) as never
+    await inRow('Codex', 'Use')
+    await inRow('Claude Code', 'Use')
+    expect(vi.mocked(instances.add).mock.calls.map(([input]) => input)).toEqual([
+      { driver: 'codex', config: { displayName: 'Codex', setup: 'existing' } },
+      { driver: 'claude', config: { displayName: 'Claude Code', home: 'default' } }
+    ])
+    expect(instances.signIn).not.toHaveBeenCalled()
+    expect(names()).toEqual(['Claude Code', 'Codex', 'Antigravity'])
+    expect(document.querySelector('.onb-lead')?.textContent).toContain('You’re connected')
+  })
+
+  it.each([
+    ['opens its sign-in', async () => {}, ['claude:1']],
+    ['leaves another one that shows by then', () => inRow('Codex', 'Sign in'), ['codex:1']],
+    ['opens none once setup is closed', () => click('Finish later'), []]
+  ])('Sign in adds an account of its own, checks it and %s', async (_what, meanwhile, opened) => {
+    answers.claude = 'signed_out'
+    const instances = await show()
+    const signedOut = { auth: { state: 'signed_out', canSignIn: true } } as const
+    let checked!: () => void
+    instances.add = vi.fn(async ({ driver }) => added(driver, driver === 'codex' ? 'Codex' : 'Claude Code', signedOut)) as never
+    instances.recheck = vi.fn(() => new Promise<InstanceSnapshot>((done) => { checked = () => done(added('claude', 'Claude Code', signedOut)) }))
+    instances.install = vi.fn(async () => ({ operationId: 'op-install', instanceId: 'codex:1', kind: 'install' as const }))
+    instances.signIn = vi.fn(async (instanceId: string) => ({ operationId: `op-${instanceId}`, instanceId, kind: 'sign_in' as const }))
+    await inRow('Claude Code', 'Sign in')
+    expect(instances.add).toHaveBeenLastCalledWith({ driver: 'claude', config: { displayName: 'Claude Code', home: 'private' } })
+    expect(instances.install).not.toHaveBeenCalled()
+    await meanwhile()
+    await act(async () => checked())
+    await settle()
+    expect(vi.mocked(instances.signIn).mock.calls.map(([id]) => id)).toEqual(opened)
+    // Mousse's own Codex: its sign-in does not wait for the download.
+    if (opened[0] === 'codex:1') {
+      expect(instances.add).toHaveBeenLastCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+      expect(instances.install).toHaveBeenCalledWith('codex:1')
+    }
+  })
+
+  it('Install adds the agent, installs it, then opens its sign-in', async () => {
+    const instances = await show()
+    const operation = { operationId: 'op-install', instanceId: 'antigravity:1', kind: 'install' } as const
+    const missing = { install: { state: 'not_installed', canInstall: true }, auth: { state: 'signed_out', canSignIn: true } } as const
+    instances.add = vi.fn(async () => added('antigravity', 'Antigravity', missing))
+    instances.recheck = vi.fn()
+      .mockResolvedValueOnce(added('antigravity', 'Antigravity', missing))
+      .mockResolvedValue(added('antigravity', 'Antigravity', { auth: { state: 'signed_out', canSignIn: true } }))
+    instances.install = vi.fn(async () => operation)
+    instances.signIn = vi.fn(async () => ({ operationId: 'op-in', instanceId: 'antigravity:1', kind: 'sign_in' as const }))
+    await inRow('Antigravity', 'Install')
+    expect(instances.install).toHaveBeenCalledWith('antigravity:1')
+    expect(instances.signIn).not.toHaveBeenCalled()
+    act(() => applyOperationEvent({ ...operation, phase: 'completed' }))
+    await settle()
+    expect(instances.signIn).toHaveBeenCalledWith('antigravity:1')
   })
 })
 

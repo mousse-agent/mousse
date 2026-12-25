@@ -25,7 +25,7 @@ import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
-import { pinnedFetch } from '../../../providers/local/http'
+import { askingSmaller, pinnedStreams } from '../../../providers/local/http'
 import {
   PI_BRIDGE_ENV,
   type PiBridgeAddress,
@@ -140,34 +140,22 @@ function postJson<T>(url: string, token: string, body: unknown, signal?: AbortSi
   })
 }
 
-/**
- * The stock APIs with every request of a local server held to its pin (`PiCatalogProvider.pin`): its origin only, no
- * redirect, no `Authorization` when keyless. The same `pinnedFetch` serves Mousse's own one-shots.
- */
-function pinnedApis(pin: NonNullable<PiCatalogResponse['provider']['pin']>): Record<string, ProviderStreams> {
-  const fetch = pinnedFetch(pin)
-  const pinned = (streams: ProviderStreams): ProviderStreams => ({
-    stream: ((model, context, options) => streams.stream(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['stream'],
-    streamSimple: ((model, context, options) => streams.streamSimple(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['streamSimple']
-  })
-  return { 'openai-completions': pinned(openAICompletionsApi()) }
-}
-
 /** The instance's provider: the stock one with Mousse's catalogue and key, or a custom one on the stock APIs. */
 function instanceProvider(catalog: PiCatalogResponse, builtins: Map<string, Provider>): Provider {
   const spec = catalog.provider
   const models = spec.models.map((model) => ({ ...model, provider: spec.id }))
   const stock = spec.builtin ? builtins.get(spec.id) : undefined
   const key = catalog.apiKey
-  if (spec.pin) {
-    // A local server: only the pinned transport, so no request of it can go anywhere else.
+  const { pin } = spec
+  if (pin) {
+    // A local server: only the pinned transport (`pinnedStreams`), so no request of it can go anywhere else.
     return createProvider({
       id: spec.id,
       ...(spec.name ? { name: spec.name } : {}),
       ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
       auth: { apiKey: { name: `${spec.name ?? spec.id} key`, resolve: async () => ({ auth: { apiKey: key ?? '' }, source: 'Mousse' }) } },
       models,
-      api: pinnedApis(spec.pin)
+      api: { 'openai-completions': pinnedStreams(openAICompletionsApi(), () => pin) }
     })
   }
   if (!stock) {
@@ -366,13 +354,19 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   // Mousse is the only OAuth refresher: every OAuth provider's `refresh` asks Mousse (`oauth.ts`).
   const credential: PiCredentialPost = (request, signal) => call('credential', request, signal)
   const builtins = new Map(builtinProviders().map((provider) => [provider.id, brokerOAuth(provider, credential)]))
+  /** The instance's provider, guarded. A local server's request sent again passes the guard and the gate again. */
+  const guardedInstance = (): Provider => {
+    const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)
+    if (catalog.provider.pin) provider.streamSimple = askingSmaller(provider.streamSimple)
+    return provider
+  }
   // Every built-in, guarded; the instance's provider with Mousse's catalogue and key. Queued now and
   // flushed before the session's options resolve, so `--model` finds Mousse's model.
   for (const provider of builtins.values()) if (provider.id !== catalog.provider.id) pi.registerProvider(guardProvider(provider, observer, gate))
-  pi.registerProvider(guardProvider(instanceProvider(catalog, builtins), observer, gate))
+  pi.registerProvider(guardedInstance())
   /** An invalid registration (an empty id), for the failure tests only. */
   const broken = (provider: Provider): Provider => Object.assign(Object.create(provider) as Provider, { id: '' })
-  if (failRegistration === 'factory') pi.registerProvider(broken(guardProvider(instanceProvider(catalog, builtins), observer, gate)))
+  if (failRegistration === 'factory') pi.registerProvider(broken(guardedInstance()))
   const key = catalog.apiKey
 
   const fatal = async (body: PiFatalRequest): Promise<void> => {
@@ -478,7 +472,7 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
       // A new catalogue: the instance's provider is registered again in full, never one model.
       const next = await call<PiCatalogResponse>('catalog', {})
       catalog = { ...next, apiKey: next.apiKey ?? key }
-      const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)
+      const provider = guardedInstance()
       await registerNow(failRegistration === 'revision' ? broken(provider) : provider)
     }
     const active = [...turn.activeBuiltins, ...turn.tools.map((tool) => tool.name)]

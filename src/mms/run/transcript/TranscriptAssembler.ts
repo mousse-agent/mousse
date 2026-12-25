@@ -352,6 +352,8 @@ export class TranscriptAssembler {
       this.updateAssistant(messageId, event.content, true)
       return
     }
+    // Its text was taken back (`CumulativeStream.rewind`): no row to keep.
+    if (!event.content && this.abandonAssistant('', true)) return
     this.updateAssistant(messageId, event.content, false)
     this.state.lastCompletedAssistantMessageId = messageId
     this.state.lastCompletedAssistantContent = event.content
