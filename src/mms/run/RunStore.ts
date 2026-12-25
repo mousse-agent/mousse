@@ -317,9 +317,9 @@ export class RunStore {
     return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
   }
 
-  /** Who started the thread's first run; `unknown` for a thread with none. */
+  /** Who started the thread's first run that got going, not one cancelled before it did; `unknown` for a thread with none. */
   firstStarterOf(threadId: string): Starter {
-    const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? ORDER BY ordinal LIMIT 1').get(threadId)
+    const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND started_at IS NOT NULL ORDER BY ordinal LIMIT 1').get(threadId)
     return this.starterOf(first ? String(first.run_id) : undefined)
   }
 

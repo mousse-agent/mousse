@@ -8585,6 +8585,8 @@ export class OrchestratorService extends EventEmitter {
   private endArchivedThreadWork(threadId: string, by: Starter): Promise<void> {
     // The watch ends as archived, not as stopped.
     this.emit('thread-archived', { threadId })
+    // A thread on another computer whose question waits for a person here is told that nobody answers it.
+    this.startedThreadMessages?.lookAgain()
     const stopped = this.stopThread(threadId, 'archived', { starter: by })
       .catch((error: unknown) => {
         console.warn('archiving a thread could not stop its work', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -13926,6 +13928,7 @@ export class OrchestratorService extends EventEmitter {
     this.emitQueueUpdated(threadId, [])
     this.setTurnPhase(threadId, 'idle')
     this.turnStates.delete(threadId)
+    this.startedThreadMessages?.lookAgain()
   }
 
   /** A restored task starts from durable conversation state without replaying old work. */

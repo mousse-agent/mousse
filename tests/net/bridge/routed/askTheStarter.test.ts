@@ -210,6 +210,21 @@ describe('a thread asks the thread on another computer that started it', () => {
     expect(waiting()).toEqual([])
   }, 60_000)
 
+  it('nor when the PC\'s first turn was cancelled before it ran', async () => {
+    const pc = await starterThread()
+    const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
+    expect(made.refused).toBeUndefined()
+    const far = t.caller.runEngine.remoteLaunches.listForLauncher(pc.thread.id).at(-1)!.remoteThreadId!
+    const first = await t.owner.runEngine.dispatch({ kind: 'send', starter: t.callerNode, threadId: far, clientRequestId: `run-${++seq}`, source: 'gui' } as never)
+    t.owner.runEngine.markTerminal((first as { runId: string }).runId, 'cancelled')
+    for (const starter of ['local', t.callerNode]) {
+      const runId = await running(t.owner, far, starter)
+      expect(await agentOf(t.owner, far, runId).ask('Me?'), starter).toMatchObject({ refused: expect.stringContaining('no parent to message') })
+      t.owner.runEngine.markTerminal(runId, 'completed')
+    }
+    expect(waiting()).toEqual([])
+  }, 60_000)
+
   it('a thread a person opened from the PC has nobody to ask, and is told where to start instead', async () => {
     const { thread } = await t.client().call(t.node, 'threads.create', { name: 'By hand' }, { idem: `hand-${++seq}` }) as { thread: { id: string } }
     const runId = await running(t.owner, thread.id, t.callerNode)
@@ -420,6 +435,22 @@ describe('two threads there that write in turns', () => {
     await soon(() => expect(textsOf(t.owner, mac.far)).toEqual([expect.stringContaining(told)]))
     expect(waiting()).toEqual([])
     expect(textsOf(t.caller, pc.thread.id)).toEqual([])
+  }, 60_000)
+
+  it.each(['archived', 'deleted'] as const)('a message held here when its thread is %s: the asking thread is told at once', async (how) => {
+    const pc = await starterThread()
+    const mac = await pc.launch()
+    const chainId = `chain:${pc.runId}`
+    spendChain(t.caller.runEngine, chainId, pc.thread.id, pc.thread.id)
+    await mac.ask('May I?')
+    await soon(() => expect(t.caller.runEngine.chains.heldFor(chainId)).toHaveLength(1))
+    t.caller.runEngine.markTerminal(pc.runId, 'completed')
+    if (how === 'archived') await t.dispatch('threads.archive', { threadId: pc.thread.id, archived: true })
+    // As an incognito chat goes: never archived first.
+    else await t.caller.deleteThreadForGood(pc.thread.id, { expiry: true })
+    await soon(() => expect(textsOf(t.owner, mac.far)).toEqual([expect.stringContaining('is deleted or archived')]))
+    expect(waiting()).toEqual([])
+    expect(t.caller.runEngine.chains.heldFor(chainId)).toEqual([])
   }, 60_000)
 
   it('past the limit there the tool refuses, and nothing is kept', async () => {
