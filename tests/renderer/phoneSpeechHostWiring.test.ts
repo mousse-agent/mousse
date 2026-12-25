@@ -91,3 +91,17 @@ it("a phone's pick for this computer ends the wait for the computer that is gone
   expect(await serve({ op: 'choose', kind: 'dictation', params: { selection: { source: 'provider', providerId: 'local-server', modelId: 'whisper-1' } } })).toMatchObject({ ok: true })
   expect(useSpeechPreferences.getState().preferences.gone).toEqual({ readAloud: 'node_gone' })
 })
+
+it('tells another computer that a third one runs speech here, and a model it then chooses is the one this computer uses', async () => {
+  const { useSpeechPreferences } = await import('../../src/renderer/speech/speechPreferences')
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  useSpeechPreferences.getState().syncProfile(useAppStore.getState().profileId)
+  useSpeechPreferences.getState().setDictationNode('node_laptop')
+  const { preferences } = useSpeechPreferences.getState()
+  useSpeechPreferences.setState({ preferences: { ...preferences, names: { node_laptop: 'Laptop' } } })
+  const from = { node: 'node_desk', computer: true }
+  expect(await serve({ op: 'options', kind: 'dictation', from })).toMatchObject({ runsOn: 'Laptop' })
+  expect(await serve({ op: 'choose', kind: 'dictation', from, params: { selection: { source: 'provider', providerId: 'local-server', modelId: 'whisper-1' } } })).toMatchObject({ ok: true })
+  expect(useSpeechPreferences.getState().preferences.dictationNode).toBeNull()
+  expect(await serve({ op: 'options', kind: 'dictation', from })).not.toHaveProperty('runsOn')
+})

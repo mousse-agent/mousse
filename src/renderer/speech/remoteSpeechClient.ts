@@ -137,6 +137,22 @@ export async function fetchRemoteSpeechOptions(
   }
 }
 
+/** Saves which model `node` itself uses for `kind`; nothing changes on this computer. */
+export async function chooseRemoteSpeechModel(
+  node: string,
+  kind: PhoneSpeechKind,
+  selection: PhoneSpeechChoice
+): Promise<PhoneSpeechSelection> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.choose, { kind, selection })
+  return unwrapSpeechAnswer<{ ok: true; selection: PhoneSpeechSelection }>(answer, 'Could not save the model on the other computer.').selection
+}
+
+/** Saves the speed or the voice `node` itself reads aloud with. */
+export async function configureRemoteSpeech(node: string, patch: SpeechConfigureParams): Promise<void> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.configure, { ...patch })
+  unwrapSpeechAnswer<{ ok: true }>(answer, 'Could not save the setting on the other computer.')
+}
+
 export async function downloadRemoteSpeechModel(
   node: string,
   kind: PhoneSpeechKind,
