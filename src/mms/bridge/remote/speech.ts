@@ -32,8 +32,9 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
-} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
+  // Phones up to 0.5.2-rc.19 send no key. Loading a model twice does no harm.
+  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true, keyOptional: true }
+} as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; keyOptional?: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
