@@ -639,6 +639,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 - A bot that waits for a key or password now reads what you write to it at once, and its card stays open. Before, your message could wait 10 minutes.
 - When you ask another model with "ask" or @, your question now shows as your own message in that review. It leaves the message box as soon as you send it, and comes back only if the review could not start.
+- The switch that lets a device use a computer now also works from your other computers, for one linked by your Mousse ID and for one that was never let in. Before, it was refused.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -2,17 +2,20 @@
  * Settings → Devices of another computer, over two real daemons linked by Bridge. The owner decides from its own row
  * for the caller: Full control changes its devices, anything else only reads them; a change that ends the caller's
  * own Full control there needs `confirmed`; a change made against an older revision is refused with the current row;
- * an agent's call is refused; the read carries nothing but what the page shows.
+ * an agent's call is refused; the read carries nothing but what the page shows. The access switch works for each kind of
+ * device: one with a pairing, one the Mousse ID links, and one the owner uses and never let in.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { accessPreset, type AccessPresetId } from '../../../../src/shared/net/accessPresets'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { RemoteDevicesReceipt, RemoteDevicesView } from '../../../../src/shared/bridge/remoteDevices'
+import type { NodeId } from '../../../../src/shared/net'
+import { approveAll, eventually, rowFor } from '../../../netEngine/checks/harness'
 import { cleanupAll, holdTurn, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
-  t = await linked({ startDaemons: true })
+  t = await linked({ startDaemons: true, features: ['account-computers', 'invite-way', 'route-readiness', 'grant-add-connected'] })
 }, 120_000)
 afterAll(cleanupAll)
 
@@ -118,6 +121,95 @@ describe('Settings → Devices of another computer', () => {
     expect(t.owner.runEngine.getRun(runId)!.status).toBe('running')
     turn.release()
     await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 15_000 })
+  }, 60_000)
+
+  const listed = async (device: NodeId) => (await read()).devices.find((row) => row.device === device)!
+  const saved = (device: NodeId) => t.owner.net.runtime().policy.saved(device)
+
+  it("changes and turns off a computer the owner's Mousse ID links", async () => {
+    const laptop = await t.computer('laptop')
+    t.fabric.network.accountGrants.add('9401')
+    t.fabric.network.computerBindings.set('9401', 'a'.repeat(64))
+    t.fabric.network.grant(t.ownerComputer.endpoint, laptop.endpoint, 9401, 'work')
+    t.ownerComputer.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(t.ownerComputer, laptop)?.computerBinding).toBe('a'.repeat(64)))
+    const device = rowFor(t.ownerComputer, laptop)!.localId
+    // Linked by the account, it does nothing there until its owner lets it.
+    expect(saved(device).blocked).toBe(true)
+
+    await write('devices.block', { device, blocked: false, revision: (await listed(device)).revision })
+    expect(saved(device).blocked).toBe(false)
+    await write('devices.policy', { device, change: accessPreset('view').fields, revision: (await listed(device)).revision })
+    expect(saved(device)).toMatchObject(accessPreset('view').fields)
+    await write('devices.block', { device, blocked: true, revision: (await listed(device)).revision })
+    expect(saved(device).blocked).toBe(true)
+  }, 60_000)
+
+  /** A computer the owner uses and never let in, connected. */
+  async function onlyUsed(name: string) {
+    const other = await t.computer(name)
+    const invite = await other.dispatch('netEngine.invite', { way: 'lan' }, true)
+    const stop = approveAll(other)
+    const { node: device } = (await t.ownerComputer.dispatch('netEngine.join', { ticket: invite.uri, back: false }, true).finally(stop)) as { node: NodeId }
+    await t.fabric.connect(t.ownerComputer, device)
+    await eventually(() =>
+      expect(t.owner.netEngine.status().devices.find((row) => row.node === device)?.access.here).toEqual({ level: 'none', change: 'now' })
+    )
+    return { other, device, holds: () => t.fabric.network.holds(t.ownerComputer.endpoint, other.endpoint) }
+  }
+  const work = accessPreset('work').fields
+
+  it('lets in a device the owner only used, at the access named, and records who did', async () => {
+    const { device, holds } = await onlyUsed('studio')
+    const row = await listed(device)
+    expect(row.direction).toBe('out')
+    expect(holds()).toBe(false)
+
+    await level('work')
+    expect(JSON.stringify(await t.refused(write('devices.let', { device, access: work, revision: row.revision })))).toContain('full_control_needed')
+    expect(holds()).toBe(false)
+
+    await level('full')
+    const receipt = await write('devices.let', { device, access: accessPreset('view').fields, revision: row.revision })
+    expect(receipt).toMatchObject({ applied: true, device: { device, direction: 'both', policy: accessPreset('view').fields } })
+    expect(holds()).toBe(true)
+    expect(saved(device)).toMatchObject({ ...accessPreset('view').fields, blocked: false })
+    expect(t.owner.net.runtime().audit.has(t.callerNode, 'devices.let')).toBe(true)
+
+    // It lets in and does nothing else: the access of one already in, the caller's own too, is not its to set.
+    for (const each of [await listed(device), await callerRow()])
+      expect((await t.refused(write('devices.let', { device: each.device, access: work, revision: each.revision }))).code).toBe('changed_there')
+    expect(saved(device)).toMatchObject(accessPreset('view').fields)
+    expect(stored()).toMatchObject(accessPreset('full').fields)
+  }, 60_000)
+
+  it('lets nothing in for a caller that lost Full control while the owner was letting that device in itself', async () => {
+    const { device, holds } = await onlyUsed('server')
+    const { revision } = await listed(device)
+    const asked = Promise.withResolvers<void>()
+    const failing = Promise.withResolvers<void>()
+    const helper = t.ownerComputer.engine
+    const request = helper.request.bind(helper)
+    const grants = vi.spyOn(helper, 'request').mockImplementation(async (op, ...rest) => {
+      if (op !== 'grant.add_connected') return request(op, ...rest)
+      asked.resolve()
+      await failing.promise
+      throw new Error('the helper went')
+    })
+    const lets = vi.spyOn(t.owner.netEngine.access(), 'let')
+    const here = t.ownerComputer.dispatch('netEngine.access.let', { node: device, access: work }, true).catch(() => 'failed')
+    await asked.promise
+    // Asked at the owner itself: the caller's own daemon only says "may have happened" once it loses its access.
+    const from = t.refused(t.insideOwner.routes.devices.write(t.callerNode, 'devices.let', { device, access: work, revision }))
+    // It passed every check on its way and waits for the owner's own press; then the caller loses Full control.
+    await eventually(() => expect(lets).toHaveBeenCalledTimes(2))
+    await level('work')
+    failing.resolve()
+    expect(await here).toBe('failed')
+    expect(JSON.stringify(await from)).toContain('full_control_needed')
+    expect(grants.mock.calls.filter(([op]) => op === 'grant.add_connected')).toHaveLength(1)
+    vi.restoreAllMocks()
+    expect(holds()).toBe(false)
   }, 60_000)
 
   it("refuses an agent's call: the rows take no agent mark", () => {

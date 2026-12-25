@@ -31,6 +31,7 @@ function setup() {
   let rows = [peer(CALLER), peer(LAPTOP), peer(PHONE, 'phone')]
   let engine: NetEngineDevice[] = []
   let gate: Promise<void> | undefined
+  let siblings: NodeId[] = []
   const saves: Array<{ device: NodeId; change: unknown }> = []
   const ports: DevicesHostPorts = {
     policy: { get: (node) => ({ node, ...policies.get(node)! }) as never, list: () => [] },
@@ -45,6 +46,8 @@ function setup() {
       saves.push({ device, change })
       policies.set(device, { ...policies.get(device)!, ...(change as object) })
     },
+    letIn: async () => undefined,
+    pairings: (node) => (siblings.includes(node) ? siblings : [node]),
     remove: async (device) => {
       engine = [{ node: device, name: 'Laptop', state: 'removing', online: false, direction: 'both' } as unknown as NetEngineDevice]
       rows = rows.filter((row) => row.node !== device)
@@ -61,6 +64,7 @@ function setup() {
     hold: () => (gate = new Promise<void>((resolve) => (open = resolve))),
     release: () => open(),
     setRows: (next: PeerRow[]) => (rows = next),
+    pairedTwice: (nodes: NodeId[]) => (siblings = nodes),
     setEngine: (next: NetEngineDevice[]) => (engine = next)
   }
 }
@@ -92,6 +96,15 @@ describe('Settings → Devices from another computer, on the target', () => {
     t.release()
     await expect(write).rejects.toMatchObject({ details: { reason: 'full_control_needed' } })
     expect(t.saves).toEqual([])
+  })
+
+  it("asks before another pairing with the caller's own computer takes its Full control away", async () => {
+    const t = setup()
+    t.pairedTwice([CALLER, LAPTOP])
+    const lower = { device: LAPTOP, change: { terminal: false }, revision: (await laptopOf(t)).revision }
+    await expect(t.host.write(CALLER, 'devices.policy', lower)).rejects.toMatchObject({ code: 'needs_confirm' })
+    expect(t.saves).toEqual([])
+    await expect(t.host.write(CALLER, 'devices.policy', { ...lower, confirmed: true })).resolves.toMatchObject({ cut: true })
   })
 
   it('lets in only a paired computer of its own records: a phone gets neither the list nor a change', async () => {

@@ -44,9 +44,11 @@ export interface DevicesHostPorts {
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
    * an earlier change, right before the save: throwing refuses the change there. `running`: what becomes of the turns
-   * the device runs here (`Running`). `itself`: the device's own change, only ever of less.
+   * the device runs here (`Running`).
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running, itself?: true): Promise<unknown>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running): Promise<unknown>
+  /** Lets in a device this computer only used until now, at `access`; `check` as above. One already in is refused. */
+  letIn(device: NodeId, access: AccessPresetFields, check: () => void): Promise<void>
   /** Every pairing with the device `node` is one of, which a change of its access is made for. */
   pairings(node: NodeId): NodeId[]
   /**
@@ -61,6 +63,8 @@ export interface DevicesHostPorts {
 
 const refused = (code: string, message: string, details?: unknown): DomainRpcError =>
   new DomainRpcError(code, message, details)
+
+const changedThere = (): DomainRpcError => refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
 
 /** Reads a NetError of an owner function as the refusal it is: it changed nothing. */
 function asRefusal(error: unknown): unknown {
@@ -208,11 +212,17 @@ export class DevicesHost {
     }
     const run = this.chain.then(async () => {
       check()
-      await this.ports.setPolicy(caller, wanted ?? { blocked: true }, check, running, true).catch((error) => { throw asRefusal(error) })
+      await this.ports.setPolicy(caller, wanted ?? { blocked: true }, check, running).catch((error) => { throw asRefusal(error) })
       this.ports.changed()
     })
     this.chain = run.catch(() => undefined)
     return run
+  }
+
+  /** Whether a write ends the caller's own Full control: a change of any pairing with a device is one of them all. */
+  private cuts(operation: RemoteDevicesOperation, caller: NodeId): boolean {
+    const own = 'device' in operation && this.ports.pairings(caller).includes(operation.device as NodeId)
+    return cutsCaller(own ? { ...operation, device: caller } : operation, caller, policyOf(this.ports.policy.get(caller)))
   }
 
   private async writeNow(caller: NodeId, method: string, params: Record<string, unknown>): Promise<RemoteDevicesReceipt> {
@@ -229,12 +239,12 @@ export class DevicesHost {
           ? workOnThreadsRevision(this.ports.workOnThreads())
           : policyRevision(policyOf(this.ports.policy.get(operation.device as NodeId)))
       // The caller reads the page again: a refusal's details carry no values.
-      if (revision !== now) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
-      if (!confirmed && cutsCaller(operation, caller, policyOf(this.ports.policy.get(caller))))
+      if (revision !== now) throw changedThere()
+      if (!confirmed && this.cuts(operation, caller))
         throw refused(DEVICES_NEEDS_CONFIRM, 'This ends your Full control there. Confirm it first.')
     }
     check()
-    const cut = cutsCaller(operation, caller, policyOf(this.ports.policy.get(caller))) ? { cut: true as const } : {}
+    const cut = this.cuts(operation, caller) ? { cut: true as const } : {}
     if (operation.kind === 'workOnThreads') {
       if (this.ports.workOnThreads() !== operation.enabled) {
         this.ports.setWorkOnThreads(operation.enabled)
@@ -257,8 +267,11 @@ export class DevicesHost {
     }
     // A pairing being removed takes no other change.
     if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
-    const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
-    await this.ports.setPolicy(device, change, check, running).catch((error) => { throw asRefusal(error) })
+    const saved =
+      operation.kind === 'let'
+        ? this.ports.letIn(device, operation.access, check)
+        : this.ports.setPolicy(device, operation.kind === 'block' ? { blocked: operation.blocked } : operation.change, check, running)
+    await saved.catch((error) => { throw asRefusal(error) })
     this.ports.changed()
     const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
     return { applied: true, ...(stored ? { device: stored } : {}), ...cut }
@@ -293,6 +306,8 @@ function parseOperation(method: string, params: Record<string, unknown>): Remote
     case 'devices.block':
       if (typeof params.blocked !== 'boolean') throw bad('blocked is true or false.')
       return { kind: 'block', device, blocked: params.blocked }
+    case 'devices.let':
+      return { kind: 'let', device, access: parseAccess(params.access) }
     case 'devices.policy':
       return { kind: 'policy', device, change: parseChange(params.change) }
   }
@@ -319,6 +334,13 @@ function parseChange(value: unknown): RemoteDevicePolicyChange {
     if (fields[key] !== undefined && typeof fields[key] !== 'boolean') throw bad(key)
   if (fields.agentReach !== undefined && !isAgentReach(fields.agentReach)) throw bad('agentReach')
   return fields as RemoteDevicePolicyChange
+}
+
+/** The access a device is let in at: every field named, so nothing is let in under a default the person did not see. */
+function parseAccess(value: unknown): AccessPresetFields {
+  const fields = parseChange(value)
+  if (REMOTE_POLICY_FIELDS.some((key) => fields[key] === undefined)) throw refused('bad_request', 'access names every field.')
+  return fields as AccessPresetFields
 }
 
 /** The ports of a profile's own services: the same calls its Devices page makes, for either networking. */
@@ -348,7 +370,12 @@ export function devicesHostPorts(
         return false
       }
     },
-    setPolicy: (device, change, check, running, itself) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check, itself } }),
+    setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
+    letIn: async (device, access, check) => {
+      services.netEngine.refuseCutOff(device)
+      const alreadyIn = async (): Promise<never> => { throw changedThere() }
+      await services.netEngine.access().let(device, access, alreadyIn, check)
+    },
     pairings: (node) => pairingsOf(services, node),
     remove: async (device, running) => {
       try {
