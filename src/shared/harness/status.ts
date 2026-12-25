@@ -237,6 +237,8 @@ export interface InstanceSnapshot {
     canTakeKey?: boolean
     /** What the instance runs on once signed in; absent when the driver cannot tell without another check. */
     credential?: CredentialKind
+    /** A `subscription` sign-in that is no plan: requests spend credits (OpenRouter). */
+    billedByUse?: true
   }
   update?: UpdateAffordance
   /** The last version that worked on this executable, while the installed one differs; absent otherwise. */

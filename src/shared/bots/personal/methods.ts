@@ -47,6 +47,8 @@ export interface BotModelOption {
   efforts: string[]
   credential?: BotPickCredential
   account?: string
+  /** Never billed by use, as far as Mousse can tell (`runsUnbilled`). */
+  unbilled?: true
   /** Other words that name it (catalog id and names, family word), lower case: `use_model` checks the owner said one. */
   names?: string[]
 }

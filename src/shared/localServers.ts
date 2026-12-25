@@ -47,6 +47,8 @@ export interface LocalModelFacts {
    * nothing about memory is asked, and a request may count toward the API's usage.
    */
   hosted?: true
+  /** The person saved a key for this server: it may be an API that bills, added by its address. */
+  keyed?: true
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
   /**

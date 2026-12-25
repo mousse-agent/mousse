@@ -27,6 +27,7 @@ const { NewBotDialog, NewBotDialogHost } = await import('../../src/renderer/comp
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, setNewBotRecheckForTests, useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { useProviderSnapshotsStore } = await import('../../src/renderer/lib/providerSnapshots')
 const { forgetOwnerNameClaims } = await import('../../src/renderer/lib/ownerAddress')
 
 let root: Root
@@ -538,6 +539,21 @@ describe('The model a new bot starts on', () => {
     expect(textBox().value).toBe('Sort my inbox.')
     expect(rowPicker('Talk')?.getAttribute('aria-label')).toMatch(/haiku/i)
     expect(createButton()?.disabled).toBe(false)
+  })
+
+  it('while Mousse still checks what is connected, offers no Connect an AI, and reads the choices again once it knows', async () => {
+    const entry = (extra: object) => ({ device: { snapshots: [{ instanceId: 'claude', driver: 'claude', enabled: { effective: true }, install: { state: 'installed' }, runs: { state: 'yes' }, auth: { state: 'signed_in' }, models: { entries: [] }, ...extra }] } }) as never
+    const before = useProviderSnapshotsStore.getState().scopes
+    useProviderSnapshotsStore.setState({ scopes: entry({}) })
+    offers({ providers: [] })
+    await open([])
+    await toAbout('Sort my inbox.')
+    expect(buttonNamed('Connect an AI')).toBeUndefined()
+    offers({ suggested: HAIKU })
+    await act(async () => useProviderSnapshotsStore.setState({ scopes: entry({ checkedAt: '2026-01-01T00:00:00Z', lastGoodAt: '2026-01-01T00:00:00Z' }) }))
+    await act(async () => {})
+    expect(rowPicker('Talk')?.getAttribute('aria-label')).toMatch(/haiku/i)
+    useProviderSnapshotsStore.setState({ scopes: before })
   })
 })
 

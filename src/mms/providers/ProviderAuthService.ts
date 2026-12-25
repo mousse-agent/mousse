@@ -363,6 +363,7 @@ export class ProviderAuthService {
           id,
           label: this.getProviderDisplayName(id),
           authType: credential?.type === 'oauth' ? 'oauth' : 'api_key',
+          ...(credential?.type === 'oauth' && this.models.getProvider(id)?.auth.oauth?.isSubscription !== true ? { billedByUse: true as const } : {}),
           source: legacyClaude ? 'unsupported credential; remove' : 'stored'
         } satisfies ConfiguredProvider
       })

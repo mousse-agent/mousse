@@ -17,6 +17,8 @@ export interface ConfiguredProvider {
   label: string
   authType: ProviderAuthType
   source?: string
+  /** A sign-in that is no plan: it only makes a key, and requests spend credits (OpenRouter). */
+  billedByUse?: true
 }
 
 export interface ProviderLoginOption {

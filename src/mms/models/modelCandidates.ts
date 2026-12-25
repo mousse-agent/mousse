@@ -25,11 +25,16 @@ export function credentialOf(snapshot: InstanceSnapshot): ModelCredential {
 }
 
 /**
- * Whether an entry's requests are never billed by use, as far as Mousse can tell: a plan's sign-in (Antigravity's is
- * always a Google account's plan) or a model server of the owner's. An entry that can't tell is not.
+ * Whether a model's requests on an entry are never billed by use, as far as Mousse can tell: on a plan's sign-in
+ * (Antigravity's is always a Google account's plan) or a model server of the owner's. One that can't tell is not.
  */
-export function runsUnbilled(snapshot: InstanceSnapshot): boolean {
-  if (isLocalInstanceId(snapshot.instanceId) || snapshot.driver === 'antigravity') return true
+export function runsUnbilled(snapshot: InstanceSnapshot, model: Pick<InstanceModel, 'local'> | undefined): boolean {
+  // Local entries hold hosted APIs and Ollama's cloud models too.
+  if (isLocalInstanceId(snapshot.instanceId)) return Boolean(model?.local && !model.local.hosted && !model.local.cloud && !model.local.keyed)
+  if (snapshot.driver === 'antigravity') return true
+  // A gateway's token reads as a plan's sign-in; what the prompt cache rests on tells them apart.
+  if (snapshot.driver === 'claude' && snapshot.promptCacheHour?.basis !== 'subscription') return false
+  if (snapshot.auth.billedByUse) return false
   // Read before `credentialOf`: a Codex entry on a model route of its own runs on that route's key.
   if (snapshot.auth.credential && snapshot.auth.credential !== 'subscription') return false
   return credentialOf(snapshot) === 'subscription'

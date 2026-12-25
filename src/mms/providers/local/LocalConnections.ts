@@ -228,7 +228,7 @@ export class LocalConnections {
     if (!record || !model) return undefined
     const window = record.windows?.[modelId]
     const check = record.toolChecks?.[modelId]
-    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}) }
+    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}), ...(this.savedKey(record.id) !== undefined ? { keyed: true as const } : {}) }
   }
 
   /** What a model does with voice: as the server's list says, else by a well-known name, else anything it is asked. */

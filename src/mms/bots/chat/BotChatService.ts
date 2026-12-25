@@ -42,7 +42,7 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
-import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
+import { identityChange, REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
@@ -2135,7 +2135,8 @@ export class BotChatService {
   /**
    * `bots.model.choices`: what `bots.model.get` offers, before a bot exists (New bot's Runs on). `providers` are every
    * entry's models for the rows' picker, `last` the rows of the owner's newest bot with picks (null where one is not
-   * offered now), `suggested` the model a bot starts on without them.
+   * offered now, or its entry signs in another way since), `suggested` the model a bot starts on without them. New bot
+   * keeps Work under More options, so a last Work that may bill by use is not in `last`: nothing out of sight costs.
    */
   async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick }> {
     const options = await this.pickableOptions().catch(() => [])
@@ -2146,10 +2147,14 @@ export class BotChatService {
       // No listing now: the rows offer nothing to pick until it is back.
     }
     const remembered = this.engine.lastPicks()
-    const last = remembered ? shownRows(remembered) : undefined
     const lastMade = this.engine.lastMade()
-    const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
-    const suggested = offeredNow((await this.options.suggestedModel?.().catch(() => undefined)) ?? null)
+    const lastRow = (row: BotModelSlotKey) => {
+      const pick = remembered?.[row]
+      const option = isPinned(pick) ? offeredOption(options, pick) : undefined
+      return pick && option && !identityChange(pick, option) && (row === 'talk' || option.unbilled) ? shownPick(pick) : null
+    }
+    const model = await this.options.suggestedModel?.().catch(() => undefined)
+    const suggested = model && offeredOption(options, model) ? model : undefined
     // New bot's Devices: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
@@ -2171,7 +2176,7 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
+      ...(remembered ? { last: { talk: lastRow('talk'), work: lastRow('work') } } : {}),
       ...(suggested ? { suggested } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),

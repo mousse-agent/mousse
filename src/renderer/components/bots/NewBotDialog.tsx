@@ -20,7 +20,7 @@ import { BotDeviceSwitches, accessOf } from './BotDevices'
 import { BotSandboxControls } from './BotSandboxSettings'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, ownerNameRefusal, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
-import { DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
+import { awaitsFirstCheck, DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
 import { openConnectAi } from '../../lib/settingsNavigation'
 import { useExtensionsStore } from '../../stores/extensionsStore'
 import { Check } from '../../lib/icons'
@@ -175,7 +175,8 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   useEffect(() => {
     if (!connecting || settingsOpen) return
     setConnecting(null)
-    if (connecting.fromAutomations) useAppStore.getState().setScheduledOpen(true)
+    const app = useAppStore.getState()
+    if (connecting.fromAutomations && !app.usageOpen && !app.extensionsOpen) app.setScheduledOpen(true)
     loadChoices()
   }, [connecting, settingsOpen, loadChoices])
   // A refused create (a model gone there, say) reads the choices again, whichever way it was sent.
@@ -229,7 +230,15 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   const picked = isPinned(draft.slots?.talk)
   const canGo = !busy && (!last || (described && choices !== undefined && picked && homeReady))
   // Nothing here can answer for a bot. Another computer's models are set up there.
-  const noAi = choices !== undefined && choicesOf === null && choices.providers.length === 0
+  const empty = choices !== undefined && choicesOf === null && choices.providers.length === 0
+  // Just after Mousse starts, what is connected may not be checked yet: the choices are read again once it is.
+  const checking = snapshots?.some((entry) => awaitsFirstCheck(entry.instanceId, snapshots)) ?? false
+  const noAi = empty && !checking
+  const wasChecking = useRef(checking)
+  useEffect(() => {
+    if (wasChecking.current && !checking && empty) loadChoices()
+    wasChecking.current = checking
+  }, [checking, empty, loadChoices])
 
   // Focus lands on the step's first control, also when the dialog opens.
   const panel = useRef<HTMLDivElement>(null)
