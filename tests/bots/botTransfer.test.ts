@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { BotDeviceAccessStore } from '../../src/mms/bots/definitions/BotDeviceAccessStore'
+import { BotPrivacyStore } from '../../src/mms/bots/definitions/BotSwitchStore'
 import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
 import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
@@ -52,10 +52,9 @@ function archivedThreadsStay(f: BotFixture): void {
 
 function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
   const accessDir = mkdtempSync(join(tmpdir(), 'bot-transfer-access-'))
-  const access = new BotDeviceAccessStore(accessDir)
-  access.snapshot([], [])
+  const privacy = new BotPrivacyStore(accessDir)
   const fixture = botFixture({
-    deviceAccess: access,
+    privacy,
     realPurge: true,
     ...(options.modelOptions ? { modelOptions: async () => options.modelOptions! } : {})
   })
@@ -65,7 +64,7 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
     fixture.close()
     rmSync(accessDir, { recursive: true, force: true })
   })
-  return { fixture, access, memory }
+  return { fixture, privacy, memory }
 }
 
 async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask'; rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
@@ -74,6 +73,7 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
     bundleSize: prepared.bundleSize,
     bundleSha256: prepared.bundleSha256,
     fileCount: prepared.files.length,
+    ...(prepared.private ? { private: true as const } : {}),
     ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
   })
   const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
@@ -445,6 +445,20 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(readFileSync(join(src.fixture.bots.filesFolder(botId), 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
     expect(() => notices(src.fixture)).not.toThrow()
+  })
+
+  it('a private bot is private on the computer it moves to, before anybody lists it there; any other isn\'t', async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    const [hidden, shown] = [(await createBot(source.fixture, { name: 'Diary', reply: 'Hi.' })).botId, (await createBot(source.fixture, { name: 'Notes', reply: 'Hi.' })).botId]
+    source.privacy.set(hidden, true)
+    const listed: boolean[] = []
+    target.fixture.bots.events.on('changed', () => { if (target.fixture.bots.botIds().includes(hidden)) listed.push(target.privacy.private(hidden)) })
+    await transferDirect(source.fixture, target.fixture, hidden, 'trf_private1')
+    await transferDirect(source.fixture, target.fixture, shown, 'trf_private2')
+    expect([target.privacy.private(hidden), target.privacy.private(shown)]).toEqual([true, false])
+    expect(listed.length && listed.every(Boolean)).toBe(true)
+    // Nothing of it stays behind.
+    expect(source.privacy.none()).toBe(true)
   })
 
   it('rolls back cleanly on corrupt checksum or fullTrust thread-ceiling refusal, preserving source pause state', async () => {

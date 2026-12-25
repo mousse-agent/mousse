@@ -15,10 +15,10 @@ export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefine
 }
 
 /** The bot shows only on its own computer. A bot of another computer never says so here. */
-export const isPrivateBot = (bot: Pick<BotSummary, 'reach' | 'lives'>): boolean => !bot.lives && bot.reach === 'this_computer'
+export const isPrivateBot = (bot: Pick<BotSummary, 'private' | 'lives'>): boolean => !bot.lives && bot.private === true
 
 /** The one entry of a bot's menus that makes it private and shows it again, with its tooltip. */
-export function privateEntry(bot: Pick<BotSummary, 'reach' | 'lives'>): { on: boolean; label: string; title: string } {
+export function privateEntry(bot: Pick<BotSummary, 'private' | 'lives'>): { on: boolean; label: string; title: string } {
   if (isPrivateBot(bot)) return { on: false, label: 'Show on my other devices', title: 'Only this computer shows it now' }
-  return { on: true, label: 'Make private', title: bot.lives ? `Only ${bot.lives.name} and this computer show it` : 'Only this computer shows it' }
+  return { on: true, label: 'Make private', title: bot.lives ? `Only ${bot.lives.name} shows it` : 'Only this computer shows it' }
 }

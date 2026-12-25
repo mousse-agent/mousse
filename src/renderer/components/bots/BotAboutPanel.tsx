@@ -595,7 +595,7 @@ function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
   const permissions = (detail?.permissions ?? []).filter((item) => !FULL_COMMANDS_ROW.test(item.title))
   const commandsAt = permissions.reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
 
-  // What the bot may use and which devices reach it are changed here: while the panel is open a theme's CSS is off
+  // What the bot may use is changed here: while the panel is open a theme's CSS is off
   // (its colors stay), so it cannot relabel them.
   return <aside className={`bot-about settings-scope${inPanel ? ' is-in-panel' : ''}`} data-mousse-guarded="" aria-label={`About ${bot.name}`}>
     <div className="bot-about-scroll" ref={scroller}>
@@ -689,7 +689,7 @@ function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
         <div className="settings-group-rows bot-about-surface bot-about-setup">
           <div className="settings-item bot-about-setup-body">
             <RunsOn bot={bot} state={runsOn} />
-            {!bot.lives && <BotOffersRow botId={bot.id} name={bot.name} reach={bot.reach} />}
+            {!bot.lives && <BotOffersRow botId={bot.id} name={bot.name} offers={detail?.offers} />}
           </div>
         </div>
       </Fold>

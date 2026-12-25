@@ -38,7 +38,7 @@ describe('bots read live over an engine pairing', () => {
   afterAll(() => fabric.close(), 60_000)
 
   const share = (botId: string) =>
-    owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: Object.values(callers).map((caller) => caller.onOwner) })
+    owner.mms.botPrivacy.set(botId, false)
   const watch = (caller: { computer: Computer; ownerOn: NodeId }, botId?: string) =>
     watchView(caller.computer.mms.netEngine.client(caller.ownerOn), botId ? { kind: 'bot', botId } : { kind: 'bots' })
   const both = async (caller: { computer: Computer; ownerOn: NodeId }) => {
@@ -64,15 +64,12 @@ describe('bots read live over an engine pairing', () => {
     await vi.waitFor(() => expect(reads(callers.devices.onOwner)).not.toContainEqual({ kind: 'bot', botId: keeper }), { timeout: 20_000 })
   }, 60_000)
 
-  it.each([
-    ['is left out of its Devices', () => owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [callers.blocked.onOwner] })],
-    ['the bot is kept to its computer', () => owner.mms.botDeviceAccess.set(keeper, { mode: 'this_computer' })]
-  ])('loses a bot’s chat at once when it %s, and the feed drops that bot alone', async (_name, lose) => {
+  it('loses a bot’s chat at once when it is made private, and the feed drops that bot alone', async () => {
     share(keeper)
     const { feed, chat } = await both(callers.devices)
     const other = watch(callers.devices, writer)
     await vi.waitFor(() => expect(other.full).toBeDefined(), { timeout: 20_000 })
-    lose()
+    owner.mms.botPrivacy.set(keeper, true)
     // As a bot that is not there: which bots exist is not told.
     await vi.waitFor(() => expect(chat.error?.code).toBe('stream_unknown'), { timeout: 20_000 })
     await vi.waitFor(() => expect(listed(feed)).toEqual([writer]), { timeout: 20_000 })

@@ -10,7 +10,6 @@ import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/m
 import { cardAnswersShaped, MAX_CHOICE_LABEL_CHARS, type BotCardAnswer } from '../../shared/bots/personal/questions'
 import { botExtensionIdValid, isAbsolutePath } from '../../shared/bots/personal/manifest'
 import type { BotLook } from '../../shared/bots/personal/look'
-import { isNewBotAccess, type NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import { BotEngineError } from './activation/BotEngine'
 import type { BotChatService } from './chat/BotChatService'
@@ -108,8 +107,6 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.name !== undefined && (typeof p.name !== 'string' || p.name.length > MAX_BOT_NAME_CHARS)) throw new DomainRpcError('invalid_params', `A name is at most ${MAX_BOT_NAME_CHARS} characters`)
       if (p.slots !== undefined) slots(p.slots, { all: true })
       if (p.image !== undefined) imagePick(p.image)
-      // New bot's Devices step: this computer alone, or with the devices ticked (`all`, from an older app, is this computer).
-      if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches this computer, and the devices picked for it')
       // New bot's Sandbox step: on or off, with a network the owner can choose now.
       if (p.sandbox !== undefined && !isNewBotSandbox(p.sandbox)) throw new DomainRpcError('invalid_params', 'sandbox is { sandbox: on or off, network: { kind: blocked, public or direct } }')
       // New bot's Extensions step: installed extensions to connect (opt-in), by id.
@@ -120,6 +117,12 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!isFacePictureKey(p.key)) throw new DomainRpcError('invalid_params', 'A face picture key is 1 to 512 printable characters')
       if (typeof p.png !== 'string' || p.png.length > Math.ceil(MAX_FACE_PICTURE_BYTES / 3) * 4 || !FACE_PICTURE_BASE64.test(p.png))
         throw new DomainRpcError('invalid_params', 'A face picture is a PNG of at most 2 MB, in base64')
+      break
+    case 'bots.private.set':
+      if (typeof p.private !== 'boolean') throw new DomainRpcError('invalid_params', 'private is true or false')
+      break
+    case 'bots.offers.set':
+      if (typeof p.open !== 'boolean') throw new DomainRpcError('invalid_params', 'open is true or false')
       break
     case 'bots.model.setImage':
       if (p.pick === undefined) throw new DomainRpcError('invalid_params', 'Give the pick, or null')
@@ -317,7 +320,9 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
   const botId = p.botId as string
   switch (method) {
     case 'bots.personal.list': return bots.list()
-    case 'bots.create': return bots.create({ starter: 'local', look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}), ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}), ...(p.extensions !== undefined ? { extensions: p.extensions as string[] } : {}) })
+    case 'bots.private.set': return bots.setPrivate(p.botId as string, p.private as boolean)
+    case 'bots.offers.set': return bots.setOffers(p.botId as string, p.open as boolean)
+    case 'bots.create': return bots.create({ starter: 'local', look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}), ...(p.extensions !== undefined ? { extensions: p.extensions as string[] } : {}) })
     case 'bots.get': return bots.get(botId)
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
     case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
@@ -400,7 +405,7 @@ function assertLetAloneCaller(bots: BotChatService, p: Record<string, unknown>, 
 
 /** Bind once before server seal. The bots come from the daemon's admitted profile, never a client path. */
 export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsForProfile: (profileId: string) => BotChatService | null | undefined | Promise<BotChatService | null | undefined>): void {
-  for (const method of localBotMethods('chat')) {
+  for (const method of localBotMethods()) {
     const { capability } = localBotMethod(method)
     domains.register({
       method, refs: BOT_METHODS[method].refs,

@@ -18,7 +18,7 @@ import type { LiveSink, LiveSource } from './LiveView'
 /**
  * The bot views of one device on the bot's computer (`docs/plans/live-views.md`): the bots feed and one bot's chat. What
  * their rows say depends on who reads them, so each device has its own, and it carries only the bots the device reaches:
- * its bot level here is not Off and each bot's Devices include it (`BotReachPort`). No thread switch decides them.
+ * its bot level here is not Off and the bot isn't private (`BotReachPort`). No thread switch decides them.
  */
 
 /** How another device knows what to tell of a bot, and when to take it back (`BotEngine.feedTelling`). */
@@ -277,7 +277,7 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
           events.on(event, poke)
           disposers.push(() => events.off(event, poke))
         }
-      // A bot's Devices, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves
+      // A bot made private or shown again, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves
       // at once, and no feed made before is sent again.
       if (services.botReach) disposers.push(services.botReach.onChange(() => sink.restart()))
       // A provider here or its models changed: a reader at Full reads its bots' models again.

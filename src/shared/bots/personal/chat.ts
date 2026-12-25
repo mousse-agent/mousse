@@ -4,7 +4,6 @@ import type { AppletReference } from '../../applets'
 import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
-import type { BotDeviceAccessMode } from './deviceAccess'
 import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
 import type { BotServerAsk } from './localServers'
@@ -367,11 +366,8 @@ export interface BotSummary {
    * from older services and while it keeps no open item.
    */
   tasks?: BotTaskItem[]
-  /**
-   * Which devices reach it (About's Devices), on its own computer's window only: this computer alone, or other devices
-   * too, when the bot's menu offers Make private. Absent from older services and from what other devices get.
-   */
-  reach?: BotDeviceAccessMode
+  /** It is private: seen on the computer it lives on alone. */
+  private?: true
   /**
    * Its face picture (`face.png` in its files folder): `key` is what the saved one was drawn from, absent when none is
    * saved. The app draws and saves it (`bots.facePicture.save`) when the key it would draw differs. Absent from older
@@ -636,6 +632,11 @@ export interface BotDetail {
   usage?: BotTurnUsageSummary
   /** Its chat's context and prompt cache, from its latest chat turn that reached the model. Absent before one did. */
   context?: BotContextSummary
+  /**
+   * It takes messages that bots of other computers offer the owner while they chat with those from here (issue #2490,
+   * `bots.offers.set`). Make private turns it off. Told on its own computer alone.
+   */
+  offers?: boolean
 }
 
 /**

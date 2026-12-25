@@ -326,12 +326,13 @@ describe.each([1, 2])('somebody who may read one of two projects (seed %i)', (se
   }, 60_000)
 })
 
-it('a page of a reply held for a device goes when the bots devices reach change, so it is read again with what they reach now', () => {
+it('a page of a reply held for a device goes when a bot is made private, so it is read again with what they reach now', () => {
   const { pages } = (t.owner.bridge as unknown as { routes: OwnerRoutes }).routes
   const { id } = pages.hold(t.callerNode, { ok: true, result: 'names a bot'.repeat(10_000) })
   expect(pages.page(t.callerNode, id, 0)).toBeDefined()
-  t.owner.botDeviceAccess.set('b1', { mode: 'chosen', nodes: [t.callerNode] })
+  t.owner.botPrivacy.set('b1', true)
   expect(pages.page(t.callerNode, id, 0)).toBeUndefined()
+  t.owner.botPrivacy.set('b1', false)
 })
 
 it('a computer that is added is listed as soon as it connects, not at the next look around', () => {

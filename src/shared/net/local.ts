@@ -215,7 +215,7 @@ export interface BridgeAccessMine {
   work: boolean
   terminal: boolean
   editor: boolean
-  /** What it may do with that computer's bots (each bot's own Devices choice still applies); `off` when it reaches none. */
+  /** What it may do with that computer's bots (a private bot is not there for it); `off` when it reaches none. */
   bots: BotLevel
   maxPermissionMode: PermissionMode
   agentReach: AgentReach
@@ -247,7 +247,7 @@ export const isAgentReach = (value: unknown): value is AgentReach =>
   (AGENT_REACHES as readonly unknown[]).includes(value)
 
 /**
- * What another device may do with the bots it reaches on this computer (each bot's Devices choice says which): `off`,
+ * What another device may do with the bots of this computer that aren't private: `off`,
  * nothing; `use`, chat with them and answer them, read their chat, memory and browser, but change nothing about how they
  * are set up; `full`, set them up too (rename, look, pause, permissions, memory edits, delete, make new ones here).
  */

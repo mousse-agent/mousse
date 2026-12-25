@@ -197,8 +197,7 @@ import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
 import { PeopleHost } from './access/people'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
-import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
-import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
+import { BOT_OFFERS_FILE, BotPrivacyStore, BotSwitchStore } from './bots/definitions/BotSwitchStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
@@ -434,7 +433,7 @@ export class MmsProfileServices {
   routedTerminals?: RoutedTerminalsPort
   /** The people this computer knows, for Settings → Devices, `mousse-cli` and the owner's other computers. */
   readonly people = new PeopleHost(this)
-  /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
+  /** Who sees which bot here from another device, set while Bridge is on. */
   botReach?: BotReachPort
   /**
    * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
@@ -580,30 +579,6 @@ export class MmsProfileServices {
     return 'own' in head && head.folder ? { folder: head.folder } : undefined
   }
 
-  /**
-   * The one-time move to explicit Devices lists (`BotDeviceAccessStore.snapshot`): every bot that reached every device
-   * ("All my devices", or no choice stored) gets the owner's other devices linked now, so nobody loses a bot they reached
-   * and a device linked later reaches none. Until then such a bot reaches this computer alone. A profile with no
-   * networking set up (no `net.db`) has no other device: it runs when the bots open, so a device linked later is in no
-   * list. Otherwise it waits until the account's devices can be read, tried whenever Bridge reads them (with its own
-   * directory). Once written, it never runs again.
-   */
-  snapshotBotDevices(
-    // `peers` is set later in construction than the bots open: until then, the devices are not known.
-    linked: () => readonly string[] | undefined = () =>
-      existsSync(join(this.homeDir, 'net', 'net.db')) ? (this.peers as PeerDirectory | undefined)?.accountDevices() : []
-  ): void {
-    const store = this.botStore
-    if (!store || !this.botDeviceAccess.needsSnapshot()) return
-    const devices = linked()
-    if (!devices) return
-    try {
-      this.botDeviceAccess.snapshot(store.listRegistry().map((row) => row.botId), devices)
-    } catch (error) {
-      console.warn('bot device lists could not be written', error instanceof Error ? error.message : String(error))
-    }
-  }
-
   private domainService(): BridgeProfileService {
     this.net.runtime()
     if (!this.bridgeService) throw new Error('Bridge profile composition is unavailable')
@@ -675,10 +650,10 @@ export class MmsProfileServices {
   readonly botModels: BotModelChooser
   /** Usage limits met by any of the profile's requests, shared by bots' model choice and Automatic thread naming. */
   readonly usageLimits = new UsageLimitTracker()
-  /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
-  readonly botDeviceAccess: BotDeviceAccessStore
+  /** Which bots are private, in `<profile>/bots/private.json`. */
+  readonly botPrivacy: BotPrivacyStore
   /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
-  readonly botOfferAccess: BotOfferAccessStore
+  readonly botOfferAccess: BotSwitchStore
   /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
   readonly botMarks: BotMarksStore
   /** Bots' schedules: automations whose Who is the bot, in the shared scheduled-job store. */
@@ -1052,11 +1027,8 @@ export class MmsProfileServices {
       generate: (request) => harness.generateImage(request),
       log: (message, details) => console.warn(message, details)
     })
-    this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'), undefined, {
-      key: (node) => this.netEngine?.deviceKey(node as NodeId) ?? node,
-      pairings: (key) => this.netEngine?.devicePairings(key) ?? []
-    })
-    this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
+    this.botPrivacy = new BotPrivacyStore(join(homeDir, 'bots'))
+    this.botOfferAccess = new BotSwitchStore(join(homeDir, 'bots'), BOT_OFFERS_FILE)
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
     // Looked up now, so a bot's Runs on has this computer's name when it is first opened.
@@ -1264,12 +1236,9 @@ export class MmsProfileServices {
         }
         return [...byNode.values()]
       },
-      // Which devices reach each bot: a new bot's choice is saved before the bot is published.
-      deviceAccess: this.botDeviceAccess,
+      privacy: this.botPrivacy,
       // Which bots take offered messages from bots of the owner's other computers.
       offerAccess: this.botOfferAccess,
-      // New bot's Devices step lists the owner's other devices, as About's Devices does.
-      devices: async () => this.botReach?.devices(),
       noteHeard: (threadId, parts) => { this.orchestrator.heardReplies.note(threadId, parts) },
       voiceAnswer: (botId, askId, values, from) => this.orchestrator.voiceAsks.answer({ botId }, askId, values, from),
       forgetHeard: (threadId) => { this.orchestrator.heardReplies.forget(threadId) },
@@ -1388,20 +1357,20 @@ export class MmsProfileServices {
       if (!this.settings.get().pill?.enabled) pillBotsEnsured = false
       else if (!pillBotsEnsured) {
         try {
-          ensureBuiltInBots(opened.engine, this.botDeviceAccess)
+          ensureBuiltInBots(opened.engine)
           pillBotsEnsured = true
         } catch (error) {
           console.warn('built-in bots could not be made', error instanceof Error ? error.message : String(error))
         }
       }
     }
-    // A new bot's choice of devices is saved before the bot: one left by a crash between the two names a bot that was
-    // never made, and goes now, before any call can make a bot.
+    // Before any call can make a bot: a choice left by a crash names a bot that was never made, and goes.
     if (opened) {
       try {
-        this.botDeviceAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
+        this.botPrivacy.convert(opened.store.listRegistry().map((row) => row.botId))
+        this.botPrivacy.dropBots((botId) => opened.store.registry(botId) !== undefined)
       } catch (error) {
-        console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
+        console.warn('private bots could not be read', error instanceof Error ? error.message : String(error))
       }
       try {
         this.botOfferAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
@@ -1414,7 +1383,6 @@ export class MmsProfileServices {
         console.warn('the default bot could not be renamed', error instanceof Error ? error.message : String(error))
       }
       ensurePillBots()
-      this.snapshotBotDevices()
     }
     this.personalBots = opened?.engine ?? null
     this.personalBotStore = opened?.store ?? null
@@ -1965,7 +1933,6 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
-      botDeviceAccess: this.botDeviceAccess,
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()

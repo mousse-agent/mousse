@@ -105,11 +105,6 @@ export interface EnginePeerRow {
   name: string
   /** A phone: it only uses this computer. Its account or its own hello says so; absent, a computer. */
   deviceKind?: 'phone'
-  /**
-   * The owner picked this phone's bots here (`bots.forDevice.set`), so they know it for a phone, whatever it says of
-   * itself. Blocking it takes this away.
-   */
-  botsPicked?: true
   state: EnginePeerState
   receipt?: string
   pairedAt: number
@@ -324,7 +319,6 @@ export type EnginePeerChange = Partial<
   accountOnly?: true | null
   waysOff?: EngineWaysOff | null
   deviceKind?: EnginePeerRow['deviceKind']
-  botsPicked?: true | null
   proofRefused?: ProofRefused | null
   ended?: EngineEnded | null
   telling?: number | null
@@ -365,7 +359,6 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   accountOnly: 'account_only',
   waysOff: 'ways_off',
   deviceKind: 'device_kind',
-  botsPicked: 'bots_picked',
   proofRefused: 'proof_refused',
   ended: 'ended',
   telling: 'telling',
@@ -385,7 +378,6 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
   'device_kind',
-  'bots_picked',
   'computer_binding',
   'device_key',
   'invitation',
@@ -523,7 +515,7 @@ export class DeviceRegistry {
         db.database.exec("ALTER TABLE net_engine_pending_access DROP COLUMN had_access; DELETE FROM net_engine_pending_access WHERE invitation LIKE 'account:%'")
       // One column said both that a row is a phone and whether the owner had answered about its bots.
       if (columns.has('phone_bots')) {
-        db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
+        db.database.exec("UPDATE net_engine_peers SET device_kind='phone' WHERE phone_bots IN ('pending','saved')")
         db.database.exec('ALTER TABLE net_engine_peers DROP COLUMN phone_bots')
       }
       // A computer the Mousse ID links is linked both ways while it is on the account. A build before that let its owner
@@ -600,8 +592,7 @@ export class DeviceRegistry {
           ...saved,
           localId: back.localId,
           ...(held && held !== saved.grant ? { revoking: held } : {}),
-          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
-          ...(back.botsPicked ? { botsPicked: true as const } : {})
+          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {})
         }
         this.db.database.prepare('DELETE FROM net_engine_peers WHERE local_id=?').run(back.localId)
       }
@@ -645,7 +636,6 @@ export class DeviceRegistry {
         // Until it is paired, what ended it stays: a join that ends without pairing gives the row back as it was.
         const change: EnginePeerChange = {
           ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
-          ...(back.botsPicked ? { botsPicked: true as const } : {}),
           ...(isPairedState(saved.state) ? {} : { ended: back.ended })
         }
         // A pairing made now proves its computer itself, which may have started over as a new one.
@@ -915,7 +905,7 @@ export class DeviceRegistry {
       if (options.journal) this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(options.journal)
       saved = this.add(row, options.reservedFor, older)
       if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.deviceKind) {
-        saved = this.update(saved.localId, { deviceKind: previous.deviceKind, ...(previous.botsPicked ? { botsPicked: true as const } : {}) })!
+        saved = this.update(saved.localId, { deviceKind: previous.deviceKind })!
       }
       // What its owner typed of the addresses it takes over is still that.
       const typed = previous?.typed?.filter((route) => saved.addresses?.includes(route))
@@ -1480,7 +1470,6 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     grant: String(row.grant),
     name: String(row.name),
     ...(row.device_kind === 'phone' ? { deviceKind: 'phone' as const } : {}),
-    ...(row.bots_picked === 'true' ? { botsPicked: true as const } : {}),
     state: row.state as EnginePeerState,
     ...(receipt === undefined ? {} : { receipt }),
     pairedAt: Number(row.paired_at),

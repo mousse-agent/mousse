@@ -50,7 +50,7 @@ describe('bots of another computer on the viewing computer', () => {
       (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: request })).bot.id
     keeper = await make('Server keeper', 'copies-bot-1')
     writer = await make('Writer', 'copies-bot-2')
-    for (const botId of [keeper, writer]) owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [viewerOnOwner] })
+    for (const botId of [keeper, writer]) owner.mms.botPrivacy.set(botId, false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
@@ -119,7 +119,7 @@ describe('bots of another computer on the viewing computer', () => {
     say(writer, 'A draft is ready.')
     await vi.waitFor(() => expect(disk().chats.map(([bot]) => bot)).toContain(writer), { timeout: 20_000 })
 
-    owner.mms.botDeviceAccess.set(writer, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(writer, true)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, writer)).toBeUndefined(), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, writer)).toEqual([])
     expect(disk().feeds.flat()).toEqual([keeper])
@@ -160,7 +160,7 @@ describe('bots of a computer whose pairing no longer accepts the viewing compute
     await fabric.connect(viewer, ownerOnViewer)
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Server keeper', description: 'keeper', clientRequestId: 'removed-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(keeper, false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 

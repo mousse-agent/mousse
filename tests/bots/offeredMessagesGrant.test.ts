@@ -24,7 +24,7 @@ import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { fittedBotPage, remoteBotMethods, type RemoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RemoteBotChatListener } from '../../src/mms/bridge/routed/RemoteBotChats'
 import { translateNetError } from '../../src/mms/bridge/routed/computerErrors'
-import { BotOfferAccessStore } from '../../src/mms/bots/definitions/BotOfferAccessStore'
+import { BOT_OFFERS_FILE, BotSwitchStore } from '../../src/mms/bots/definitions/BotSwitchStore'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
@@ -44,7 +44,7 @@ let loki: string
 let q: string
 let alpha: string
 let beta: string
-let offers: BotOfferAccessStore
+let offers: BotSwitchStore
 let versions: Record<string, number>
 let listed: boolean
 let macOnline: boolean
@@ -96,7 +96,7 @@ const onMac = (offerId: string) => offerOf(chatOf(mac.f, loki).find((row) => row
 const settled = async () => { for (let n = 0; n < 5; n++) await flush() }
 
 beforeEach(async () => {
-  versions = { 'bots.chat.send': 4, 'bots.devices.set': 2 }
+  versions = { 'bots.chat.send': 4 }
   listed = true
   macOnline = true
   blocked = new Set()
@@ -110,7 +110,7 @@ beforeEach(async () => {
   mac.f = botFixture({ deviceLimit: () => 'accept_edits', deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined) })
   mac.methods = remoteBotMethods({ bots: () => mac.f.bots.service, deviceLimit: () => 'accept_edits', reach: { level: () => 'use', canReach: () => true } })
   pc = { node: newId('node') as NodeId } as Computer
-  offers = new BotOfferAccessStore(join(mac.f.base, 'pc-bots'))
+  offers = new BotSwitchStore(join(mac.f.base, 'pc-bots'), BOT_OFFERS_FILE)
   pc.f = botFixture({ offerAccess: offers })
   await mac.f.bots.reconcileOnStartup()
   await pc.f.bots.reconcileOnStartup()

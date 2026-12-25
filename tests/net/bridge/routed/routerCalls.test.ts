@@ -708,7 +708,7 @@ describe('a call that takes too long', () => {
       look: { colour: 'blue', accessory: 'none' }, name: 'Files', description: 'Fixture', clientRequestId: 'legacy-folder-approval'
     })
     start.mockRestore()
-    t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
+    t.owner.botPrivacy.set(bot.id, false)
     const method = 'bots.fileAccess.set'
     const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
     const session = t.session()

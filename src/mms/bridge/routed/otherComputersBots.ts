@@ -48,7 +48,7 @@ export function otherComputerStatus({ state, code, bots }: Pick<ReturnType<Remot
  * The bots of the owner's other computers for the bots of this one (`OtherComputersBotsPort`): what this computer keeps
  * of each computer's bots feed (`RemoteBotRegistry`, which holds only the bots each computer lets this one reach), and a
  * message sent as a bot call (`RoutedClient.callBot`), which the bot's computer checks against this computer's bot
- * access there and the bot's Devices.
+ * access there and whether the bot is private.
  */
 export function otherComputersBots(options: {
   registry: Pick<RemoteBotRegistry, 'rows' | 'reach'> & Partial<Pick<RemoteBotRegistry, 'displayRows'>>
@@ -129,7 +129,7 @@ export function otherComputersBots(options: {
         throw await refusalOf(error, { node: node as NodeId, name: 'the bot', computer: options.registry.reach().find((c) => c.node === node)?.name ?? 'that computer' }, options.offers, BOT_NEWS_METHOD)
       }
     },
-    // The same bot, the same checks there (this computer's bot access, the bot's Devices), under its own method: the
+    // The same bot, the same checks there (this computer's bot access, whether the bot is private), under its own method: the
     // message is a thread's, never a bot's.
     async threadMessage(node, botId, message) {
       const id = qualifyId(node, botId)

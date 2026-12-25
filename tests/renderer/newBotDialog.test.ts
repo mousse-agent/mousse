@@ -136,18 +136,6 @@ describe('New bot', () => {
     expect(creates()).toHaveLength(0)
   })
 
-  it('asks nothing about devices, and sends nothing about them', async () => {
-    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, reachOnCreate: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' as const }] }))
-    await open([])
-    await toAbout('Remind me to water the plants.')
-    await toMore()
-    expect(dialog()!.textContent).not.toMatch(/device|Pocket/i)
-    await click(createButton())
-    await act(async () => {})
-    expect(creates()[0]![1]).not.toHaveProperty('access')
-    expect(creates()[0]![1]).not.toHaveProperty('sandbox')
-  })
-
   it('with a home that takes it, Sandbox under More options: off at first, and what is set there goes with the create', async () => {
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, sandboxOnCreate: true }))
     await open([])

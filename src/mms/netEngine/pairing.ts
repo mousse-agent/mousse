@@ -110,8 +110,6 @@ export interface PairingPort {
    * leaves an open one's grant to its row and removes a removed one's.
    */
   sshRequest?(receipt: string): 'open' | 'done' | 'removed' | undefined
-  /** The owner removed this pairing (Remove alone, never a pairing that ends or is replaced on its own). */
-  ownerRemoved?(row: EnginePeerRow): void
   /** A removal finished (its grants gone, its peer forgotten): the SSH requests of that peer read `removed`. */
   removed?(row: EnginePeerRow): Promise<void>
   /** Runs a removal's steps under the lock its SSH prepares take for `endpoint` (§3.6); unset runs them as they are. */
@@ -3043,7 +3041,6 @@ export class EnginePairing {
     if (row.state === 'removed') return
     // The other side ended it: only what was kept for the next pairing with that device is left.
     if (row.state === 'ended') {
-      this.port.ownerRemoved?.(row)
       peers.prune(node)
       this.port.changed()
       return
@@ -3053,7 +3050,6 @@ export class EnginePairing {
     if (row.state === 'key_replaced') {
       for (const old of peers.rowsOfDevice(row)) {
         if (old.state !== 'key_replaced') continue
-        this.port.ownerRemoved?.(old)
         peers.prune(old.localId)
       }
       this.port.changed()
@@ -3530,11 +3526,8 @@ export class EnginePairing {
     // Read again: a Remove here since then keeps nothing of it.
     if (peers.get(row.localId)?.ended) peers.endRow(row.localId)
     else {
-      // Still marked, it left the account and nobody here removed it: what its owner chose for it is kept. One the
-      // account refused (`dropAccountRow`) was not removed here either: its bots stay as they were picked.
-      const leftAccount = !!peers.get(row.localId)?.accountOnly
-      if (!leftAccount && row.source !== 'account') this.port.ownerRemoved?.(row)
-      peers.prune(row.localId, leftAccount)
+      // Still marked, it left the account and nobody here removed it: whose it is stays.
+      peers.prune(row.localId, !!peers.get(row.localId)?.accountOnly)
     }
     this.port.changed()
     // Only the pairing made by hand ended: the account links that computer from here on.

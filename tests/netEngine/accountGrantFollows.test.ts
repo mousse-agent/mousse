@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { SqlitePeople } from '../../src/mms/net/store/people'
@@ -34,7 +33,7 @@ describe('access under a Plus account grant', () => {
     return devices.computer(name)
   }
 
-  /** An owner on Mousse ID with a bot on every device and one more, and a computer the account links to it. */
+  /** An owner on Mousse ID with a private bot and one more, and a computer the account links to it. */
   async function linked(fabric: Fabric, name: string) {
     fabric.network.minor = 2
     fabric.network.features.push('account-computers')
@@ -43,9 +42,10 @@ describe('access under a Plus account grant', () => {
     const laptop = await computer(`${name}-laptop`.padEnd(23, '-'), fabric)
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     const make = async (bot: string) => (await owner.mms.personalBots!.service.create({
-      look: { colour: 'teal', accessory: 'cap' }, name: bot, description: bot, clientRequestId: `${name}-${bot}`, access: { mode: 'every_device' }
+      look: { colour: 'teal', accessory: 'cap' }, name: bot, description: bot, clientRequestId: `${name}-${bot}`
     })).bot.id
-    const [out, kept] = [await make('Out'), await make('Kept')]
+    const [hidden, shown] = [await make('Hidden'), await make('Shown')]
+    owner.mms.botPrivacy.set(hidden, true)
     /** The account gives the laptop this grant under this binding: the row it has from then on. */
     const link = async (grant: number, binding: string) => {
       fabric.network.accountGrants.add(String(grant))
@@ -55,21 +55,20 @@ describe('access under a Plus account grant', () => {
       await eventually(() => expect(rowFor(owner, laptop)).toMatchObject({ grant: String(grant), computerBinding: binding.repeat(64) }))
       return rowFor(owner, laptop)!.localId
     }
-    const reaches = (node: NodeId) => [out, kept].map((bot) => owner.mms.botReach!.canReach(bot, node))
-    return { owner, laptop, kept, link, reaches }
+    const reaches = (node: NodeId) => [hidden, shown].map((bot) => owner.mms.botReach!.canReach(bot, node))
+    return { owner, laptop, link, reaches }
   }
 
-  it('a computer left out of a bot stays out when its account binding changes, and is still the same person\'s, one that is Off too', async ({ onTestFinished }) => {
+  it('a computer is still the same person\'s when its account binding changes, one that is Off too, and never finds a private bot', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
-    const { owner, kept, link, reaches } = await linked(fabric, 'rebound')
+    const { owner, link, reaches } = await linked(fabric, 'rebound')
     const first = await link(9320, 'a')
     // The Mousse ID says nothing of whose it is: it does nothing here until its owner does.
     expect(personHere(owner, first)).toMatchObject({ name: '', level: 'off' })
     expect(reaches(first)).toEqual([false, false])
     give(owner, first, 'full')
-    expect(reaches(first)).toEqual([true, true])
-    await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
+    expect(reaches(first)).toEqual([false, true])
     const kim = personHere(owner, first)
     const second = await link(9321, 'b')
     expect(second).not.toBe(first)
@@ -117,7 +116,7 @@ describe('access under a Plus account grant', () => {
   it('signing out disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
-    const { owner, laptop, kept, link, reaches } = await linked(fabric, 'opt-out')
+    const { owner, laptop, link, reaches } = await linked(fabric, 'opt-out')
     const studio = await computer('opt-out-studio', fabric)
     fabric.network.accountGrants.add('9331')
     fabric.network.computerBindings.set('9331', '2'.repeat(64))
@@ -125,7 +124,6 @@ describe('access under a Plus account grant', () => {
     const node = await link(9330, '1')
     own(owner, node)
     await eventually(() => expect(rowFor(owner, studio)?.grant).toBe('9331'))
-    await owner.dispatch('bots.forDevice.set', { node, botIds: [kept] }, true)
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     for (const grant of [9330, 9331]) fabric.network.revoke(owner.endpoint, grant)
     owner.fake!.emit({ ev: 'account' })
@@ -171,11 +169,13 @@ describe('access under a Plus account grant', () => {
     await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
     const opens = (botId: string) => readView(client, { kind: 'bot', botId })
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
-    const made = async (name: string, access: BotDeviceAccess) => (await owner.mms.personalBots!.service.create({
-      look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `auto-${name}`, access
+    const made = async (name: string) => (await owner.mms.personalBots!.service.create({
+      look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `auto-${name}`
     })).bot.id
-    await expect(opens(await made('Private', { mode: 'this_computer' }))).rejects.toMatchObject({ code: 'stream_unknown' })
-    const shared = await made('Shared', { mode: 'every_device' })
+    const hidden = await made('Private')
+    owner.mms.botPrivacy.set(hidden, true)
+    await expect(opens(hidden)).rejects.toMatchObject({ code: 'stream_unknown' })
+    const shared = await made('Shared')
     await expect(opens(shared)).resolves.toMatchObject({ bot: { id: shared } })
     allow(owner, caller, 9307, 'c')
     await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9307'))

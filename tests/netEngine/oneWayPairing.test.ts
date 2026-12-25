@@ -128,11 +128,7 @@ describe('pairing one way', () => {
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
-      await expect(readView(client, { kind: 'bots' })).resolves.toMatchObject({ bots: [] })
-      for (const id of ids) expect(owner.mms.botReach!.canReach(id, node)).toBe(false)
-      // A phone by its own word only, until the owner picks its bots as a phone's: then it answers what a person answers.
-      expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(false)
-      await owner.dispatch('bots.forDevice.set', { node, botIds: ids }, true)
+      // It is mine, and once known for a phone it answers what only a person answers. A computer never becomes one.
       expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(true)
       for (const id of ids) expect(owner.mms.botReach!.canReach(id, node)).toBe(true)
       await expect(readView(client, { kind: 'bot', botId: ids[0] })).resolves.toMatchObject({ bot: { id: ids[0] } })
@@ -141,10 +137,11 @@ describe('pairing one way', () => {
       watch.onMessage(({ header }) => changes.push(header.t))
       watch.send({ t: 'access.watch' })
       await eventually(() => expect(changes).toEqual(['access.changed']))
-      owner.mms.botDeviceAccess.set(ids[0]!, { mode: 'this_computer' })
-      await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed']))
+      owner.mms.botPrivacy.set(ids[0]!, true)
+      await expect(readView(client, { kind: 'bot', botId: ids[0] })).rejects.toMatchObject({ code: 'stream_unknown' })
+      expect((await readView(client, { kind: 'bots' }) as { bots: Array<{ id: string }> }).bots.map((bot) => bot.id)).not.toContain(ids[0])
       give(owner, node, 'off')
-      await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed', 'access.changed']))
+      await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed']))
       watch.end()
       await expect(readView(client, { kind: 'bot', botId: ids[0] })).rejects.toMatchObject({ code: 'forbidden' })
       // It is still that person's when the phone says hello after a restart.
@@ -155,8 +152,9 @@ describe('pairing one way', () => {
       await fabric.connect(caller, host)
       expect(personHere(owner, node)).toEqual(kim)
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
-      expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(true)
-      expect(owner.mms.botDeviceAccess.get(ids[0]!).access).toEqual({ mode: 'this_computer' })
+      // Somebody else's phone doesn't answer for me.
+      expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(false)
+      expect(owner.mms.botPrivacy.private(ids[0]!)).toBe(true)
       expect(sent(owner, 'peer.add')).toEqual([])
     } finally {
       hello.mockRestore()

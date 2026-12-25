@@ -7,7 +7,6 @@ import type { BridgeHubLocalMethod } from './bridge/types'
 import type { BridgeActivityMethod } from './bridge/deviceActivity'
 import type { BridgeListsMethod } from './bridge/computerProjects'
 import type { BotsElsewhereMethod, BotsPersonalV2Method } from './bots/personal/methods'
-import type { BotDeviceLocalMethod } from './bots/personal/deviceAccess'
 import type { BotMarkMethod } from './bots/personal/marks'
 import type { AutomationsMethod } from './automations'
 import type { SpeechHostMethod, SpeechRemoteMethod } from './speechRelay'
@@ -20,7 +19,7 @@ import type { PeopleMethod } from './people'
 
 export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away' | 'groups.cached' | keyof import('./groups').GroupBotBindingCalls | HostedGroupMethod | WorkflowRunMethod
   | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpeechHostMethod | SpeechRemoteMethod
-  | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod
+  | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotOfferMethod | BotGrantMethod
   | AutomationsMethod
   | RolloutMethod
   | PeopleMethod

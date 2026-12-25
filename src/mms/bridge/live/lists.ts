@@ -51,7 +51,7 @@ export type ListsServices = Pick<
   'projects' | 'threads' | 'orchestrator' | 'questions' | 'events' | 'threadRuntimes'
 > & {
   personalBots?: ListsBotsPort | null
-  /** Which devices reach which bot: a device's lists carry only the bots it reaches. */
+  /** Which device sees which bot: a device's lists carry only the bots it sees. */
   botReach?: BotReachPort
   /** Whether a thread waits on a secret, which only the owner types: such a wait is never the bot's (`ListsMarks`). */
   secretRequests?: TurnMarksServices['secretRequests']

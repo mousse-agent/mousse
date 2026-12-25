@@ -33,7 +33,7 @@ import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
 import type { Thread } from '../../../../src/shared/types'
 import { computerUseAllowed } from '../../../../src/mms/run/mcp/appTools/computer'
 import { withHiddenBots } from '../../../../src/mms/bridge/remote/botReach'
-import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
+import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/hiddenBot'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 
 type Loose = Record<string, any>

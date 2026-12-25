@@ -77,7 +77,7 @@ describe('a window’s applet of a bot of another computer', () => {
     await fabric.connect(viewer, ownerOnViewer)
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Counter keeper', description: 'keeper', clientRequestId: 'applets-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(keeper, false)
     q = qualifyId(ownerOnViewer, keeper)
     await vi.waitFor(() => {
       const row = registry().row(ownerOnViewer, keeper)
@@ -151,7 +151,7 @@ describe('a window’s applet of a bot of another computer', () => {
 
   it('drops the copy with the bot lost here, and every copy of a computer no longer known', async () => {
     expect(existsSync(join(copies(), ownerOnViewer, keeper))).toBe(true)
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(keeper, true)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeUndefined(), { timeout: 30_000 })
     await vi.waitFor(() => expect(existsSync(join(copies(), ownerOnViewer, keeper))).toBe(false), { timeout: 10_000 })
     expect(await refused(viewer.dispatch('bots.remote.applet', { botId: q, ...ids }))).toMatchObject({ code: 'bot_not_found' })

@@ -7,7 +7,6 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import { give, personHere } from '../access/people'
 import { qualifyId } from '../../src/shared/threadRef'
-import type { BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
 import type { LiveSubject } from '../../src/shared/bridge/live'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, eventually, type Computer } from './checks/harness'
@@ -36,11 +35,9 @@ describe('a device turned off and on again', () => {
     const bots: string[] = []
     for (const name of ['One', 'Two', 'Three', 'Four', 'Five'])
       bots.push((await owner.mms.personalBots!.service.create({
-        look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `switch-${name}`,
-        access: { mode: name === 'Five' ? 'every_device' : 'this_computer' }
+        look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `switch-${name}`
       })).bot.id)
-    // Two of five, and left out of the one on every device.
-    await owner.dispatch('bots.forDevice.set', { node, botIds: [bots[1], bots[3]] }, true)
+    for (const at of [0, 2, 4]) await owner.dispatch('bots.private.set', { botId: bots[at], private: true }, true)
     give(owner, node, 'full')
     const thread = newId('rpc')
 
@@ -65,14 +62,13 @@ describe('a device turned off and on again', () => {
       connected(() => readView(laptop.mms.netEngine.client(host), subject)).then(() => 'answered', (error: { code?: string }) => String(error.code))
     const bothSides = async () => ({
       person: personHere(owner, node).level,
-      bots: ((await owner.dispatch('bots.forDevice.get', { node }, true)) as BotsForDeviceView).bots.map((bot) => bot.on),
       there: await call('bridge.access.mine'),
       opens: await Promise.all(bots.map((botId) => reads({ kind: 'bot', botId }))),
       threads: await answer('routed.threads.list')
     })
     const before = await bothSides()
     expect(before).toMatchObject({
-      person: 'full', bots: [false, true, false, true, false], threads: 'answered',
+      person: 'full', threads: 'answered',
       there: { level: 'full' },
       opens: ['stream_unknown', 'answered', 'stream_unknown', 'answered', 'stream_unknown']
     })
@@ -136,18 +132,5 @@ describe('a device turned off and on again', () => {
     expect(laptop.mms.netEngine.client(host).connection === connection && connection.isOpen()).toBe(true)
     const shown = (await laptop.dispatch('thread.snapshot', { threadId: open })) as { messages: Array<{ content: string }> }
     expect(shown.messages.map((row) => row.content)).toEqual(['Before', 'While off', 'After'])
-  }, 60_000)
-
-  it('a phone keeps that its bots were picked', async () => {
-    const owner = await computer('switch-phone-owner')
-    const node = owner.mms.netEngine.pair({ endpoint: '7'.repeat(64), fingerprint: '7777', grant: '9901', name: 'Phone', state: 'connected' }).localId
-    ;(owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers.update(node, { deviceKind: 'phone' })
-    owner.mms.netEngine.botsPickedFor(node)
-    expect(owner.mms.netEngine.phoneBotsPicked(node)).toBe(true)
-    give(owner, node, 'off')
-    expect(owner.mms.botReach!.level(node)).toBe('off')
-    give(owner, node, 'full')
-    expect(owner.mms.netEngine.phoneBotsPicked(node)).toBe(true)
-    expect(owner.mms.botReach!.level(node)).toBe('full')
   }, 60_000)
 })

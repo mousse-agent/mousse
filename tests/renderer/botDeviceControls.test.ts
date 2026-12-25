@@ -48,19 +48,17 @@ describe('a bot that is private or not', () => {
   }
 
   it('one press makes it private, and the same entry shows it on the other devices again', async () => {
-    const bot = summary('b1', { name: 'Server keeper', reach: 'every_device' })
+    const bot = summary('b1', { name: 'Server keeper' })
     fake = fakeBots({ bots: [bot] })
     installPreload(fake)
     setBotsClient(fake.client)
     useBotsStore.setState({ bots: [bot] })
     await act(async () => root.render(createElement(Bot)))
     await flush()
-    const saves = () => fake.calls.filter(([name]) => name === 'setDevices')
+    const saves = () => fake.calls.filter(([name]) => name === 'setPrivate')
     await press('Make private')
-    expect(saves()).toEqual([['setDevices', 'b1', { mode: 'this_computer' }]])
+    expect(saves()).toEqual([['setPrivate', 'b1', true]])
     await press('Show on my other devices')
-    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'every_device' }])
-    // Shown again, it still takes no messages from other computers' bots: that has its own switch.
-    expect(fake.calls.filter(([name]) => name === 'setOffers')).toEqual([['setOffers', 'b1', false]])
+    expect(saves().at(-1)).toEqual(['setPrivate', 'b1', false])
   })
 })

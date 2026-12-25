@@ -11,7 +11,6 @@ import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
 import type { BotCardAnswer } from '../../shared/bots/personal/questions'
 import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
-import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { BOT_SANDBOX_DRAFT_DEFAULT, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
@@ -157,7 +156,7 @@ export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBo
 const failureCode = (cause: unknown): string => (cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '')
 
 /** What New bot sends to make a bot: `node` is the other computer it lives on (Lives on), absent for this computer. */
-export interface NewBotCreateInput { look: BotLook; name?: string; description: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
+export interface NewBotCreateInput { look: BotLook; name?: string; description: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
 
 /**
  * A create that was sent and never confirmed (#2746): the answer was lost, timed out or the computer went away with it
@@ -1786,16 +1785,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async setPrivate(botId, on) {
       const owner = epoch
       try {
-        // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
-        // while it still takes them, and when that fails it is not made private.
-        // A bot of another computer is closed by its computer with the same call, first there too.
-        const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
-        if (on && !remote) await bots().setOffers(botId, false)
-        await bots().setDevices(botId, { mode: on ? 'this_computer' : 'every_device' }, { closeOffers: on && remote })
-        if (owner !== epoch) return
-        // The menu turns round at once; the service's `bots.changed` reads the list again too. A bot of another computer
-        // stays reached from here, which its list does not show.
-        set((state) => ({ bots: state.bots.map((bot) => (bot.id === botId && !bot.lives ? { ...bot, reach: on ? 'this_computer' : 'every_device' } : bot)) }))
+        const bot = await bots().setPrivate(botId, on)
+        // One of another computer, made private, is seen there alone from now on: its list takes it out here.
+        if (owner === epoch && !get().bots.find((entry) => entry.id === botId)?.lives) putBot(bot)
       } catch (cause) { fail(owner, cause, botId) }
     },
 

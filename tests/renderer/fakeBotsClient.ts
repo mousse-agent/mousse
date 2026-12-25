@@ -5,7 +5,6 @@
 import { vi } from 'vitest'
 import { waitsOnOwner, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
-import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
 import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
 import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
@@ -51,8 +50,8 @@ export interface FakeBots {
   live: Record<string, { activationId: string; chip?: BotChip; status?: string }>
   /** Each bot's memory entries, as `bots.memory.list` returns them. */
   memory: Record<string, BotMemoryEntry[]>
-  /** Each bot's Devices (`bots.devices.get`); a bot without one reaches this computer alone and has no other device to pick. */
-  devices: Record<string, BotDevicesView>
+  /** The bots here that take no offered messages. */
+  offersClosed: Set<string>
   /** The marks this computer keeps on bots (`bots.marks.list`), by bot ref. */
   marks: BotMarksByRef
   /** The other computers where this one has Full bot access (`bots.remote.list`'s `computers`): New bot's Lives on. */
@@ -105,7 +104,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     details: { ...(initial.details ?? {}) },
     live: {},
     memory: { ...(initial.memory ?? {}) },
-    devices: {},
+    offersClosed: new Set(),
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
     remoteFolders: {},
@@ -341,25 +340,24 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       else fake.marks[botId] = next
       return structuredClone(fake.marks)
     })),
-    devices: vi.fn((botId) => record('devices', [botId], () => fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] })),
-    setDevices: vi.fn((botId, access) => record('setDevices', [botId, access], () => {
-      const next = { ...(fake.devices[botId] ?? { devices: [] }), access }
-      delete (next as { unreadable?: true }).unreadable
-      fake.devices[botId] = next
-      // The list says it too, as the service's own summaries do on the home computer.
-      fake.bots = fake.bots.map((bot) => (bot.id === botId && bot.reach !== undefined ? { ...bot, reach: access.mode } : bot))
-      return next
+    setPrivate: vi.fn((botId, on) => record('setPrivate', [botId, on], () => {
+      if (on) fake.offersClosed.add(botId)
+      fake.bots = fake.bots.map((bot) => {
+        if (bot.id !== botId) return bot
+        const { private: _was, ...rest } = bot
+        return on ? { ...rest, private: true as const } : rest
+      })
+      return fake.bots.find((bot) => bot.id === botId)!
     })),
-    // Whether a bot here takes offered messages (issue #2490): open unless set closed.
     setOffers: vi.fn((botId, open) => record('setOffers', [botId, open], () => {
-      const next = { ...(fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] }), offers: open }
-      fake.devices[botId] = next
-      return next
+      if (open) fake.offersClosed.delete(botId)
+      else fake.offersClosed.add(botId)
+      return (fake.details[botId] = { ...detail(botId), offers: open })
     })),
     // An offered message's Send and state, as this computer's daemon answers them; a test replaces them to script one.
     offerSend: vi.fn((input) => record('offerSend', [input], () => ({ state: 'delivered' as const, delivered: { to: { botId: input.to, name: fake.bots.find((bot) => bot.id === input.to)?.name ?? input.to }, at: '2026-12-01T10:00:00.000Z' } }))),
     offerState: vi.fn((botId, offerIds) => record('offerState', [botId, offerIds], () => ({
-      recipients: fake.bots.filter((bot) => !bot.lives && fake.devices[bot.id]?.offers !== false).map((bot) => ({ botId: bot.id, name: bot.name })),
+      recipients: fake.bots.filter((bot) => !bot.lives && !fake.offersClosed.has(bot.id)).map((bot) => ({ botId: bot.id, name: bot.name })),
       delivered: {}
     }))),
     // A chat's grant, as this computer's daemon keeps it for this window: open for this window, ended by it, or read.

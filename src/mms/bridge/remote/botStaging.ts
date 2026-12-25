@@ -67,7 +67,7 @@ const missing = (): never => {
 
 /**
  * Whether a device's staged file for a bot goes: the bot is gone (`bots`, when known), the device no longer reaches it
- * (its level Off, left out of the bot's Devices), the device is blocked here, or it left the account (`present`, when
+ * (its level Off, the bot private), the device is blocked here, or it left the account (`present`, when
  * the account's devices can be read).
  */
 export function stagedFileLost(where: {

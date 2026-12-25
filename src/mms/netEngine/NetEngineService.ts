@@ -427,8 +427,6 @@ export class NetEngineService implements EngineDirectoryPort {
       /** This computer's key and id, which prove it in each hello (`computerProof.ts`). Absent: plain hellos only. */
       computer?: ComputerIdentity
       bridge(): BridgeProfileService | undefined
-      botDeviceAccess?: Pick<import('../bots/definitions/BotDeviceAccessStore').BotDeviceAccessStore,
-        'forgetDevice' | 'migrateDeviceKeys' | 'onChange'>
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
       name?: () => string
       /** The name given a pairing on this computer only (Settings → Devices), shown in its row instead of its own. */
@@ -2225,13 +2223,6 @@ export class NetEngineService implements EngineDirectoryPort {
     )
   }
 
-  /** The owner picked this device's bots here: a phone is from then on known to be one (`EnginePeerRow.botsPicked`). */
-  botsPickedFor(node: NodeId): void {
-    const peers = this.started?.peers
-    const row = peers?.serving(node)
-    if (row?.deviceKind === 'phone' && !row.botsPicked) peers!.update(node, { botsPicked: true })
-  }
-
   /**
    * The pairings as stored, the engine on or off: which device a pairing is with, and that it is paired, does not change
    * with the switch. Undefined while networking's storage is not open; it is never opened for this.
@@ -2277,12 +2268,6 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Whether `node` is a phone, as its account or its own hello says. */
   isPhone(node: NodeId): boolean {
     return this.started?.peers.serving(node)?.deviceKind === 'phone'
-  }
-
-  /** Whether `node` is a phone whose bots the owner picked here (`botsPickedFor`). */
-  phoneBotsPicked(node: NodeId): boolean {
-    const row = this.started?.peers.serving(node)
-    return row?.deviceKind === 'phone' && row.botsPicked === true
   }
 
   /**
@@ -2878,7 +2863,7 @@ export class NetEngineService implements EngineDirectoryPort {
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
-        // served by the Bridge under the bot's Devices.
+        // served by the Bridge to whoever sees the bot.
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
         botview: (caller, channel) => bridge().botViews.attach(caller.node, channel),
         // A thread's browser view rides the thread's own lane: a `mousse.rpc` stream whose first message is its watch.
@@ -3018,11 +3003,6 @@ export class NetEngineService implements EngineDirectoryPort {
       // A removal of a computer and its SSH prepares here take one lock: neither undoes the other (§3.6).
       exclusive: (endpoint, work) =>
         this.sshHost && endpoint ? this.sshHost.locked(endpoint, work) : work(),
-      ownerRemoved: (row) => {
-        // Another pairing with the device, a blocked one too, keeps its choice of bots.
-        const key = DeviceRegistry.deviceKey(row)
-        if (!peers.pairings(key).some((node) => node !== row.localId)) this.options.botDeviceAccess?.forgetDevice(key)
-      },
       removed: async (row) => {
         if (!peers.byEndpoint(row.endpoint)) this.forgetRelayAnswers(row.endpoint)
         const host = this.sshHost
@@ -3146,19 +3126,9 @@ export class NetEngineService implements EngineDirectoryPort {
           this.tellAccess(node)
         }
         this.changed()
-      }),
-      this.options.botDeviceAccess?.onChange(() => {
-        this.tellAccess()
-        this.changed()
-      }) ?? (() => undefined)
+      })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, release }
-    try {
-      this.options.botDeviceAccess?.migrateDeviceKeys()
-    } catch {
-      // An unwritable bot-access file must not stop networking.
-    }
-    // Drop late writes and tombstones after migrating the surviving bot preferences.
     peers.sweep()
     net.setEngineAuthorizer((name, caller) => this.authorizeEngine(name, caller))
     net.setEngineReach((node) => this.reachFor(node))

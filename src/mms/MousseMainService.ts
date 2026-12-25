@@ -27,8 +27,6 @@ import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
 import { registerPersonalBotMethods } from './bots/registerMethods'
-import { registerBotDeviceMethods } from './bots/deviceMethods'
-import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
@@ -334,27 +332,6 @@ export class MousseMainService extends MmsProfileServices {
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)
-    // About → Devices: which of the owner's devices reach each bot, kept and set on this computer only.
-    registerBotDeviceMethods(this.domains, async (profileId) => {
-      const services = await profile(profileId)
-      const engine = services.personalBots
-      if (!engine) return null
-      const shared = {
-        devices: async (prefer?: string) => services.botReach?.devices(prefer),
-        changed: (botId: string) => engine.reachChanged(botId)
-      }
-      return {
-        bot: {
-          ...shared,
-          assertBot: (botId) => {
-            if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
-          },
-          store: services.botDeviceAccess,
-          offers: services.botOfferAccess
-        },
-        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
-      }
-    })
     // Settings → Computer use: whether Cua Driver is here, and its installer.
     registerComputerUseMethods(this.domains, async (profileId) => {
       const { orchestrator } = await profile(profileId)

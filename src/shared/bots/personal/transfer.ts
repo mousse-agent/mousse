@@ -1,6 +1,5 @@
 import type { BotChatMessage, BotError, BotMessageKind, BotSummary } from './chat'
 import type { BotDefinition, BotLane, BotManifest, BotModelPick } from './definition'
-import type { BotDeviceAccess } from './deviceAccess'
 import type { BotAskMode, BotEscalationStatus, BotPermissionRequest } from './escalation'
 import type { BotJobAsker, BotJobState } from './jobs'
 import type { BotJournalKind, BotMemoryKind, BotMemoryStatus, BotMemoryWrittenIn } from './memory'
@@ -378,6 +377,8 @@ export interface BotTransferPrepared {
   bundleSize: number
   bundleSha256: string
   files: BotTransferFileEntry[]
+  /** It is private here, and stays so on the computer it moves to. */
+  private?: true
 }
 
 /** One chunk read from a prepared export (either the JSON bundle or a file in the bot's files folder). */
@@ -411,6 +412,4 @@ export interface BotTransferResult {
   modelsNeedPick?: boolean
   /** Non-fatal warnings (for example if source cleanup needs attention). */
   warnings?: string[]
-  /** Optional device access applied on target. */
-  access?: BotDeviceAccess
 }

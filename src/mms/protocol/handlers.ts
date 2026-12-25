@@ -2593,7 +2593,7 @@ function finishMeeting(ctx: HandlerContext, id: string) {
     // and the daemon stopped before it could link the thread from the meeting record.
     const threadId = `meeting-notes-${meeting.id}`
     if (!personalBots) throw new DomainRpcError('bots_unavailable', 'Meeting notes could not open the bot.')
-    const botId = ensureBuiltInBot(personalBots, ctx.mms.botDeviceAccess, 'meeting_notes')
+    const botId = ensureBuiltInBot(personalBots, 'meeting_notes')
     const state = threads.lifecycleStore.get(threadId)?.state
     if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'The meeting notes thread was deleted.')
     const thread = threads.getThread(threadId)

@@ -91,7 +91,7 @@ describe('voice tools in a voice chat held on another computer', () => {
     const bots = host.mms.personalBots!
     bots.publish(BOT, bots.save(definition).draftHash)
     bots.approve(BOT, botManifestDigest(definition.permissions))
-    host.mms.botDeviceAccess.set(BOT, { mode: 'chosen', nodes: [...onHost.values()] })
+    host.mms.botPrivacy.set(BOT, false)
     threadId = host.mms.threads.createThread('Voice').id
     for (const viewer of [listener, bystander]) {
       const node = hostOn.get(viewer)!
@@ -234,7 +234,7 @@ describe('voice tools in a voice chat held on another computer', () => {
     const before = asks(listener).length
     try {
       const outcome = await waiting(300, () => speak(chat, async (tool) => {
-        if (chat === 'bot') host.mms.botDeviceAccess.set(BOT, { mode: 'chosen', nodes: [onHost.get(bystander)!] })
+        if (chat === 'bot') host.mms.botPrivacy.set(BOT, true)
         else give(host, onHost.get(listener)!, 'off')
         return tool('voice_settings_set', { speed: 3 })
       }))
@@ -243,6 +243,7 @@ describe('voice tools in a voice chat held on another computer', () => {
       expect(open.values.speed).toBe(1)
     } finally {
       own(host, onHost.get(listener)!)
+      host.mms.botPrivacy.set(BOT, false)
       open.close()
     }
   }, 60_000)

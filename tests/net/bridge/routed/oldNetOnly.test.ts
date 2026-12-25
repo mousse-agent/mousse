@@ -71,7 +71,7 @@ it('a refused bot answer crosses as a generic conflict an older device can read,
   const real = Object.getOwnPropertyDescriptor(t.owner, 'personalBots')!
   cleanups.push(() => void Object.defineProperty(t.owner, 'personalBots', real))
   Object.defineProperty(t.owner, 'personalBots', { value: { service, events: new EventEmitter(), liveActivity: () => undefined }, configurable: true })
-  t.owner.botDeviceAccess.set(bot, { mode: 'chosen', nodes: [t.callerNode] })
+  t.owner.botPrivacy.set(bot, false)
   /** How the owner's refusal crossed, after the caller read it as `reads`. */
   const refused = async (error: Error, reads: object) => {
     refusal = error
