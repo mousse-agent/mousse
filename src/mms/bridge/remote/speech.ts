@@ -164,8 +164,8 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       return p
     case PHONE_SPEECH_METHODS.listen:
       exactKeys(p, ['upload', 'mimeType'], ['model', 'voice'])
+      namedModel(p)
       if (Object.hasOwn(p, 'voice') && p.voice !== true) bad()
-      if (Object.hasOwn(p, 'model')) selectionChoice(p.model)
       uploadId(p.upload)
       if (
         typeof p.mimeType !== 'string' ||
@@ -206,7 +206,7 @@ async function handlePhoneSpeech(
   const options: SpeechSubmitOptions = {
     signal: context.signal,
     progress: (data) => context.progress(data),
-    from: { node, computer: isComputer(node) }
+    from: { node, computer: isComputer(node), ...(isOwners(node) ? { owner: true as const } : {}) }
   }
   const submit = (
     op: Parameters<SpeechRelay['submit']>[0],
@@ -226,17 +226,12 @@ async function handlePhoneSpeech(
       return submit('delete', params.kind as PhoneSpeechKind, { modelId: params.modelId })
     case PHONE_SPEECH_METHODS.configure:
       return submit('configure', 'readAloud', params)
-    case PHONE_SPEECH_METHODS.listen: {
-      const voice = params.voice === true && isOwners(node)
-      return relay.listen(node, params.upload as string, {
-        mimeType: params.mimeType,
-        ...(params.model !== undefined ? { model: params.model } : {}),
-        // Voice chat's names include what was learned from the owner's own voice: somebody else's words neither get them
-        // nor show them.
-        ...(voice ? { voice: true } : {})
-        // Asked again for all it is sent: the device can become somebody else's meanwhile.
-      }, { ...options, ...(voice ? { stillMay: () => isOwners(node) } : {}) })
-    }
+    case PHONE_SPEECH_METHODS.listen:
+      // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
+      // Voice chat's names include what was learned from the owner's own voice, so only the owner's recording says it is one.
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
+        ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {})
+      })
     case PHONE_SPEECH_METHODS.upload: {
       const upload = params.upload as string
       if (params.cancel) {

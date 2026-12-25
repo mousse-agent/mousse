@@ -326,7 +326,7 @@ describe('phone speech jobs', () => {
       const whisper: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
       fake.deps.setDictationSelection(whisper)
       expect(await runPhoneSpeechJob(job('listen', 'dictation', { mimeType: 'audio/webm' }), fake.deps, io().io)).toEqual({ ok: true, text: 'online' })
-      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function))
+      expect(listen).toHaveBeenCalledWith(whisper, 'audio/webm', expect.any(Function), false)
     })
   })
 

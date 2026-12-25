@@ -66,10 +66,7 @@ export interface VoiceInput {
   settling: () => boolean
   /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
-  /**
-   * Completes a detected turn, or cuts it at the latest captured sample on Send now. The text is what was heard: the names
-   * voice chat writes are put in as it is sent (`writeVoiceNames`).
-   */
+  /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
   finishTurn: (sendNow?: boolean) => Promise<string>
   close: () => void
 }

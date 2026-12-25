@@ -320,6 +320,10 @@ describe('phone speech methods', () => {
     }
     expect(await asked(phone)).toEqual({ node: phone.node, computer: false })
     expect(await asked(computer)).toEqual({ node: computer.node, computer: true })
+    // The owner's own are named so; without a way to tell, nobody is the owner.
+    const mine = phoneSpeechMethods(relay, (node) => node === computer.node, (node) => node === phone.node).find((row) => row.method === 'speech.options')!
+    expect(await asked(phone, mine)).toEqual({ node: phone.node, computer: false, owner: true })
+    expect(await asked(computer, mine)).toEqual({ node: computer.node, computer: true })
     // Without a way to tell, every caller counts as a computer, so the window never sends a request on.
     const unsure = phoneSpeechMethods(relay).find((row) => row.method === 'speech.options')!
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
@@ -344,29 +348,35 @@ describe('phone speech methods', () => {
     expect(await taken(phone)).toEqual({ mimeType: 'audio/webm' })
   })
 
-  it("sends nothing more of a voice chat's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
-    for (const moment of ['words', 'text', 'again'] as const) {
+  it("sends nothing more of the owner's recording once its device is somebody else's: not words, not the text, not on asking again", async () => {
+    for (const moment of ['words', 'text', 'again', 'again, still theirs'] as const) {
       const relay = new SpeechRelay(new ManualClock())
       let mine = true
       const listen = phoneSpeechMethods(relay, undefined, () => mine).find((row) => row.method === 'speech.listen')!
       const sent: unknown[] = []
-      const ask = (params: object = { voice: true }) => listen.handle({ upload: 'rec_moves1234', mimeType: 'audio/webm', ...params }, context({ progress: (data) => void sent.push(data) }))
+      const ask = () => listen.handle({ upload: 'rec_moves1234', mimeType: 'audio/webm' }, context({ progress: (data) => void sent.push(data) }))
       const waiting = nextJobs(relay)
       const answer = ask()
       const { jobs } = await waiting
-      relay.take('window-a', jobs[0].id)
-      await relay.progress('window-a', jobs[0].id, { type: 'words', settled: 'Mousse', open: '' })
-      if (moment === 'again') {
-        relay.finish('window-a', jobs[0].id, { ok: true, text: 'Mousse' })
-        expect(await answer).toEqual({ ok: true, text: 'Mousse' })
+      expect(relay.take('window-a', jobs[0].id)?.from).toMatchObject({ owner: true })
+      const words = { type: 'words', settled: 'Xorblatt', open: '' }
+      await relay.progress('window-a', jobs[0].id, words)
+      if (moment.startsWith('again')) {
+        relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
+        expect(await answer).toEqual({ ok: true, text: 'Xorblatt' })
+      }
+      if (moment === 'again, still theirs') {
+        expect(await ask()).toEqual({ ok: true, text: 'Xorblatt' })
+        relay.shutdown()
+        continue
       }
       mine = false
-      if (moment === 'words') await relay.progress('window-a', jobs[0].id, { type: 'words', settled: 'Mousse again', open: '' })
-      if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Mousse' })
-      const last = moment === 'again' ? await ask({}) : await answer
+      if (moment === 'words') await relay.progress('window-a', jobs[0].id, { ...words, settled: 'Xorblatt again' })
+      if (moment === 'text') relay.finish('window-a', jobs[0].id, { ok: true, text: 'Xorblatt' })
+      const last = moment === 'again' ? await ask() : await answer
       expect(last, moment).toMatchObject({ ok: false, code: 'failed' })
-      expect(JSON.stringify(last), moment).not.toContain('Mousse')
-      expect(sent, moment).toEqual([{ type: 'words', settled: 'Mousse', open: '' }])
+      expect(JSON.stringify(last), moment).not.toContain('Xorblatt')
+      expect(sent, moment).toEqual([words])
       relay.shutdown()
     }
   })

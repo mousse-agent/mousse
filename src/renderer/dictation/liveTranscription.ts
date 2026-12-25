@@ -40,7 +40,7 @@ interface PieceModel {
   ready(): boolean
 }
 
-function pieceModel(selection: DictationSelection): PieceModel {
+function pieceModel(selection: DictationSelection, names: boolean): PieceModel {
   if (selection.source === 'provider') {
     const { providerId, modelId, label } = selection
     return {
@@ -52,7 +52,7 @@ function pieceModel(selection: DictationSelection): PieceModel {
   }
   const model = findLocalSttModel(selection.modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${selection.modelId}`)
-  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples), ready: () => localEngineState(model.id) === 'ready' }
+  return { ...model, transcribe: (samples) => transcribeLocalSamples(model.id, samples, names), ready: () => localEngineState(model.id) === 'ready' }
 }
 
 /** Whether `piece` holds only more of the same quiet after `from`, where a pass that ended in a pause stopped hearing it. */
@@ -99,14 +99,16 @@ export interface LiveTranscriptionOptions {
   capture?: typeof capturePcm
   /** How audio is cut into pieces; dictation's pause segmentation by default. */
   chunks?: Omit<LiveChunkOptions, 'sampleRate'>
+  /** False for somebody else's words: the model does not get this person's vocabulary. */
+  names?: boolean
 }
 
 export async function startLiveTranscription(
   selection: DictationSelection,
   stream: MediaStream,
-  { onWords, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
+  { onWords, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS, names = true }: LiveTranscriptionOptions = {}
 ): Promise<LiveTranscription> {
-  const model = pieceModel(selection)
+  const model = pieceModel(selection, names)
   const chunker = new LiveChunker({
     sampleRate: model.sampleRate,
     ...chunks,

@@ -72,9 +72,10 @@ export interface PhoneSpeechDeps {
   setReduceNoise?(reduceNoise: boolean): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
+  /** `names`: the owner speaks, whose own vocabulary is used. */
+  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
   /** Writes the names voice chat knows here, the learned ones too, in a text and in the words so far. */
   voiceNames?: { text(text: string): string; words(words: LiveWords): LiveWords }
-  listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void): Promise<ListeningDictation>
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
     modelId: LocalTtsModelId,
@@ -455,7 +456,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords), job.params.voice === true ? deps.voiceNames : undefined)
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords, job.from?.owner === true), job.params.voice === true ? deps.voiceNames : undefined)
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
