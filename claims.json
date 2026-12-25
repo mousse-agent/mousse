@@ -156,6 +156,20 @@
       "expiresAt": "2026-12-25T16:36:40.168Z"
     },
     {
+      "task": "remote-devices-bots",
+      "session": "pc-0db3bc-656fed",
+      "machine": "pc-0db3bc",
+      "branch": "remote-devices-bots",
+      "paths": [
+        "src/mms/bridge/routed/devicesHost.ts",
+        "src/shared/bridge/remoteDevices.ts",
+        "src/mms/bots/deviceMethods.ts",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-12-25T16:29:46.753Z",
+      "expiresAt": "2026-12-25T20:29:46.753Z"
+    },
+    {
       "task": "room-for-open-threads",
       "session": "pc-0db3bc-99dc7b",
       "machine": "pc-0db3bc",
