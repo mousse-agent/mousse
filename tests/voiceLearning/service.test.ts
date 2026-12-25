@@ -215,6 +215,7 @@ describe('Voice Learning', () => {
 
   it('never reads a thread twice while another one that was behind fills the day', async () => {
     const service = open()
+    ask = async () => '{"corrections":[]}'
     turnOn(service)
     const on = now
     const said_ = (minute: number, text: string): ConversationMessage => ({ at: at(on + minute * 60_000), from: 'person', text, spoken: true })
