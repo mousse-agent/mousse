@@ -77,11 +77,11 @@ export interface PhoneSpeechDeps {
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   /** `names`: the owner speaks, whose own vocabulary is used. */
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void, names: boolean): Promise<ListeningDictation>
-  /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given. */
+  /** Writes the names voice chat knows here in a text and in the words so far, with the `learned` ones given; `used` gets those written. */
   voiceNames?: {
     learned(): readonly DictationVocabularyTerm[]
-    text(text: string, learned: readonly DictationVocabularyTerm[]): string
-    words(words: LiveWords, learned: readonly DictationVocabularyTerm[]): LiveWords
+    text(text: string, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): string
+    words(words: LiveWords, learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>): LiveWords
   }
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
   synthesizeLocal(
@@ -430,12 +430,12 @@ async function chosenModel<K extends PhoneSpeechKind>(kind: K, job: SpeechJobInp
  * What `write` makes with the learned names, and beside it, where they changed it, the names in it and the same without
  * them. Without them alone when both do not fit in one message.
  */
-function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[]) => T): T & { learned?: LearnedWriting } {
-  const written = write(names)
+function withLearned<T extends object>(names: readonly DictationVocabularyTerm[], write: (learned: readonly DictationVocabularyTerm[], used?: Set<DictationVocabularyTerm>) => T): T & { learned?: LearnedWriting } {
+  const used = new Set<DictationVocabularyTerm>()
+  const written = write(names, used)
   const without = write([])
   if (JSON.stringify(written) === JSON.stringify(without)) return written
-  const text = Object.values(written).join('')
-  const both = { ...written, learned: { names: names.filter(({ term }) => text.includes(term)), without: without as Record<string, string> } }
+  const both = { ...written, learned: { names: [...used], without: without as Record<string, string> } }
   return new TextEncoder().encode(JSON.stringify(both)).length > SPEECH_HOST_MAX_MESSAGE_BYTES - 1024 ? without : both
 }
 
@@ -446,7 +446,7 @@ async function listen(
   /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
   names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
-  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned) => names.words(words as LiveWords, learned)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
+  const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned, used) => names.words(words as LiveWords, learned, used)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
   const listening = await start((words) => { if (words) notify(words) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
@@ -460,7 +460,7 @@ async function listen(
     }
     const heard = await listening.finish()
     if (io.signal.aborted) return cancelled()
-    return { ok: true, ...(names ? withLearned(names.learned(), (learned) => ({ text: names.text(heard, learned).trim() })) : { text: heard.trim() }) }
+    return { ok: true, ...(names ? withLearned(names.learned(), (learned, used) => ({ text: names.text(heard, learned, used).trim() })) : { text: heard.trim() }) }
   } catch (error) {
     stop()
     throw error

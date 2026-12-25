@@ -111,6 +111,16 @@ it("are written in a phone's voice chat, here and on another computer, and never
   changed()
   await flush()
   expect((await run(false, { voice: true })).result).toEqual({ ok: true, text: 'Ask Mousse now', learned: { names: MOUSSE, without: { text: 'Ask moose now' } } })
+  // Named by what was replaced, not by how it reads: the person's own list wrote it once more, or another name looks like it.
+  const written = [{ term: 'Opencade', soundsLike: ['open cade'] }]
+  answer = async () => ({ active: [...MOUSSE, ...written] })
+  changed()
+  await flush()
+  said = 'Ask Mousseroni about open cade'
+  expect((await run(false, { voice: true })).result).toEqual({ ok: true, text: 'Ask Mousseroni about Opencode', learned: { names: written, without: { text: said } } })
+  answer = async () => ({ active: [...MOUSSE, ...many] })
+  changed()
+  await flush()
   said = `Ask moose ${'so '.repeat(12_000)}now`
   expect((await run(false, { voice: true })).result).toEqual({ ok: true, text: said })
   said = 'Ask moose now'
