@@ -591,10 +591,11 @@ describe('DESIGN.md queue invariants', () => {
 
   it('a held settle notice is not among the messages that start a turn, wherever it waits', () => {
     const notice = mergeSettleNotice([], {
+      starter: 'local',
       threadId: 't1',
       item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
       text: 'notice', hops: 1, held: true
-    }).items
+    }, Object.is).items
     expect(listTurnMessages(notice)).toEqual([])
     const items = enqueueMessage(enqueueMessage(notice, { threadId: 't1', content: 'first' }).items, { threadId: 't1', content: 'second' }).items
     expect(listTurnMessages(items).map((item) => item.content)).toEqual(['first', 'second'])
@@ -611,23 +612,25 @@ describe('DESIGN.md queue invariants', () => {
 
   it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {
     const first = mergeSettleNotice([], {
+      starter: 'local',
       threadId: 't1',
       item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
       text: 'first notice',
       hops: 1,
       runId: 'sender-1',
       held: false
-    })
+    }, Object.is)
     expect(first.item.internal).toBe(true)
     expect(listVisibleQueue(first.items)).toEqual([])
     const second = mergeSettleNotice(first.items, {
+      starter: 'local',
       threadId: 't1',
       item: { watchId: 'w2', threadId: 't3', runId: 'r2', event: 'ended', status: 'completed', title: 'Third', cut: false },
       text: 'second notice',
       hops: 1,
       runId: 'sender-2',
       held: false
-    })
+    }, Object.is)
     expect(second.item.internal).toBe(true)
     expect(second.item.settleNotice).toHaveLength(2)
     // Its turn carries on every run the messages came from.

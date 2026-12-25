@@ -410,18 +410,12 @@ export function botMayNameThread(host: AppToolHost, engine: RunEngine | undefine
 }
 
 /**
- * The other computers whose person wrote run `runId` on `threadId` (the turn running there now when no run is named),
- * as the run's own log recorded them from the authenticated routed send (`AppToolHost.runSentFrom`), never from the
- * thread's metadata; this computer is none of them. Undefined, so nothing is sent, when that can't be told: the log
- * can't be read, or the run came from a remote device (`source` `remote`) and names no computer.
+ * The device whose person started run `runId`, or none for this computer's own work; undefined, so nothing is sent, when
+ * that can't be told.
  */
-function turnWriters(host: AppToolHost, engine: RunEngine, threadId: string, runId: string | undefined, self: string | undefined): string[] | undefined {
-  const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId)
-  if (!run || run.threadId !== threadId || !host.runSentFrom) return undefined
-  const nodes = host.runSentFrom(threadId, run.runId)
-  if (!nodes) return undefined
-  if (run.source === 'remote' && nodes.length === 0) return undefined
-  return nodes.filter((node) => node !== self)
+function writersOf(engine: RunEngine, runId: string | undefined): string[] | undefined {
+  const starter = engine.store.starterOf(runId)
+  return starter === 'unknown' ? undefined : starter === 'local' ? [] : [starter]
 }
 
 /**
@@ -440,6 +434,8 @@ function elsewhereRefusal(error: unknown, bot: TaggedBot): ToolOutcome {
       return refused('scope_denied', `${bot.name}'s computer doesn't let this one reach its bots. Nothing was sent: tell the person.`, { data })
     case 'bot_not_shared':
       return refused('scope_denied', `${bot.name} isn't shared with this computer. Nothing was sent: tell the person.`, { data })
+    case 'stays_here':
+      return refused('scope_denied', (error as Error).message, { retry: 'never', data })
     case 'bot_paused':
       return refused('conflict', `${bot.name} is paused. Nothing was sent: tell the person.`, { data: { ...data, conflict: code } })
     case 'agent_hops_exceeded':
@@ -910,7 +906,7 @@ const NO_EFFECT_SEND_REFUSALS: ReadonlySet<string> = new Set(['continuation_exis
 const HELD_AFTER_STOP_LISTED = 5
 const HELD_PREVIEW_CHARS = 80
 
-const BOT_JOIN_FALLS_BACK: ReadonlySet<string> = new Set(['run_not_active', 'run_not_found', 'steer_target_not_ready', 'run_paused', 'ceiling_exceeded', 'questions_pending', 'run_input_closed'])
+const BOT_JOIN_FALLS_BACK: ReadonlySet<string> = new Set(['run_not_active', 'run_not_found', 'steer_target_not_ready', 'run_paused', 'ceiling_exceeded', 'questions_pending', 'run_input_closed', 'other_starter'])
 
 /** When the refused message may be sent again (`duplicate_message`), as the engine's refusal gives it. */
 function retryAfterOf(error: unknown): { retryAfterMs?: number } {
@@ -997,6 +993,9 @@ function assertNotBotThread(host: AppToolHost, threadId: string, tool: string): 
   if (isBotThread(host, threadId)) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} belongs to a bot; ${tool} cannot reach it. Its owner continues it from the Bots tab.`)
 }
 
+/** Two people's work never shares a turn (`RunStore.sharesRun`). */
+const otherStarter = (runId: string): string => `Somebody else started run ${runId}, so your text can't join it. Send a message instead: it runs as a turn of its own.`
+
 /** What an accepted Stop or steer returns; every other result is a refusal the caller can act on. */
 function acceptedRunCommand(result: AgentRunCommandResult, expectedRunId: string): { runId: string; sequence: number; replayed: boolean; followUp?: true } {
   switch (result.status) {
@@ -1013,6 +1012,8 @@ function acceptedRunCommand(result: AgentRunCommandResult, expectedRunId: string
         throw new McpToolError('mousse_conflict', `Run ${expectedRunId} has not started its turn yet, so there is nothing to steer. Steer it once it is running, or send a message instead.`, { conflict: result.reason, expectedRunId })
       if (result.reason === 'run_input_closed')
         throw new McpToolError('mousse_conflict', `Run ${expectedRunId} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: result.reason, expectedRunId })
+      if (result.reason === 'other_starter')
+        throw new McpToolError('mousse_conflict', otherStarter(expectedRunId), { conflict: result.reason, expectedRunId })
       if (SEND_CONFLICTS[result.reason])
         throw new McpToolError('mousse_conflict', SEND_CONFLICTS[result.reason], { conflict: result.reason, expectedRunId })
       throw new McpToolError('mousse_conflict', `The command was refused: ${result.reason}.`, { conflict: result.reason, expectedRunId })
@@ -1143,6 +1144,7 @@ function remoteRunConflict(error: unknown, runId = 'there'): McpToolError | unde
     return new McpToolError('mousse_conflict', `Run ${runId} has not started its turn yet, so there is nothing to steer. Steer it once it is running, or send a message instead.`, { conflict: code, expectedRunId: runId })
   if (code === 'run_input_closed')
     return new McpToolError('mousse_conflict', `Run ${runId} already finished its answer, so the note was not turned into new work. Read the thread again.`, { conflict: code, expectedRunId: runId })
+  if (code === 'other_starter') return new McpToolError('mousse_conflict', otherStarter(runId), { conflict: code, expectedRunId: runId })
   return sendConflict(error)
 }
 
@@ -1721,7 +1723,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (isBotHere(botId, ownBotOf(host.threadMeta?.(ctx.caller.threadId))?.botId, host.selfNode?.()))
       return refused('unavailable', 'This bot started this thread: message it with message_parent.', { data: { reason: 'own_bot' } })
     const listing = bots?.()?.host.bots
-    const tagged = reachableBotsOf(host, engine, ctx.caller.threadId, ownerBotsFrom(listing && ((except) => listing.list(except))), host.selfNode?.()).find((bot) => bot.botId === botId)
+    const tagged = reachableBotsOf(host, engine, ctx.caller.threadId, ownerBotsFrom(listing && ((except) => listing.list(except, engine.store.starterOf(ctx.caller.runId)))), host.selfNode?.()).find((bot) => bot.botId === botId)
     if (!tagged)
       return refused('scope_denied', 'That is not one of the owner\'s bots this computer can reach. Nothing was sent: tell the person instead.', { data: { reason: 'bot_not_found' } })
     if (!tagged.runId && startedByWebhook(ctx))
@@ -1736,8 +1738,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const self = host.selfNode?.()
     const place = taggedBotPlace(tagged.botId, self)
     // A later turn cannot bypass the device limits on the turn that tagged the bot, if one did, or its own.
-    const currentWriters = turnWriters(host, engine, ctx.caller.threadId, ctx.turn.runId, self)
-    const tagWriters = tagged.runId === undefined ? [] : tagged.runId === ctx.turn.runId ? currentWriters : turnWriters(host, engine, ctx.caller.threadId, tagged.runId, self)
+    const currentWriters = writersOf(engine, ctx.turn.runId)
+    const tagWriters = tagged.runId === undefined ? [] : writersOf(engine, tagged.runId)
     if (!tagWriters || !currentWriters)
       return refused('scope_denied', `Mousse could not verify which computer sent the tag or the current turn. ${tagged.name} received nothing.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
     const writers = [...new Set([...tagWriters, ...currentWriters])]
@@ -1751,7 +1753,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       try {
         // The bot's own computer checks this one as it always does, and each other writer too; its own person is not one.
         const from = writers.filter((node) => node !== place.elsewhere.node)
-        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, { message: content, title, requestKey, ...(from.length ? { from } : {}) })
+        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, engine.store.starterOf(ctx.caller.runId), { message: content, title, requestKey, ...(from.length ? { from } : {}) })
         return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat on its own computer. Carry on unless you need its answer.${notifyNote}` })
       } catch (error) {
         return elsewhereRefusal(error, tagged)
@@ -2069,7 +2071,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const remoteTarget = (threadId: string, ctx: ToolCallContext, _tool: string): RemoteTarget => {
     if (!host.remoteThreads)
       throw new RemoteThreadRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
-    const reach = host.remoteThreads.reach(ctx.caller.threadId, threadId)
+    const reach = host.remoteThreads.reach(ctx.caller, threadId)
     if (!reach.ok) throw new RemoteThreadRefusal(reach.code, reach.message, reach.computer)
     return reach
   }
@@ -2467,6 +2469,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     // Credited to the turn that sent it, as `work_note` is, and noted once per request.
     const activationId = ctx.turn.bot!.activationId
     const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}) })
+    if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', 'Somebody else started this work, so the message was not added. Start a new piece of work for it, or tell them so.', { conflict: 'bot_work_other_starter' })
     if (outcome !== 'noted') throw new McpToolError('mousse_conflict', `The work did not take the message (${outcome}).`, { conflict: `bot_work_${outcome}` })
     return json({ threadId, work: 'noted' })
   }
@@ -2726,7 +2729,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (typeof args.computer !== 'string' || !args.computer.trim()) throw new Error('computer must be a non-empty string: a name from computer_list')
     if (!host.remoteThreads)
       throw new RemoteThreadRefusal('remote_unavailable', 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).')
-    const found = host.remoteThreads.computerFor(ctx.caller.threadId, args.computer)
+    const found = host.remoteThreads.computerFor(ctx.caller, args.computer)
     if (!found.ok) throw new RemoteThreadRefusal(found.code, found.message, found.computer, found.computers ? { computers: found.computers } : undefined)
     return found
   }
@@ -3781,7 +3784,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (ownBotWork(threadId, ctx)) {
           // The run it names must be the work's active turn, as for any Stop: an old turn's Stop stops nothing.
           const runId = requiredId(args, 'runId')
-          const work = await engine.stopBotWork(threadId, { runId })
+          const work = await engine.stopBotWork(threadId, { runId, starter: engine.store.starterOf(ctx.caller.runId) })
           if (work === null) throw new McpToolError('mousse_conflict', `Run ${runId} is not the work's running turn, so nothing was stopped. Read the thread again and name its active run.`, { conflict: 'run_not_active', expectedRunId: runId })
           return json({ threadId, work })
         }

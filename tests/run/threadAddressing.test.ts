@@ -254,7 +254,7 @@ describe('thread addresses', () => {
     expect(await denied(send('parent', { thread: 'bot:Pip', content: 'hi', intent: 'note' }))).toMatchObject({ refused: { code: 'unavailable' } })
     expect(activationOf).not.toHaveBeenCalled()
     // Any of the owner's bots may be named, tagged or not: the list is read, every bot in it.
-    expect(list).toHaveBeenCalledWith('')
+    expect(list).toHaveBeenCalledWith('', 'local')
   })
 
   it('which bots bot: may name follows the turn: a bot turn needs bot_send, its work\'s subagent too', () => {

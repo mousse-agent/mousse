@@ -19,7 +19,7 @@ const REFUSAL_ROW_WINDOW_MS = 60_000
 
 export interface EditorAsksOptions {
   /** What this computer lets each device do here. */
-  policy: Pick<SqliteNodePolicy, 'get' | 'set' | 'onChange'>
+  policy: Pick<SqliteNodePolicy, 'get' | 'set'>
   /** Rows are read by method and time (`since`), never by looking at the last rows of the device. */
   audit: Pick<SqliteBridgeAudit, 'record' | 'since'>
   clock: Pick<Clock, 'now'>
@@ -54,24 +54,19 @@ export class EditorAsks implements EditorAsksPort {
   /** Devices whose counters were filled in from the audit since this run began. */
   private readonly seeded = new Set<NodeId>()
   private readonly refusalRows = new Map<string, number>()
-  private stop?: () => void
 
   constructor(private readonly options: EditorAsksOptions) {}
 
-  /** Starts watching the policy: an ask is dropped when the device is blocked or its switch goes on by other means. */
-  start(): void {
-    this.stop ??= this.options.policy.onChange((event) => {
-      if (!this.waiting.has(event.node)) return
-      if (event.after.blocked || event.after.editor) {
-        this.waiting.delete(event.node)
-        this.options.onChanged()
-      }
-    })
+  /** What `node` may do here changed: its ask is dropped when it is blocked or its switch went on by other means. */
+  accessChanged(node: NodeId): void {
+    if (!this.waiting.has(node)) return
+    const { blocked, editor } = this.options.policy.get(node)
+    if (!blocked && !editor) return
+    this.waiting.delete(node)
+    this.options.onChanged()
   }
 
   close(): void {
-    this.stop?.()
-    this.stop = undefined
     this.waiting.clear()
   }
 

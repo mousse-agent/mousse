@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AdapterHost, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { PlannedSettleNotice } from '../../../../src/mms/orchestrator/settleNotices'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE } from '../../../../src/shared/bridge/routed'
@@ -63,7 +63,7 @@ const folder = (): string => {
   return path
 }
 const callerOrch = (): Loose => t.caller.orchestrator as unknown as Loose
-const portOf = (): RemoteComputersPort => callerOrch().remoteComputers
+const portOf = (): RemoteComputersPort & ComputerNames => callerOrch().computerNames
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
@@ -102,8 +102,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** An agent here in `mode`, and a thread it launched there in which a reply runs in `reply`. */
-async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode?: PermissionMode; reply?: PermissionMode } = {}) {
+/** An agent here in `mode`, and a thread it launched there in which a reply runs in `reply`, started from here or by the person there. */
+async function working({ mode = 'accept_edits', reply = 'accept_edits', startedThere = false }: { mode?: PermissionMode; reply?: PermissionMode; startedThere?: boolean } = {}) {
   const project = t.caller.projects.openProject(repo)
   const thread = t.caller.threads.createThread(`Launcher ${++seq}`, project.id, project.path, { permissionMode: mode } as never)
   const run = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: `join-launcher-${seq}`, source: 'gui' })
@@ -121,9 +121,9 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
   }
   await tool('thread_create', { kind: 'thread', computer: t.node, title: `Worker ${seq}`, clientRequestId: `join-launch-${seq}` })
   const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
-  // The person at that computer starts the reply there, in the thread's mode.
+  // The reply there, in the thread's mode.
   t.owner.orchestrator.setThreadPermissionMode(far, reply)
-  const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
+  const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, starter: startedThere ? 'local' : t.callerNode, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
   await waitFor(() => owner.prompts.some((turn) => turn.runId === sent.runId) && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
   const calls = vi.spyOn(portOf(), 'call')
   return {
@@ -184,6 +184,14 @@ describe('work an agent sends a thread that is writing a reply on another comput
     await ranNext(w, sent, runs)
   }, 60_000)
 
+  it('never joins a reply the person there started: work runs as a turn of its own, a note is refused', async () => {
+    const w = await working({ startedThere: true })
+    const sent = await w.send({ content: 'do more' })
+    expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'other_starter' })
+    await expect(w.send({ content: 'use v2', intent: 'note', runId: w.reply })).rejects.toThrow('Somebody else started run')
+    await ranNext(w, sent, 'accept_edits')
+  }, 60_000)
+
   it('a computer from before this is sent the message as always, and it waits there', async () => {
     const w = await working()
     const client = t.client()
@@ -212,7 +220,7 @@ describe('work an agent sends a thread that is writing a reply on another comput
   describe('a note to it', () => {
     const steer = (w: Awaited<ReturnType<typeof working>>, runId?: string) => {
       const host = callerOrch().mcpToolHost() as AppToolHost
-      const reach = host.remoteThreads!.reach(w.thread.id, qualifyId(t.node, w.far)) as Loose
+      const reach = host.remoteThreads!.reach({ threadId: w.thread.id, runId: w.actor.runId }, qualifyId(t.node, w.far)) as Loose
       expect(reach).toMatchObject({ ok: true })
       return host.remoteThreads!.steer(reach as never, runId, 'use v2', { clientRequestId: `note-${seq}`, actor: w.actor })
     }

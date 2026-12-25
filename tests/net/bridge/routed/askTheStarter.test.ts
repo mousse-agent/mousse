@@ -9,6 +9,7 @@
  *   a thread the PC never started that says so;
  * - whose turn it is on the Mac: the PC's, then a person's there, then the PC's again; a person's there first;
  * - the PC's thread: running, idle, archived, deleted, archived while the message waits for a person;
+ * - who started the PC's run: the person there, a device whose work may leave no more or start nothing any more;
  * - the message: its id used in another thread too, an id that is none, the longest that fits and one longer;
  * - the link: up, the Mac away and back, the PC's service dead between its commit and telling the Mac;
  * - two threads there that write in turns, past the chain's pause limit on the PC (Continue, Stop) and on the Mac.
@@ -34,6 +35,8 @@ let t: Awaited<ReturnType<typeof linked>>
 let repo: string
 /** The Mac's turns, each held at its provider until it is let end. */
 const held = new Map<string, () => void>()
+/** A turn a last note woke is held no more, or the services would wait for it as they close. */
+let over = false
 let seq = 0
 
 const git = (cwd: string, ...args: string[]): string =>
@@ -47,7 +50,7 @@ const soon = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, {
 
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
-  scriptTurns(t.owner, ({ runId }) => new Promise((resolve) => held.set(runId, () => resolve('Done.'))))
+  scriptTurns(t.owner, ({ runId }) => over ? Promise.resolve('Done.') : new Promise((resolve) => held.set(runId, () => resolve('Done.'))))
   scriptTurns(t.caller, async () => 'Done.')
   repo = folder()
   git(repo, 'init', '-q')
@@ -59,7 +62,11 @@ beforeAll(async () => {
   git(copy, 'remote', 'set-url', 'origin', remote)
   t.owner.projects.openProject(copy)
 }, 120_000)
-afterAll(cleanupAll)
+afterAll(() => {
+  over = true
+  for (const end of held.values()) end()
+  return cleanupAll()
+})
 afterEach(() => {
   vi.restoreAllMocks()
   for (const mms of [t.owner, t.caller]) pauseChainsAt(mms.runEngine, 0)
@@ -115,7 +122,7 @@ const notesOf = (mms: MousseMainService, threadId: string) =>
 const textsOf = (mms: MousseMainService, threadId: string): string[] => notesOf(mms, threadId).map((row) => (row.payload as AgentNotePayload).text)
 /** What the Mac still names to the PC. */
 const waiting = (): string[] => t.owner.orchestrator.parentMessages!.waiting(t.callerNode).map((message) => message.messageId)
-const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { remoteComputers: RemoteComputersPort }).remoteComputers
+const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as { computerNames: RemoteComputersPort }).computerNames
 
 describe('a thread asks the thread on another computer that started it', () => {
   it('the question arrives once as data from the starter of the run that started it, and the answer comes back', async () => {
@@ -284,6 +291,35 @@ describe('delivery', () => {
     await soon(() => expect(waiting()).toHaveLength(1))
     expect(t.caller.runEngine.store.db.statement("SELECT count(*) AS n FROM inbox WHERE payload LIKE '%Run this for me%'").get()).toMatchObject({ n: 0 })
     t.owner.orchestrator.parentMessages!.settle(t.callerNode, forged.id, waiting()[0]!, 'taken')
+  }, 60_000)
+
+  it('is fetched as work of whoever started the run that started the thread: one whose work may not leave gets nothing', async () => {
+    const pc = await starterThread()
+    const mac = await pc.launch()
+    const starterOf = t.caller.runEngine.store.starterOf.bind(t.caller.runEngine.store)
+    vi.spyOn(t.caller.runEngine.store, 'starterOf').mockImplementation((runId) => runId === pc.runId ? 'nod_sam' as never : starterOf(runId))
+    const calls = vi.spyOn(portOf(), 'call')
+    const { exit } = (t.caller.orchestrator.startedThreadMessages as unknown as { deps: StartedThreadMessagesDeps }).deps
+    const way = vi.spyOn(exit()!, 'forStarter')
+    await mac.ask('Hello?')
+    await soon(() => expect(way.mock.calls).toEqual([['nod_sam']]))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(calls.mock.calls.filter(([, method]) => method.includes('arentMessage'))).toEqual([])
+    expect(textsOf(t.caller, pc.thread.id)).toEqual([])
+    expect(waiting()).toHaveLength(1)
+    t.owner.orchestrator.parentMessages!.settle(t.callerNode, mac.far, waiting()[0]!, 'taken')
+  }, 60_000)
+
+  it('wakes no turn for a starter who may start nothing here any more', async () => {
+    const pc = await starterThread()
+    const mac = await pc.launch()
+    t.caller.runEngine.markTerminal(pc.runId, 'completed')
+    vi.spyOn(t.caller.runEngine.store, 'mayStart').mockReturnValue(false)
+    let turns = 0
+    scriptTurns(t.caller, async () => { turns++; return 'Done.' })
+    await mac.ask('Hello?')
+    await soon(() => expect(t.caller.runEngine.listRuns(pc.thread.id, { limit: 5 }).find((run) => run.runId !== pc.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'starter_not_allowed' } }))
+    expect(turns).toBe(0)
   }, 60_000)
 
   it('two threads there with the same message id each get theirs in, and an id that is none is not asked for', async () => {

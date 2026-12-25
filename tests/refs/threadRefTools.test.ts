@@ -65,8 +65,8 @@ describe('a copied reference in an agent tool', () => {
     // This computer with another of the user's computers, paired on the new networking (a pairing whose computer
     // proved its id): its thread links carry it, by the old networking's id for itself (`homeId`), which that computer
     // doesn't know it by (it names this one by an id of its own).
-    const orchestrator = services.orchestrator as unknown as { remoteComputers?: unknown; threadRefPlaces: ThreadRefPlaces; setThreadRefPlaces(places: ThreadRefPlaces): void }
-    orchestrator.remoteComputers = { computers: () => [{ node: PAIRING, name: 'Laptop', status: 'online' }] }
+    const orchestrator = services.orchestrator as unknown as { computerNames?: unknown; threadRefPlaces: ThreadRefPlaces; setThreadRefPlaces(places: ThreadRefPlaces): void }
+    orchestrator.computerNames = { computers: () => [{ node: PAIRING, name: 'Laptop', status: 'online' }] }
     const places = orchestrator.threadRefPlaces
     orchestrator.setThreadRefPlaces({ ...places, computers: () => ({ ...places.computers?.(), computerOf: (node: string) => (node === PAIRING ? THERE : undefined) }) as never })
     const host = services.orchestrator.mcpToolHost()
@@ -91,7 +91,7 @@ describe('a copied reference in an agent tool', () => {
     expect(JSON.parse(again.text)).toMatchObject({ threadId: target.id })
 
     // With only computers of the old networking, which all name this one by its node, the link keeps it.
-    orchestrator.remoteComputers = { computers: () => [{ node: `nod_${'v'.repeat(26)}`, name: 'Old desk', status: 'online' }] }
+    orchestrator.computerNames = { computers: () => [{ node: `nod_${'v'.repeat(26)}`, name: 'Old desk', status: 'online' }] }
     const old = await tool('thread_read', { threadId: target.id, view: 'summary' })
     expect(JSON.parse(old.text).link).toBe(`mousse://thread/${OLD_SELF}:${target.id}`)
 

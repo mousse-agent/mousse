@@ -76,6 +76,9 @@ import {
   type TransferType
 } from './types'
 
+/** Why text can't go into a running turn: somebody else started it (`RunStore.sharesRun`). */
+const OTHER_STARTER = 'other_starter'
+
 export type RunCommand =
   | {
       kind: 'send'
@@ -175,11 +178,6 @@ export type RunCommand =
        * remote bridge, source `remote`). Recorded as `outcome.sentByOwner`, so the run holds `person` (`startedByPerson`).
        */
       sentByOwner?: true
-      /**
-       * The other computer an authenticated routed call sent this from (its node). Recorded on the run's log as
-       * `run.sent_from` in the transaction that creates the run, so the run never exists without it.
-       */
-      sentFrom?: string
     }
   | { kind: 'stop'; threadId: string; clientRequestId: string; runId: string; actor?: AgentActor }
   | {
@@ -259,6 +257,8 @@ export interface StopRequest {
   threadId: string
   /** Why: `user`, `cli`, `remote`, `task_cancel`, `thread_deleted`, `archived`, `launcher_stopped`. Recorded on the runs it cancels. */
   reason: string
+  /** Who asked: what it ends on another computer is stopped there only as theirs. Absent: it can't be told, so nothing is. */
+  starter?: Starter
   /** A repeat with the same id returns the first result and raises no generation. */
   clientRequestId?: string
   /** Aims the Stop at this run: valid only while it is the thread's active run; otherwise it is ignored without cascading. */
@@ -1556,14 +1556,14 @@ un_time_limits). */
    * and when `stopSubtree` would not stop anything for this request: a Stop it already answered (its receipt) or one
    * naming a run that is not the thread's active run (an old turn of the work). The ordinary Stop then answers it.
    */
-  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string } = {}): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
+  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter: Starter }): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
     const work = this.runningBotWork(threadId)
     if (!work) return null
     const key = request.clientRequestId ? (request.runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null
     if (key && this.store.getReceipt(key)) return null
     if (request.runId && this.staleStopTarget(request.runId, threadId)) return null
     const port = this.botExecution
-    return port?.stopBotWork ? port.stopBotWork(work.activationId) : 'no_port'
+    return port?.stopBotWork ? port.stopBotWork(work.activationId, request.starter) : 'no_port'
   }
 
   /**
@@ -1768,7 +1768,8 @@ un_time_limits). */
         }
         if (run.status === 'queued') {
           if (elsewhere.has(run.runId) || this.survivesStop(run, request.clearQueue === true)) continue
-          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user' }, claimed))
+          const there = this.remoteSubagents.getByChildRun(run.runId) ? { stoppedBy: request.starter ?? 'unknown' as const } : {}
+          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user', ...there }, claimed))
             cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue
         }
@@ -1852,6 +1853,36 @@ un_time_limits). */
       again.push(run)
     }
     return again
+  }
+
+  /**
+   * Ends exactly these runs, in one transaction: a waiting one is cancelled, a paused one's pause ends, a working one is
+   * asked to stop. The tasks they are of end with them, so none of it wakes the thread that gave one. What else their
+   * threads run, wait for or were told goes on, unlike after `stopSubtree`. Returns the working ones, to abort.
+   */
+  stopRuns(runs: readonly RunRecord[], reason: string): Array<{ threadId: string; runId: string }> {
+    const claimed: string[] = []
+    const active = this.store.db.transaction(() =>
+      runs.flatMap((listed) => {
+        const run = this.store.getRun(listed.runId)
+        if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return []
+        const task = this.delegations.getByChildRun(run.runId)
+        if (task?.status === 'running') this.delegations.setStatus({ delegationId: task.delegationId, from: 'running', to: 'cancelled', completedAt: this.now() })
+        if (run.status === 'paused') this.endPause(run.runId, 'stop')
+        else if (run.status === 'queued')
+          this.cancelQueuedRunInTransaction(run, reason, { interruptedBy: 'user', ...(this.remoteSubagents.getByChildRun(run.runId) ? { stoppedBy: 'local' as const } : {}) }, claimed)
+        else {
+          const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequested: true } })
+          if (this.epochs.has(run.runId)) this.epochs.set(run.runId, next.epoch)
+          if (this.needsInterrupt(run.runId)) this.outbox.enqueue({ threadId: run.threadId, runId: run.runId, kind: 'turn.interrupt', payload: { runId: run.runId, threadId: run.threadId } })
+          this.store.db.afterCommit(() => this.emit('stop-requested', { threadId: run.threadId, runId: run.runId }))
+          return [{ threadId: run.threadId, runId: run.runId }]
+        }
+        return []
+      })
+    )
+    this.cancelInFlight(claimed)
+    return active
   }
 
   /** The thread and every subagent below it (lineage `subagent`) with their depth, root first, each level after the one above it. */
@@ -2910,7 +2941,7 @@ un_time_limits). */
       if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued', 'held', holdAsksNotify(hold) ? { watches: 'pending' } : undefined))) return refuse('hold_settled')
       if (hold) this.chains.count(hold.chainId)
       // The answers no turn was given yet go with this run, in this same transaction (SPEC §17.3).
-      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId) : []
+      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId, command.starter) : []
       const continuationOf = command.continuationOfRunId
       // A run that carries on agent work (a provider's continuation, the resume after a pause) keeps the count of agent
       // messages in a row; it is not itself an agent's message.
@@ -2954,7 +2985,6 @@ un_time_limits). */
         ...(Object.keys(outcome).length ? { outcome } : {})
       })
       // Which computer sent it, with the run: what decides what that computer's person may reach from this turn.
-      if (command.sentFrom) store.appendEvent({ threadId: command.threadId, runId: run.runId, type: 'run.sent_from', payload: { node: command.sentFrom } })
       if (tracked) {
         // Whatever the caller recorded, the row is never wider than any earlier task of this thread.
         const accessLevel = narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(command.threadId)))
@@ -2993,7 +3023,9 @@ un_time_limits). */
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
       // An agent's message joins the running reply only when it may; otherwise it is the ordinary send it was before.
-      const notJoined = command.steer && command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined
+      // Neither an agent's nor a person's goes into a turn somebody else started.
+      const notJoined = command.steer && (!store.sharesRun(command.steer.runId, command.starter) ? OTHER_STARTER
+        : command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined)
       const steer = notJoined ? undefined : command.steer
       // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
       const steerItem: QueuedMessage | undefined = steer && {
@@ -3107,6 +3139,8 @@ un_time_limits). */
         this.putReceipt(command, 'ignored', { runId, activeRunId, reason, sequence })
         return { status: 'ignored', reason, runId, activeRunId, sequence }
       }
+      // An agent sends it as a message instead; a person's is the next turn (`OrchestratorService.steerRun`).
+      if (kind === 'steer' && command.actor && !store.sharesRun(runId, command.delivery.starter)) return { status: 'rejected', reason: OTHER_STARTER, sequence: store.maxSeq(threadId) }
       // An agent's steer joins the live turn as it is: its authority is the run's, which the sender must not
       // exceed. Decided here, with the run, so no start or binding can slip in between.
       if (kind === 'steer' && command.actor) {

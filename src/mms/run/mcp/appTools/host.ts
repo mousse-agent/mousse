@@ -35,7 +35,7 @@ import type { AppearanceToolHost } from './appearance'
 import type { SettingsToolHost } from './settings'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
-import type { AppToolTurn, ToolLedger } from './types'
+import type { AppToolTurn, McpCaller, ToolLedger } from './types'
 import type { SecretToolHost } from './secrets'
 import type { ThreadMonitors } from '../../../monitors/ThreadMonitors'
 import type { TerminalInfo } from '../../../terminals/PtyManager'
@@ -195,13 +195,15 @@ export type AgentRemoteThreadResult =
   | { status: 'uncertain'; computer: string; message: string }
   | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }>; noEffect?: true }
 
+type ReachedComputer = Extract<RemoteComputerReach, { ok: true }>
+
 /**
  * The thread tools on a thread this computer's agents launched on another computer (issue #1160), named by its qualified
  * id. `reach` decides which threads a caller may reach; every other call takes what it returned. Refusals are thrown with
  * their code (`RemoteThreadRefusal`); a write that computer did not confirm comes back `uncertain`.
  */
 export interface RemoteThreadsHost {
-  reach(callerThreadId: string, threadId: string): RemoteReach
+  reach(caller: Pick<McpCaller, 'threadId' | 'runId'>, threadId: string): RemoteReach
   /** Whether the thread is private, by itself or by the thread its tree started from: it never reaches other computers. */
   localOnly?(threadId: string): boolean
   /** This computer's node, when it has one: an id qualified with it names a thread here. */
@@ -214,13 +216,13 @@ export interface RemoteThreadsHost {
    * Where the user's other computers list a thread whose id there is `id`, from the lists they share with this one
    * (`RemoteLaunchedThreads.homes`): a plain link written there. Asks no computer.
    */
-  homes?(id: string): Array<{ threadId: string; computer: string }>
+  homes?(caller: Pick<McpCaller, 'threadId' | 'runId'>, id: string): Array<{ threadId: string; computer: string }>
   /** `thread_list` and `thread_search` with `computer`: the computer it names, as the caller may list it now, or why not. */
-  computerFor(callerThreadId: string, computer: string): RemoteComputerReach
+  computerFor(caller: Pick<McpCaller, 'threadId' | 'runId'>, computer: string): RemoteComputerReach
   /** The threads that computer shares with this one; a refusal is thrown with its code. */
-  list(callerThreadId: string, target: { node: string; computer: string }, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
+  list(callerThreadId: string, target: ReachedComputer, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
   /** That computer's search, or why it was not searched. */
-  search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
+  search(target: ReachedComputer, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
@@ -243,7 +245,7 @@ export interface RemoteThreadsHost {
    * A schedule tool on that computer's jobs (a marked `scheduled.*` call): what its own tool answers, ids qualified. A
    * refusal is thrown with its code (`RemoteThreadRefusal`); a change whose answer the link lost is `uncertain`.
    */
-  schedules?(target: { node: string; computer: string }, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
+  schedules?(target: ReachedComputer, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
   /**
    * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
    * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
@@ -601,12 +603,6 @@ export interface AppToolHost extends DelegationToolsHost {
   threadMessages?(threadId: string): ChatMessage[]
   /** This computer's node, once it has one: an id qualified with it names something of this computer. */
   selfNode?(): string | undefined
-  /**
-   * The other computers whose person wrote into run `runId` of `threadId`, as the run's own log recorded them when an
-   * authenticated routed call sent it (`run.sent_from`): the computer that started it first. Empty for a run no other
-   * computer sent to; undefined when the log can't be read.
-   */
-  runSentFrom?(threadId: string, runId: string): string[] | undefined
   /** The questions and approvals the thread's run waits on now (not the open questions it asked without waiting). */
   pendingRequests?(threadId: string): PendingUserQuestions[]
   /** Calls `listener` with the thread each time a question or approval is asked; returns the function that stops it. */

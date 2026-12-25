@@ -365,8 +365,8 @@ export interface BotIssuedFor {
   recover?: true
 }
 
-/** `starter`: who started it. */
-export type BotActivationTrigger = { starter: Starter } & (
+/** `starter`: who started it. `nextStarter`: whoever answered its question while a turn of somebody else ran, whose its next turn is. */
+export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } & (
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
    * sent it and which turn in a row without the owner it is. `fast`: a notice that starts before others that wait (a

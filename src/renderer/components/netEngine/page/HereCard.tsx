@@ -263,11 +263,12 @@ function BotsPage({ view, bots, reload, onBack }: { view: DeviceView; bots: read
       .change(message, { method: SET_DEVICE_BOTS, params: { node, botIds } }, { method: SET_DEVICE_BOTS, params: { node, botIds: on } })
       .then(reload)
   const all = on.length === bots.length
+  const fixed = page.busy || !!view.bots?.fixed
   return (
     <>
       <PageHead title="Bots" sub={`for ${name}`} onBack={onBack}>
         <TextButton
-          disabled={page.busy}
+          disabled={fixed}
           onClick={() => (all ? set([], `${name} can’t use your bots`) : set(bots.map((bot) => bot.botId), `${name} can use all your bots`))}
         >
           {all ? 'All off' : 'All on'}
@@ -287,7 +288,7 @@ function BotsPage({ view, bots, reload, onBack }: { view: DeviceView; bots: read
             <Switch
               checked={bot.on}
               label={`${name} can use ${bot.name}`}
-              disabled={page.busy}
+              disabled={fixed}
               onChange={(next) => set(next ? [...on, bot.botId] : on.filter((id) => id !== bot.botId), `${name} ${next ? 'can' : 'can’t'} use ${bot.name}`)}
             />
           </div>

@@ -1,3 +1,4 @@
+import type { BotForDevice } from '../../../../shared/bots/personal/deviceAccess'
 import type { RemoteDevice, RemoteDevicesView, RemoteLink } from '../../../../shared/bridge/remoteDevices'
 import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import { linkState, type LinkState } from '../../../../shared/netEngine/deviceState'
@@ -59,6 +60,11 @@ export interface DeviceView {
   line: PairLine
   fix?: PairFix
   ways: PairWay[]
+  /**
+   * On another computer's page: which of its bots the device can use, `fixed` for this computer itself, whose own can't be
+   * set from here. This computer's own page reads them for the device that is open (`useDeviceBots`).
+   */
+  bots?: { list: readonly BotForDevice[]; fixed: boolean }
   /** That computer says only whether the device is connected, not how. */
   waysUnsaid?: true
   /** Not seen for so long that it may not be needed any more. */
@@ -149,12 +155,15 @@ export function engineView(
 export function remoteView(item: RemoteDevice, list: RemoteDevicesView, place: Place, now: number): DeviceView {
   const at = { current: list.about.version, now, place }
   const { device: node, name, others, policy, link, ways, tried } = item
+  const on = item.bots && new Set(item.bots.on)
+  const bots = on && list.bots ? { bots: { list: list.bots.map((bot) => ({ ...bot, on: on.has(bot.botId) })), fixed: !!item.caller } } : {}
   if (link)
     return {
+      ...bots,
       ...engineView({ device: { ...link, node, name }, others, ways, tried, policy }, item, at),
       removable: !!item.removable
     }
-  return legacyView({ ...item, node, state: item.online ? 'open' : 'closed' }, { ...at, keepsList: !!item.removable })
+  return { ...bots, ...legacyView({ ...item, node, state: item.online ? 'open' : 'closed' }, { ...at, keepsList: !!item.removable }) }
 }
 
 /** What the page reads of a device of the old networking. */

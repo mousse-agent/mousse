@@ -3,7 +3,8 @@ import { ROUTED_AGENT_BODY_MAX, ROUTED_PARENT_MESSAGE_METHOD, ROUTED_SETTLE_PARE
 import { qualifyRoutedResult } from '../../shared/bridge/routedIds'
 import { isLocalId } from '../../shared/ref'
 import { qualifyId } from '../../shared/threadRef'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { STAYS_HERE, type WorkExit } from '../access/workExit'
+import type { ComputerNames } from '../protocol/remoteComputersPort'
 import { chainIdOf } from '../run/AgentChains'
 import { noteInboxId, postNote } from '../run/mcp/appTools/threadNotes'
 import type { ParentMessageOutcome } from '../run/ParentMessages'
@@ -19,7 +20,9 @@ import type { AgentNotePayload } from '../run/types'
 
 export interface StartedThreadMessagesDeps {
   engine: Pick<RunEngine, 'store' | 'inbox' | 'getActiveRun' | 'chains' | 'remoteLaunches' | 'remoteSubagents' | 'delegations'>
-  port(): RemoteComputersPort | undefined
+  /** The way out, and what the other computers are called. */
+  exit(): WorkExit | undefined
+  names(): ComputerNames | undefined
   /** Whether a thread here still takes messages: not deleted, expired, archived or a bot's own. */
   takes(threadId: string): boolean
   titleOf(threadId: string): string | undefined
@@ -92,9 +95,10 @@ export class StartedThreadMessages {
         try {
           if (await this.take(node, next)) this.done(node, next)
         } catch (error) {
-          // The asking thread is gone: so is its message.
-          if ((error as { code?: unknown } | null)?.code !== 'thread_not_found') failed = true
-          else this.done(node, next)
+          // The asking thread is gone, and so is its message; or this work may reach no other computer any more.
+          const code = (error as { code?: unknown } | null)?.code
+          if (code === 'thread_not_found' || code === STAYS_HERE) this.done(node, next)
+          else failed = true
         }
       }
     } finally {
@@ -118,7 +122,7 @@ export class StartedThreadMessages {
     const key = `${KEY}${node}:${threadId}:${messageId}`
     let outcome = this.outcomeOf(key)
     if (!outcome) {
-      const text = this.deps.takes(starting.threadId) ? await this.read(node, threadId, messageId) : undefined
+      const text = this.deps.takes(starting.threadId) ? await this.read(node, starting.runId, { threadId, messageId }) : undefined
       if (this.closed.signal.aborted) return false
       // It may have been deleted or archived while the message was read.
       if (!this.deps.takes(starting.threadId)) outcome = 'gone'
@@ -135,7 +139,7 @@ export class StartedThreadMessages {
       outcome = 'gone'
     }
     if (outcome === 'held' || !outcome) return false
-    await this.call(node, ROUTED_SETTLE_PARENT_MESSAGE_METHOD, { threadId, messageId, outcome }, `${noteInboxId(key)}:${outcome}`)
+    await this.call(node, starting.runId, ROUTED_SETTLE_PARENT_MESSAGE_METHOD, { threadId, messageId, outcome }, `${noteInboxId(key)}:${outcome}`)
     return true
   }
 
@@ -186,17 +190,18 @@ export class StartedThreadMessages {
   }
 
   /** The message's words, naming threads as this computer does; undefined when it waits no more there. */
-  private async read(node: string, threadId: string, messageId: string): Promise<string | undefined> {
-    const value = await this.call(node, ROUTED_PARENT_MESSAGE_METHOD, { threadId, messageId })
-    const port = this.deps.port()
-    const self = port?.self?.()
-    const named = qualifyRoutedResult(ROUTED_PARENT_MESSAGE_METHOD, value, { node, ...(self ? { self } : {}), placeOf: (computer) => port?.placeOf?.(computer) })
+  private async read(node: string, runId: string, message: WaitingMessage): Promise<string | undefined> {
+    const value = await this.call(node, runId, ROUTED_PARENT_MESSAGE_METHOD, { ...message })
+    const names = this.deps.names()
+    const self = names?.self?.()
+    const named = qualifyRoutedResult(ROUTED_PARENT_MESSAGE_METHOD, value, { node, ...(self ? { self } : {}), placeOf: (computer) => names?.placeOf?.(computer) })
     const text = (named as { text?: unknown } | null)?.text
     return typeof text === 'string' && text ? text : undefined
   }
 
-  private async call(node: string, method: string, params: Record<string, unknown>, idem?: string): Promise<unknown> {
-    const port = this.deps.port()
+  /** Calls `node` as work of whoever started run `runId`, the one that started the asking thread. */
+  private async call(node: string, runId: string, method: string, params: Record<string, unknown>, idem?: string): Promise<unknown> {
+    const port = this.deps.exit()?.forStarter(this.deps.engine.store.starterOf(runId)).computers
     if (!port) throw new Error('No other computer can be reached now.')
     return port.call(node, method, params, { signal: this.closed.signal, ...(idem ? { idem } : {}) })
   }

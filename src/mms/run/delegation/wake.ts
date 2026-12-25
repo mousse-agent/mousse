@@ -1,4 +1,3 @@
-import { commonStarter } from '../../../shared/accessByPerson'
 import type { RunCapabilities as ProviderCapabilities } from '../../../shared/harness/types'
 import { steerStrategy } from '../CommandPolicy'
 import { RunStoreError } from '../db/RunStoreError'
@@ -32,11 +31,15 @@ export type CapabilitiesFor = (threadId: string) => ProviderCapabilities | null
 export type AwaitsAnswer = (threadId: string) => boolean
 
 /**
- * The rows that may be delivered now. While the thread waits on a person's answer, agent notes and monitor events stay pending: a live
- * provider settles the request when it takes a steer, and a note never answers one. They go after the answer.
+ * The rows that may be delivered now, all of one starter: the active run's, or without one the starter of the oldest row
+ * that may start a turn. The others wait for a turn of their own. While the thread waits on a person's answer, agent
+ * notes and monitor events stay pending: a live provider settles the request when it takes a steer, and a note never
+ * answers one. They go after the answer.
  */
-function deliverableRows(rows: InboxRecord[], awaitsAnswer: boolean): InboxRecord[] {
-  return awaitsAnswer ? rows.filter((row) => !waitsForAnswer(row)) : rows
+function deliverableRows(store: RunStore, threadId: string, rows: InboxRecord[], awaitsAnswer: boolean): InboxRecord[] {
+  const free = awaitsAnswer ? rows.filter((row) => !waitsForAnswer(row)) : rows
+  const starter = store.getActiveRun(threadId)?.starter ?? free.find((row) => !isQuietNoteRow(row))?.starter
+  return starter === undefined ? [] : free.filter((row) => store.sameStarter(row.starter, starter))
 }
 
 export interface WakeReport {
@@ -258,10 +261,12 @@ function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): 
 /**
  * Reconciler rule 4 (SPEC §12.4, §14.3). First, rows whose delivery failed or was cut off return
  * to pending (`restoreUndeliveredRows`). Then, for every thread with `pending` inbox rows:
+ * - only rows of one starter go together (`deliverableRows`), and only into a run of theirs: the rest wait for a pass
+ *   that finds no other turn in the way;
  * - no active run and no wake run already queued (its `turn.start` pending, deferred while the
- *   thread is busy, or claimed) → one `wake` run with a `turn.start` effect for all of the
- *   thread's pending rows, which become `delivered` by that effect; never for notes sent with
- *   `attention: none` alone (`isQuietNoteRow`), which wait for a turn something else starts;
+ *   thread is busy, or claimed) → one `wake` run with a `turn.start` effect for those rows, which become `delivered`
+ *   by that effect; never for notes sent with `attention: none` alone (`isQuietNoteRow`), which wait for a turn
+ *   something else starts;
  * - while the thread waits on a person's answer (`awaitsAnswer`), agent notes stay pending in every case below;
  * - an active run, for a person's answers to the thread's open questions → one `turn.steer` with them, on a provider
  *   that steers natively or by restarting its reply (`steeredRows`);
@@ -302,11 +307,11 @@ function hasWakeWork(
   awaitsAnswer?: AwaitsAnswer
 ): boolean {
   const pending = withoutBotParentRows(store, inbox.listPending(threadId))
-  const rows = deliverableRows(pending, awaitsAnswer?.(threadId) ?? false)
+  const rows = deliverableRows(store, threadId, pending, awaitsAnswer?.(threadId) ?? false)
   if (rows.length === 0) return false
   if (store.getPausedRun(threadId)) return false
   const active = store.getActiveRun(threadId)
-  if (!active) return !hasQueuedWake(store, threadId) && !rows.every(isQuietNoteRow)
+  if (!active) return !hasQueuedWake(store, threadId)
   if (active.outcome?.stopRequested) return false
   const caps = capabilitiesFor?.(threadId) ?? null
   if (!caps) return false
@@ -339,16 +344,13 @@ export function wakeThreads(
       store.db.transaction(() => {
         // A bot subagent's result is the bot port's to deliver (`deliverBotResults`): never a wake or a steer here.
         const pending = withoutBotParentRows(store, inbox.listPending(threadId))
-        const rows = deliverableRows(pending, awaitsAnswer?.(threadId) ?? false)
+        const rows = deliverableRows(store, threadId, pending, awaitsAnswer?.(threadId) ?? false)
         if (rows.length === 0) return
         // A paused thread is busy for wakes: the rows wait, and the resume item carries them (SPEC §14.3).
         if (store.getPausedRun(threadId)) return
         const active = store.getActiveRun(threadId)
         if (!active) {
           if (hasQueuedWake(store, threadId)) return
-          // A note sent with `attention: none` waits for the thread's next turn: it never starts one, and it rides with
-          // a wake that something else starts.
-          if (rows.every(isQuietNoteRow)) return
           // The wake carries on the work that delegated: a chain of agent messages is not reset by it (SPEC §15.1).
           const carriedHops = inheritedAgentHops(store, threadId, 'wake')
           // Nor does it start a chain of its own: it takes the chain of what woke it (a note's sender, a subagent whose
@@ -356,7 +358,7 @@ export function wakeThreads(
           const chain = wakeChain(store, rows) ?? inheritedAgentChain(store, threadId, 'wake')
           const run = store.createRun({
             threadId,
-            starter: commonStarter(rows.map((row) => row.starter)),
+            starter: rows[0].starter,
             source: 'wake',
             clientRequestId: `wake:${rows[0].inboxId}`,
             ...(carriedHops !== undefined || chain ? { outcome: { ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}), ...(chain ? { agentChain: chain } : {}) } } : {})
@@ -384,7 +386,7 @@ export function wakeThreads(
           threadId,
           runId: active.runId,
           kind: 'turn.steer',
-          payload: { runId: active.runId, threadId, starter: commonStarter(steering.map((row) => row.starter)), text, inboxIds: steering.map((row) => row.inboxId) }
+          payload: { runId: active.runId, threadId, starter: steering[0].starter, text, inboxIds: steering.map((row) => row.inboxId) }
         })
         inbox.markDelivered(steering.map((row) => row.inboxId), effect.effectId)
         store.appendEvent({
@@ -455,7 +457,7 @@ export function deliverAtToolBoundary(
     if (!active || active.runId !== runId || active.outcome?.stopRequested) return null
     if (steerStrategy(caps, active) !== 'interrupt_restart') return null
     const inbox = new Inbox(store)
-    const pending = deliverableRows(withoutBotParentRows(store, inbox.listPending(threadId)), input.awaitsAnswer ?? false)
+    const pending = deliverableRows(store, threadId, withoutBotParentRows(store, inbox.listPending(threadId)), input.awaitsAnswer ?? false)
     const rows = input.prepare ? input.prepare(pending) : pending
     if (rows.length === 0) return null
     const delegations = new Delegations(store, inbox)

@@ -446,6 +446,7 @@ const METHODS: Readonly<Record<string, AccessClass>> = {
     'devices.let': 'devices_full',
     'devices.policy': 'devices_full',
     'devices.block': 'devices_full',
+    'devices.bots': 'devices_full',
     'devices.remove': 'devices_full',
     'devices.workOnThreads': 'devices_full'
   })

@@ -4,6 +4,7 @@
  * Bridge port that answers the routed calls the way an owner does. The service's background passes are
  * stopped, so each test moves the tasks along with `pass()`.
  */
+import { exitOver } from '../access/openExit'
 import { describe, expect, it, vi } from 'vitest'
 import { ROUTED_AGENT_KEY } from '../../src/shared/bridge/routed'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
@@ -128,7 +129,7 @@ describe('remote subagents (issue #469)', () => {
   const remoteWorld = () => {
     const w = world()
     const mac = new FakeComputer()
-    w.d.orch.setRemoteComputers(mac)
+    w.d.orch.setRemoteComputers(mac, exitOver(mac))
     const service = (w.d.orch as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
     // The tests move the tasks along themselves.
     service.pause()
@@ -312,7 +313,7 @@ describe('remote subagents (issue #469)', () => {
       // The app was restarted since, or never read the end of the run: nothing here says that only background work is left.
       mac.stopRunAnswer = answer
       mac.refuse['orchestrator.abort'] = 'computer_offline'
-      await d.orch.stopThread(engine.remoteSubagents.get(row().delegationId)!.childThreadId, 'agent', { requesterThreadId: parent.id })
+      await d.orch.stopThread(engine.remoteSubagents.get(row().delegationId)!.childThreadId, 'agent', { starter: 'local', requesterThreadId: parent.id })
       await service.pass()
       expect(row().state).toBe('stopping')
       expect(service.overlay(row().childThreadId)).toMatchObject({ stopRequested: true })
@@ -326,7 +327,7 @@ describe('remote subagents (issue #469)', () => {
     it('a Stop that computer left alone is not shown as stopped', async () => {
       const { d, mac, service, row } = await runningOnMac()
       mac.stopRunAnswer = { stopped: false, runId: 'far-run-1', left: 'not_started_by_this_computer' }
-      await d.orch.stopThread(row().childThreadId, 'agent')
+      await d.orch.stopThread(row().childThreadId, 'agent', { starter: 'local' })
       await service.pass()
       expect(row().state).toBe('done')
       expect(service.overlay(row().childThreadId)).toMatchObject({ lastError: 'Studio Mac did not stop it: someone there is working in its thread, or in one below it.' })

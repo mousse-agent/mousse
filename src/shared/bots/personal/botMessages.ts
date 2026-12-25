@@ -288,9 +288,9 @@ export function otherComputerNote(status: Exclude<OtherComputerBotsStatus, 'reac
 /**
  * Why a message to a bot on another computer was not delivered, each said to the sending bot in its own words
  * (`bot_send`): the computer is offline or too old to take bot messages, its bot access for this computer is Off, the
- * bot is gone or no longer shared with this computer, or the computer did not say whether it took the message.
+ * bot is gone or no longer shared with this computer, whoever started the turn has no work beyond this computer, or the computer did not say whether it took the message.
  */
-export const BOT_MESSAGE_ELSEWHERE_REFUSALS = ['computer_offline', 'computer_outdated', 'bots_off_there', 'bot_not_shared', 'not_delivered'] as const
+export const BOT_MESSAGE_ELSEWHERE_REFUSALS = ['computer_offline', 'computer_outdated', 'bots_off_there', 'bot_not_shared', 'stays_here', 'not_delivered'] as const
 export type BotMessageElsewhereRefusal = (typeof BOT_MESSAGE_ELSEWHERE_REFUSALS)[number]
 
 /** A name as bots write it: one line, single spaces, any case. */

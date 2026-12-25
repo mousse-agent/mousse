@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -18,7 +18,7 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(cleanupAll)
 
-const portOf = (services: typeof t.caller) => (services.orchestrator as unknown as { remoteComputers?: RemoteComputersPort }).remoteComputers
+const portOf = (services: typeof t.caller) => (services.orchestrator as unknown as { computerNames?: RemoteComputersPort & ComputerNames }).computerNames
 const serviceOf = (services: typeof t.caller) => (services.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
 
 describe('remote subagents over Bridge (issue #469)', () => {

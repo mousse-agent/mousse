@@ -80,7 +80,7 @@ describe('a command that went on in the background', () => {
     const d = daemon(home, 1, reap)
     const thread = d.store.createThread('Tests')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    const done = d.orch.send('run the tests', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    const done = d.orch.send('run the tests', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     done.catch(() => undefined)
     const waits = () => d.orch.getTurnState(thread.id).step?.kind === 'command'
     await waitFor(waits, 'the reply to wait for the command')
@@ -104,7 +104,7 @@ describe('a command that went on in the background', () => {
   let sends = 0
   /** Sends "next" and returns the prompt Claude Code got. */
   const next = async (d: Daemon, id: string): Promise<string> => {
-    await d.orch.send('next', false, { threadId: id, clientRequestId: `next-${++sends}` })
+    await d.orch.send('next', false, { starter: 'local', threadId: id, clientRequestId: `next-${++sends}` })
     const content = d.cli.last.inputs.at(-1)!.message.content
     return typeof content === 'string' ? content : content.map((block) => (block.type === 'text' ? block.text : '')).join('')
   }
@@ -160,7 +160,7 @@ describe('a command that went on in the background', () => {
   describe('the reply waits, and the thread has something else to do', () => {
     type Started = Awaited<ReturnType<typeof start>>
     /** What Enter does while the agent works. */
-    const queue = (w: Started, text: string) => w.d.orch.send(text, false, { threadId: w.id, clientRequestId: `queued-${++sends}` })
+    const queue = (w: Started, text: string) => w.d.orch.send(text, false, { starter: 'local', threadId: w.id, clientRequestId: `queued-${++sends}` })
     const turnOf = (w: Started, text: string) => w.d.orch.getMessages(w.id).find((message) => message.role === 'user' && message.content === text)?.turnId
     /** The next reply waits for the same command, on the same process, and takes its end. */
     const takesOver = async (w: Started, text: string) => {
@@ -308,7 +308,7 @@ describe('a command that went on in the background', () => {
     await w.done.catch(() => undefined)
     const reply = w.d.cli.reply
     w.d.cli.reply = (message, claude) => claude.emit(resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
-    await w.d.orch.send('next', false, { threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
+    await w.d.orch.send('next', false, { starter: 'local', threadId: w.id, clientRequestId: 'refused' }).catch(() => undefined)
     w.d.cli.reply = reply
     expect(await next(w.d, w.id)).toContain(line('was stopped before it finished', w.output))
   })
@@ -317,7 +317,7 @@ describe('a command that went on in the background', () => {
   const refused = async (d: Daemon, id: string, ...first: Parameters<FakeClaudeCli['emit']>) => {
     const reply = d.cli.reply
     d.cli.reply = (message, claude) => claude.emit(...first, resultFrame({ uuids: [String(message.uuid)], error: 'invalid request' }))
-    await d.orch.send('next', false, { threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
+    await d.orch.send('next', false, { starter: 'local', threadId: id, clientRequestId: `refused-${++sends}` }).catch(() => undefined)
     d.cli.reply = reply
   }
   const crashed = async (w: Awaited<ReturnType<typeof start>>) => {
@@ -440,7 +440,7 @@ describe('a command that went on in the background', () => {
 
     it('Undo of the reply that took over the wait and heard the end', async () => {
       const w = await start()
-      await w.d.orch.send('also the README', false, { threadId: w.id, clientRequestId: `queued-${++sends}` })
+      await w.d.orch.send('also the README', false, { starter: 'local', threadId: w.id, clientRequestId: `queued-${++sends}` })
       await w.done
       await waitFor(() => w.replies().at(-1) === 'Answered.' && w.waits(), 'the next reply to wait')
       w.write('\n[exited with code 3]\n')

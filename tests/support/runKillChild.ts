@@ -178,7 +178,7 @@ async function first(): Promise<void> {
   writeFileSync(marker('thread.json'), JSON.stringify({ id: thread.id }))
 
   // A finished turn first, so the thread has history.
-  await d.orch.send('earlier', false, { threadId: thread.id, clientRequestId: 'c-0' })
+  await d.orch.send('earlier', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-0' })
   await waitFor(() => !d.orch.isActiveTurnRunning(thread.id) && d.engine.getActiveRun(thread.id) === null, 'first turn done')
 
   if (accepted) {
@@ -189,16 +189,16 @@ async function first(): Promise<void> {
   }
   if (scenario === 'starting' || accepted) {
     writeFileSync(marker('armed'), '')
-    void d.orch.send('cut', false, { threadId: thread.id, clientRequestId: 'c-1' })
+    void d.orch.send('cut', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-1' })
     await waitFor(() => d.engine.listRuns(thread.id).length === 2, 'the run of cut')
-    const queued = await d.orch.send('next', false, { threadId: thread.id, clientRequestId: 'c-2' })
+    const queued = await d.orch.send('next', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-2' })
     if (!queued.queued || d.engine.queue.list(thread.id).length !== 1) throw new Error('nothing was queued')
     writeFileSync(marker('go'), '')
     d.worker.notify()
     await new Promise<void>((resolve) => setTimeout(resolve, 20_000))
     throw new Error('the claim did not kill the process')
   }
-  void d.orch.send('cut', false, { threadId: thread.id, clientRequestId: 'c-1' })
+  void d.orch.send('cut', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-1' })
   await waitFor(() => existsSync(marker('at-point')), 'the turn at its point')
   if (scenario === 'approval' || scenario === 'question') await waitFor(() => d.questions.listPendingForThread(thread.id).length === 1, 'the pending question')
   if (scenario === 'steer-held-device') {
@@ -210,7 +210,7 @@ async function first(): Promise<void> {
     writeFileSync(marker('killed'), '')
     die()
   }
-  const queued = await d.orch.send('next', false, { threadId: thread.id, clientRequestId: 'c-2' })
+  const queued = await d.orch.send('next', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-2' })
   if (!queued.queued || d.engine.queue.list(thread.id).length !== 1) throw new Error('nothing was queued')
   if (scenario === 'steer') {
     if (!d.orch.promoteQueueItem(thread.id, queued.queueItem!.id).ok) throw new Error('the steer was refused')
@@ -229,7 +229,7 @@ async function first(): Promise<void> {
     throw new Error('the steer was not taken')
   }
   if (twoDrains) {
-    const later = await d.orch.send('later', false, { threadId: thread.id, clientRequestId: 'c-3' })
+    const later = await d.orch.send('later', false, { starter: 'local', threadId: thread.id, clientRequestId: 'c-3' })
     if (!later.queued) throw new Error('later was not queued')
     if (scenario === 'steer-two-drains-ack') {
       // `next` is `consumed` with its transcript write; the process dies before its row is dropped.

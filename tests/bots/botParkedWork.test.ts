@@ -66,8 +66,8 @@ describe.each(['question', 'budget_exhausted', 'usage_limit'])('parked work: %s'
 
   it.each(['stop', 'forget request', 'pause bot', 'delete bot'])('%s preserves today’s lifecycle', async (action) => {
     const { workId, message } = await parked(reason)
-    if (action === 'stop') await f.bots.service.workStop(botId, workId)
-    if (action === 'delete bot') await f.bots.service.delete(botId)
+    if (action === 'stop') await f.bots.service.workStop(botId, workId, 'local')
+    if (action === 'delete bot') await f.bots.service.delete(botId, 'local')
     if (action === 'pause bot') f.bots.pauseBot(botId)
     if (action === 'forget request') {
       const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
@@ -84,7 +84,7 @@ describe.each(['question', 'budget_exhausted', 'usage_limit'])('parked work: %s'
 
 it.each(['question', 'budget_exhausted', 'usage_limit'])('/clear keeps the existing owner-wait decision for %s', async (reason) => {
   const { workId } = await parked(reason)
-  await f.bots.clearChat(botId)
+  await f.bots.clearChat(botId, 'local')
   expect(f.store.activation(workId)?.status).toBe(reason === 'usage_limit' ? 'blocked' : 'cancelled')
   expect(chatOf(f, botId)).toEqual([])
 })

@@ -3,7 +3,8 @@
  * (`netEngine.remove`, `bridge.revoke`, `devices.remove`) while threads it started still run here with more than that.
  * The caller says what becomes of them (`running`): `ask`, refuse with `work_running` and change nothing, so a person
  * can choose; or the person's answer, which names the threads it was asked about (`RunningWork.runs`) and is asked
- * again when another one runs by then. Without `running` the change is made and only a block stops anything.
+ * again when another one runs by then. Without `running` the change is made, and what the device has
+ * running stops when it may no longer work here.
  */
 export type Running = 'ask' | RunningAnswer
 export interface RunningAnswer {

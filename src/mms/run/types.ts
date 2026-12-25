@@ -78,6 +78,8 @@ export interface RunPause {
 
 export interface RunOutcome {
   error?: string
+  /** Who asked for the Stop that ended this task on another computer: it is passed on there only as theirs. */
+  stoppedBy?: Starter
   /**
    * A scheduled run that failed on a provider usage limit (it is never paused): when the limit resets. The
    * scheduler records the occurrence as waiting and runs the job again then.

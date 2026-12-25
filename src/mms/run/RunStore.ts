@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
+import { ONLY_ME, type StarterAccess } from '../access/PersonAccess'
 import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
@@ -71,8 +72,30 @@ export class RunStore {
   private threadBackground: ((threadId: string) => boolean) | null = null
   private unreadSteers: ((threadId: string) => boolean) | null = null
 
+  /** What the gate says of a starter now (`setStarterAccess`). Absent: nobody but this computer's owner reaches it. */
+  private access: Pick<StarterAccess, 'mayStart' | 'sameStarter'> = ONLY_ME
+
   constructor(readonly db: ProfileDatabase) {
     db.migrate(RUN_MIGRATIONS)
+  }
+
+  setStarterAccess(access: Pick<StarterAccess, 'mayStart' | 'sameStarter'>): void {
+    this.access = access
+  }
+
+  /** Whether work of `starter` may begin here now (`PersonAccess.mayStart`). */
+  mayStart(starter: Starter, by: 'thread' | 'bot' = 'thread'): boolean {
+    return this.access.mayStart(starter, by)
+  }
+
+  /** Whether two pieces of work are one person's, so one turn may take both. */
+  sameStarter(a: Starter, b: Starter): boolean {
+    return this.access.sameStarter(a, b)
+  }
+
+  /** Whether run `runId` may take in work of `starter`: never one somebody else started. */
+  sharesRun(runId: string | null, starter: Starter): boolean {
+    return this.sameStarter(this.starterOf(runId), starter)
   }
 
   /**

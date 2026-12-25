@@ -273,7 +273,7 @@ describe('messages sent one after another', () => {
         expect(replies().map((m) => m.text)).toEqual(['The roof too.'])
         expect(replies().at(-1)).toMatchObject({ replyTo: { id: third.message.id } })
       } else {
-        if (end === 'stop') await f.bots.service.chatStop(botId)
+        if (end === 'stop') await f.bots.service.chatStop(botId, undefined, 'local')
         await finish(f, next, end === 'stop' ? 'interrupted' : 'failed', { outcome: { error: 'boom' } })
         expect(replies()).toHaveLength(1)
         expect(replies()[0]).toMatchObject({ text: 'Hi! What can I do?', replyTo: { id: first.message.id } })

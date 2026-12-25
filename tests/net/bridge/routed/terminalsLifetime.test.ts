@@ -88,6 +88,8 @@ describe('a block that lands while a shell is starting', () => {
     const spawned = fakeShells(o.f.mms.ptyManager, resources, () => {
       // The owner blocks the device while its shell is being made.
       o.policy.set(o.f.callerNode, { blocked: true })
+      // As the bridge does at a block (`revokePerson`).
+      o.routes.terminals.end('blocked', o.f.callerNode)
     })
     o.policy.set(o.f.callerNode, { terminal: true })
     const t = folderThread(o)

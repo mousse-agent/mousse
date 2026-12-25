@@ -327,7 +327,7 @@ describe('a command that ends while the turn that started it still runs', () => 
     await reads(turn, id!)
     if (how === 'failed') await finish(f, turn.payload, 'failed', { outcome: { error: 'overloaded' } })
     else if (how === 'stopped') {
-      await f.bots.service.chatStop(botId, turn.activation.id)
+      await f.bots.service.chatStop(botId, turn.activation.id, 'local')
       await finish(f, turn.payload, 'interrupted')
     } else await f.restart()
     // A turn a restart cut goes on itself where it can; the wake still never runs beside it.
@@ -430,7 +430,7 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
 
   it.each([
     ['by the bot (watch_stop)', () => (id: string) => f.bots.tools.watchers!.stop(botId, id)],
-    ['by the owner (Stop in the chat)', () => (id: string) => void f.bots.stopWork(botId, id)],
+    ['by the owner (Stop in the chat)', () => (id: string) => void f.bots.stopWork(botId, id, 'local')],
     ['by the owner from this computer’s window (bots.work.stop)', () => (id: string) => void windowStop(botId, id)],
     ['by the owner from another device (`/stop` on a bot of another computer)', () => (id: string) => void remoteStop(botId, id)],
     ['by pausing the bot', () => () => f.bots.pauseBot(botId)]
@@ -455,7 +455,7 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
     await expect(windowStop(other, watcherId)).rejects.toMatchObject({ code: 'work_not_found' })
     expect(alive(pid)).toBe(true)
     expect(f.store.reminder(watcherId)?.status).not.toBe('cancelled')
-    await f.bots.stopWork(botId, watcherId)
+    await f.bots.stopWork(botId, watcherId, 'local')
     await until(() => !alive(pid))
   })
 })

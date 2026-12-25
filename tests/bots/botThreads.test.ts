@@ -121,7 +121,7 @@ describe('"use your threads" in the bot engine', () => {
     await finish(f, turn.payload, 'completed', { text: 'Hi.' })
     const homeThreadId = f.store.registry(botId)!.homeThreadId
     expect(homeThreadId).toEqual(expect.any(String))
-    await f.bots.remove(botId)
+    await f.bots.remove(botId, 'local')
     expect(withdrawn).toHaveBeenCalledTimes(1)
     expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [homeThreadId], name: 'Alpha' })
   })

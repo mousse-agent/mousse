@@ -121,6 +121,34 @@ it('gives a terminal back soon after a device stopped showing it, also when a si
   await vi.waitFor(() => expect(shells[0]!.pty.resizes).toEqual([[55, 40], [55, 20], [120, 30]]), 3_000)
 })
 
+it('says its Devices page changed when a bot is made, renamed or given to a device there, not when a bot does something', async () => {
+  const bots = t.owner.personalBots!
+  vi.spyOn(bots, 'enqueueChat').mockResolvedValue(undefined as never)
+  let state: ListsState | undefined
+  const said: Array<string | undefined> = []
+  const device = follow({ kind: 'lists' }, (batch) => {
+    state = 'full' in batch ? (batch.full as ListsState) : applyLists(state!, batch.changes)
+    if (state.devices !== said.at(-1)) said.push(state.devices)
+  })
+  /** Waits until the revision is still, after it moved past `count`. */
+  const moved = async (count: number) => {
+    await vi.waitFor(() => expect(said.length).toBeGreaterThan(count), 5_000)
+    await pause(150)
+    return said.length
+  }
+  let at = await moved(0)
+  const { id } = (await bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Ada', description: 'Ada', clientRequestId: 'devices-ada', access: { mode: 'this_computer' } })).bot
+  at = await moved(at)
+  await bots.service.update(id, { name: 'Eve' })
+  at = await moved(at)
+  t.owner.botDeviceAccess.set(id, { mode: 'chosen', nodes: [t.callerNode] })
+  at = await moved(at)
+  for (let i = 0; i < 5; i++) bots.events.emit('changed', { botId: id })
+  await pause(300)
+  expect(said.length).toBe(at)
+  device.reader.close()
+})
+
 describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
   it('leaves the lists as a fresh read says, without a private thread or one of a bot', async () => {
     const { threads, orchestrator } = t.owner

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Starter } from '../../shared/accessByPerson'
 import type { WaitingMessage } from '../../shared/bridge/liveLists'
+import type { NodeId } from '../../shared/net'
 import type { Thread } from '../../shared/types'
 import type { RunStore } from './RunStore'
 
@@ -65,7 +66,7 @@ export class ParentMessages {
     const from = thread?.startedFrom
     if (!from || thread.startedByBot || thread.lineage) return undefined
     const starters: Starter[] = [this.store.firstStarterOf(threadId), this.store.starterOf(runId)]
-    return { node: from.node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => starter === from.node) }
+    return { node: from.node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => this.store.sameStarter(starter, from.node as NodeId)) }
   }
 
   /** Keeps a message for the thread that started its thread, named by `parentMessageId`. */

@@ -66,7 +66,7 @@ it('deleting the bot also cancels its queued schedule work', async () => {
   f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'A' }, 'owner')
   await f.tickSchedules(new Date(T0 + 5 * 60_000))
   const row = f.store.listActivations(botId).find(row => row.trigger.kind === 'schedule')!
-  await f.bots.remove(botId)
+  await f.bots.remove(botId, 'local')
   expect(f.store.activation(row.id)).toMatchObject({ status: 'cancelled', endReason: 'bot_deleted' })
   expect(f.store.dispatches(row.id)).toHaveLength(0)
 })

@@ -54,7 +54,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
   describe('a steer that carries notices', () => {
     /** A steer effect as rule 4 writes it, for the row, aimed at `runId`. */
     const steerFor = (w: Awaited<ReturnType<typeof finished>>, runId: string, text = 'stale text'): EffectRecord => {
-      const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId, kind: 'turn.steer', payload: { runId, threadId: w.parent.id, text, inboxIds: [w.row.inboxId] } })
+      const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId, kind: 'turn.steer', payload: { starter: w.row.starter, runId, threadId: w.parent.id, text, inboxIds: [w.row.inboxId] } })
       w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
       return effect
     }
@@ -89,7 +89,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       const delivered = async (typed: string, rows: string[], origin?: AgentOrigin) => {
         const steer = () => {
           const { runId } = engine.listRuns(w.parent.id).find((run) => run.clientRequestId?.startsWith(`send:${typed}:`))!
-          const effect = engine.outbox.enqueue({ threadId: w.parent.id, runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId, threadId: w.parent.id, text: 'x', ...(origin ? { origin, permissionMode: 'full' } : { inboxIds: rows }) } })
+          const effect = engine.outbox.enqueue({ threadId: w.parent.id, runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId, threadId: w.parent.id, text: 'x', starter: origin ? 'local' : engine.inbox.get(rows[0]!)!.starter, ...(origin ? { origin, permissionMode: 'full' } : { inboxIds: rows }) } })
           engine.inbox.markDelivered(rows, effect.effectId)
           ;(orch as any).executeTurnSteerEffect(effect)
         }
@@ -110,7 +110,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
   const queuedWithRow = async () => {
     const w = await finished()
     const run = w.d.engine.listRuns(w.parent.id)[0]
-    const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
+    const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { starter: w.row.starter, runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
     w.d.engine.inbox.markDelivered([w.row.inboxId], effect.effectId)
     const session = w.d.orch.getOrCreateSession(w.parent.id)
     session.turnAdmitted = true
@@ -169,7 +169,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       await waitFor(() => w.d.engine.getActiveRun(w.parent.id) !== null, 'the parent turn to start')
       const run = w.d.engine.getActiveRun(w.parent.id)!
       // Not due for an hour unless asked: the test runs the executor itself, when it wants the steer to run.
-      const steer = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', ...(options.executeNow ? {} : { availableAt: new Date(Date.now() + 3_600_000).toISOString() }), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
+      const steer = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', ...(options.executeNow ? {} : { availableAt: new Date(Date.now() + 3_600_000).toISOString() }), payload: { starter: w.row.starter, runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
       w.d.engine.inbox.markDelivered([w.row.inboxId], steer.effectId)
       return { ...w, run, steer, release: async () => { release(); await turn.catch(() => undefined) } }
     }
@@ -207,7 +207,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       await waitFor(() => w.d.engine.getActiveRun(w.parent.id) !== null, 'the parent turn to start')
       const run = w.d.engine.getActiveRun(w.parent.id)!
       // Due now: the effect worker runs the steer, and the live turn takes it without reading it (`manual`: the test runs it).
-      const steer = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', ...(options.manual ? { availableAt: new Date(Date.now() + 3_600_000).toISOString() } : {}), payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
+      const steer = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', ...(options.manual ? { availableAt: new Date(Date.now() + 3_600_000).toISOString() } : {}), payload: { starter: w.row.starter, runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [w.row.inboxId] } })
       w.d.engine.inbox.markDelivered([w.row.inboxId], steer.effectId)
       if (!options.manual) await waitFor(() => w.d.engine.outbox.get(steer.effectId)?.status === 'succeeded', 'the steer to run')
       return { ...w, run, steer, finish: async () => { release(); await turn.catch(() => undefined); await w.settled(run.runId) } }
@@ -239,6 +239,8 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
 
     it('unread steers go on in the order they arrived: the user\'s text before and after a result steer', async () => {
       const w = await held('completed', { manual: true })
+      // A result is the work of the run that asked for it, so it keeps its place among that person's own.
+      expect(w.row.starter).toBe('local')
       expect(w.d.orch.steerThread(w.parent.id, 'first plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
       ;(w.d.orch as any).executeTurnSteerEffect(w.steer)
       expect(w.d.orch.steerThread(w.parent.id, 'last plain', undefined, undefined, undefined, undefined, { starter: 'local' })).toBe(true)
@@ -289,7 +291,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
     it('is announced in the thread once, and the result stays readable', async () => {
       const { d, parent, row, out } = await finished()
       const run = d.engine.listRuns(parent.id)[0]
-      const steer = () => d.engine.outbox.enqueue({ threadId: parent.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: parent.id, text: 'x', inboxIds: [row.inboxId] } })
+      const steer = () => d.engine.outbox.enqueue({ threadId: parent.id, runId: run.runId, kind: 'turn.steer', payload: { starter: row.starter, runId: run.runId, threadId: parent.id, text: 'x', inboxIds: [row.inboxId] } })
       let effect = steer()
       d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
       // The row has been delivered, and come back, as often as a delivery may; the next failure is the last.
