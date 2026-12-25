@@ -20,7 +20,7 @@ import { remoteComputersPort } from './routed/remoteComputers'
 import { BridgeHub } from './hub'
 import { validateHubParams } from './hub/validation'
 import { MmsRemoteBackend, RemoteApi } from './remote'
-import { createBotReach } from './remote/botReach'
+import { accountDevices, createBotReach } from './remote/botReach'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
@@ -49,6 +49,7 @@ import { RoutedStaging } from './routed/staging'
 import { routedNetMethod } from '../../shared/bridge/routed'
 import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
 import type { Channel } from '../netEngine/session/transport'
+import { DeviceRegistry } from '../netEngine/store'
 import { LiveViews } from './live/LiveViews'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
 import type { PtyUse } from '../terminals/PtyManager'
@@ -134,6 +135,16 @@ export class BridgeProfileService {
     rt.access.revokePerson = async (change) => {
       if (!this.stopped) await this.track(revokePerson({ services, closeOpen: (node) => this.closeOpen(node) }, change))
     }
+    // A device removed from the account on another computer is nobody's here from then on, so what it has going ends
+    // (`revokePerson`). A list that can't be read removes nobody. Back on the account, it is asked again whose it is.
+    const forgetRemoved = (): void => {
+      const listed = accountDevices(rt.identity)
+      const gone = listed && rt.people.nodes().filter((node) => !listed.includes(node) && !DeviceRegistry.keeps(rt.db, node))
+      if (gone?.length) rt.people.forget(gone)
+    }
+    this.disposers.add(rt.identity.onRosterChanged(forgetRemoved))
+    // One this computer heard of while no daemon ran; once the rest of the bridge is there to end what it left.
+    setImmediate(() => { if (!this.stopped) forgetRemoved() })
     // A message from a device that lost the bot, still waiting for its turn, is not delivered.
     const offWithdraw = reach.onChange(() => {
       const chat = services.personalBots?.service

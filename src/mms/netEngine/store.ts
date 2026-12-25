@@ -478,10 +478,12 @@ export class DeviceRegistry {
     return row ? DeviceRegistry.deviceKey(row) : node
   }
 
-  /** Whether this profile keeps a pairing `node`, serving or not and with networking off too; a removed one's tombstone is none. */
+  /** Whether this profile keeps a pairing `node`, serving or not and with networking off too, or its id for one to come (`pendingAccess`); a removed one's tombstone is none. */
   static keeps(db: NetDatabase, node: NodeId): boolean {
-    return !!db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get() &&
-      !!db.database.prepare("SELECT 1 FROM net_engine_peers WHERE local_id=? AND state<>'removed'").get(node)
+    const has = (table: string, where = ''): boolean =>
+      !!db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
+      !!db.database.prepare(`SELECT 1 FROM ${table} WHERE local_id=?${where}`).get(node)
+    return has('net_engine_peers', " AND state<>'removed'") || has('net_engine_pending_access')
   }
 
   /** Every serving pairing with a device, the newest first. */
