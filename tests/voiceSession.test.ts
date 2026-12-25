@@ -975,15 +975,19 @@ describe('what was not heard of a reply', () => {
 })
 
 describe('no word is lost', () => {
-  it('words that wait for the ones before them are written with the names known when they go', async () => {
+  it('words that wait for the ones before them to be taken are written with the names known when they go', async () => {
     mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
     await start()
-    const first = Promise.withResolvers<string>()
-    say(first.promise)
+    const taken = Promise.withResolvers<void>()
+    vi.mocked(chat.target.send).mockReturnValueOnce(taken.promise)
+    say('First')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First']))
     say('Open moose')
     await turned()
+    // Transcribed by now, and only waiting for the first message.
+    await new Promise((resolve) => setTimeout(resolve, 50))
     mocks.preferences = { vocabulary: [] }
-    first.resolve('First')
+    taken.resolve()
     await vi.waitFor(() => expect(sentWords()).toEqual(['First', 'Open moose']))
   })
 
