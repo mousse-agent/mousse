@@ -32,8 +32,10 @@ describe('learned names', () => {
     const { writeVoiceNames, writeVoiceWords } = await load()
     expect(writeVoiceNames('Ask moose about open code')).toBe('Ask Mousse about Opencode')
     expect(writeVoiceWords({ settled: 'Ask ', open: 'moose' })).toEqual({ settled: 'Ask ', open: 'Mousse' })
-    answer = async () => ({ active: [] })
+    // At once, before any answer, and also when none comes.
+    answer = async () => { throw new Error('gone') }
     changed()
+    expect(writeVoiceNames('Ask moose about open code')).toBe('Ask moose about Opencode')
     await flush()
     expect(writeVoiceNames('Ask moose about open code')).toBe('Ask moose about Opencode')
   })

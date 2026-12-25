@@ -325,6 +325,25 @@ describe('phone speech methods', () => {
     expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
   })
 
+  it("says a recording is voice chat only for the owner's own devices, so nobody else's words get the owner's learned names", async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    const guest = { node: newId('node') as NodeId, user: phone.user }
+    const taken = async (caller: typeof phone, isOwners?: (node: string) => boolean) => {
+      const listen = phoneSpeechMethods(relay, undefined, isOwners).find((row) => row.method === 'speech.listen')!
+      const waiting = nextJobs(relay)
+      const answer = listen.handle({ upload: `rec_${caller.node.slice(-12)}${isOwners ? 1 : 2}`, mimeType: 'audio/webm', voice: true }, context({ caller }))
+      const { jobs } = await waiting
+      const job = relay.take('window-a', jobs[0].id)
+      relay.finish('window-a', jobs[0].id, { ok: true, text: '' })
+      await answer
+      return job?.params
+    }
+    const owners = (node: string) => node === phone.node
+    expect(await taken(phone, owners)).toEqual({ mimeType: 'audio/webm', voice: true })
+    expect(await taken(guest, owners)).toEqual({ mimeType: 'audio/webm' })
+    expect(await taken(phone)).toEqual({ mimeType: 'audio/webm' })
+  })
+
   it('answers progress only once the phone link took it, so the window paces to the link', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)

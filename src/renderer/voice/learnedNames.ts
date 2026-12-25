@@ -14,7 +14,7 @@ async function read(): Promise<void> {
     const { active } = await window.mousse.platformRequest.request<VoiceLearningTerms>('voiceLearning.terms', {})
     if (mine === reading) names = active
   } catch {
-    // Asked again at the next voice turn; until then what was known stays.
+    // Asked again at the next voice turn.
     if (mine === reading) following = false
   }
 }
@@ -36,10 +36,11 @@ let subscribed = false
 function follow(): void {
   if (subscribed) return
   subscribed = true
-  window.mousse.speech?.onLearningChanged?.(() => void read())
-  useAppStore.subscribe((state, before) => {
-    if (state.profileId === before.profileId) return
+  // Nothing known is written from the moment something changed: it may have been turned off, or a word removed.
+  const again = (): void => {
     names = []
     void read()
-  })
+  }
+  window.mousse.speech?.onLearningChanged?.(again)
+  useAppStore.subscribe((state, before) => { if (state.profileId !== before.profileId) again() })
 }
