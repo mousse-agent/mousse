@@ -26,6 +26,7 @@ import { TurnProgressContext, type TurnProgressState } from './agent-elements/tu
 import { SteerWaitContext, type SteerWaitContextValue } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
 import { mousseToUIMessages } from '../adapters/mousseToUI'
+import { sameSteerWait } from '../../lib/queuedContent'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
 import './agent-elements/agent-ui.css'
 
@@ -112,9 +113,11 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
 }
 
 /** The Steer block's wait line and Send now (`SteerWaitLine`): only what reads it renders when the wait changes. */
-function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
+function SteerWaitProvider({ threadId, queue, children }: { threadId?: string | null; queue?: ThreadQueue; children: ReactNode }) {
   const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
-  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])
+  const sendNow = queue?.interrupt
+  const sending = sameSteerWait(wait, queue?.interrupting)
+  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, sending, ...(wait ? { wait } : {}), ...(sendNow ? { sendNow } : {}) }), [threadId, wait, sendNow, sending])
   return <SteerWaitContext.Provider value={value}>{children}</SteerWaitContext.Provider>
 }
 
@@ -250,7 +253,7 @@ export function MousseAgentChatShell({
       <ForkedReviewsContext.Provider value={directReviews}>
       <TurnActionsContext.Provider value={turnActions ?? null}>
       <TurnProgressProvider threadId={threadId} startingSince={startingSince}>
-      <SteerWaitProvider threadId={threadId}>
+      <SteerWaitProvider threadId={threadId} queue={queue}>
         <AgentChat
           className="mousse-chat-shell"
           messages={messages}
