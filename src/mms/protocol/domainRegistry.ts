@@ -25,7 +25,7 @@ export interface DomainConnectionContext {
   /**
    * Set only on a routed call (`clientType: 'bridge'`): the person on another of the user's
    * computers. `maxPermissionMode` is the highest mode this computer lets that device run a turn
-   * or a standing rule in (`net_node_policy`), read when the call started.
+   * or a standing rule in (from its person), read when the call started.
    */
   readonly bridgeCaller?: BridgeCaller
 }

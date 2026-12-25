@@ -256,7 +256,7 @@ function startTapping() {
       if (answer?.ok) {
         const status = answer.result
         const taps = [
-          ...(status.approvals ?? []).map((approval) => ['netEngine.approve', { request: approval.request, yes: true }]),
+          ...(status.approvals ?? []).map((approval) => ['netEngine.approve', { request: approval.request, yes: true, whose: 'me' }]),
           ...(status.devices ?? []).flatMap((device) =>
             (device.relay?.offered ?? []).map((destination) => ['netEngine.relay.allow', { node: device.node, destination }])
           ),
@@ -312,6 +312,7 @@ async function pair(owner, caller) {
   const joined = await sessions[caller].call('netEngine.join', { ticket: invite.uri }, { timeoutMs: 120_000 })
   if (!joined.ok) throw new Error(`${caller} could not join ${owner}: ${joined.code} ${joined.message}`)
   await readIds()
+  await sessions[caller].must('people.place', { device: ids[caller][owner], whose: 'me' })
   const both = await until(async () => (await kindOf(owner, caller)) === 'online' && (await kindOf(caller, owner)) === 'online', 60_000, 250)
   const id = `pair-${owner}-${caller}`
   const title = `${caller} joins ${owner}: both hold the other as online`

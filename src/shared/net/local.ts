@@ -240,7 +240,7 @@ export type BridgeAccessThere =
   | { state: 'refused' }
   | { state: 'unknown'; reason: 'offline' | 'older' }
 
-/** What a device's agents may change on this computer (`net_node_policy.agent_reach`). */
+/** What a device's agents may change on this computer. */
 export type AgentReach = 'none' | 'launched' | 'all'
 export const AGENT_REACHES: readonly AgentReach[] = ['none', 'launched', 'all']
 export const isAgentReach = (value: unknown): value is AgentReach =>
