@@ -278,6 +278,12 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.secrets.revoke':
       if (!text(p.shareId, 256)) throw new DomainRpcError('invalid_params', 'A share id is required')
       break
+    // The value's own checks run where it is kept (`SecretRequests`), in words that never repeat it.
+    case 'bots.secrets.requests.answer':
+    case 'bots.secrets.requests.useSaved':
+    case 'bots.secrets.requests.decline':
+      if (!text(p.requestId, 256)) throw new DomainRpcError('invalid_params', 'A request id is required')
+      break
     case 'bots.sandbox.forward': {
       const problem = forwardChangeProblem(p.change)
       if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -326,6 +332,10 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.secrets.share': return bots.secretsShare(botId, { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse })
     case 'bots.secrets.list': return bots.secretsList(botId)
     case 'bots.secrets.revoke': return bots.secretsRevoke(botId, p.shareId as string)
+    case 'bots.secrets.requests.list': return bots.secretRequestsList(botId)
+    case 'bots.secrets.requests.answer': return bots.secretRequestsAnswer(botId, p.requestId as string, { value: p.value, keep: p.keep })
+    case 'bots.secrets.requests.useSaved': return bots.secretRequestsAnswer(botId, p.requestId as string, 'use_saved')
+    case 'bots.secrets.requests.decline': return bots.secretRequestsAnswer(botId, p.requestId as string, 'decline')
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)

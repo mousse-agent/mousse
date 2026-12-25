@@ -1,4 +1,5 @@
 import type { PlatformRequestApi } from '../../shared/platform'
+import type { BotSecretAnswered } from '../../shared/bots/personal/methods'
 import type { SecretEntryView, SecretKeep, SecretRequestView } from '../../shared/secretRequests'
 import type { SecformAudience, SecformExpiry, SecformValue, SecretShareView } from '../../shared/secform'
 
@@ -18,6 +19,24 @@ export interface SecretsClient {
   share(input: { threadId: string; fields: SecformValue[]; expiry: SecformExpiry; singleUse: boolean; audience?: SecformAudience }): Promise<SecretShareView>
   shares(threadId: string): Promise<SecretShareView[]>
   revokeShare(threadId: string, shareId: string): Promise<SecretShareView>
+}
+
+/** The open secret cards alone: a thread's, or those of a bot of another computer. */
+export type SecretCardsClient = Pick<SecretsClient, 'requests' | 'answer' | 'useSaved' | 'decline'>
+
+/** The same cards of a bot of another computer, answered there over the encrypted link: its qualified id in a thread id's place. */
+export function createBotSecretCards(transport: PlatformRequestApi): SecretCardsClient {
+  const answer = async (method: 'answer' | 'useSaved' | 'decline', params: Record<string, unknown>): Promise<{ name: string }> => {
+    const reply = await transport.request<BotSecretAnswered>(`bots.secrets.requests.${method}`, params)
+    if (!reply.ok) throw new Error(reply.error)
+    return { name: reply.name ?? '' }
+  }
+  return {
+    requests: async (botId) => (await transport.request<{ requests: SecretRequestView[] }>('bots.secrets.requests.list', { botId })).requests,
+    answer: (botId, requestId, value, keep) => answer('answer', { botId, requestId, value, keep }),
+    useSaved: (botId, requestId) => answer('useSaved', { botId, requestId }),
+    decline: async (botId, requestId) => { await answer('decline', { botId, requestId }) }
+  }
 }
 
 export function createSecretsClient(transport: PlatformRequestApi): SecretsClient {
