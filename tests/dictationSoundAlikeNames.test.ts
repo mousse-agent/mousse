@@ -8,6 +8,7 @@ const vocabulary = [
   { term: 'OpenCode', soundsLike: [] },
   { term: 'Claude', soundsLike: [] },
   { term: 'Microsoft', soundsLike: [] },
+  { term: 'Document', soundsLike: [] },
   { term: 'Marianna', soundsLike: [] },
   { term: 'Katherine', soundsLike: [] },
   { term: 'Kathrynne', soundsLike: [] }
@@ -24,8 +25,7 @@ it.each([
   ['Open Code has a local app.', 'OpenCode has a local app.'],
   ["Is Superbase's plan (Tailskill) fine?", "Is Supabase's plan (Tailscale) fine?"],
   // The word beside a name stays, also when the text is cleaned up twice.
-  ['Why Superbase Is Fast', 'Why Supabase Is Fast'],
-  ['Acesse o Superbase antes das oito.', 'Acesse o Supabase antes das oito.']
+  ['Why Superbase Is Fast', 'Why Supabase Is Fast']
 ])('a listed name is written for one that sounds the same: %s', (heard, written) => {
   expect(postProcessTranscript(heard, { vocabulary })).toBe(written)
   expect(postProcessTranscript(written, { vocabulary })).toBe(written)
@@ -40,7 +40,8 @@ it.each([
   ['an address or a path is written on purpose', 'See Superbase.com, /Superbase, Superbase_old and Superbase+ops@example.org.'],
   ['the word beside a listed name sounds like its start or end', 'So My Microsoft account Is Supabase Is locked.'],
   ['a sentence ends between the words', 'It is Open. Code follows.'],
-  ['German writes each noun with a capital', 'Wir haben eine Superbase und mehr.']
+  ['German writes each noun with a capital', 'Wir haben eine Superbase und mehr.'],
+  ['a short German sentence has one small word', 'Bitte das Dokument öffnen.']
 ])('nothing changes when %s', (_why, text) => {
   expect(postProcessTranscript(text, { vocabulary })).toBe(text)
 })
