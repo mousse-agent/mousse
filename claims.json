@@ -52,6 +52,21 @@
       "expiresAt": "2026-12-24T22:46:58.620Z"
     },
     {
+      "task": "local-thinking-room",
+      "session": "pc-0db3bc-299cc2",
+      "machine": "pc-0db3bc",
+      "branch": "local-thinking-room",
+      "paths": [
+        "src/mms/providers/local",
+        "src/mms/harness/pi/engine.ts",
+        "src/mms/harness/pi/extension/index.ts",
+        "tests/providers/localConnections.test.ts",
+        "tests/harness/piLocalServer.test.ts"
+      ],
+      "claimedAt": "2026-12-25T06:15:23.204Z",
+      "expiresAt": "2026-12-25T08:15:23.204Z"
+    },
+    {
       "task": "new-profiles-start-empty",
       "session": "pc-0db3bc-f1fb19",
       "machine": "pc-0db3bc",
