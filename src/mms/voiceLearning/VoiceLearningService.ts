@@ -194,7 +194,7 @@ export class VoiceLearningService {
       const { terms, candidates, removed } = profile
       // A full day can end before the place the others reached, in what a thread that was behind still held.
       const through = day.through > after ? day.through : after
-      const left = Object.fromEntries(read.conversations.filter((each) => each.after < after && day.through < after).map((each) => [each.id, day.through]))
+      const left = Object.fromEntries(read.conversations.filter((each) => each.after < after && day.through < after).map((each) => [each.id, day.through > each.after ? day.through : each.after]))
       this.save({ ...this.saved, terms, candidates, removed, through, behind: { ...left, ...read.behind }, due: new Date(now + DAY_MS).toISOString() }, JSON.stringify(terms) !== JSON.stringify(this.saved.terms))
     } catch (error) {
       if (run.signal.aborted) return
@@ -232,7 +232,9 @@ export class VoiceLearningService {
         // It stays where it is until the next change is saved.
       }
       // Newer than any revision a phone saw, so a change it still has to send cannot turn this on again.
-      return { ...FRESH, revision: this.deps.now() }
+      const fresh = { ...FRESH, revision: this.deps.now() }
+      atomicWriteJsonSync(this.file, fresh, { mode: 0o600 })
+      return fresh
     }
   }
 

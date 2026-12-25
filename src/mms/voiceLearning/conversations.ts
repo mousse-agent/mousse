@@ -73,21 +73,35 @@ function stretches({ id, after, messages }: Conversation, since: string, through
   return found
 }
 
+/**
+ * Where a day that is full ends: the index of its last message in `inOrder`, at most `fits`. It cuts no stretch when it
+ * can. When it must, it cuts at the longest pause before something said, since a correction follows at once.
+ */
+function lastOfDay(inOrder: readonly ConversationMessage[], found: readonly Stretch[], fits: number): number {
+  let best = { index: -1, pause: -1 }
+  for (let index = Math.floor(fits / 2); index <= fits; index += 1) {
+    const at = inOrder[index]!.at
+    // Messages of the same instant go together: the time reached must not pass over one left behind.
+    if (inOrder[index + 1]!.at === at) continue
+    const pause = Math.min(...found.map(({ messages }) => {
+      const next = messages.findIndex((message) => message.at > at)
+      if (next <= 0) return Number.POSITIVE_INFINITY
+      return messages[next]!.spoken ? Date.parse(messages[next]!.at) - Date.parse(messages[next - 1]!.at) : -1
+    }))
+    if (pause >= best.pause) best = { index, pause }
+  }
+  return best.index < 0 ? fits : best.index
+}
+
 /** One day's request: the oldest of what is new, as much as fits, and the time it reaches. The rest waits a day. */
 export function oneDay(conversations: readonly Conversation[], since: string, through: string): { exchanges: LearningExchange[]; through: string } {
   const all = (until: string): Stretch[] => conversations.flatMap((conversation) => stretches(conversation, since, until))
-  const inOrder = all(through).flatMap((stretch) => stretch.messages).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+  const found = all(through)
+  const inOrder = found.flatMap((stretch) => stretch.messages).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
   let chars = 0
-  let reached = through
-  for (const [index, message] of inOrder.entries()) {
-    chars += Math.min(message.text.length, MESSAGE_CHARS)
-    // Messages of the same instant go together: the time reached must not pass over one left behind.
-    if (chars > DAY_CHARS && index > 0 && inOrder[index - 1]!.at !== message.at) {
-      reached = inOrder[index - 1]!.at
-      break
-    }
-  }
-  const exchanges = all(reached).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: clip(text), spoken })) }))
+  const over = inOrder.findIndex((message) => (chars += Math.min(message.text.length, MESSAGE_CHARS)) > DAY_CHARS)
+  const reached = over < 0 ? through : inOrder[lastOfDay(inOrder, found, over - 1)]!.at
+  const exchanges = (over < 0 ? found : all(reached)).map((stretch) => ({ messages: stretch.messages.map(({ id, from, text, spoken }) => ({ id, from, text: clip(text), spoken })) }))
   return { exchanges, through: reached }
 }
 

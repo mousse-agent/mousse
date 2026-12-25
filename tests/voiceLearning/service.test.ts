@@ -23,6 +23,7 @@ let said: ConversationMessage[]
 let asked: Array<{ model: string; prompt: string }>
 let ask: VoiceLearningDeps['ask']
 let unread: boolean
+let collected: ((after: string, behind: Readonly<Record<string, string>>) => Collected) | undefined
 
 const at = (ms: number) => new Date(ms).toISOString()
 const open = () => new VoiceLearningService({
@@ -30,6 +31,7 @@ const open = () => new VoiceLearningService({
   now: () => now,
   models: () => models,
   collect: async (after, behind): Promise<Collected> => {
+    if (collected) return collected(after, behind)
     const from = behind.t ?? after
     return unread ? { conversations: [], behind: { t: from } } : { conversations: [{ id: 't', after: from, messages: said }], behind: {} }
   },
@@ -59,6 +61,7 @@ beforeEach(() => {
   asked = []
   ask = findsMousse
   unread = false
+  collected = undefined
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -188,8 +191,9 @@ describe('Voice Learning', () => {
     writeFileSync(join(home, 'voice-learning.json'), '{"version":1,"enabled":true')
     const service = open()
     expect(service.state()).toMatchObject({ enabled: false, model: null })
-    expect(readdirSync(home)).toEqual(['voice-learning.json.unreadable'])
-    expect(() => service.set({ revision: 0, enabled: true })).toThrow(expect.objectContaining({ code: 'conflict' }))
+    expect(readdirSync(home)).toContain('voice-learning.json.unreadable')
+    // Also after another restart, with nothing saved in between.
+    for (const each of [service, open()]) expect(() => each.set({ revision: 0, enabled: true })).toThrow(expect.objectContaining({ code: 'conflict' }))
   })
 
   it('learns from a thread that could not be read for a while once it can', async () => {
@@ -207,6 +211,36 @@ describe('Voice Learning', () => {
     now += DAY
     await service.runDue()
     expect(asked).toHaveLength(1)
+  })
+
+  it('never reads a thread twice while another one that was behind fills the day', async () => {
+    const service = open()
+    turnOn(service)
+    const on = now
+    const said_ = (minute: number, text: string): ConversationMessage => ({ at: at(on + minute * 60_000), from: 'person', text, spoken: true })
+    const threads: Record<string, ConversationMessage[]> = {
+      long: Array.from({ length: 60 }, (_, index) => said_(1 + index, `long ${index} `.padEnd(1_500, 'x'))),
+      short: [said_(70, 'short once'), said_(2_000, 'short later')]
+    }
+    let missing = ['long']
+    collected = (after, behind) => ({
+      conversations: Object.keys(threads).filter((id) => !missing.includes(id)).map((id) => ({ id, after: behind[id] ?? after, messages: threads[id]! })),
+      behind: Object.fromEntries(missing.map((id) => [id, behind[id] ?? after]))
+    })
+    now += DAY
+    await service.runDue()
+    missing = ['long', 'short']
+    now += DAY
+    await service.runDue()
+    // From here both are read: `long` from the start, `short` from where the first day ended.
+    missing = []
+    for (let day = 0; day < 3; day += 1) {
+      now += DAY
+      await service.runDue()
+    }
+    const sent = asked.flatMap((each) => (JSON.parse(each.prompt).exchanges as Array<Array<{ text: string }>>).flat().map((message) => message.text.trim().split('x')[0]!.trim()))
+    expect([...sent].sort()).toEqual([...new Set(sent)].sort())
+    expect(sent).toHaveLength(62)
   })
 
   it('keeps a removal after everything is forgotten', async () => {
@@ -239,13 +273,27 @@ describe('what one day sends', () => {
     expect(texts(oneDay([{ id: 't', after: at(T), messages }], at(T), at(T + 99)))).toEqual([['b', 'C', 'D', 'e', 'f', 'g'], ['i', 'J']])
   })
 
+  it('ends a full day between conversations, else before something said, so a correction stays with its message', () => {
+    const talk = Array.from({ length: 39 }, (_, index) => message(index + 1, 'x'.repeat(1_500)))
+    const apart = [...talk, message(100, 'm', { spoken: false }), message(101, 'm', { spoken: false }), message(102, 'm', { spoken: false }), message(103, 'far', { spoken: false }), message(104, 'before', { spoken: false }), message(105, 'Open moose'.padEnd(1_500)), message(106, 'I meant Mousse', { spoken: false })]
+    const joined = [...talk, message(40, 'Open moose'.padEnd(1_500)), message(41, 'I meant Mousse', { spoken: false })]
+    for (const messages of [apart, joined]) {
+      const first = oneDay([{ id: 't', after: at(T), messages }], at(T), at(T + 1_000))
+      const second = oneDay([{ id: 't', after: first.through, messages }], at(T), at(T + 1_000))
+      const days = [first, second].map((day) => texts(day).flat().map((text) => text.trim()))
+      expect(days.filter((day) => day.includes('Open moose') && day.includes('I meant Mousse'))).toHaveLength(1)
+      expect(days.flat().filter((text) => text === 'Open moose')).toHaveLength(1)
+    }
+  })
+
   it('leaves what does not fit for the next day, over every conversation, and passes over none of it', () => {
     const long = (from: number) => Array.from({ length: 30 }, (_, index) => message(from + index * 2, `${from + index * 2}:`.padEnd(1_500, 'x')))
     const conversations = (after: number) => [{ id: 'a', after: at(T + after), messages: long(1) }, { id: 'b', after: at(T + after), messages: long(2) }]
     const first = oneDay(conversations(0), at(T), at(T + 1_000))
     const second = oneDay(conversations(Date.parse(first.through) - T), at(T), at(T + 1_000))
     const sent = (day: ReturnType<typeof oneDay>) => texts(day).flat().map((text) => Number(text.split(':')[0]))
-    expect(sent(first)).toHaveLength(40)
+    expect(sent(first).length).toBeGreaterThan(19)
+    expect(sent(first).length).toBeLessThanOrEqual(40)
     expect([...sent(first), ...sent(second)].sort((x, y) => x - y)).toEqual(Array.from({ length: 60 }, (_, index) => index + 1))
     expect(second.through).toBe(at(T + 1_000))
   })
