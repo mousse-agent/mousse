@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A model on your own server or an added API that thinks for long now has room left to answer. Before, thinking and answer together were often cut at 8,192 tokens.
+- When a model on your own server or an added API runs out of room before it finishes, the chat now says so. Before, it could just say "Done."
+- Models on Unsloth Studio now show the thinking levels the server offers.
 - A long message with several quotes in it no longer leaves a blank screen under it after you send it, in threads and in bot chats.
 - The first setup now has an Install button for Claude, ChatGPT and Google, and the sign-in opens by itself when it is done. Before, a new user saw only Google.
 - With no AI connected, the message box now offers "Connect an AI" and Send stays off. Before, your message was sent and failed.

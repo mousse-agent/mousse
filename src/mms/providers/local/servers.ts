@@ -142,7 +142,8 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
         tools: 'unknown',
         images: false,
         ...(positive(row.context_length) ? { loadedWindow: positive(row.context_length)! } : {}),
-        ...(typeof row.loaded === 'boolean' ? { loaded: row.loaded } : {})
+        ...(typeof row.loaded === 'boolean' ? { loaded: row.loaded } : {}),
+        ...unslothReasoning(record(row.capabilities))
       }), (row) => text(row.display_name))
     case 'vllm':
       // One model per process, served at `max_model_len`, always in memory.
@@ -157,7 +158,14 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
         options,
         (row) => {
           const window = listedWindow(row)
-          return { tools: 'unknown', images: false, ...(window ? { loadedWindow: window } : {}) }
+          const replyLimit = positive(row.max_output_tokens) ?? positive(row.max_completion_tokens) ?? positive(record(row.top_provider)?.max_completion_tokens)
+          return {
+            tools: 'unknown',
+            images: false,
+            ...(window ? { loadedWindow: window } : {}),
+            ...(replyLimit ? { replyLimit } : {}),
+            ...(listedUnthinking(row) ? { reasoning: false as const } : {})
+          }
         },
         (row) => text(row.name)
       )
@@ -171,6 +179,11 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
  */
 function listedWindow(row: Record<string, unknown>): number | undefined {
   return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
+}
+
+/** Whether an OpenAI-style list says a model does not think: Mistral's and Moonshot's flags, OpenRouter's list of parameters. */
+function listedUnthinking(row: Record<string, unknown>): boolean {
+  return record(row.capabilities)?.reasoning === false || row.supports_reasoning === false || (Array.isArray(row.supported_parameters) && !row.supported_parameters.includes('reasoning'))
 }
 
 function voiceOfRow(row: Record<string, unknown>): Pick<LocalModelRead, 'voice'> {
@@ -220,6 +233,23 @@ function saidReasoning(values: unknown[], stated: unknown, request: (level: stri
 function effortRequest(level: string, byDefault: string): Record<string, unknown> {
   if (level === 'on') return byDefault === 'on' ? {} : { reasoning_effort: 'medium' }
   return { reasoning_effort: level === 'off' ? 'none' : level }
+}
+
+/**
+ * Unsloth Studio: a model's `capabilities` say whether it thinks and by what a request changes it: `enable_thinking`,
+ * `reasoning_effort` at the levels named, or both. One that always thinks has nothing to change, so no levels.
+ */
+function unslothReasoning(said: Record<string, unknown> | undefined): Pick<LocalModelFacts, 'reasoning'> {
+  if (said?.reasoning === false) return { reasoning: false }
+  if (said?.reasoning !== true) return {}
+  if (said.reasoning_always_on === true) return { reasoning: undefined }
+  const switched = said.reasoning_style !== 'reasoning_effort'
+  const named = said.reasoning_style === 'enable_thinking' ? [] : list(said.reasoning_effort_levels)
+  const reasoning = saidReasoning([...(switched ? ['off'] : []), ...(named.length ? named : switched ? ['on'] : [])], said.reasoning_effort_default, (level) => ({
+    ...(switched ? { enable_thinking: level !== 'off' } : {}),
+    ...(level !== 'off' && level !== 'on' ? { reasoning_effort: level } : {})
+  }))
+  return reasoning ? { reasoning } : {}
 }
 
 /**
@@ -292,7 +322,8 @@ async function readLmStudio(root: string, options: ReadOptions): Promise<ReadOut
         images: capabilities?.vision === true,
         loaded: instances.length > 0,
         ...(window ? { loadedWindow: window } : {}),
-        reasoning: saidReasoning(list(reasoning?.allowed_options), reasoning?.default, effortRequest)
+        // Absent: LM Studio has no thinking settings for it, which does not say it does not think.
+        reasoning: reasoning ? saidReasoning(list(reasoning.allowed_options), reasoning.default, effortRequest) : undefined
       }
     })
     if (models.length >= MAX_MODELS) break

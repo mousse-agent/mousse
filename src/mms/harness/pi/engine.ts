@@ -568,6 +568,11 @@ class PiTurn {
   stepTools = false
   pendingError: string | undefined
   /**
+   * A local server's last reply stopped because its room was gone (thinking counts toward it), and no other began: how
+   * many of `texts` came before it.
+   */
+  outOfRoom: number | undefined
+  /**
    * Mousse refused a request or tool call of this turn (one of the fixed request-path texts). It
    * decides the turn's end whatever Pi reports after it: an automatic compaction whose summary was
    * refused ends only in a `compaction_end` error, never in a failed assistant message.
@@ -2424,6 +2429,7 @@ export class PiRpcEngine implements ProviderAdapter {
           turn.text = new Map()
           turn.thinking = ''
           turn.replyOpen = true
+          turn.outOfRoom = undefined
           // Pi showed what it took from its queue for this step (it does so before the request).
           turn.stepGap = false
           // A reply that starts while a person's steer is still unread: Pi will not read it before this reply ends.
@@ -2477,6 +2483,7 @@ export class PiRpcEngine implements ProviderAdapter {
           return
         }
         turn.pendingError = undefined
+        if (message.stopReason === 'length' && this.options.localModel) turn.outOfRoom = turn.texts.length
         const text = textOf(message)
         if (text.trim()) turn.texts.push(text)
         // Counted once: the message's blocks are in `texts` now.
@@ -2573,6 +2580,8 @@ export class PiRpcEngine implements ProviderAdapter {
         return
       case 'compaction_end': {
         turn.compacting = false
+        // Pi drops the reply that ran out of room and answers again: what it said is no part of the reply.
+        if (event.willRetry === true && turn.outOfRoom !== undefined) turn.texts.length = turn.outOfRoom
         // A summary request Mousse refused (or could not be asked about) fails the compaction only.
         const failure = typeof event.errorMessage === 'string' ? event.errorMessage : ''
         const refusal = [BUDGET_EXHAUSTED, REQUEST_REFUSED, GATE_UNAVAILABLE, SPEND_CAP_MISMATCH].find((text) => failure.includes(text))
@@ -2952,6 +2961,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (turn.pendingError && this.mousseRefusal(turn.pendingError)) return turn.failed(this.requestError(turn.pendingError, turn))
     if (turn.retryExhaustedError) return turn.failed(turn.retryExhaustedError)
     if (turn.pendingError) return turn.failed(this.requestError(turn.pendingError, turn))
+    // Settled, a cut reply would read as finished ("Done." when it only thought).
+    if (turn.outOfRoom !== undefined)
+      return turn.failed(harnessAppError({ code: 'context_overflow', message: 'The model ran out of room before it finished its reply. Its thinking counts toward that room. Ask it to go on, or start a new thread if this one is long.', instanceId: this.options.instanceId }))
     return turn.settled()
   }
 

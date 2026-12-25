@@ -1,3 +1,5 @@
+import type { ProviderStreams } from '@earendil-works/pi-ai'
+
 /**
  * Requests to a local model server. Every request goes only to the connection's saved origin and never follows a
  * redirect: a redirect could carry a prompt, or the server's key, somewhere else. Imported by the Pi extension
@@ -35,35 +37,77 @@ function urlOf(input: string | URL | Request): URL {
   return new URL(input.url)
 }
 
+type ChatBody = { max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } }
+
+function chatBody(url: URL, body: unknown): ChatBody | undefined {
+  if (typeof body !== 'string' || !/\/chat\/completions$/.test(url.pathname)) return undefined
+  try {
+    const parsed = JSON.parse(body) as ChatBody | null
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    // Not JSON: sent as it is.
+    return undefined
+  }
+}
+
+/** Whether `response` refuses a request for the `max_tokens` it asked: over the window, the model's own limit or a quota. */
+async function refusesCap(response: Response): Promise<boolean> {
+  if (![400, 402, 413, 422, 429].includes(response.status)) return false
+  return /max_(?:\w+_)?tokens|context.(?:length|window)/i.test(await response.clone().text().catch(() => ''))
+}
+
 /**
  * A `fetch` held to `pin`: another origin is refused before anything is sent, a redirect is an error (never
- * followed), a keyless connection's `Authorization` is removed, and `extraBody` and `answerRoom` are applied to JSON chat bodies.
+ * followed), a keyless connection's `Authorization` is removed, and `extraBody` and `answerRoom` are applied to JSON
+ * chat bodies. A chat request refused for its `max_tokens` is sent once more with `smallerCap`, when that is less.
  */
-export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => globalThis.fetch(input, init)): LocalFetch {
+export function pinnedFetch(pin: LocalPin, base: LocalFetch = (input, init) => globalThis.fetch(input, init), smallerCap?: number): LocalFetch {
   const origin = new URL(pin.origin).origin
   return async (input, init) => {
     const url = urlOf(input)
     if (url.origin !== origin) throw new LocalRequestRefused(`Mousse sends this model's requests only to ${origin}.`)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (pin.keyless) headers.delete('authorization')
-    let body = init?.body ?? undefined
-    if ((pin.extraBody || pin.answerRoom) && typeof body === 'string' && /\/chat\/completions$/.test(url.pathname)) {
-      try {
-        const parsed = JSON.parse(body) as { max_tokens?: number; chat_template_kwargs?: { enable_thinking?: boolean } } | null
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const thinks = pin.answerRoom && parsed.max_tokens && parsed.chat_template_kwargs?.enable_thinking
-          body = JSON.stringify({ ...parsed, ...(thinks ? { thinking_budget_tokens: Math.floor(parsed.max_tokens! * 0.75) } : {}), ...pin.extraBody })
-        }
-      } catch {
-        // Not JSON: sent as it is.
+    const chat = chatBody(url, init?.body)
+    const send = async (cap = chat?.max_tokens): Promise<Response> => {
+      const thinks = pin.answerRoom && cap && chat?.chat_template_kwargs?.enable_thinking
+      const body = chat ? JSON.stringify({ ...chat, ...(cap ? { max_tokens: cap } : {}), ...(thinks ? { thinking_budget_tokens: Math.floor(cap * 0.75) } : {}), ...pin.extraBody }) : init?.body
+      const response = await base(url.href, { ...init, ...(body !== undefined && body !== null ? { body } : {}), headers, redirect: 'manual' })
+      if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new LocalRequestRefused(`${origin} answered with a redirect; Mousse does not follow it.`)
       }
+      return response
     }
-    const response = await base(url.href, { ...init, ...(body !== undefined ? { body } : {}), headers, redirect: 'manual' })
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new LocalRequestRefused(`${origin} answered with a redirect; Mousse does not follow it.`)
-    }
-    return response
+    const response = await send()
+    if (!smallerCap || !chat?.max_tokens || chat.max_tokens <= smallerCap || !(await refusesCap(response))) return response
+    await response.body?.cancel().catch(() => undefined)
+    return send(smallerCap)
+  }
+}
+
+/** A reply's room where thinking needs none: a quarter of the window, at most 8,192 tokens (0: the window is unknown). */
+export function plainReplyCap(window: number): number {
+  return window > 0 ? Math.max(256, Math.min(Math.floor(window / 4), 8192)) : 8192
+}
+
+/** What pi-ai keeps free of a window: a window no larger would leave a reply one token, so pi-ai is not told of it. */
+const PI_WINDOW_MARGIN = 4096
+
+/**
+ * pi-ai's streams for a local server, held to its pin: Mousse's own single requests and the Pi child's turns. A single
+ * request (a title) gets {@link plainReplyCap}. A turn gets the model's `maxTokens`, or its spending grant, and what a
+ * single request gets when the server refuses that.
+ */
+export function pinnedStreams(stock: ProviderStreams, pin: () => LocalPin, options: { fetch?: LocalFetch; single?: boolean } = {}): ProviderStreams {
+  return {
+    stream: ((model, context, request) => stock.stream(model, context, { ...(request ?? {}), fetch: pinnedFetch(pin(), options.fetch) } as never)) as ProviderStreams['stream'],
+    streamSimple: ((model, context, request) => {
+      const plain = plainReplyCap(model.contextWindow)
+      const maxTokens = request?.maxTokens ?? (options.single ? Math.min(plain, model.maxTokens) : model.maxTokens)
+      const fitted = model.contextWindow > PI_WINDOW_MARGIN ? model : { ...model, contextWindow: 0 }
+      return stock.streamSimple(fitted, context, { ...(request ?? {}), maxTokens, fetch: pinnedFetch(pin(), options.fetch, plain) } as never)
+    }) as ProviderStreams['streamSimple']
   }
 }
 

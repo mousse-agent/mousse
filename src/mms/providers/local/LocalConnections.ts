@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs'
-import type { Api, Context, Model, MutableModels, Provider, ProviderStreams } from '@earendil-works/pi-ai'
+import type { Api, Context, Model, MutableModels, Provider } from '@earendil-works/pi-ai'
 import { createProvider } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat'
 import {
-  LOCAL_PLANNING_WINDOW,
   LOCAL_RUNTIME_LABELS,
   localEffectiveWindow,
   type LocalCheckToolsResult,
@@ -21,7 +20,7 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
 import { voiceNames } from '../voice/saidVoiceAbility'
 import { detectLocalServers, type DetectOptions } from './detect'
-import { isLoopbackHost, pinnedFetch, type LocalFetch, type LocalPin } from './http'
+import { isLoopbackHost, pinnedStreams, plainReplyCap, type LocalFetch, type LocalPin } from './http'
 import { identifyServer, readResidency, readServer, readServerVoices, type IdentifyOutcome, type LocalModelRead, type ReadOptions } from './servers'
 
 /**
@@ -117,8 +116,18 @@ export function hostLabel(host: string): string {
   return bare.includes('.') ? bare : host
 }
 
-function maxTokensFor(window: number): number {
-  return Math.max(256, Math.min(Math.floor(window / 4), 8192))
+/** The most a reply asks for on a server that does not say how its model thinks: a hosted API may count it before it answers. */
+const UNSAID_ROOM = 32_768
+
+/**
+ * The room of a turn's reply, which thinking and answer share (`window` 0: unknown). A model its server says thinks gets
+ * all the chat leaves (pi-ai fits each request to it), one it says does not gets a plain reply's, and one it says
+ * nothing of may think, so it gets half the window. Never more than the server's own limit.
+ */
+function replyRoom({ reasoning, replyLimit = Infinity }: LocalModelFacts, window: number): number {
+  const plain = plainReplyCap(window)
+  const unsaid = window ? Math.max(plain, Math.min(Math.floor(window / 2), UNSAID_ROOM)) : UNSAID_ROOM
+  return Math.min(reasoning === false ? plain : (reasoning && window) || unsaid, replyLimit)
 }
 
 /** A server's levels as Pi carries them: those it offers (On is Pi's `medium`, see `piThinkingLevel`), and each one's request fields. */
@@ -130,11 +139,12 @@ function thinkingFields({ levels }: LocalReasoning): Pick<Model<'openai-completi
 
 /**
  * A fresh read's models with how each thinks kept from `saved` where the read could not say (a model out of memory is
- * read without `/props`), so its levels stay; a read that says it does not wins.
+ * read without `/props`: its facts have no `reasoning`), so its levels stay; what a read says wins, nothing included.
  */
 function keepReasoning(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
   return models.map((model) => {
-    const { reasoning = saved.find((entry) => entry.id === model.id)?.facts.reasoning } = model.facts
+    if ('reasoning' in model.facts) return model
+    const reasoning = saved.find((entry) => entry.id === model.id)?.facts.reasoning
     return reasoning === undefined ? model : { ...model, facts: { ...model.facts, reasoning } }
   })
 }
@@ -447,8 +457,8 @@ export class LocalConnections {
       messages: [{ role: 'user', content: `Call ${CHECK_TOOL.name} with word "${word}". Do not answer in text.`, timestamp: Date.now() }],
       tools: [CHECK_TOOL as never]
     }
-    // No window: pi-ai keeps 4,096 tokens free below a model's window, which leaves a model with none stated (planned
-    // at 4,096) one token to answer in. The check is small and fits any real window, so it asks its own budget.
+    // No window: pi-ai keeps 4,096 tokens free below a model's window, which leaves a small one almost none to answer
+    // in. The check is small and fits any real window, so it asks its own budget.
     const probe: Model<Api> = { ...model, contextWindow: 0 }
     const first = await this.models.streamSimple(probe, context, { signal, maxTokens: CHECK_REPLY_TOKENS }).result()
     const call = first.content.find((block) => block.type === 'toolCall')
@@ -474,7 +484,7 @@ export class LocalConnections {
   /** The pi-ai definition of one listed model, as Pi's own llama.cpp provider sets it. */
   modelDefinition(record: LocalConnectionRecord, model: LocalModelRead): Model<'openai-completions'> {
     const facts = this.facts(record.id, model.id) ?? model.facts
-    const window = localEffectiveWindow(facts) ?? LOCAL_PLANNING_WINDOW
+    const window = localEffectiveWindow(facts) ?? 0
     return {
       id: model.id,
       name: model.label,
@@ -486,8 +496,7 @@ export class LocalConnections {
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,
-      // A thinking model's thoughts and answer share the cap: all the room the chat leaves (pi-ai fits each request to it).
-      maxTokens: facts.reasoning ? window : maxTokensFor(window),
+      maxTokens: replyRoom(facts, window),
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
@@ -501,14 +510,9 @@ export class LocalConnections {
 
   /** The pi-ai provider of a record: its models, its key (or the placeholder), and the pinned transport. */
   provider(record: LocalConnectionRecord): Provider {
-    const stock = openAICompletionsApi()
-    // The pin is read at each request: a key saved later in the entry's editor is sent from then on.
-    const fetch: LocalFetch = (input, init) => pinnedFetch(this.pinOf(this.records.get(record.id) ?? record), this.fetchImpl)(input, init)
-    const pinned: ProviderStreams = {
-      stream: ((model, context, options) => stock.stream(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['stream'],
-      streamSimple: ((model, context, options) => stock.streamSimple(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['streamSimple']
-    }
     const id = record.id
+    // The pin is read at each request: a key saved later in the entry's editor is sent from then on.
+    const pinned = pinnedStreams(openAICompletionsApi(), () => this.pinOf(this.records.get(id) ?? record), { single: true, ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}) })
     return createProvider({
       id,
       name: record.label,

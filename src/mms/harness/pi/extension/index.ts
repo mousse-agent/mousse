@@ -25,7 +25,7 @@ import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
-import { pinnedFetch } from '../../../providers/local/http'
+import { pinnedStreams } from '../../../providers/local/http'
 import {
   PI_BRIDGE_ENV,
   type PiBridgeAddress,
@@ -140,34 +140,22 @@ function postJson<T>(url: string, token: string, body: unknown, signal?: AbortSi
   })
 }
 
-/**
- * The stock APIs with every request of a local server held to its pin (`PiCatalogProvider.pin`): its origin only, no
- * redirect, no `Authorization` when keyless. The same `pinnedFetch` serves Mousse's own one-shots.
- */
-function pinnedApis(pin: NonNullable<PiCatalogResponse['provider']['pin']>): Record<string, ProviderStreams> {
-  const fetch = pinnedFetch(pin)
-  const pinned = (streams: ProviderStreams): ProviderStreams => ({
-    stream: ((model, context, options) => streams.stream(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['stream'],
-    streamSimple: ((model, context, options) => streams.streamSimple(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['streamSimple']
-  })
-  return { 'openai-completions': pinned(openAICompletionsApi()) }
-}
-
 /** The instance's provider: the stock one with Mousse's catalogue and key, or a custom one on the stock APIs. */
 function instanceProvider(catalog: PiCatalogResponse, builtins: Map<string, Provider>): Provider {
   const spec = catalog.provider
   const models = spec.models.map((model) => ({ ...model, provider: spec.id }))
   const stock = spec.builtin ? builtins.get(spec.id) : undefined
   const key = catalog.apiKey
-  if (spec.pin) {
-    // A local server: only the pinned transport, so no request of it can go anywhere else.
+  const { pin } = spec
+  if (pin) {
+    // A local server: only the pinned transport (`pinnedStreams`), so no request of it can go anywhere else.
     return createProvider({
       id: spec.id,
       ...(spec.name ? { name: spec.name } : {}),
       ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
       auth: { apiKey: { name: `${spec.name ?? spec.id} key`, resolve: async () => ({ auth: { apiKey: key ?? '' }, source: 'Mousse' }) } },
       models,
-      api: pinnedApis(spec.pin)
+      api: { 'openai-completions': pinnedStreams(openAICompletionsApi(), () => pin) }
     })
   }
   if (!stock) {
