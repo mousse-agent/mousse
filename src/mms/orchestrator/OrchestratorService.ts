@@ -3563,7 +3563,7 @@ export class OrchestratorService extends EventEmitter {
         ...((item.mode ?? mode) !== undefined ? { mode: normalizeChatMode(item.mode ?? mode) } : {}),
         ...(item.subagentNotice?.length ? { subagentNotice: item.subagentNotice } : {}),
         steered: true,
-        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true } : {}),
+        ...(item.spoken && origin?.kind !== 'agent' ? { spoken: true, saidAt: item.enqueuedAt } : {}),
         ...(origin?.kind === 'agent' ? { origin } : {})
       }
       const write = { msgId: item.id, transcript: [message] }
@@ -16550,6 +16550,8 @@ export class OrchestratorService extends EventEmitter {
     const silentNotice: ChatMessage | null = scheduled && displayUserMessage
       ? { id: uuidv4(), role: 'user', content: this.scheduledNotice(scheduled), timestamp: new Date().toISOString(), hidden: true }
       : null
+    const said = spoken && displayUserMessage && !agent && !scheduled
+    const waited = said && queueItemId ? (this.queueStore?.list(session.threadId) ?? session.queue).find((item) => item.id === queueItemId) : undefined
     const addedMessage: ChatMessage = {
       id: uuidv4(),
       role: 'user',
@@ -16565,7 +16567,7 @@ export class OrchestratorService extends EventEmitter {
       ...(scheduled ? { scheduled: { jobId: scheduled.jobId, ...(scheduled.jobName ? { jobName: scheduled.jobName } : {}) } } : {}),
       // A message another thread's agent wrote is stored as that agent's, never as something a person typed.
       ...(agent ? { origin: agentOriginOf(agent) } : {}),
-      ...(spoken && displayUserMessage && !agent && !scheduled ? { spoken: true } : {}),
+      ...(said ? { spoken: true, ...(waited ? { saidAt: waited.enqueuedAt } : {}) } : {}),
       hidden: displayUserMessage ? undefined : true,
       ...(runId ? { turnId: runId } : {}),
       ...(ranOn ? { modelSelection: ranOn.selection } : {}),

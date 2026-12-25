@@ -288,6 +288,11 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.idle('queue drained')
     const said = Object.fromEntries(w.userRows().map((message) => [message.content, message.spoken === true]))
     expect(said).toEqual({ first: true, 'said, steered': true, 'typed, waits': false, 'said, waits': true })
+    // One that waited keeps when it was said, not only when the agent got it.
+    for (const text of ['said, waits', 'said, steered']) {
+      const row = w.userRows().find((message) => message.content === text)!
+      expect(Date.parse(row.saidAt!)).toBeLessThan(Date.parse(row.timestamp))
+    }
   })
 
   it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {
