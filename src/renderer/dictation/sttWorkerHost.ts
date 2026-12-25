@@ -18,6 +18,13 @@ export interface SttEngine {
   ) => Promise<string>
 }
 
+async function voiceActivityModel(): Promise<Uint8Array> {
+  const { default: url } = await import('../voice/models/silero_vad.onnx?url')
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Could not load the voice-activity model (HTTP ${response.status})`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 /**
  * Message handling shared by the local speech-to-text workers. The page's `init` message names the
  * model; the host checks it belongs to this worker's runtime, points the ONNX runtime and file
@@ -27,7 +34,7 @@ export interface SttEngine {
 export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   runtimes: readonly Runtime[],
   start: (model: Extract<LocalSttModel, { runtime: Runtime }>) => SttEngine,
-  gate: SpeechGate | null = createSileroSpeechGate()
+  gate: SpeechGate | null = createSileroSpeechGate(() => import('onnxruntime-web'), voiceActivityModel)
 ): void {
   const post = (event: LocalSttWorkerEvent): void => {
     ;(self as unknown as Worker).postMessage(event)

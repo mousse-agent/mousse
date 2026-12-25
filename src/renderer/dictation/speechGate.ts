@@ -97,8 +97,8 @@ const failOpen: SpeechGateResult = { hasSpeech: true, range: null }
  * as speech) and warns once, so dictation keeps working without it.
  */
 export function createSileroSpeechGate(
-  loadOrt: () => Promise<OrtModule> = () => import('onnxruntime-web'),
-  loadModel: () => Promise<Uint8Array> = defaultModel
+  loadOrt: () => Promise<OrtModule>,
+  loadModel: () => Promise<Uint8Array>
 ): SpeechGate {
   let session: Promise<{ ort: OrtModule; session: Ort.InferenceSession }> | null = null
   let warned = false
@@ -147,13 +147,6 @@ async function frameProbabilities(ort: OrtModule, session: Ort.InferenceSession,
     input.copyWithin(0, SPEECH_GATE_FRAME_SAMPLES)
   }
   return probs
-}
-
-async function defaultModel(): Promise<Uint8Array> {
-  const { default: url } = await import('../voice/models/silero_vad.onnx?url')
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`Could not load the voice-activity model (HTTP ${response.status})`)
-  return new Uint8Array(await response.arrayBuffer())
 }
 
 /**
