@@ -1093,8 +1093,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], KEYS, { required: ['instanceId'] }),
   // The settings file a new entry would read there, before Add: the Codex setup choice names it.
   'providers.instances.addPreview': read('computer', ['driver', 'config'], KEYS, { required: ['driver'] }),
-  // Which agents of that computer are installed and signed in on their own, for Add provider there.
-  'providers.instances.computerSignIns': read('computer', [], KEYS),
+  // Whether that computer's own copy of an agent is installed and signed in, for Add provider there. Version 2 names the agent.
+  'providers.instances.computerSignIns': read('computer', ['driver'], KEYS, { required: ['driver'], version: 2, since: { driver: 2 } }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', [], KEYS),
   // `hosted` (2): a hosted OpenAI-compatible API (Add provider → OpenAI-compatible API), not a server that loads models.

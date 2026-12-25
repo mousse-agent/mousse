@@ -72,10 +72,11 @@ function computer(programs: { claude?: string; codex?: string; agy?: string }, a
     temp,
     stored: () => stored,
     calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Call),
-    ask: async () => {
-      const { agents } = await dispatchMethod(context, 'providers.instances.computerSignIns', {}) as { agents: Array<{ driver: string; state: string }> }
-      return Object.fromEntries(agents.map(({ driver, state }) => [driver, state]))
-    }
+    /** Each agent is asked by itself, all at once, as a page does. */
+    ask: async () => Object.fromEntries(await Promise.all(['claude', 'codex', 'antigravity'].map(async (driver) => {
+      const { state } = await dispatchMethod(context, 'providers.instances.computerSignIns', { driver }) as { state: string }
+      return [driver, state]
+    })))
   }
 }
 
