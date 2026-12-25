@@ -29,6 +29,7 @@ import type { RunEngine } from '../../RunEngine'
 import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
+import type { StarterThread } from '../../ParentMessages'
 import type { AppearanceToolHost } from './appearance'
 import type { SettingsToolHost } from './settings'
 import type { DelegationToolsHost } from './delegation'
@@ -650,6 +651,11 @@ export interface AppToolHost extends DelegationToolsHost {
    * the caller's, and a retry with the same `clientRequestId` continues that one launch. Refusals are returned, not thrown.
    */
   createRemoteThread?(input: AgentRemoteThreadRequest, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRemoteThreadResult>
+  /** The thread on another computer that started a thread here, as `message_parent` asks it (`ParentMessages`). */
+  starterThread?: {
+    of(threadId: string, runId: string | undefined): (StarterThread & { computer: string }) | undefined
+    ask(node: string, content: string, options: { requestKey: string; actor: AgentActor }): { messageId: string; replayed: boolean; chainNote?: string }
+  }
   /** The thread tools on threads launched on other computers; absent without Bridge's run engine. */
   remoteThreads?: RemoteThreadsHost
   /**

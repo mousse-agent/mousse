@@ -27,8 +27,9 @@ describe('what arrives at a third computer', () => {
   let macThread: string
   const told = new Map<string, Told>()
   const held = new Map<string, () => void>()
-  /** Every word an agent on the Mac was given. */
+  /** Every word an agent on the Mac was given, and one on the laptop. */
   let arrived = ''
+  let onLaptop = ''
   let n = 0
 
   /** The agent of every turn: it does what its message says, with the tools of its own turn. */
@@ -36,11 +37,18 @@ describe('what arrives at a third computer', () => {
     // Every call goes through Mousse's own registry, which holds a bot to its permissions.
     drivers: [adapterDriver(new ScriptedPi(async ({ prompt, threadId, runId }) => {
       if (mms === mac.mms) arrived += `${prompt}\n`
+      if (mms === laptop.mms) onLaptop += `${prompt}\n`
       const word = /\b(tell-\w+)\b(?![\s\S]*\btell-)/.exec(prompt)?.[1]
       if (prompt.includes('Hold on.')) return new Promise<string>((resolve) => held.set(runId, () => resolve('Done.')))
-      if (!word || mms !== pc.mms) return 'Done.'
+      if (!word) return 'Done.'
+      const asks = word.startsWith('tell-ask')
+      if (mms !== (asks ? laptop : pc).mms) return 'Done.'
       const to = prompt.includes(`${word} the bot`) ? { thread: 'bot:Beta' } : { threadId: qualifyId(macOnPc, macThread) }
-      const out = await mms.orchestrator.mcpToolRegistry().call('thread_send', { ...to, content: `Said for ${word}.`, clientRequestId: `req-${word}` }, {
+      const [tool, args] = asks ? ['message_parent', { content: 'Which branch? tell-reply' }]
+        : word === 'tell-start' ? ['thread_create', { kind: 'thread', computer: sam, title: 'On the laptop', message: 'tell-ask1' }]
+        : word === 'tell-reply' ? ['thread_send', { threadId: JSON.parse(told.get('tell-start')!.text).threadId, content: 'Use main.' }]
+        : ['thread_send', { ...to, content: `Said for ${word}.` }]
+      const out = await mms.orchestrator.mcpToolRegistry().call(tool as string, { ...(args as object), clientRequestId: `req-${word}` }, {
         credential: { threadId, runId, provider: 'codex', accessLevel: 'manage', binding: 'drained_turn', current: () => true } as never,
         toolCallId: `call-${word}`,
         signal: new AbortController().signal
@@ -105,6 +113,28 @@ describe('what arrives at a third computer', () => {
     await pc.dispatch('orchestrator.send', { threadId: mine, content: `${chip} tell-me5 the bot`, mode: 'agent', clientRequestId: `send-${++n}` })
     await vi.waitFor(() => expect(arrived).toContain('Said for tell-me5.'), { timeout: 15_000 })
     expect(arrived).not.toMatch(/tell-sam[15]/)
+  }, 60_000)
+
+  it('from a thread the owner’s started on Sam’s laptop: its question, whose answer goes back; from one Sam opened there: nothing', async () => {
+    const mine = pc.mms.threads.createThread('Starts one').id
+    pc.mms.threads.updateThreadMeta(mine, { permissionMode: 'full' })
+    await pc.dispatch('orchestrator.send', { threadId: mine, content: 'tell-start', mode: 'agent', clientRequestId: `send-${++n}` })
+    expect(JSON.parse((await heard('tell-start')).text)).toMatchObject({ firstMessage: 'sent' })
+    expect((await heard('tell-ask1')).text).toContain('"to":"thread"')
+    expect(JSON.parse((await heard('tell-reply')).text)).toMatchObject({ runId: expect.any(String) })
+    await vi.waitFor(() => expect(onLaptop).toContain('Use main.'), { timeout: 15_000 })
+    // The turn the question woke is the owner's, as the run that started the thread was.
+    expect(pc.mms.runEngine.listRuns(mine, { limit: 5 }).map((run) => run.starter)).toEqual(['local', 'local'])
+
+    // Sam's own thread, and Sam's own turn in the thread the owner's started.
+    const theirs = laptop.mms.threads.createThread('Sam’s own').id
+    const started = laptop.mms.threads.listAllThreads().find((thread) => thread.name === 'On the laptop')!.id
+    for (const [threadId, word] of [[theirs, 'tell-ask2'], [started, 'tell-ask3']] as const) {
+      await laptop.dispatch('orchestrator.send', { threadId, content: word, mode: 'agent', clientRequestId: `send-${++n}` })
+      expect((await heard(word)).text, word).toContain('no parent to message')
+    }
+    expect(laptop.mms.orchestrator.parentMessages!.waiting(pcOnLaptop)).toEqual([])
+    expect(pc.mms.runEngine.listRuns(mine, { limit: 5 })).toHaveLength(2)
   }, 60_000)
 
   it('from a bot: the owner’s message, and nothing of Sam’s', async () => {

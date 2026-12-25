@@ -635,10 +635,10 @@ export interface AgentNotePayload {
   /** What the sender may do, for the label: a read-only subagent, or an agent that may change files. */
   senderAccess: 'read_only' | 'agent'
   /**
-   * Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. `relay`:
+   * Who the sender is to the receiver; `launched`: a thread on another computer it started with thread_create; `bot` is the owner's personal bot that started the receiving thread. `relay`:
    * Mousse's own quiet note to the sender, such as what became of a message held at its chain's budget.
    */
-  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'
+  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'launched' | 'bot' | 'relay'
   text: string
   /**
    * For a `relay` note: words that came from elsewhere (another computer's reason a held message did not go), shown after
