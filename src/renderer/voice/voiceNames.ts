@@ -1,6 +1,7 @@
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import type { LiveWords } from '../dictation/liveWords'
-import { writeVocabulary } from '../dictation/postProcess'
+import { applyVocabularyReplacements } from '../dictation/postProcess'
+import { writeSoundAlikeNames } from '../dictation/soundAlikeNames'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
 
 /**
@@ -14,9 +15,12 @@ export function voiceNames(learned: readonly DictationVocabularyTerm[] = []): Di
   return normalizeVocabulary([...own, ...more])
 }
 
-/** A voice turn's text with those names. Nothing else changes: it is what the person said, not a dictated text. */
-export function writeVoiceNames(text: string): string {
-  return writeVocabulary(text, voiceNames())
+/**
+ * A voice turn's text with those names. Nothing else changes: it is what the person said, not a dictated text. Only the
+ * person's own names also replace names that sound the same; a learned one replaces just the spellings it was learned from.
+ */
+export function writeVoiceNames(text: string, learned: readonly DictationVocabularyTerm[] = []): string {
+  return writeSoundAlikeNames(applyVocabularyReplacements(text, voiceNames(learned)), voiceNames())
 }
 
 /** The words so far with the same names, so they do not change once more when the turn ends. */
