@@ -1,3 +1,4 @@
+import type { Starter } from '../../../../shared/accessByPerson'
 import { pageSetting } from '../../../bots/pageChecks'
 import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
@@ -621,6 +622,7 @@ interface BotCall {
   deps: BotAppToolDeps
   botId: string
   activationId: string
+  starter: Starter
   lane: BotLane
   memoryLane: BotLane
   activity: BotActivityContext
@@ -637,6 +639,7 @@ function botCall(deps: (() => BotAppToolDeps | undefined) | undefined, ctx: Tool
     deps: resolved,
     botId: activation.botId,
     activationId: activation.activationId,
+    starter: activation.starter,
     lane: activation.lane,
     memoryLane: activation.memoryLane ?? 'run',
     // App tools know the activation; the sink finds its current dispatch.
@@ -1095,7 +1098,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (call.lane !== 'chat') return error(CHAT_ONLY)
         if (typeof args.runId !== 'string' || !args.runId) return error(`Stopping work needs its id as runId (see ${WORK_LIST}).`)
         const title = workTitleOf(call, args.runId)
-        const result = await call.deps.host.work.stop(call.botId, args.runId)
+        const result = await call.deps.host.work.stop(call.botId, args.runId, call.starter)
         call.deps.activity?.onAppResult(call.activity, 'work_stop', { result, ...(title ? { title } : {}) })
         if (result === 'not_found') return error(`You have no work with that id. See ${WORK_LIST}.`)
         return json({ result, note: result === 'stopped' ? `You stopped${title ? ` "${title}"` : ' it'}. Tell the owner as yourself ("I've stopped…").` : 'You had already finished it, so there was nothing to stop. Tell the owner so, as yourself.' })
@@ -1481,9 +1484,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const call = botCall(deps, ctx)
           if (isOutcome(call)) return call
           if (!call.deps.host.bots) return error(BOT_MESSAGES_OFF)
-          const bots = call.deps.host.bots.list(call.botId).map(({ botId: _botId, ...bot }) => bot)
+          const bots = call.deps.host.bots.list(call.botId, call.starter).map(({ botId: _botId, ...bot }) => bot)
           // The owner's other computers whose bots can't be messaged now, each with why: never a bot left out unsaid.
-          const computers = call.deps.host.bots.elsewhere?.() ?? []
+          const computers = call.deps.host.bots.elsewhere?.(call.starter) ?? []
           return json({
             bots,
             ...(computers.length ? { computers } : {}),

@@ -1545,7 +1545,7 @@ export class BotChatService {
       return { message: this.engine.chat.toMessage(repeat), started: Promise.resolve() }
     }
     // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
-    if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text)
+    if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text, starterOfOwner(owner))
     // The bubble of the question it answered shows it, in every window.
     if (touched) for (const row of this.store.messagesForQuestion(touched.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
@@ -1604,8 +1604,8 @@ export class BotChatService {
   }
 
   /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
-  async chatStop(botId: string, activationId?: string): Promise<Record<string, never>> {
-    await this.engine.stopChat(botId, activationId)
+  async chatStop(botId: string, activationId?: string, by?: Starter): Promise<Record<string, never>> {
+    await this.engine.stopChat(botId, activationId, by)
     return {}
   }
 
@@ -1636,9 +1636,9 @@ export class BotChatService {
   }
 
   /** `bots.work.stop`: one piece of work (or a scheduled run) of the bot stops; the chat goes on. */
-  async workStop(botId: string, workId: string): Promise<{ stopped: boolean }> {
+  async workStop(botId: string, workId: string, by?: Starter): Promise<{ stopped: boolean }> {
     this.engine.definitionOf(botId)
-    const result = await this.engine.stopWork(botId, workId)
+    const result = await this.engine.stopWork(botId, workId, by)
     if (result === 'not_found') throw new BotEngineError('work_not_found', 'This bot has no such work.')
     return { stopped: result === 'stopped' }
   }

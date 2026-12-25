@@ -11,7 +11,7 @@ import type {
   QueuedMessageState,
   ThreadSetupFailure
 } from '../../shared/types'
-import { commonStarter, readStarter, type Starter } from '../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../shared/accessByPerson'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
@@ -92,6 +92,7 @@ export type QueueConflictCode =
   | 'item_started'
   | 'request_conflict'
   | 'item_not_uncertain'
+  | 'other_starter'
 
 export class QueueConflictError extends Error {
   constructor(
@@ -115,7 +116,8 @@ const PERSON_STEER_REFUSALS: Partial<Record<QueueConflictCode, string>> = {
   ceiling_exceeded: 'This reply runs with more access than this device may give it, so your message stays in the queue and runs as its own turn.',
   queue_item_not_found: 'That message is no longer in the queue.',
   item_steering: 'That message is already on its way into the reply.',
-  item_started: 'That message has already started.'
+  item_started: 'That message has already started.',
+  other_starter: 'Somebody else started this reply, so your message stays in the queue and runs as its own turn.'
 }
 
 /** `error` as a person is told it, when it is a refusal of a message sent now (`PERSON_STEER_REFUSALS`); else as it is. */
@@ -946,16 +948,16 @@ export function queueHasSettleNotice(items: readonly QueuedMessage[], item: Pick
 }
 
 /**
- * Puts a settle notice in a thread's queue. Notices that arrive while one waits are delivered as one: a notice joins the
- * waiting notice item (pending, not yet claimed), whose turn then carries the larger count of agent messages in a row,
+ * Puts a settle notice in a thread's queue. Notices of one person's work (`same`) that arrive while one waits are
+ * delivered as one: a notice joins the waiting notice item (pending, not yet claimed), whose turn then carries the larger count of agent messages in a row,
  * and which is held only while every notice in it is. Otherwise the notice is an item of its own at the back of the
  * queue. A notice the queue already carries changes nothing. `merged` is the item that carries it.
  */
-export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInput): { items: QueuedMessage[]; item: QueuedMessage; changed: boolean } {
+export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInput, same: (a: Starter, b: Starter) => boolean): { items: QueuedMessage[]; item: QueuedMessage; changed: boolean } {
   const key = settleKey(input.item)
   const carrying = items.find((entry) => entry.settleNotice?.some((notice) => settleKey(notice) === key))
   if (carrying) return { items, item: carrying, changed: false }
-  const waiting = items.find((entry) => entry.settleNotice?.length && entry.state === 'pending' && entry.intent === 'normal')
+  const waiting = items.find((entry) => entry.settleNotice?.length && entry.state === 'pending' && entry.intent === 'normal' && same(entry.starter, input.starter))
   if (!waiting) {
     const made = enqueueMessage(items, {
       threadId: input.threadId,
@@ -975,7 +977,6 @@ export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInp
   const { heldNotice: _held, ...rest } = waiting
   const joined: QueuedMessage = {
     ...rest,
-    starter: commonStarter([waiting.starter, input.starter]),
     content: `${waiting.content}\n\n${input.text}`,
     internal: true,
     settleNotice: [...(waiting.settleNotice ?? []), input.item],

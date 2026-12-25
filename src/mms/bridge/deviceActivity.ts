@@ -19,11 +19,12 @@ import {
   type DeviceRuleView,
   type MessageSenders
 } from '../../shared/bridge/deviceActivity'
+import { senderOf } from '../run/delegation/sources'
 import { deviceNameOf } from './routed/deviceName'
 
 const HOUR_MS = 60 * 60 * 1000
-/** A run's sender is read from at most this many events; a thread has far fewer turns from other computers. */
-const SENDER_EVENTS_MAX = 5_000
+/** At most this many of a thread's newest turns from other computers; a thread has far fewer. */
+const SENDER_RUNS_MAX = 5_000
 
 function invalid(): never {
   throw new NetError('bad_request')
@@ -160,32 +161,22 @@ export function clearDeviceRules(
 }
 
 /**
- * Which turns of a thread a person on another computer sent: the run each started carries a
- * `run.sent_from` event, and the turn's messages carry the run id as `turnId`. A thread that does not exist
- * here (the id of a thread of another computer) has none.
+ * Which turns of a thread a message from another computer began, by its run, which the turn's messages name as
+ * `turnId`. A thread that does not exist here (the id of a thread of another computer) has none.
  */
 export function messageSendersOf(sources: Sources, threadId: string): MessageSenders {
   const { services, runtime } = sources
   const runs: MessageSenders['runs'] = {}
   if (!threadHere(services, threadId)) return { runs }
   const rows = services.runEngine.store.db
-    .statement(
-      "SELECT run_id, payload FROM thread_events WHERE thread_id = ? AND type = 'run.sent_from' AND run_id IS NOT NULL ORDER BY seq LIMIT ?"
-    )
-    .all(threadId, SENDER_EVENTS_MAX)
+    .statement("SELECT run_id, source, starter FROM runs WHERE thread_id = ? AND starter NOT IN ('local', 'unknown') ORDER BY ordinal DESC LIMIT ?")
+    .all(threadId, SENDER_RUNS_MAX) as Array<{ run_id: string; source: string; starter: NodeId }>
   const names = new Map<string, string>()
   for (const row of rows) {
-    const runId = String(row.run_id)
-    if (runs[runId]) continue
-    let node: unknown
-    try {
-      node = (JSON.parse(String(row.payload)) as { node?: unknown }).node
-    } catch {
-      continue
-    }
-    if (!isId('node', node)) continue
-    if (!names.has(node)) names.set(node, sources.name?.(node as NodeId) ?? deviceNameOf(runtime.identity, node as NodeId))
-    runs[runId] = { node: node as NodeId, name: names.get(node)! }
+    const node = senderOf(row)
+    if (!node) continue
+    if (!names.has(node)) names.set(node, sources.name?.(node) ?? deviceNameOf(runtime.identity, node))
+    runs[row.run_id] = { node, name: names.get(node)! }
   }
   return { runs }
 }

@@ -1,4 +1,4 @@
-import { readStarter } from '../../../shared/accessByPerson'
+import { readStarter, type Starter } from '../../../shared/accessByPerson'
 import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
 import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
@@ -858,7 +858,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       engine.store.listQueuedRuns(threadId).some((run) => engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start' && effect.status === 'running'))
     )
   }
-  async stop(threadId: string, options: { runId?: string; key?: string } = {}): Promise<unknown> {
+  async stop(threadId: string, caller: Starter, options: { runId?: string; key?: string } = {}): Promise<unknown> {
     // The same inventory check as `execute`: a remote caller reaches only this profile's threads.
     if (!this.remoteThread(threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
@@ -866,10 +866,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // A person's Stop on a device, as one in the window (`orchestrator.abort`): with the run the device saw, that run
       // alone (one that ended or was replaced is left, `ok: false`); without, the thread.
       if (options.runId) {
-        const result = await this.services.orchestrator.abortRun(options.runId, options.key ?? randomUUID(), threadId)
+        const result = await this.services.orchestrator.abortRun(options.runId, options.key ?? randomUUID(), threadId, caller)
         return { ok: result.status === 'accepted' }
       }
-      return await this.services.orchestrator.stopThread(threadId, 'user')
+      return await this.services.orchestrator.stopThread(threadId, 'user', { starter: caller })
     } catch (error) {
       // The remote run was aborted already; a failure to reach the subagents is not the caller's error.
       console.warn('remote stop could not reach the subagents of a thread', { threadId, error: error instanceof Error ? error.message : String(error) })

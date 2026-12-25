@@ -3,7 +3,7 @@ import type { NodeId } from '../../../shared/net'
 import { ROUTED_AGENT_METHODS } from '../../../shared/bridge/routed'
 import type { QualifyContext } from '../../../shared/bridge/routedIds'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import type { RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
+import type { ComputerNames, RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
 import { placeOfComputer } from '../../refs/threadRefs'
 import { repositoryIdentitiesFor } from '../remote/repositoryIdentity'
 import type { RoutedClient } from './RoutedClient'
@@ -27,7 +27,7 @@ export function remoteComputersPort(options: {
   outgoing: (node: string) => QualifyContext
   /** What it last said it runs (`PeerDirectory.about`). */
   about?: (node: NodeId) => { version?: string; platform?: string } | undefined
-}): RemoteComputersPort {
+}): ComputerNames & RemoteComputersPort {
   const { services, client } = options
   return {
     computers: (): RemoteComputer[] | undefined =>

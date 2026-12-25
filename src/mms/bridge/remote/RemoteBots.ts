@@ -1,3 +1,4 @@
+import { readStarter } from '../../../shared/accessByPerson'
 import {
   isHoldId,
   isRequestId,
@@ -1740,10 +1741,10 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
-    method('bots.chat.stop', async (p, port) => port.chatStop(botId(p), typeof p.activationId === 'string' ? p.activationId : undefined)),
-    method('bots.work.stop', async (p, port) => {
+    method('bots.chat.stop', async (p, port, context) => port.chatStop(botId(p), typeof p.activationId === 'string' ? p.activationId : undefined, readStarter(context.caller.node))),
+    method('bots.work.stop', async (p, port, context) => {
       try {
-        return await port.workStop(botId(p), p.workId as string)
+        return await port.workStop(botId(p), p.workId as string, readStarter(context.caller.node))
       } catch (error) {
         // Work the bot does not have (any more) is not running: nothing was stopped.
         if ((error as { code?: unknown } | undefined)?.code === 'work_not_found') return { stopped: false }
