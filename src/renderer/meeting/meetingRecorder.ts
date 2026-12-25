@@ -8,7 +8,6 @@ import { createLocalEngine } from '../dictation/localEngine'
 import { openMicrophone } from '../dictation/microphone'
 import { capturePcm, type PcmCapture } from '../dictation/pcmCapture'
 import { transcribeWithProvider } from '../dictation/providerEngine'
-import { encodeWav } from '../speechRelay/audioEncoding'
 import { openSystemAudio, systemAudioAvailability } from './systemAudio'
 
 const MIN_SAMPLES = MIN_SEGMENT_SECONDS * MEETING_SAMPLE_RATE
@@ -421,7 +420,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     try {
       const work = selection.source === 'local'
         ? this.localEngine!.transcribeLocalSamples(selection.modelId, audio)
-        : transcribeWithProvider(selection.providerId, selection.modelId, new Blob([encodeWav(audio, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
+        : transcribeWithProvider(selection.providerId, selection.modelId, audio, MEETING_SAMPLE_RATE)
       return await Promise.race([work, deadline])
     } finally {
       clearTimeout(timer)

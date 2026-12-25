@@ -521,8 +521,8 @@ export type LocalSttModelStatus = LocalModelStatus<LocalSttModelId>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Largest recording a provider request may carry; the app sends far shorter pieces. The audio travels to the daemon base64-encoded in one
- * protocol frame (4 MiB), which leaves room for about 2.2 MB of compressed audio.
+ * Most sound a provider request may carry; the app sends pieces of at most 0.9 MB. It travels to the daemon
+ * base64-encoded in one protocol frame (4 MiB).
  */
 export const PROVIDER_STT_MAX_BYTES = 2_200_000
 
@@ -530,7 +530,7 @@ export interface ProviderTranscriptionRequest {
   providerId: string
   modelId: string
   audio: Uint8Array
-  /** Recorded container type, e.g. `audio/webm;codecs=opus`. */
+  /** What kind of sound file it is, e.g. `audio/wav`. */
   mimeType: string
 }
 

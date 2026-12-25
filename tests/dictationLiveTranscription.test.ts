@@ -5,8 +5,6 @@ import type { MissingSpeech } from '../src/renderer/dictation/missingSpeech'
 const transcribeLocalSamples = vi.hoisted(() => vi.fn())
 const transcribeWithProvider = vi.hoisted(() => vi.fn())
 vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider }))
-/** The recording a piece is sent as is covered in `opusRecording.test.ts`; here it is the samples. */
-vi.mock('../src/renderer/dictation/opusRecording', () => ({ encodeOpus: async (samples: Float32Array) => samples }))
 /** Loading until a test says the model is ready: passes over the open piece wait for it, final passes do not. */
 const engine = vi.hoisted(() => ({ state: 'loading' }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples, localEngineState: () => engine.state }))
@@ -291,7 +289,7 @@ describe('an online model, paid for each request', () => {
     terminate(): void {}
     private say(data: object): void { this.dispatchEvent(new MessageEvent('message', { data })) }
   }
-  type Request = { seconds: number; answer: (text: string) => void; fail: (message?: string) => void }
+  type Request = { seconds: number; answer: (text: string) => void; fail: (message?: string, details?: object) => void }
 
   async function dictate(broken = false) {
     Detector.broken = broken
@@ -300,7 +298,7 @@ describe('an online model, paid for each request', () => {
     engine.state = 'ready'
     const requests: Request[] = []
     transcribeWithProvider.mockReset().mockImplementation((_provider: string, _model: string, sound: Float32Array) => new Promise((resolve, reject) => {
-      requests.push({ seconds: Math.round(sound.length / RATE), answer: resolve, fail: (message = 'Service unavailable') => reject(new Error(message)) })
+      requests.push({ seconds: Math.round(sound.length / RATE), answer: resolve, fail: (message = 'Service unavailable', details) => reject({ message, details }) })
     }))
     const { capture, state } = fakeCapture()
     const shown: string[] = []
@@ -408,10 +406,69 @@ describe('an online model, paid for each request', () => {
     })
   })
 
-  it.each(['Whisper transcription failed (HTTP 401): No such key', 'Request timeout: providers.transcribeAudio'])('does not send a piece again after "%s"', async (message) => {
+  it('has three requests on their way at once when a long recording comes in one go, and keeps its order', async () => {
+    const { live, requests, hear } = await dictate()
+    await hear(...Array.from({ length: 5 }, () => [speech(11), silence(0.5)]).flat())
+    const { text } = live.finish()
+    await hear()
+    expect(requests).toHaveLength(3)
+    requests[1]!.answer('2.')
+    await vi.waitFor(() => expect(requests).toHaveLength(4))
+    requests[3]!.fail('Refused', { status: 400 })
+    await vi.waitFor(() => expect(requests).toHaveLength(5))
+    for (const at of [0, 2, 4]) requests[at]!.answer(`${at + 1}.`)
+    expect(await missing(text)).toMatchObject({ heard: '1. 2. 3. 5.' })
+  })
+
+  it('waits as long as the service says after "too many requests", with every piece, and loses none', async () => {
+    const { live, requests, hear } = await dictate()
+    await hear(...Array.from({ length: 5 }, () => [speech(11), silence(0.5)]).flat())
+    const { text } = live.finish()
+    await hear()
+    await onClock(async () => {
+      requests[1]!.fail('Too many', { status: 429, retryAfterMs: 40_000 })
+      requests[2]!.fail('Too many', { status: 429, retryAfterMs: 38_000 })
+      requests[0]!.answer('1.')
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(requests).toHaveLength(3)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(requests).toHaveLength(6)
+      requests.slice(3).forEach((request) => request.answer('Later.'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requests).toHaveLength(7)
+      requests[6]!.answer('Later.')
+      expect(await text).toBe('1. Later. Later. Later. Later.')
+    })
+  })
+
+  it('waits longer each time when the service does not say how long, well past the ten seconds of a failure', async () => {
+    const { requests, text } = await threePieces()
+    await onClock(async () => {
+      requests[0]!.answer('The first.')
+      requests[2]!.answer('The rest.')
+      const refuse = () => requests.at(-1) === requests[2] ? requests[1]!.fail('Too many', { status: 429 }) : requests.at(-1)!.fail('Too many', { status: 429 })
+      for (let second = 0; second < 60; second++) {
+        refuse()
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      // After 0.5, 1, 2, 4 and 8 seconds, then every ten.
+      expect(requests.length).toBeGreaterThanOrEqual(3 + 7)
+      expect(requests.length).toBeLessThanOrEqual(3 + 10)
+      await vi.advanceTimersByTimeAsync(10_000)
+      requests.at(-1)!.answer('The second.')
+      expect(await text).toBe('The first. The second. The rest.')
+    })
+  })
+
+  it.each([
+    ['No such key', { status: 401 }],
+    ['Request timeout: providers.transcribeAudio', undefined],
+    ['Too many today', { status: 429, retryAfterMs: 2 * 3_600_000 }],
+    ['No money left', { status: 429, reason: 'out_of_credit' }]
+  ])('does not send a piece again by itself after "%s"', async (message, details) => {
     const { requests, text } = await threePieces()
     requests[0]!.answer('The first.')
-    requests[1]!.fail(message)
+    requests[1]!.fail(message, details)
     requests[2]!.answer('The rest.')
     expect(await missing(text)).toMatchObject({ message, heard: 'The first. The rest.' })
     expect(requests).toHaveLength(3)

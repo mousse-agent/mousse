@@ -40,7 +40,6 @@ vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.o
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
 vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider: mocks.transcribeWithProvider }))
-vi.mock('../src/renderer/dictation/opusRecording', () => ({ encodeOpus: async (samples: Float32Array) => samples }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
@@ -260,7 +259,7 @@ it('waits on Send now for the microphone to let out the end of the turn, which t
   expect(mocks.transcribeWithProvider).not.toHaveBeenCalled()
   drained.resolve()
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true, requestId: expect.any(String) }))
-  expect(mocks.transcribeWithProvider).toHaveBeenCalledWith('openai', 'whisper-1', expect.anything())
+  expect(mocks.transcribeWithProvider).toHaveBeenCalledWith('openai', 'whisper-1', expect.anything(), 16_000)
   expect(mocks.transcribeWithProvider.mock.calls[0][2].length).toBeGreaterThan(5 * VAD_FRAME_SAMPLES)
 })
 

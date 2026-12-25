@@ -11,7 +11,6 @@ import { MEETING_CHUNK_SECONDS } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { validateRequest } from '../../src/mms/protocol/validators'
 import type { MousseAPI } from '../../src/preload'
-import { PROVIDER_STT_MAX_BYTES } from '../../src/shared/dictation'
 import { startMeetingRecorder, type MeetingRecorderSnapshot } from '../../src/renderer/meeting/meetingRecorder'
 import { systemAudioAvailability } from '../../src/renderer/meeting/systemAudio'
 import { ownedTemp } from '../support/tmp'
@@ -22,7 +21,7 @@ const electron = vi.hoisted(() => ({
 }))
 const speech = vi.hoisted(() => ({
   transcribe: vi.fn<(modelId: string, samples: Float32Array) => Promise<string>>(),
-  provider: vi.fn<(provider: string, model: string, audio: Blob) => Promise<string>>(),
+  provider: vi.fn<(provider: string, model: string, audio: Float32Array, sampleRate: number) => Promise<string>>(),
   capture: vi.fn(),
   open: vi.fn(),
   stop: vi.fn(),
@@ -485,7 +484,7 @@ it('holds the microphone through a cancelled resume until the pending stream clo
   expect(await api.speech.claimMicrophone('dictation')).toHaveProperty('token')
 })
 
-it('limits provider uploads to one short WAV at a time', async () => {
+it('limits provider uploads to one short piece at a time', async () => {
   const selection = { source: 'provider', providerId: 'provider', modelId: 'whisper-1' } as const
   const recorder = await startMeetingRecorder({ profileId, selection })
   const loud = new Float32Array(1024).fill(0.25)
@@ -495,9 +494,9 @@ it('limits provider uploads to one short WAV at a time', async () => {
   }
   await recorder.stop()
   expect(speech.provider.mock.calls.length).toBeGreaterThan(1)
-  for (const [, , audio] of speech.provider.mock.calls) {
-    expect(audio.type).toBe('audio/wav')
-    expect(audio.size).toBeLessThanOrEqual(PROVIDER_STT_MAX_BYTES)
+  for (const [, , audio, sampleRate] of speech.provider.mock.calls) {
+    expect(sampleRate).toBe(rate)
+    expect(audio.length).toBeLessThanOrEqual(MEETING_CHUNK_SECONDS * rate)
   }
   expect(speech.transcribe).not.toHaveBeenCalled()
 })

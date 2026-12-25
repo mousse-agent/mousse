@@ -1,18 +1,23 @@
-import { errorText, isRequestTimeout } from '../lib/errorText'
+import { isRequestTimeout } from '../lib/errorText'
+import { encodeWav } from '../speechRelay/audioEncoding'
 
-/** Transcribes a recording with a provider's speech-to-text model (the daemon makes the request). */
-export async function transcribeWithProvider(providerId: string, modelId: string, recording: Blob): Promise<string> {
-  const audio = new Uint8Array(await recording.arrayBuffer())
-  const { text } = await window.mousse.dictation.transcribeWithProvider({ providerId, modelId, audio, mimeType: recording.type })
+/**
+ * Transcribes a piece of sound with a provider's speech-to-text model (the daemon makes the request). It goes as WAV,
+ * the one format every service and every server of one's own takes: 32 kB a second at 16,000 samples.
+ */
+export async function transcribeWithProvider(providerId: string, modelId: string, samples: Float32Array, sampleRate: number): Promise<string> {
+  const { text } = await window.mousse.dictation.transcribeWithProvider({ providerId, modelId, audio: encodeWav(samples, sampleRate), mimeType: 'audio/wav' })
   return text
 }
 
 /**
- * Whether the same request may work a moment later: it did not arrive, or the service was busy or broke; not a refusal.
- * One without an answer in time may still be heard, and paid for.
+ * How a failed request may be sent again: null when that will not help, `tooMany` when the service takes no more for
+ * now, for `afterMs` when it says. One without an answer in time may still be heard, and paid for.
  */
-export function mayWorkNextTime(error: unknown): boolean {
-  if (isRequestTimeout(error)) return false
-  const status = Number(/\(HTTP (\d+)\)/.exec(errorText(error))?.[1])
-  return !status || status === 408 || status === 429 || status >= 500
+export function howAgain(error: unknown): { tooMany: boolean; afterMs?: number } | null {
+  if (isRequestTimeout(error)) return null
+  const { status, retryAfterMs, reason } = (error as { details?: { status?: number; retryAfterMs?: number; reason?: string } } | null)?.details ?? {}
+  if (status === 429) return reason ? null : { tooMany: true, afterMs: retryAfterMs }
+  // No status: the request did not arrive.
+  return status === undefined || status === 408 || status >= 500 ? { tooMany: false } : null
 }

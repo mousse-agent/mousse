@@ -5,8 +5,7 @@ import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChun
 import { agreedLength, type LiveWords } from './liveWords'
 import { localEngineState, transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
-import { encodeOpus } from './opusRecording'
-import { mayWorkNextTime, transcribeWithProvider } from './providerEngine'
+import { howAgain, transcribeWithProvider } from './providerEngine'
 import { startSpeechCheck } from './speechCheck'
 import { MissingSpeech } from './missingSpeech'
 
@@ -17,12 +16,21 @@ const PAUSE_SECONDS = 0.2
 /** A pause this long is worth one more pass when the last one did not hear the words before it. */
 const LONG_PAUSE_SECONDS = 1
 
-/** An online model hears pieces at this rate and of at most this length: one request carries at most 32 s (`encodeOpus`). */
+/** An online model hears pieces at this rate and of at most this length: longer ones cut fewer sentences, and show later. */
 const ONLINE = { sampleRate: 16_000, maxSegmentSeconds: 28 }
 
 /** A failed piece is sent again after this long, then after twice as long and so on, but not past the second time. */
 const TRY_AGAIN_MS = 500
 const TRY_AGAIN_FOR_MS = 10_000
+/**
+ * "Too many requests" is waited out, as long as the service says or in growing steps up to `STEP`. Past one `WAIT` or
+ * `FOR` in all, such as when the day's requests are used up, the person gets the other words and Retry.
+ */
+const TOO_MANY_STEP_MS = 10_000
+const TOO_MANY_WAIT_MS = 60_000
+const TOO_MANY_FOR_MS = 5 * 60_000
+/** Requests on their way at once for one recording: a long one can arrive in one go, from a phone or after a lost link. */
+const REQUESTS_AT_ONCE = 3
 
 /**
  * What hears the pieces. `ready` says whether passes over the open piece may run; an online model makes none, each would
@@ -35,8 +43,8 @@ interface PieceModel {
   transcribe(samples: Float32Array): Promise<string>
   /** Whether the recording holds speech between two of its samples; a piece without is not transcribed. */
   hasSpeech?(from: number, to: number): Promise<boolean>
-  /** Whether a piece that failed with `error` is worth sending again. */
-  mayWorkNextTime?(error: unknown): boolean
+  /** How a piece that failed with `error` may be sent again; without it, or null, it is not. */
+  howAgain?: typeof howAgain
   /** Gets the sound as it is recorded. */
   push?(samples: Float32Array): void
   ready(): boolean
@@ -52,9 +60,9 @@ function pieceModel(selection: DictationSelection, knownSpeech: boolean): PieceM
       ...ONLINE,
       label,
       push: (samples) => check?.push(samples),
-      transcribe: async (samples) => transcribeWithProvider(providerId, modelId, await encodeOpus(samples, ONLINE.sampleRate)),
+      transcribe: (samples) => transcribeWithProvider(providerId, modelId, samples, ONLINE.sampleRate),
       hasSpeech: check?.hasSpeech,
-      mayWorkNextTime,
+      howAgain,
       ready: () => false,
       atOnce: true,
       close: () => check?.close()
@@ -149,16 +157,44 @@ export async function startLiveTranscription(
     onWords?.(text ? { settled, open: text.slice(settled.length) } : null, turn === current)
   }
 
+  let placesFree = REQUESTS_AT_ONCE
+  const forPlace: Array<() => void> = []
+  /** The service takes no request before this. */
+  let closedUntil = 0
+  const until = (time: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, time - Date.now()))
+
   const transcribe = async (piece: Float32Array, dropped: () => boolean): Promise<string> => {
-    let failedAt: number | undefined
-    for (let wait = TRY_AGAIN_MS; ; wait *= 2) {
+    let failedAt = 0
+    let refusedAt = 0
+    let wait = TRY_AGAIN_MS
+    let step = TRY_AGAIN_MS
+    for (let nextAt = 0; ; ) {
+      if (nextAt > Date.now()) await until(nextAt)
+      if (placesFree > 0) placesFree--
+      else await new Promise<void>((resolve) => forPlace.push(resolve))
       try {
-        return await model.transcribe(piece)
+        while (closedUntil > Date.now() && !dropped()) await until(closedUntil)
+        return dropped() ? '' : await model.transcribe(piece)
       } catch (error) {
-        failedAt ??= Date.now()
-        if (!model.mayWorkNextTime?.(error) || Date.now() + wait - failedAt > TRY_AGAIN_FOR_MS) throw error
-        await new Promise((resolve) => setTimeout(resolve, wait))
-        if (dropped()) throw error
+        const again = model.howAgain?.(error)
+        const now = Date.now()
+        if (again?.tooMany) {
+          refusedAt ||= now
+          const pause = again.afterMs ?? step
+          if (pause > TOO_MANY_WAIT_MS || now + pause - refusedAt > TOO_MANY_FOR_MS) throw error
+          closedUntil = Math.max(closedUntil, now + pause)
+          step = Math.min(step * 2, TOO_MANY_STEP_MS)
+        } else {
+          failedAt ||= now
+          if (!again || now + wait - failedAt > TRY_AGAIN_FOR_MS) throw error
+          nextAt = now + wait
+          wait *= 2
+        }
+      } finally {
+        // Not before a refusal is noted above: the next one waits too.
+        const next = forPlace.shift()
+        if (next) next()
+        else placesFree++
       }
     }
   }

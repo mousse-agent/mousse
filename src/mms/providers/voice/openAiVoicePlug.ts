@@ -20,9 +20,18 @@ function recordingName(mimeType: string): string {
   return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
 }
 
+/** What a "too many requests" answer says of the next one: how long to wait, or that waiting won't help as the money is used up. */
+function limitOf(response: Response, text: string): { retryAfterMs?: number; reason?: string } {
+  if (/"(?:type|code)"\s*:\s*"\w*(?:quota|credit|spend)\w*"/.test(text)) return { reason: 'out_of_credit' }
+  const header = response.headers.get('retry-after')?.trim()
+  if (!header) return {}
+  const ms = Number.isNaN(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
+  return Number.isFinite(ms) ? { retryAfterMs: Math.max(0, Math.round(ms)) } : {}
+}
+
 /**
  * `POST {baseUrl}{path}`; an error answer throws with its status and the start of what it says, which the person sees
- * and which decides whether a recording is sent again (`mayWorkNextTime`). A redirect is refused: it would take the
+ * and which decide whether a recording is sent again (`howAgain`). A redirect is refused: it would take the
  * person's text or recording to an address they did not choose.
  */
 async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
@@ -37,7 +46,8 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
   const text = await response.text().catch(() => '')
   const said = /"message"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(text)?.[1] ?? text
   const snippet = said.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
-  throw knownAppError({ code: 'voice_provider_failed', message: `${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}` }, { category: 'unavailable', retryable: false })
+  const details = { status: response.status, ...(response.status === 429 ? limitOf(response, text) : {}) }
+  throw knownAppError({ code: 'voice_provider_failed', details, message: `${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}` }, { category: 'unavailable', retryable: false })
 }
 
 /**
