@@ -54,17 +54,6 @@
       "expiresAt": "2026-12-25T16:26:51.782Z"
     },
     {
-      "task": "desktop-warm-up-older-computer",
-      "session": "pc-edd4ed-f92ece",
-      "machine": "pc-edd4ed",
-      "branch": "desktop-warm-up-older-computer",
-      "paths": [
-        "src/renderer/speech/remoteSpeechClient.ts"
-      ],
-      "claimedAt": "2026-12-25T21:15:04.953Z",
-      "expiresAt": "2026-12-25T23:15:04.953Z"
-    },
-    {
       "task": "faster-bot-start",
       "session": "pc-0db3bc-85a672",
       "machine": "pc-0db3bc",
