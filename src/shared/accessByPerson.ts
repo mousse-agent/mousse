@@ -39,6 +39,7 @@ export interface ReaderMessages {
 /**
  * The live view `thread`. Its changes are `thread.message`, `thread.message-updated` and `thread.metadata`, and its
  * notices `subagents.updated` and `tasks.updated`, which say only that these are to be read again.
+ * A piece of a reply comes once it is finished; until then only `working` says that something goes on.
  */
 export interface ReaderThreadState extends ReaderMessages {
   kind: 'reader'

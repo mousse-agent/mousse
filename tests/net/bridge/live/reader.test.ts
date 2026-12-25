@@ -31,7 +31,7 @@ const NOW = Date.UTC(2026, 11, 25, 12)
 const at = (minutes: number): string => new Date(NOW + minutes * 60_000).toISOString()
 const SECRET = 'SECRET'
 /** The thread's own key, which its running turn may show the owner, and one saved for the whole computer. */
-const KEY = `${SECRET}-key-4242`
+const KEY = `${SECRET} horse battery 4242`
 const SAVED = `${SECRET}-saved-4242`
 const DEVICE = 'phone' as NodeId
 const LISTS: LiveSubject = { kind: 'lists' }
@@ -351,10 +351,20 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   })
   expect(quiet).toEqual([])
 
+  // A reply being written, up to its last letter: nothing of it, also to somebody who comes in the middle.
+  const writing = await s.step('a reply is being written', async () => {
+    const text = `Now it works with ${KEY}`
+    for (let end = 1; end <= text.length; end++) {
+      s.say('fix', message('m8', 1, { role: 'assistant', content: text.slice(0, end), streaming: true }))
+      if (end % 5 === 0) await s.settle()
+    }
+    expect(JSON.stringify([s.view.threadState('fix'), await s.view.search('works')])).not.toContain('m8')
+  })
+  expect(writing).toEqual([])
+
   const changes = await s.step('changes', async () => {
     s.change('notes', { name: 'Release notes 1.2', updatedAt: at(1) })
     s.works('fix', 'completed')
-    s.say('fix', message('m8', 1, { role: 'assistant', content: `Now it ${KEY.slice(0, -3)}`, streaming: true }))
     s.say('fix', message('m9', 1, { role: 'assistant', kind: 'thinking', content: `${SECRET} thought` }))
     await s.settle()
     s.say('fix', message('m8', 1, { role: 'assistant', content: `Now it works with ${KEY}.` }))
@@ -411,7 +421,7 @@ it('sends somebody with one of two projects nothing of the other, and only the f
   await expect(s.open(LISTS)).rejects.toMatchObject({ code: 'forbidden' })
 
   const text = JSON.stringify(s.sent)
-  expect(text).not.toMatch(/SECRET|other/)
+  expect(text).not.toMatch(/SECRET|horse|battery|other/)
   expect([...fieldsOf(s.sent.map((each) => each.data))].filter((field) => !FIELDS.has(field))).toEqual([])
   // The owner's own copy says what it said.
   expect(s.messages.fix!.find((row) => row.id === 'm3')!.content).toContain(KEY)

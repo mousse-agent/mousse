@@ -50,14 +50,18 @@ export type ReaderAttachmentSource =
   | { method: 'thread.handedFile'; params: { threadId: string; messageId: string; fileId: string } }
   | { applet: ReaderApplet }
 
-/** Whether the row is something a person typed or the agent answered. What Mousse notes on its own names other threads and bots. */
-export function isReadersMessage(message: ChatMessage): boolean {
+/**
+ * Whether the row is something a person typed or the agent answered. What Mousse notes on its own names other threads and
+ * bots. A reply counts once it is finished, piece by piece: half a secret can't be told from other text.
+ */
+function isReadersMessage(message: ChatMessage): boolean {
   if (message.role !== 'user' && message.role !== 'assistant') return false
   if (message.kind !== undefined && message.kind !== 'message' && message.kind !== 'plan_card') return false
   // Another agent's or a bot's, by who sent it, and by its first words where it was kept before that was.
   if (message.origin && !isPersonsReviewQuestion(message.content, message.origin)) return false
   if (message.role === 'user' && [AGENT_MESSAGE_PREFIX, BOT_MESSAGE_PREFIX].some((prefix) => message.content.trimStart().startsWith(prefix))) return false
   return !(
+    message.streaming ||
     message.hidden ||
     message.error ||
     message.subagentNotice ||
@@ -89,7 +93,7 @@ function promptOf(message: ChatMessage): { text: string; files: AttachedFileEntr
 }
 
 const appletsOf = (message: ChatMessage): AppletReference[] =>
-  message.role !== 'assistant' || message.streaming || message.incomplete
+  message.role !== 'assistant' || message.incomplete
     ? []
     : (message.presentationParts ?? []).flatMap((part) => (part.type === 'applet' ? [part.reference] : []))
 
@@ -132,14 +136,11 @@ function attachmentsOf(threadId: string, message: ChatMessage): Array<ReaderAtta
 
 /**
  * The message as a reader gets it, its secrets hidden by `mask`; undefined for one that isn't theirs to read, or that
- * says nothing (yet).
+ * says nothing.
  */
 export function readerMessage(threadId: string, message: ChatMessage, mask: SecretMasker): ReaderMessage | undefined {
   if (!isReadersMessage(message)) return undefined
-  const said =
-    message.role === 'user' ? promptOf(message).text : showChatOnly(redactAppletFences(message.content), { live: message.streaming === true })
-  // The word being written waits for its end: it may be the first part of a secret, which nothing knows it by yet.
-  const content = mask(message.streaming ? said.replace(/[\x21-\x7e]+$/, '') : said)
+  const content = mask(message.role === 'user' ? promptOf(message).text : showChatOnly(redactAppletFences(message.content)))
   const attachments = attachmentsOf(threadId, message).map(({ id, name, mime, size }): ReaderAttachment => ({ id, name: mask(name), mime, size }))
   if (!content && !attachments.length) return undefined
   return {

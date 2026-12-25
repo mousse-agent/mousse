@@ -4,8 +4,8 @@ import { NetError, type NodeId } from '../../../shared/net'
 import type { ChatMessage } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
-import { isReadersMessage, readerMessage, ReaderView, type ReaderServices } from '../../access/readerView'
-import { ForReader, type LiveSink, type LiveSource } from './LiveView'
+import { readerMessage, ReaderView, type ReaderServices } from '../../access/readerView'
+import type { LiveSink, type LiveSource } from './LiveView'
 
 /** Collects a burst into one look at what changed. */
 const SETTLE_MS = 40
@@ -172,25 +172,21 @@ class ReaderThreadSource implements LiveSource {
     let last = JSON.stringify(this.view.thread(threadId))
     const top = threads.getThread(threadId)?.lineage?.rootThreadId
     const listen = listening()
-    const mine = (heard: (payload: any) => void) => (payload: any): void => {
-      if (payload?.threadId === threadId) heard(payload)
-    }
-    const message = (type: string, value: ChatMessage): void => {
-      if (!isReadersMessage(value)) {
-        if (this.given.has(value.id)) this.restart(sink)
-        return
+    const only = (concerns: (payload: any) => boolean, heard: (payload: any) => void) => (payload: any): void => {
+      try {
+        if (concerns(payload)) heard(payload)
+      } catch (error) {
+        sink.fail(error)
       }
-      this.given.add(value.id)
-      // Written out when it is sent: a reply being written changes far more often than that.
-      const data = new ForReader(() => {
-        const shown = readerMessage(threadId, value, this.view.masker(threadId))
-        return shown && { threadId, message: shown }
-      })
-      sink.change(`message\n${value.id}`, type, data, {
-        inPlace: true,
-        text: type === 'thread.message-updated' && value.streaming === true,
-        weight: value.content.length
-      })
+    }
+    const mine = (heard: (payload: any) => void) => only((payload) => payload?.threadId === threadId, heard)
+    const message = (type: string, value: ChatMessage): void => {
+      if (value.streaming) return
+      const shown = readerMessage(threadId, value, this.view.masker(threadId))
+      if (shown) {
+        this.given.add(value.id)
+        sink.change(`message\n${value.id}`, type, { threadId, message: shown }, { inPlace: true, weight: shown.content.length })
+      } else if (this.given.has(value.id)) this.restart(sink)
     }
     for (const type of ['thread-message', 'thread-message-updated'])
       listen.on(orchestrator, [type], mine((event) => message(type.replace('-', '.'), event.message)))
@@ -200,20 +196,14 @@ class ReaderThreadSource implements LiveSource {
     }))
 
     const row = (): void => {
-      try {
-        const thread = this.view.thread(threadId)
-        const json = JSON.stringify(thread)
-        if (json === last) return
-        last = json
-        sink.change('metadata', 'thread.metadata', { thread })
-      } catch (error) {
-        sink.fail(error)
-      }
+      const thread = this.view.thread(threadId)
+      const json = JSON.stringify(thread)
+      if (json === last) return
+      last = json
+      sink.change('metadata', 'thread.metadata', { thread })
     }
     // It follows the one at the top of its family. A change that names no thread may be of any.
-    listen.on(threads, ['updated', 'list-changed'], (thread) => {
-      if (!thread?.id || thread.id === threadId || thread.id === top) row()
-    })
+    listen.on(threads, ['updated', 'list-changed'], only((thread) => !thread?.id || thread.id === threadId || thread.id === top, row))
     listen.on(threadRuntimes, ['activity'], mine(row))
 
     const again = (type: string): void => sink.notice(type, type, { threadId })
