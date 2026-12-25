@@ -192,10 +192,21 @@ export async function deleteRemoteSpeechModel(
 // Remote STT (Dictation)
 // ---------------------------------------------------------------------------------------------
 
-/** Gets the dictation model `node` runs for this computer ready. */
-export function warmRemoteDictation(node: string): void {
-  const model = modelAskedOf(node, 'dictation')?.model
-  void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }).catch(() => undefined)
+/**
+ * Gets the dictation model `node` runs for this computer ready, when that is safe there: on an older computer it could
+ * stop a dictation that is running with another model. That is asked every time, since the computer may have come back
+ * older. Only a help: with any doubt, or once another computer is chosen, nothing is sent, and the first words wait for
+ * the model.
+ */
+export async function warmRemoteDictation(node: string): Promise<void> {
+  try {
+    const { warmKeepsListening } = await fetchRemoteSpeechOptions(node, 'dictation')
+    if (warmKeepsListening !== true || currentSpeechPreferences().dictationNode !== node) return
+    const model = modelAskedOf(node, 'dictation')?.model
+    await remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) })
+  } catch {
+    // The dictation that follows says what is wrong.
+  }
 }
 
 const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code)

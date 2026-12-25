@@ -13,7 +13,7 @@ import { transcribeWithProvider } from './providerEngine'
 /** Gets the model ready while the person starts speaking, so the first words do not wait for it. */
 export function prepareToListen(route: DictationRoute): void {
   if (route.source === 'local') warmLocalEngine(route.modelId)
-  if (route.source === 'remote') warmRemoteDictation(route.node)
+  if (route.source === 'remote') void warmRemoteDictation(route.node)
 }
 
 /** Listens while the person speaks, and gives `onWords` all the words so far as they come; null when the model takes whole recordings only, or cannot start (`listen` then). */
