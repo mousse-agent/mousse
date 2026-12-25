@@ -206,6 +206,16 @@ describe('Settings → Devices of another computer', () => {
     expect(here.bots.filter((bot) => bot.on).map((bot) => bot.botId).sort()).toEqual([shared, kept].sort())
     expect(t.owner.net.runtime().audit.has(t.callerNode, 'devices.bots')).toBe(true)
     expect((await t.refused(write('devices.bots', { device, botIds: [shared, kept], revision: receipt.device!.bots!.revision }))).code).toBe('bot_not_found')
+
+    // Below Full control the gate refuses it, before the page's own rules are asked.
+    await level('work')
+    const reached = vi.spyOn(t.insideOwner.routes.devices, 'write')
+    const { access } = t.owner.net.runtime()
+    const gate = vi.spyOn(access, 'gate')
+    expect(JSON.stringify(await t.refused(write('devices.bots', { device, botIds: [], revision: receipt.device!.bots!.revision })))).toContain('full_control_needed')
+    expect(gate).toHaveBeenCalledWith(t.callerNode, 'routed.devices.bots', 'engine')
+    expect(reached).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
   }, 60_000)
 
   it('lets nothing in for a caller that lost Full control while the owner was letting that device in itself', async () => {
