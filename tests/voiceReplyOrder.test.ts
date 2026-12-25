@@ -128,7 +128,7 @@ beforeEach(async () => {
   useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
   useReadAloudStore.setState({ selection: { source: 'local', modelId: 'kitten-tts-nano' } as never, selectionProfileId: 'profile' })
   send.mockReset().mockResolvedValue(undefined)
-  session = new VoiceSession({ target: createThreadVoiceTarget('thread', send), settings: { processingCues: false } as never, onChange: () => {} })
+  session = new VoiceSession({ target: createThreadVoiceTarget(useAppStore, 'thread', send), settings: { processingCues: false } as never, onChange: () => {} })
   await session.start()
 })
 afterEach(() => {

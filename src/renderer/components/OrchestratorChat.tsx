@@ -52,8 +52,9 @@ import {
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../mms/protocol/types'
 import { attachedFilesIn, formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { QUEUE_DRAFT_MOVED_NOTICE, sameQueuedSend, useThreadQueue, type RecoveredQueueDraft } from '../hooks/useThreadQueue'
+import { useSendNewestNow } from '../hooks/useSendNewestNow'
 import { turnTakesSteer, withPendingSteers } from '../lib/pendingSteers'
-import { nextSteerableQueueItem, type SendingQueueItem } from '../lib/queuedContent'
+import type { SendingQueueItem } from '../lib/queuedContent'
 import { lostImagesLine, restoreQueuedDraft } from '../lib/queuedDraftRecovery'
 import { historyTokens as historyTokensOf } from '../lib/promptCache'
 import { cachedContextUsage, contextUsageKey, rememberContextUsage } from '../lib/threadContextUsage'
@@ -1995,6 +1996,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Activity is a separate push and may still describe the turn we just stopped.
   const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
   const composerWorking = turnBusy || activityWorking || subagentsRunning || reconnecting === activityKey
+  const { sendNewestNow, sentSteer } = useSendNewestNow({ queue, messages, turn: turnState, working: composerWorking || turnStoppable || stopping })
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
@@ -3110,8 +3112,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
   const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const closedRef = useRef(false)
+  useEffect(() => {
+    closedRef.current = false
+    return () => { closedRef.current = true }
+  }, [])
   const voiceChatSource = useMemo(() => {
     if (!voiceKey) return undefined
+    const voicePane = { getState: pane.getState, subscribe: pane.subscribe, closed: () => closedRef.current }
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once (voiceTarget.ts). Words that are not sent wait in the composer, once.
@@ -3151,7 +3159,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     })
     const threadId = voiceThreadId
     if (threadId && voiceKey === `thread:${threadId}`) {
-      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voicePane, threadId, send) }
     }
     return {
       key: voiceKey,
@@ -3164,7 +3172,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const active = pane.getState().activeThreadId
         const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
         voiceFollowRef.current = follow
-        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+        return createNewChatVoiceTarget(voicePane, () => follow.threadId, (text, options) =>
           send(text, options, (made) => { follow.threadId = made }))
       }
     }
@@ -3421,14 +3429,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
-              onSend={(skillMode, options) => void handleSend(skillMode, options)}
-              onSteerQueued={() => {
+              onSend={(skillMode, options) => {
+                if (options?.steer) sentSteer()
+                void handleSend(skillMode, options)
+              }}
+              onSendNewestNow={() => {
                 // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
-                const next = nextSteerableQueueItem(queue.items, queue.busyIds)
-                if (!next) return false
-                void queue.steer(next.id)
-                return true
+                return sendNewestNow()
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}

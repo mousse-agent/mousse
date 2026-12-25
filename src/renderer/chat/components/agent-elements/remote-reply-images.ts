@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { localImagePath } from "../../../../shared/replyImages";
-import { checkPicture, pictureUrl, resetRemotePictures, usePicture, type PictureStamp } from "../../../lib/remotePictures";
+import { checkPicture, lookAgain, pictureUrl, resetRemotePictures, usePicture, type PictureStamp } from "../../../lib/remotePictures";
 import type { PictureLoad } from "../../../lib/pictureLoad";
 
 /**
@@ -36,6 +36,7 @@ export function replyImageUrl(threadId: string, messageId: string, src: string):
 export function useReplyImage(threadId: string, messageId: string, src: string, near = true, inView = near): PictureLoad {
   const key = keyOf(threadId, messageId, src);
   const state = usePicture(key, reader(threadId, messageId, src), near);
+  useEffect(() => { lookAgain(key); }, [key]);
   useEffect(() => {
     // A picture not shown yet is being read, or waits for `near`: nothing to check.
     if (inView) checkPicture(key, check(threadId, messageId, src));
