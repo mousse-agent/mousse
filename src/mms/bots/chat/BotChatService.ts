@@ -917,8 +917,8 @@ export class BotChatService {
   }
 
   /** `bots.delete`: archived now, purged after 30 days. */
-  delete(botId: string): Promise<{ purgeAt: string }> {
-    return this.engine.remove(botId)
+  delete(botId: string, by: Starter): Promise<{ purgeAt: string }> {
+    return this.engine.remove(botId, by)
   }
 
   /**
@@ -1593,7 +1593,7 @@ export class BotChatService {
         const nodes = row.trigger.threadMessageNodes ?? (ownerNode ? [ownerNode] : [])
         if (!nodes.some((node) => lost(botId, node))) continue
         // stop cancels synchronously before it yields. Cancel every affected row before the first stop pumps the lane.
-        cancellations.push(this.engine.stop(row.id).then(() => {
+        cancellations.push(this.engine.stop(row.id, row.trigger.starter).then(() => {
           if (this.store.activation(row.id)?.status !== 'cancelled') return false
           this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: `bm_${row.id}_withdrawn` })
           return true
@@ -1604,16 +1604,16 @@ export class BotChatService {
   }
 
   /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
-  async chatStop(botId: string, activationId?: string, by?: Starter): Promise<Record<string, never>> {
+  async chatStop(botId: string, activationId: string | undefined, by: Starter): Promise<Record<string, never>> {
     await this.engine.stopChat(botId, activationId, by)
     return {}
   }
 
   /** `bots.chat.clear` (`/clear`): the chat's messages are deleted; memory and the journal stay. */
-  async chatClear(botId: string): Promise<Record<string, never>> {
+  async chatClear(botId: string, by: Starter): Promise<Record<string, never>> {
     // What still waits goes with the chat: closing its question must not start it.
     this.store.dropSpokenWaits(botId)
-    await this.engine.clearChat(botId)
+    await this.engine.clearChat(botId, by)
     return {}
   }
 
@@ -1621,22 +1621,22 @@ export class BotChatService {
    * `bots.memory.wipe` (`/forget`): every memory entry is forgotten, or with `keep: 'saved'` the chat, its history and
    * the run notes go and the owner's entries and the bot's notes stay.
    */
-  async memoryWipe(botId: string, keep?: 'saved'): Promise<{ forgotten: number }> {
+  async memoryWipe(botId: string, keep: 'saved' | undefined, by: Starter): Promise<{ forgotten: number }> {
     this.memoryFor(botId)
     if (keep === 'saved') this.store.dropSpokenWaits(botId)
-    return { forgotten: await this.engine.wipeMemory(botId, keep) }
+    return { forgotten: await this.engine.wipeMemory(botId, keep, by) }
   }
 
   /** `bots.reset` (`/reset`): a fresh start; the bot's name, look, permissions and models stay. */
-  async reset(botId: string): Promise<{ bot: BotSummary }> {
+  async reset(botId: string, by: Starter): Promise<{ bot: BotSummary }> {
     this.memoryFor(botId)
     this.store.dropSpokenWaits(botId)
-    await this.engine.resetBot(botId)
+    await this.engine.resetBot(botId, by)
     return { bot: this.summaryOf(botId) }
   }
 
   /** `bots.work.stop`: one piece of work (or a scheduled run) of the bot stops; the chat goes on. */
-  async workStop(botId: string, workId: string, by?: Starter): Promise<{ stopped: boolean }> {
+  async workStop(botId: string, workId: string, by: Starter): Promise<{ stopped: boolean }> {
     this.engine.definitionOf(botId)
     const result = await this.engine.stopWork(botId, workId, by)
     if (result === 'not_found') throw new BotEngineError('work_not_found', 'This bot has no such work.')
@@ -2371,8 +2371,8 @@ export class BotChatService {
   }
 
   /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */
-  transferPrepare(botId: string, transferId: string) {
-    return this.engine.transfer.prepare(botId, transferId)
+  transferPrepare(botId: string, transferId: string, by: Starter) {
+    return this.engine.transfer.prepare(botId, transferId, by)
   }
 
   /** Reads a bounded chunk of a prepared transfer bundle or file. */
@@ -2381,8 +2381,8 @@ export class BotChatService {
   }
 
   /** Finalizes a prepared transfer on this computer (`commit` retires the source bot; `abort` rolls back). */
-  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort') {
-    return this.engine.transfer.finalize(botId, transferId, action)
+  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort', by: Starter) {
+    return this.engine.transfer.finalize(botId, transferId, action, by)
   }
 
   /** Stages a chunk of an incoming transferred bot bundle or file. */

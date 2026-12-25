@@ -6003,6 +6003,12 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /** Stops the provider's background tasks that only runs `of` this kind started. One whose runs aren't all known goes on. */
+  stopProviderTasksOf(of: (runId: string) => boolean): void {
+    for (const [threadId, tasks] of this.providerTaskRuns)
+      for (const [taskId, { runs, known }] of tasks) if (known && runs.length && runs.every(of)) void this.stopProviderTask(threadId, taskId)
+  }
+
   /** Steer a specific run. Only the thread's active run receives the text; anything else is ignored. */
   async steerRun(runId: string, text: string, clientRequestId: string, threadId: string | undefined, actor: AgentSender | undefined, ceiling: PermissionMode | undefined, deviceLimit: PermissionMode | undefined, sender: TurnSender, spoken?: true): Promise<CommandResult> {
     const engine = this.runEngine

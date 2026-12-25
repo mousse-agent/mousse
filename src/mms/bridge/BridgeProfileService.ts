@@ -735,6 +735,7 @@ export class BridgeProfileService {
     })
     this.botRouter = new BotRouter({
       carried: (node, botId) => carrier.sent(node, botId),
+      sending: (...sent) => carrier.sending(...sent),
       client: this.router.client,
       registry: this.remoteBots,
       files: remoteBotFiles,
@@ -780,12 +781,11 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       receive: (input) => services.personalBots?.receiveOutboxItem(input),
-      // What it pulled is the work of the computer it is from.
       carrier: {
         isRoute: (node) => carrier.isRoute(node),
         follows: (...tag) => carrier.follows(...tag),
         carry: async (input) => {
-          const starter = readStarter(input.node)
+          const starter = await carrier.starterOf(input)
           return exit.refusal(starter) ? undefined : exit.forStarter(starter).carry(input)
         }
       },

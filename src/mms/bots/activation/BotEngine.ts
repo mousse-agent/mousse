@@ -1528,9 +1528,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       definitionOf: (botId) => this.definitionOf(botId),
       summaryOf: (botId) => this.service.get(botId).summary,
       ensureHome: (botId, name) => this.ensureHome(botId, name),
-      quiesceForTransfer: (botId) => this.quiesceForTransfer(botId),
+      quiesceForTransfer: (botId, by) => this.quiesceForTransfer(botId, by),
       restoreAfterTransferAbort: (botId, prior) => this.restoreAfterTransferAbort(botId, prior),
-      retireAfterTransfer: (botId) => this.retireAfterTransfer(botId),
+      retireAfterTransfer: (botId, by) => this.retireAfterTransfer(botId, by),
       purgeTombstoneForImport: (botId) => this.purgeTombstoneForImport(botId),
       discardImport: async (botId) => { this.store.markDeleted(botId); await this.purgeTombstoneForImport(botId) },
       notifyBotImported: (botId) => this.notifyBotImported(botId),
@@ -1793,7 +1793,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * grant is revoked and it leaves every list; its threads are archived (#681). Its chat, memory,
    * threads, schedules and files are kept 30 days, then `sweepDeleted` purges them.
    */
-  async remove(botId: string): Promise<{ purgeAt: string }> {
+  async remove(botId: string, by: Starter): Promise<{ purgeAt: string }> {
     const entry = this.entry(botId)
     if (isBuiltInBot(entry.published ?? entry.draft)) throw new BotEngineError('bot_built_in', 'A built-in bot cannot be deleted.')
     const live = this.store.db.transaction(() => {
@@ -1823,7 +1823,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Remove. Named now: the deleted bot's definition is no longer read.
     this.withdrawThreadMessages(botId, (entry.published ?? entry.draft).name)
     // Its runs end before its threads are archived; the stop is bounded, a hung provider stop included.
-    const quiet = await this.stopAndWait(live)
+    const quiet = await this.stopAndWait(live, by)
     // Scratch folders go only once nothing runs in them (the startup pass removes the rest).
     if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
     for (const activation of live) this.postScheduleCompleted(this.store.activation(activation.id) ?? activation)
@@ -1929,7 +1929,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Stops active runs, chat turns and watchers on `botId` and pauses schedules temporarily so a consistent
    * transfer snapshot can be exported. Returns the prior pause state so aborting restores it cleanly.
    */
-  async quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
+  async quiesceForTransfer(botId: string, by: Starter): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
     this.entry(botId)
     const before = this.store.registry(botId)
     const priorPausedReason = before?.pausedReason ?? null
@@ -1947,7 +1947,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!priorPausedReason) this.store.setPaused(botId, 'owner')
       return running
     })
-    await this.stopAndWait(live)
+    await this.stopAndWait(live, by)
     for (const row of live) {
       this.cleanup({ ...row, status: 'cancelled' })
       this.dropPack(row.id)
@@ -1976,7 +1976,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Removes schedules, reminders, grants, definition, files folder, device access, memory and `bots.db` rows so there
    * is no duplicate active bot and moving the bot back later has no id collision.
    */
-  async retireAfterTransfer(botId: string): Promise<void> {
+  async retireAfterTransfer(botId: string, by: Starter): Promise<void> {
     const entry = this.host.definitions.get(botId)
     const name = entry ? (entry.published ?? entry.draft).name : undefined
     const live = this.store.db.transaction(() => {
@@ -1998,7 +1998,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     this.changed({ botId })
     if (name) this.withdrawThreadMessages(botId, name)
-    const quiet = await this.stopAndWait(live)
+    const quiet = await this.stopAndWait(live, by)
     if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
     for (const row of live) this.dropPack(row.id)
     try { this.host.removeRuntimeTemp?.(this.filesFolder(botId)) } catch { /* left for the system */ }
@@ -2080,15 +2080,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Stops the activations' runs and waits until none is live, all within one deadline that also
-   * bounds the provider stops themselves (a stop that never settles included). True when quiet.
+   * bounds the provider stops themselves (a stop that never settles included). True when quiet. `by` ends them: what they
+   * have going on another computer is stopped there in that name.
    */
-  private async stopAndWait(rows: readonly BotActivationRow[], timeoutMs = this.host.quiesceTimeoutMs ?? 15_000): Promise<boolean> {
+  private async stopAndWait(rows: readonly BotActivationRow[], by: Starter, timeoutMs = this.host.quiesceTimeoutMs ?? 15_000): Promise<boolean> {
     if (!rows.length) return true
     const until = Date.now() + timeoutMs
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs) })
     const work = (async () => {
-      await Promise.all(rows.map((row) => this.stopRun(row)))
+      await Promise.all(rows.map((row) => this.stopRun(row, by)))
       await this.untilQuiet(rows, Math.max(0, until - Date.now()))
     })()
     await Promise.race([work, deadline])
@@ -2190,7 +2191,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     this.alone.prune(botId)
     // Work the new grant did not take over (all of it, unless it widens) ends now: it never goes on under another grant.
-    this.endUnderGrant(botId, 'grant_replaced', grant.digest)
+    this.endUnderGrant(botId, 'grant_replaced', 'local', grant.digest)
     this.changed({ botId })
     return { digest: grant.digest, approvedAt: grant.approvedAt }
   }
@@ -2249,7 +2250,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.entry(botId)
     const revoked = this.store.revoke(botId)
     this.alone.clear(botId)
-    this.endUnderGrant(botId, 'grant_revoked')
+    this.endUnderGrant(botId, 'grant_revoked', 'local')
     this.changed({ botId })
     return revoked
   }
@@ -2261,9 +2262,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * of what waited are withdrawn, so no card can bring it back and its chat slot is free, and its chat says why it stopped.
    * Every narrowing ends here: `approve` of a narrower grant, and About's Remove and Allow everything off (`narrowGrant`),
    * whose running turns go on (`runningGoesOn`; each of their calls is checked against the narrower grant), and a chat
-   * turn that ran on and reached its cards after such a narrowing (`waitsUnderActiveGrant`; `only` that one).
+   * turn that ran on and reached its cards after such a narrowing (`waitsUnderActiveGrant`; `only` that one). `by` is who
+   * ended it: the owner, whose the grant is, or for a turn that ends by itself its own starter.
    */
-  private endUnderGrant(botId: string, reason: string, keep?: string, options: { runningGoesOn?: boolean; only?: string } = {}): void {
+  private endUnderGrant(botId: string, reason: string, by: Starter, keep?: string, options: { runningGoesOn?: boolean; only?: string } = {}): void {
     const waited = (row: BotActivationRow) => row.status === 'waiting_grant' || row.status === 'blocked'
     const ended = this.store.db.transaction(() => {
       const rows = this.store.activationsIn(botId, options.runningGoesOn ? ['queued', 'waiting_grant', 'blocked'] : ['queued', 'running', 'waiting_grant', 'blocked'])
@@ -2275,7 +2277,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
     })
     for (const row of ended) {
-      if (row.status === 'running') void this.stopRun(row)
+      if (row.status === 'running') void this.stopRun(row, by)
       else if (waited(row)) {
         // What waited had posted what it had, with its card: the card now says it is no longer needed, and a line why.
         for (const ask of this.store.escalations({ activationId: row.id, status: 'withdrawn' })) this.republishAsk(ask.id)
@@ -2917,7 +2919,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** Stops an activation: a waiting one ends now, a running one once its run has stopped. `by`: who asked, when a person or another turn did. */
-  async stop(activationId: string, by?: Starter): Promise<BotActivationSummary> {
+  async stop(activationId: string, by: Starter): Promise<BotActivationSummary> {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (ENDED_ACTIVATION_STATUSES.has(row.status)) return this.activationSummary(row)
@@ -2943,7 +2945,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.activationSummary(this.store.activation(activationId)!)
   }
 
-  private async stopRun(row: BotActivationRow, by: Starter = row.trigger.starter): Promise<void> {
+  private async stopRun(row: BotActivationRow, by: Starter): Promise<void> {
     if (row.status !== 'running' || !row.threadId) return
     this.live.get(row.id)?.controller.abort(new Error('stopped'))
     const main = this.store.lastMainDispatch(row.id)
@@ -6833,7 +6835,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Asked under more than the bot has now: the dispatch ends, and the turn with it, its card withdrawn and its chat free.
       this.live.get(activationId)?.controller.abort(new BotWallAbort())
       const row = this.store.activation(activationId)
-      if (row) this.endUnderGrant(row.botId, 'grant_replaced', undefined, { only: activationId })
+      if (row) this.endUnderGrant(row.botId, 'grant_replaced', row.trigger.starter, undefined, { only: activationId })
       return { kind: 'ended' }
     }
     this.afterWall(activationId, raised)
@@ -8004,7 +8006,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
     }
     // After the caller's transaction (Remove forgets the switch-off in it): what still waits under the wider grant ends.
-    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', digest, { runningGoesOn: true }))
+    this.store.db.afterCommit(() => this.endUnderGrant(botId, 'grant_replaced', 'local', digest, { runningGoesOn: true }))
     this.changed({ botId })
   }
 
@@ -8285,7 +8287,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (next.status === 'waiting_grant') {
         // Asked under more than the bot has now (decided as it moved to its cards): its cards are withdrawn, and it ends.
-        if (!waits) return this.endUnderGrant(row.botId, 'grant_replaced', undefined, { only: row.id })
+        if (!waits) return this.endUnderGrant(row.botId, 'grant_replaced', row.trigger.starter, undefined, { only: row.id })
         this.changed({ botId: row.botId, activationId: row.id })
         try { for (const wall of openWalls) this.events.emit('escalation', this.escalationSummary(wall)) } catch { /* listeners never undo it */ }
         this.pumpLater(row.botId)
@@ -10713,7 +10715,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * with `thread_trashed`, its escalations close, and its dispatch and consults stop. Idempotent,
    * so the index projection runs it again after the move. Restoring never revives an activation.
    */
-  beforeTrash(threadIds: readonly string[], options: { retireContexts?: boolean } = {}): BotActivationRow[] {
+  beforeTrash(threadIds: readonly string[], by: Starter, options: { retireContexts?: boolean } = {}): BotActivationRow[] {
     // Ordinary threads never touch bots.db, so an unreadable bots.db never blocks their trash.
     const ours = threadIds.filter((threadId) => this.known.has(threadId) || this.roleOrHomeOf(threadId))
     if (!ours.length) return []
@@ -10736,7 +10738,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return rows
     })
     for (const row of ended) {
-      void this.stopRun(row)
+      void this.stopRun(row, by)
       this.cleanup({ ...row, status: 'cancelled' })
       this.changed({ botId: row.botId, activationId: row.id })
     }
@@ -10744,23 +10746,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return ended
   }
 
-  afterTrash(threadIds: readonly string[]): void {
-    this.beforeTrash(threadIds)
+  afterTrash(threadIds: readonly string[], by: Starter): void {
+    this.beforeTrash(threadIds, by)
   }
 
   /**
    * Before a thread goes to the trash: ends the activations it belongs to and waits until their
    * runs have stopped, so the trash's own idle check does not refuse it. Never throws.
    */
-  async quiesceForTrash(threadIds: readonly string[]): Promise<boolean> {
+  async quiesceForTrash(threadIds: readonly string[], by: Starter): Promise<boolean> {
     let ended: BotActivationRow[]
     try {
-      ended = this.beforeTrash(threadIds, { retireContexts: false })
+      ended = this.beforeTrash(threadIds, by, { retireContexts: false })
     } catch (error) {
       console.warn('bot activations could not be ended for the trash', { error: error instanceof Error ? error.message : String(error) })
       return true
     }
-    return this.stopAndWait(ended)
+    return this.stopAndWait(ended, by)
   }
 
   /**
@@ -10906,7 +10908,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** `BotExecutionPort.stopBotWork`: a Stop of the work's row in the thread tree stops the work as `work_stop` does. */
-  async stopBotWork(activationId: string, by?: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
+  async stopBotWork(activationId: string, by: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
     const row = this.store.activation(activationId)
     return row ? this.stopWork(row.botId, activationId, by) : 'not_found'
   }
@@ -11262,7 +11264,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Mousse stopped after the turn reached its cards under a grant no longer in place, before it was ended (or before
       // a narrowing ended it): decided now as when it reached them, so no stale card holds the chat.
       if (!this.waitsUnderActiveGrant(row)) {
-        this.endUnderGrant(row.botId, this.store.activeGrant(row.botId) ? 'grant_replaced' : 'grant_revoked', undefined, { only: row.id })
+        this.endUnderGrant(row.botId, this.store.activeGrant(row.botId) ? 'grant_replaced' : 'grant_revoked', row.trigger.starter, undefined, { only: row.id })
         return
       }
       if (this.store.escalations({ activationId: row.id, status: 'open' }).some((ask) => ask.mode === 'wall')) return
@@ -13773,7 +13775,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * the jobs it handed off; the notices that wait, the owner's side and the bot's work go on. A turn of another bot, of
    * work, or one that already ended changes nothing.
    */
-  async stopChat(botId: string, activationId?: string, by?: Starter): Promise<void> {
+  async stopChat(botId: string, activationId: string | undefined, by: Starter): Promise<void> {
     this.entry(botId)
     if (activationId !== undefined) {
       const row = this.store.activation(activationId)
@@ -13786,7 +13788,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  private async stopChatTurn(activationId: string, by?: Starter): Promise<void> {
+  private async stopChatTurn(activationId: string, by: Starter): Promise<void> {
     await this.stop(activationId, by)
     const after = this.store.activation(activationId)
     if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
@@ -13799,7 +13801,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * none starts in a freed slot meanwhile, and their runs are stopped (bounded). Scratch folders go once nothing runs in
    * them.
    */
-  private async endAll(rows: readonly BotActivationRow[], endReason: string, alsoInTx?: () => void): Promise<void> {
+  private async endAll(rows: readonly BotActivationRow[], endReason: string, by: Starter, alsoInTx?: () => void): Promise<void> {
     const ended = this.store.db.transaction(() => {
       const moved = rows.filter((row) => {
         if (!this.store.moveActivation(row.id, [row.status], 'cancelled', { endReason })) return false
@@ -13812,7 +13814,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const row of ended) {
       this.usageWaits.delete(row.id)
     }
-    const quiet = await this.stopAndWait(ended)
+    const quiet = await this.stopAndWait(ended, by)
     for (const row of ended) {
       if (quiet || row.status !== 'running') this.cleanup({ ...row, status: 'cancelled' })
       this.dropPack(row.id)
@@ -13836,15 +13838,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * ask and question is withdrawn, and every chat message is deleted. The journal and memory stay, so the bot still
    * remembers what was said. Other work goes on, and its report is posted into the cleared chat.
    */
-  async clearChat(botId: string): Promise<void> {
-    await this.clearChatBeforeResume(botId)
+  async clearChat(botId: string, by: Starter): Promise<void> {
+    await this.clearChatBeforeResume(botId, by)
     await this.pump(botId)
   }
 
-  private async clearChatBeforeResume(botId: string): Promise<void> {
+  private async clearChatBeforeResume(botId: string, by: Starter): Promise<void> {
     const ongoing = this.clearingChats.get(botId)
     if (ongoing) return ongoing
-    const clearing = Promise.resolve().then(() => this.clearChatRows(botId))
+    const clearing = Promise.resolve().then(() => this.clearChatRows(botId, by))
     this.clearingChats.set(botId, clearing)
     try {
       await clearing
@@ -13853,12 +13855,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  private async clearChatRows(botId: string): Promise<void> {
+  private async clearChatRows(botId: string, by: Starter): Promise<void> {
     this.entry(botId)
     const asking = new Set(this.store.openAsks(botId).map((ask) => ask.activationId))
     const waiting = this.store.laneActivations(botId, 'run', [...NOT_ENDED]).filter((row) =>
       row.status === 'waiting_grant' || (row.status === 'blocked' && (asking.has(row.id) || workWaitRule(row)?.waitsOnOwner(row, this.workWaitLookups))))
-    await this.endAll([...this.store.laneActivations(botId, 'chat', [...NOT_ENDED]), ...waiting], 'stopped', () => {
+    await this.endAll([...this.store.laneActivations(botId, 'chat', [...NOT_ENDED]), ...waiting], 'stopped', by, () => {
       this.store.withdrawAsks(botId)
       this.store.withdrawQuestions(botId)
       // A chat turn's held call outlived its turn: its card goes now, so nothing it holds is sent or holds back a request.
@@ -13884,7 +13886,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * journal, chat summary, search rows and run notes; the owner's entries and the bot's notes stay. The count of entries
    * that went.
    */
-  async wipeMemory(botId: string, keep?: 'saved'): Promise<number> {
+  async wipeMemory(botId: string, keep: 'saved' | undefined, by: Starter): Promise<number> {
     this.entry(botId)
     const memory = this.host.memory
     if (!memory) throw new BotEngineError('bots_unavailable', 'Bot memory is not available in this build.')
@@ -13899,7 +13901,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The answers of the owner's it relayed leave the threads they reached: their source, the history, is going.
     this.forgetAllRelayedAnswers(botId)
     // The chat turn is stopped first, so it copies nothing more into the history once it is gone.
-    await this.clearChatBeforeResume(botId)
+    await this.clearChatBeforeResume(botId, by)
     const removed = this.store.db.transaction(() => {
       const removed = memory.wipeHistory(botId)
       this.actions.forgetText(botId)
@@ -13917,12 +13919,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * leave the shared store, its chat is deleted, its memory goes, and the pause, failure count, stuck error and usage
    * limits are cleared as Resume clears them. Its name, look, permissions, model rows and custom slots stay.
    */
-  async resetBot(botId: string): Promise<void> {
+  async resetBot(botId: string, by: Starter): Promise<void> {
     this.entry(botId)
     // The answers of the owner's it relayed leave the threads they reached, and none not used yet can be used: their
     // source, the chat, is going. One a thread can't take now stays marked, and the next Forget, restore or start takes it.
     this.forgetAllRelayedAnswers(botId)
-    await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', () => {
+    await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', by, () => {
       this.store.withdrawAsks(botId)
       this.stopWatchersOf(botId)
       this.store.cancelReminders(botId)
@@ -15180,7 +15182,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** `work_stop` (and the work line's Stop): one run of this bot ends; the chat is never stopped this way. */
-  async stopWork(botId: string, workId: string, by?: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
+  async stopWork(botId: string, workId: string, by: Starter): Promise<'stopped' | 'ended' | 'not_found'> {
     // A background command is work too: its line in the chat stops it the same way.
     if (this.watchers.has(workId)) return this.stopWatcher(botId, workId) ? 'stopped' : 'not_found'
     const row = this.store.activation(workId)

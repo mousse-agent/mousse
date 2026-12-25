@@ -2114,7 +2114,7 @@ export class MmsProfileServices {
         // (PR 6 §4). A stale, refused or replayed trash never gets here. A stop that does not finish
         // within its deadline is reported busy and nothing moves; the activations it ended stay ended,
         // since their stop is already under way. Context threads are retired only after the move.
-        if (this.personalBots && !(await this.personalBots.quiesceForTrash(owned.map((task) => task.taskId))))
+        if (this.personalBots && !(await this.personalBots.quiesceForTrash(owned.map((task) => task.taskId), this.trashedBy.get(record.taskId) ?? 'unknown')))
           throw new ResourceLifecycleError('busy', 'Cannot trash thread: the bot working in it is still stopping')
         // The final proof, now that the bot's turns have ended: no turn, and every lease free. A
         // stopped bot turn lets go of its lease as it unwinds, so that is waited for briefly.
@@ -2151,7 +2151,7 @@ export class MmsProfileServices {
         }
         // A second, idempotent pass once the threads moved; restoring never revives an activation.
         if (!restoring) {
-          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
+          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId), this.trashedBy.get(record.taskId) ?? 'unknown') } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
       quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() })
@@ -2699,12 +2699,20 @@ export class MmsProfileServices {
     return this.threads.lifecycleStore.require(taskId)
   }
 
+  /** Who trashes a thread now, for the Stop of the bots' turns in it (`drain`); nobody once a restart finishes the move. */
+  private readonly trashedBy = new Map<string, Starter>()
+
   /** A move of the thread's folder into the trash (an older version's Trash, and the step of a delete). */
   async trashThread(taskId: string, operationId?: string, expectedGeneration?: number, by: Starter = 'unknown'): Promise<TaskLifecycleRecord> {
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
     // A trashed thread is not listed and cannot be written to, so its watch ends now, while its folder still resolves.
     this.pullRequestWatch.onEnded(taskId, 'trashed')
-    await this.lifecycle.trash({ taskId, operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId), expectedGeneration })
+    this.trashedBy.set(taskId, by)
+    try {
+      await this.lifecycle.trash({ taskId, operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId), expectedGeneration })
+    } finally {
+      this.trashedBy.delete(taskId)
+    }
     // What it launched on other computers is stopped there; nothing there is deleted.
     this.orchestrator.stopRemoteLaunches([taskId], 'deleted', by)
     return this.threads.lifecycleStore.require(taskId)

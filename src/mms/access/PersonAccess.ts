@@ -121,7 +121,20 @@ export class PersonAccess {
 
   /** Ends what somebody has going here that `change` leaves them no right to (`access/revokePerson.ts`). */
   async revokePerson(change: AccessChange): Promise<void> {
-    await this.parts?.revoke(change)
+    const keepTurns = change.keepTurns || (change.after?.level !== 'off' && change.nodes.some((node) => this.finishing.has(node)))
+    await this.parts?.revoke(keepTurns ? { ...change, keepTurns } : change)
+  }
+
+  private readonly finishing = new Set<NodeId>()
+
+  /** Saves a lower level for `nodes` whose running turns the person at this computer chose to let finish. */
+  async lettingFinish<T>(nodes: readonly NodeId[], save: () => Promise<T>): Promise<T> {
+    for (const node of nodes) this.finishing.add(node)
+    try {
+      return await save()
+    } finally {
+      for (const node of nodes) this.finishing.delete(node)
+    }
   }
 
   /** The same question, of something already open, or asked by this computer itself: nothing is logged. */

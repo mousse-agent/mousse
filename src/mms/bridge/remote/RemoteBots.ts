@@ -1936,7 +1936,7 @@ export function remoteBotMethods(options: {
       })
       return { bot: remoteBotSummary(bot) }
     }),
-    method('bots.delete', async (p, port) => port.delete(botId(p))),
+    method('bots.delete', async (p, port, context) => port.delete(botId(p), readStarter(context.caller.node))),
     // Runs on, as this computer offers it: its own entries and models. The bot lives here, so no other computer is offered.
     method('bots.model.get', async (p, port, context) => choicesFor(await port.modelGet(botId(p)), context.caller.node)),
     method('bots.model.choices', async (_p, port, context) => choicesFor(await port.modelChoices(), context.caller.node)),
@@ -1955,8 +1955,8 @@ export function remoteBotMethods(options: {
       return { bot: remoteBotSummary(bot) }
     }, first((p, port) => asked(() => port.customSlotCheck(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)))),
     // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
-    method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
-    method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
+    method('bots.chat.clear', async (p, port, context) => port.chatClear(botId(p), readStarter(context.caller.node))),
+    method('bots.memory.wipe', async (p, port, context) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined, readStarter(context.caller.node))),
     // The memory export from another device, into a new folder of the one it picked here. It names the files it wrote
     // by their place in that folder, never by their full paths here.
     // With `askId`, the export answers that memory export ask: it is claimed before anything is written, answered Allow
@@ -1973,7 +1973,7 @@ export function remoteBotMethods(options: {
       if (done && done.dir !== folder) throw new BotEngineError('ask_answered', 'This was already answered.')
       if (!done && port.askKind(botId(p), p.askId) !== 'export_memory') throw new NetError('bad_request', 'This ask is not a memory export.')
     })),
-    method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
+    method('bots.reset', async (p, port, context) => ({ bot: remoteBotSummary((await port.reset(botId(p), readStarter(context.caller.node))).bot) })),
     // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
     // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and
     // its limit then, the narrower); once the device no longer reaches the bot, they only read them. Its time, its
@@ -2065,9 +2065,9 @@ export function remoteBotMethods(options: {
       })
     ),
     // Moving a personal bot between computers (Full bot access on both computers).
-    method('bots.transfer.prepare', async (p, port) => {
+    method('bots.transfer.prepare', async (p, port, context) => {
       try {
-        return await port.transferPrepare(botId(p), p.transferId as string)
+        return await port.transferPrepare(botId(p), p.transferId as string, readStarter(context.caller.node))
       } catch (error) {
         refusal(error)
       }
@@ -2081,9 +2081,9 @@ export function remoteBotMethods(options: {
         offsetOf(p)
       )
     ),
-    method('bots.transfer.finalize', async (p, port) => {
+    method('bots.transfer.finalize', async (p, port, context) => {
       try {
-        return await port.transferFinalize(botId(p), p.transferId as string, p.action as 'commit' | 'abort')
+        return await port.transferFinalize(botId(p), p.transferId as string, p.action as 'commit' | 'abort', readStarter(context.caller.node))
       } catch (error) {
         refusal(error)
       }

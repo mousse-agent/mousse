@@ -276,6 +276,41 @@ describe('the starter decides', () => {
     expect(pc.mms.runEngine.listRuns(threadId).filter((run) => run.status === 'completed').map((run) => run.starter).sort()).toEqual(['local', sam, sam, sam, sam])
   }, 90_000)
 
+  it('no longer Full, Sam’s turns end too, with a bot’s schedules they made and what their turns left running', async () => {
+    const { orchestrator, scheduled } = pc.mms
+    const level = (fields: Record<string, unknown>) => pc.dispatch('bridge.policy', { node: sam, ...fields }, true)
+    const [theirs, mine, both] = ['Sam’s own', 'My own', 'Of both'].map(thread) as [string, string, string]
+    const [ends, stays] = [await open(theirs, sam), await open(mine, 'local')]
+    const ended = vi.fn(async () => 'stopped' as const)
+    ;(orchestrator as unknown as { harness: { stopBackgroundTask: unknown } }).harness.stopBackgroundTask = ended
+    const task = (id: string) => ({ id, kind: 'shell', description: id, stoppable: true }) as never
+    orchestrator.setProviderBackgroundTasks(theirs, [task('sam’s')])
+    orchestrator.setProviderBackgroundTasks(mine, [task('mine')])
+    // Nobody can say whose this one is.
+    await send(both, 'Wait.', sam).then(({ runId }) => vi.waitFor(() => { expect(held.has(runId!)).toBe(true); held.get(runId!)!() }, { timeout: 15_000 }))
+    await vi.waitFor(() => expect(TERMINAL).toContain(lastRun(both).status), { timeout: 15_000 })
+    orchestrator.setProviderBackgroundTasks(both, [task('whose')])
+    const { bot } = await pc.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Alpha', description: 'Helps.', clientRequestId: 'make-alpha' })
+    const [samJob, myJob] = ([sam, 'local'] as const).map((starter) =>
+      pc.mms.botSchedules!.add(bot.id, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look around.' }, 'owner', { starter }).jobId) as [string, string]
+
+    await level({ work: false })
+    held.get(ends)!()
+    await vi.waitFor(() => expect(status(ends)).toBe('interrupted'), { timeout: 15_000 })
+    expect(status(stays)).toBe('running')
+    expect([samJob, myJob].map((id) => scheduled.getJob(id)?.enabled)).toEqual([false, true])
+    expect(ended.mock.calls).toEqual([[theirs, 'sam’s']])
+
+    // Only the person at this computer lets one finish, when asked.
+    await level({ work: true })
+    const finishes = await open(theirs, sam)
+    const asked = await level({ work: false, running: 'ask' }).then(() => undefined, (error: { details: { runs: string } }) => error.details)
+    await level({ work: false, running: { then: 'finish', runs: asked!.runs } })
+    held.get(finishes)!()
+    await vi.waitFor(() => expect(status(finishes)).toBe('completed'), { timeout: 15_000 })
+    await level({ work: true })
+  }, 90_000)
+
   it('blocked, what Sam has going ends, and nobody else’s does', async () => {
     const shared = thread('Shared by both')
     const theirs = await open(shared, sam)

@@ -115,10 +115,13 @@ export async function setDevicePolicy(
     runs = runsBeyond(services, nodes, change)
     requireAnswer(services, runs, running, !fromComputer)
   }
-  const saved = services.netEngine.isEngine(node)
-    ? await services.netEngine.setPolicy(node, change, { check, also })
-    : await services.net.policyChecked(node, { ...change }, check)
-  // A block stops them itself (`revokePerson`).
+  const save = (): Promise<{ policy: BridgeNodePolicy }> =>
+    services.netEngine.isEngine(node)
+      ? services.netEngine.setPolicy(node, change, { check, also })
+      : services.net.policyChecked(node, { ...change }, check)
+  // Asked and not refused: what still runs beyond the new level was let finish, now or before.
+  const saved = running && !stops(running) ? await services.net.runtime().access.lettingFinish(nodes, save) : await save()
+  // A level below Full stops them itself (`revokePerson`); a narrower permission limit alone doesn't.
   if (stops(running) && !change.blocked) await services.orchestrator.stopRunsOf(nodes, runs)
   return saved
 }

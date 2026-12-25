@@ -1556,7 +1556,7 @@ un_time_limits). */
    * and when `stopSubtree` would not stop anything for this request: a Stop it already answered (its receipt) or one
    * naming a run that is not the thread's active run (an old turn of the work). The ordinary Stop then answers it.
    */
-  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter?: Starter } = {}): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
+  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter: Starter }): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
     const work = this.runningBotWork(threadId)
     if (!work) return null
     const key = request.clientRequestId ? (request.runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null

@@ -2449,6 +2449,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     // Credited to the turn that sent it, as `work_note` is, and noted once per request.
     const activationId = ctx.turn.bot!.activationId
     const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}) })
+    if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', 'Somebody else started this work, so the message was not added. Start a new piece of work for it, or tell them so.', { conflict: 'bot_work_other_starter' })
     if (outcome !== 'noted') throw new McpToolError('mousse_conflict', `The work did not take the message (${outcome}).`, { conflict: `bot_work_${outcome}` })
     return json({ threadId, work: 'noted' })
   }
