@@ -299,6 +299,10 @@ describe('the bot level of the calling device', () => {
       'bots.secrets.share': { botId: BOT, fields: [{ name: 'API_KEY' }], values: ['synthetic-value'], expiry: '1d', window: 'person' },
       'bots.secrets.list': { botId: BOT, window: 'person' },
       'bots.secrets.revoke': { botId: BOT, shareId: 'share-1', window: 'person' },
+      'bots.secrets.requests.list': { botId: BOT, window: 'person' },
+      'bots.secrets.requests.answer': { botId: BOT, requestId: 'req-1', value: 'synthetic-value', keep: 'day', window: 'person' },
+      'bots.secrets.requests.useSaved': { botId: BOT, requestId: 'req-1', window: 'person' },
+      'bots.secrets.requests.decline': { botId: BOT, requestId: 'req-1', window: 'person' },
       'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
       'bots.questions.skip': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000' },
       'bots.personal.pause': { botId: BOT },
@@ -351,7 +355,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.settings.undo', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get', 'bots.browser.tab']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.settings.undo', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.browser.get', 'bots.browser.tab']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

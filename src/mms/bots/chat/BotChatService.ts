@@ -28,7 +28,7 @@ import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { isGroupTurnKey, type BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotSecretAnswered, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
@@ -66,7 +66,8 @@ import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/P
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
 import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
-import { SecretRequestError } from '../../secrets/SecretRequests'
+import type { SecretRequestView } from '../../../shared/secretRequests'
+import { SecretRequestError, type SecretRequests } from '../../secrets/SecretRequests'
 import type { SecretShares } from '../../secrets/SecretShares'
 import { secretShareNote } from '../../secrets/secretShareNote'
 
@@ -715,6 +716,40 @@ export class BotChatService {
     try {
       return { share: shares.revoke(threadId, shareId) }
     } catch (error) {
+      throw secretRefusal(error)
+    }
+  }
+
+  /** The profile's open secret cards (`SecretRequests`), set with the store above. */
+  private secretRequests?: () => BotSecretRequestsPort
+
+  setSecretRequests(requests: () => BotSecretRequestsPort): void {
+    this.secretRequests = requests
+  }
+
+  /** The secrets the bot waits for (`bots.secrets.requests.list`): all kept with its chat thread, never a value. */
+  secretRequestsList(botId: string): { requests: SecretRequestView[] } {
+    const { threadId } = this.secretHome(botId)
+    return { requests: this.secretRequests?.().list(threadId) ?? [] }
+  }
+
+  /**
+   * A person's answer on one of those cards. What the card shows as a refusal comes back as one (another bot's request
+   * reads as ended); nothing returned or thrown holds the value.
+   */
+  secretRequestsAnswer(botId: string, requestId: string, answer: { value: unknown; keep: unknown } | 'use_saved' | 'decline'): BotSecretAnswered {
+    const { threadId } = this.secretHome(botId)
+    const requests = this.secretRequests?.()
+    if (!requests) throw new BotEngineError('secrets_unavailable', 'Secrets cannot be shared here.')
+    try {
+      if (answer === 'decline') {
+        requests.decline(threadId, requestId)
+        return { ok: true }
+      }
+      const { name } = answer === 'use_saved' ? requests.useSaved(threadId, requestId) : requests.answer(threadId, requestId, answer.value, answer.keep)
+      return { ok: true, name }
+    } catch (error) {
+      if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
       throw secretRefusal(error)
     }
   }
@@ -2357,6 +2392,8 @@ export class BotChatService {
 }
 
 /** A `/secform` refusal in words that never repeat what was typed; any other failure (a disk error) by kind only. */
+type BotSecretRequestsPort = Pick<SecretRequests, 'list' | 'answer' | 'useSaved' | 'decline'>
+
 function secretRefusal(error: unknown): BotEngineError {
   if (error instanceof BotEngineError) return error
   if (error instanceof SecretRequestError) return new BotEngineError(error.code === 'invalid' ? 'invalid_params' : 'share_gone', error.message)

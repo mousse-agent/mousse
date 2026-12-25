@@ -618,6 +618,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
+- When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
