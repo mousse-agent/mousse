@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - When somebody else's device dictates through your computer, the names on your own Speech list are no longer used for it or shown in its text.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
