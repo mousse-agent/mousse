@@ -21,7 +21,7 @@ this adapter.
 - Plus does not know a Group's name: only the Group's server tells it, to a device it let in. So once Plus listed a Group
   for this sign-in, MMS joins it with this device in the background (`ManagedHosted.joinListed`), with the same
   `groups.info` that opening it does. It marks nothing as read. The device then shows under **Your devices** in that Group.
-- They are joined one after another, each once for each time Plus lists the Groups. After a server that does not answer,
+- They are joined one after another, each once for each word from Plus. After a server that does not answer,
   the others wait until Plus says something or a window comes back a minute later. A Group made here, asked for by an
   invitation, or just left is never joined this way: another key could take the place of its own.
 - Until its name is read, or when this device is refused, a Group is called "Group from another device". The name the

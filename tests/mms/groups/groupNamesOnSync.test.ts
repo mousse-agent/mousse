@@ -39,6 +39,9 @@ function world(spaces = [A, B]) {
     hold: undefined as Promise<void> | undefined,
     gen: 1,
     enrollment: true,
+    // Plus's stream is not there, so MMS asks Plus itself each time a window lists the Groups.
+    asks: false,
+    seq: 0,
     requests: [] as Req[],
     keys: new Set<string>(),
     stored: [] as string[]
@@ -131,7 +134,10 @@ function world(spaces = [A, B]) {
   // As a window does: it reads its list again when it is told to.
   let reads = Promise.resolve()
   const told = vi.fn((reason: string) => {
-    if (reason === 'list') reads = reads.then(async () => void (await list().catch(() => undefined)))
+    if (reason === 'list') reads = reads.then(async () => {
+      if (w.asks) managed.requestSync()
+      await list().catch(() => undefined)
+    })
   })
   const groups = new GroupService('p', dir, told, () => new Child() as never, () => true, () => true)
   const managed = new ManagedHosted(path, transport as never, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
@@ -154,7 +160,7 @@ function world(spaces = [A, B]) {
     /** The Spaces a join was tried for, in order. */
     joins: () => w.requests.filter((r) => r.op === 'groups.info').map((r) => [A, B, C].find((s) => found(s) === r.input.groupId)),
     word: async () => {
-      await managed.sync()
+      managed.heardFromPlus({ live: true, seq: ++w.seq })
       await quiet()
     }
   })
@@ -220,6 +226,19 @@ it('asks no other server while one does not answer, and catches up when Plus say
   w.managed.requestSync()
   await w.quiet()
   expect(await w.list()).toEqual(['Design', 'Launch'])
+})
+
+it('does not ask over and over while a server is down and Plus can tell nothing', async () => {
+  const w = world()
+  w.asks = true
+  w.server.set(A, 'down')
+  w.server.set(B, 'refuses')
+  w.managed.requestSync()
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  expect(w.joins().length).toBeLessThanOrEqual(2)
+  w.told('list')
+  await w.quiet()
+  expect(w.joins().length).toBeLessThanOrEqual(2)
 })
 
 it('drops a name that comes in after another account signed in, and joins none of the Groups listed before', async () => {

@@ -167,7 +167,7 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 }
 /** What a Group is called while this device never read its name. The client makes one up from the Space's id. */
 export const UNREAD_GROUP_NAME = 'Group from another device'
-/** A window that comes back has a server that did not answer asked again only after this long. */
+/** Without a word from Plus, a Group that could not be joined is tried again when a window asks, this long after. */
 const JOIN_AGAIN_MS = 60_000
 const DISCOVERY_PAGE_LIMIT = 64
 const DISCOVERY_MAX_PAGES = 32
@@ -303,9 +303,12 @@ export class ManagedHosted {
   private active = new Set<string>()
   /** The Spaces left here that Plus may still list for a moment. */
   private readonly departed = new Set<string>()
-  /** The Spaces tried since Plus last listed them, and when a server did not answer: none is tried after that. */
+  /** The Spaces tried in this pass. Once a server did not answer (`stalled`), the others wait for the next one. */
   private readonly tried = new Set<string>()
-  private unansweredAt?: number
+  private stalled = false
+  private passAt = 0
+  /** Plus said something since the last pass. */
+  private passDue = false
   private joins = false
   private joinWords = 0
 
@@ -323,7 +326,7 @@ export class ManagedHosted {
    * Joins the listed Groups of this account's other devices, so that they show their names and channels unopened. Plus
    * does not know the names: only the Group's server tells them, to a device it let in. This is the read that opening
    * the Group does, and marks nothing as read. The client answers one request after another, so they go one by one, and
-   * a server that does not answer ends the turn. Each is tried once for each time Plus listed the Groups, never by time.
+   * a server that does not answer ends the pass. Each is tried once in a pass.
    */
   private async joinListed(): Promise<void> {
     if (this.joins) return
@@ -332,7 +335,7 @@ export class ManagedHosted {
     const current = () => !this.disposed && this.currentGen() === gen && this.transport.linked()
     let joined = false
     try {
-      while (current() && this.unansweredAt === undefined) {
+      while (current() && !this.stalled) {
         const keyed = this.keyed()
         const next = [...this.unjoined].find(
           ([space]) => keyed && !keyed.has(space) && this.active.has(space) && !this.departed.has(space) && !this.tried.has(space)
@@ -351,7 +354,7 @@ export class ManagedHosted {
           // The others go first the next time.
           if (this.unjoined.delete(space)) this.unjoined.set(space, groupId)
           this.tried.add(space)
-          if (words === this.joinWords) this.unansweredAt = Date.now()
+          if (words === this.joinWords) this.stalled = true
         }
       }
     } finally {
@@ -363,11 +366,17 @@ export class ManagedHosted {
     if (joined) this.child.relist()
   }
 
-  /** Something changed that can make a join work that did not. */
+  /**
+   * A new pass, when Plus said something or the last one is a while ago. Not at every sync: without the stream each
+   * list of a window has one, and a failed join has the windows list again.
+   */
   private joinAgain() {
-    this.joinWords++
-    this.unansweredAt = undefined
-    this.tried.clear()
+    if (this.passDue || Date.now() - this.passAt >= JOIN_AGAIN_MS) {
+      this.joinWords++
+      this.stalled = this.passDue = false
+      this.passAt = Date.now()
+      this.tried.clear()
+    }
     void this.joinListed()
   }
 
@@ -377,7 +386,8 @@ export class ManagedHosted {
     this.unjoined.clear()
     this.tried.clear()
     this.departed.clear()
-    this.unansweredAt = undefined
+    this.stalled = false
+    this.passAt = 0
   }
 
   /**
@@ -656,9 +666,11 @@ export class ManagedHosted {
     for (const wake of [...this.waiting]) wake()
     if (!live) return
     this.words++
+    this.passDue = true
     // One that is being made here may be able to go on now, or to open, also when no Group is new.
     const making = this.unfinished()
     void this.catchUp().then(() => {
+      if (this.passDue && !this.disposed) this.joinAgain()
       if (making && !this.disposed) this.child.relist()
     })
   }
@@ -724,7 +736,7 @@ export class ManagedHosted {
    */
   requestSync(): void {
     if (this.disposed || !this.transport.linked()) return
-    if (this.unansweredAt !== undefined && Date.now() - this.unansweredAt >= JOIN_AGAIN_MS) this.joinAgain()
+    if (this.stalled) this.joinAgain()
     if (this.live) return void this.catchUp()
     void this.sync().then(() => this.recheck())
   }
