@@ -142,8 +142,13 @@ async function replay(vector: Vector): Promise<void> {
     const channel = new Channel(stream)
     const received: EngineMessage[] = []
     const ended = vi.fn()
-    channel.onEnd(ended)
-    channel.onMessage((message) => received.push(message))
+    // Waits for what the channel says, however slow the computer is; the test's own limit ends a wait for nothing.
+    let said = (): void => undefined
+    const until = async (seen: () => boolean): Promise<void> => {
+      while (!seen()) await new Promise<void>((resolve) => { said = resolve })
+    }
+    channel.onEnd((...how) => { ended(...how); said() })
+    channel.onMessage((message) => { received.push(message); said() })
     let count = 0
     for (const step of vector.steps) {
       if ('send' in step) {
@@ -155,14 +160,16 @@ async function replay(vector: Vector): Promise<void> {
       else if ('notice' in step) sink.notice(step.notice.key, step.notice.type, step.notice.data)
       else {
         const index = count++
-        await vi.waitFor(() => expect(received[index]).toBeDefined())
+        await until(() => index < received.length || ended.mock.calls.length > 0)
+        expect(received[index]).toBeDefined()
         expect(received[index].header).toEqual(step.receive)
         expect(received[index].parts.map((part) => Buffer.from(part).toString('hex'))).toEqual(step.partsHex ?? [])
       }
     }
     const call = vector.steps.find((step) => 'send' in step && step.send.t === 'call')
     if (call && 'send' in call) {
-      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith(undefined))
+      await until(() => ended.mock.calls.length > 0)
+      expect(ended).toHaveBeenCalledExactlyOnceWith(undefined)
       expect(received).toHaveLength(count)
       const refused = vector.steps.some((step) => 'receive' in step && step.receive.t === 'error')
       const dispatchRefusal = vector.fixture?.botFace || (
