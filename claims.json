@@ -113,6 +113,19 @@
       "expiresAt": "2026-12-25T01:00:09.139Z"
     },
     {
+      "task": "reader-view",
+      "session": "pc-0db3bc-6342b3",
+      "machine": "pc-0db3bc",
+      "branch": "reader-view",
+      "paths": [
+        "src/mms/bridge/live",
+        "src/mms/data/localOnlyThreads.ts",
+        "src/shared/accessByPerson.ts"
+      ],
+      "claimedAt": "2026-12-25T14:36:40.168Z",
+      "expiresAt": "2026-12-25T16:36:40.168Z"
+    },
+    {
       "task": "remote-access-switch",
       "session": "pc-0db3bc-200f85",
       "machine": "pc-0db3bc",
