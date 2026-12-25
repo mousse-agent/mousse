@@ -280,7 +280,7 @@ export interface GuiIpcServices {
    */
   devDropTurnEnd?: boolean
   /** What each profile's window last showed, for the next launch to show before the service answers. */
-  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
+  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteAccount' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
 }
 
 let activeGuiMms: GuiMmsController | null = null
@@ -697,6 +697,7 @@ export function registerGuiIpc(
       if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
+      const askedFor = guiMms.getWindowBinding()?.profileId
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
       let value: unknown
       if (botSend?.spoken === true && typeof botSend.botId === 'string') {
@@ -705,6 +706,10 @@ export function registerGuiIpc(
       } else {
         value = await guiMms.request(method, params)
       }
+      // The profile button's account, for the next start. A window's first request binds it; one that changed profile
+      // while this was asked is not noted.
+      const answeredFor = guiMms.getWindowBinding()?.profileId
+      if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,
         value: method === 'chatReferences.resolve'
@@ -3129,8 +3134,12 @@ export function registerGuiIpc(
   const presentationBootstraps = new Map<string, Promise<void>>()
   registerHandler('threads:initialize', (event) => {
     if (isPillSender(event.sender.id)) throw new Error('The pill has its own thread view.')
-    const binding = guiMms.getWindowBindingForSender(event.sender.id)
-    if (!binding) throw new Error('Window MMS profile binding is unavailable')
+    if (!guiMms.getWindowBindingForSender(event.sender.id)) throw new Error('Window MMS profile binding is unavailable')
+    return guiMms.untilAnswered(() => initializeThreads(event))
+  })
+  const initializeThreads = async (event: Electron.IpcMainInvokeEvent): Promise<void> => {
+    // Asked again, the window may be on a new connection by now, with a binding of its own.
+    const binding = guiMms.getWindowBindingForSender(event.sender.id) ?? await guiMms.prepareWindow(event.sender)
     const key = `${event.sender.id}:${binding.profileId}:${binding.epoch}`
     const pending = presentationBootstraps.get(key)
     if (pending) return pending
@@ -3153,8 +3162,11 @@ export function registerGuiIpc(
       preferThreadId: warmStart?.lastActiveThread(binding.profileId) ?? undefined
     }).finally(() => presentationBootstraps.delete(key))
     presentationBootstraps.set(key, promise)
-    return promise
-  })
+    await promise
+    // A connection opened again meanwhile dropped what the old one was still sending: the window is filled from the new one.
+    const now = guiMms.getWindowBindingForSender(event.sender.id)
+    if (now?.profileId === binding.profileId && now.epoch !== binding.epoch && !event.sender.isDestroyed()) await initializeThreads(event)
+  }
 
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
@@ -4051,7 +4063,7 @@ export function registerGuiIpc(
   // binding. The renderer supplies only an id/slug; daemon admission resolves
   // the owned profile root and changes the sender's session epoch.
   registerHandler('profiles:list', async () => {
-    const listed = await guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list')
+    const listed = await guiMms.untilAnswered(() => guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list'))
     // The bound profile's name, colour and avatar, for the warm start's profile button.
     const bound = guiMms.getWindowBinding()?.profileId
     const profile = bound ? listed?.profiles?.find((entry) => entry?.id === bound) : undefined
@@ -4089,7 +4101,7 @@ export function registerGuiIpc(
     }
     inviteAsks.shown(id, profileId, invitation, shown)
   })
-  registerHandler('profiles:status', () => guiMms.request('profiles.status'))
+  registerHandler('profiles:status', () => guiMms.untilAnswered(() => guiMms.request('profiles.status')))
   registerHandler('profiles:bind', async ({ sender }, profile: string) => {
     const result = await guiMms.request('profiles.bind', { profile })
     if (!sender.isDestroyed()) sender.send('meetings:activeChanged')

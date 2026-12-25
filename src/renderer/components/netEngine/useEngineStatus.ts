@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { shownPlusAccount, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 
 /** Reads `netEngine.status` for this window's profile, again whenever the daemon says it changed. */
@@ -23,6 +23,8 @@ export function useEngineStatus(): {
         if (useAppStore.getState().profileId !== profile || revision <= applied.current) return
         applied.current = revision
         setStatus(value)
+        const account = shownPlusAccount(value)
+        if (account !== undefined && useAppStore.getState().profileReady) useAppStore.setState({ knownAccount: { profileId: profile, account } })
       })
       .catch(() => undefined)
   }, [])

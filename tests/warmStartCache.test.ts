@@ -7,7 +7,10 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WarmStartCache, type WarmStartFs } from '../src/main/warmStartCache'
+import { rowsAtStart, WarmStartCache, WARM_START_MAX_BYTES, type WarmStartFs } from '../src/main/warmStartCache'
+import type { NetEngineStatus } from '../src/shared/netEngine/local'
+import { nearestVisibleAncestor, rollUpActivities, visibleThreads } from '../src/shared/threadLineage'
+import type { Thread, ThreadActivitySnapshot } from '../src/shared/types'
 
 let dir: string
 let file: string
@@ -93,6 +96,7 @@ describe('the warm start file', () => {
   it('keeps the threads\' settled states and the projects\' icons, within their limits', async () => {
     const cache = new WarmStartCache(file, { fs, log })
     showWindow(cache)
+    cache.observe('prf_a', 'threads:updated', ['t1', 't2', 't3', 't4', 't5', 't6'].map(thread))
     // Done and Input are kept; Working, Waiting and Paused show nothing until the service says so.
     cache.observe('prf_a', 'threads:activity', { t1: 'completed', t2: 'processing', t3: 'awaiting_input', t4: 'waiting', t5: 'paused', t6: 'idle' })
     const icon = (n: number) => ({ dataUrl: `data:image/png;base64,${n}` })
@@ -214,12 +218,17 @@ describe('the warm start file', () => {
     expect(ids).toEqual(Array.from({ length: ids.length }, (_, index) => `m${60 - ids.length + index}`))
   })
 
-  it('never writes a thread list larger than its limit', async () => {
+  it('replaces an old list even when the new one is over its limit, with the threads used last', async () => {
+    await writeFile(file, JSON.stringify({ version: 1, lastProfileId: 'prf_a', profiles: [['prf_a', { threads: [thread('old')] }]] }), 'utf8')
     const cache = new WarmStartCache(file, { fs, log, maxBytes: 2_000 })
     cache.noteProfile('prf_a')
-    cache.observe('prf_a', 'threads:updated', Array.from({ length: 100 }, (_, index) => thread(`t${index}`)))
+    const rows = Array.from({ length: 100 }, (_, index) => ({ ...thread(`t${index}`), updatedAt: new Date(Date.UTC(2026, 10, 20, 0, index)).toISOString() }))
+    cache.observe('prf_a', 'threads:updated', rows)
     await cache.flush()
-    await expect(readFile(file, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(Buffer.byteLength(await readFile(file, 'utf8'))).toBeLessThanOrEqual(2_000)
+    const ids = (await new WarmStartCache(file, { fs, log }).view())!.threads.map((row) => row.id)
+    expect(ids.length).toBeGreaterThan(1)
+    expect(ids).toEqual(rows.slice(-ids.length).map((row) => row.id))
   })
 
   it('replaces the file whole: a write that fails leaves the last one readable and no partial file', async () => {
@@ -257,5 +266,108 @@ describe('the warm start file', () => {
     cache.observe('prf_a', 'threads:updated', [thread('t9')])
     await cache.flush()
     expect((await new WarmStartCache(file, { fs, log }).view())?.threads).toEqual([thread('t9')])
+  })
+})
+
+describe('the thread list it keeps', () => {
+  const version = (seq: number, epoch = 'e') => ({ epoch, seq, generation: 1 })
+  const row = (id: string, extra: Partial<Thread> = {}): Thread => ({ ...thread(id), order: 0, startedAt: '2026-11-20T00:00:00Z', ...extra })
+  const child = (id: string, parentThreadId: string, extra: Partial<Thread> = {}) =>
+    row(id, { lineage: { parentThreadId, rootThreadId: parentThreadId, relationship: 'subagent', depth: 1 } as unknown as Thread['lineage'], ...extra })
+  const reply = 'What the agent said last, as one clipped line of plain text that only an open thread or its link shows.'
+
+  /** A list as a busy profile has it: few listed threads among thousands of archived ones and subagents. */
+  const busy = (): Thread[] => [
+    ...Array.from({ length: 200 }, (_, index) => row(`listed-${index}`, { projectId: `p${index % 5}`, lastReply: reply, ...(index < 3 ? { pinnedAt: '2026-11-21T00:00:00Z' } : {}) })),
+    ...Array.from({ length: 1_000 }, (_, index) => row(`archived-${index}`, { projectId: 'p1', archivedAt: '2026-11-22T00:00:00Z', lastReply: reply, modelOverride: { llmProvider: 'claude-subscription', model: 'opus' } as Thread['modelOverride'] })),
+    ...Array.from({ length: 4_000 }, (_, index) => child(`sub-${index}`, index % 2 ? `archived-${index % 1_000}` : `listed-${index % 200}`, { lastReply: reply })),
+    row('hidden', { hidden: true })
+  ]
+
+  it('is written with thousands of threads: the listed ones as they were, in their order, and the archived ones counted', async () => {
+    const threads = busy()
+    // As it was sent, the list alone is over the file's limit.
+    expect(Buffer.byteLength(JSON.stringify(threads))).toBeGreaterThan(WARM_START_MAX_BYTES * 0.6)
+    const cache = new WarmStartCache(file, { fs, log })
+    cache.noteProfile('prf_a')
+    cache.observe('prf_a', 'threads:updated', { threads, version: version(1) })
+    await cache.flush()
+    expect(Buffer.byteLength(await readFile(file, 'utf8'))).toBeLessThan(400_000)
+
+    const saved = (await new WarmStartCache(file, { fs, log }).view())!.threads
+    const listed = visibleThreads(threads)
+    expect(visibleThreads(saved).map((entry) => entry.id)).toEqual(listed.map((entry) => entry.id))
+    expect(saved.filter((entry) => entry.archivedAt)).toHaveLength(1_000)
+    expect(saved.find((entry) => entry.id === 'listed-1')).toMatchObject({ name: 'Thread listed-1', projectId: 'p1', pinnedAt: '2026-11-21T00:00:00Z' })
+    expect(saved.find((entry) => entry.id === 'hidden')?.hidden).toBe(true)
+  })
+
+  it('shows each row as the whole list does: one whose subagent waits on the person, and the parent of an open subagent', () => {
+    const threads = [
+      row('a'), child('a1', 'a'), child('a2', 'a1'), child('quiet', 'a'),
+      row('b'), child('b1', 'b', { lastReply: reply }),
+      row('c'), child('c1', 'c', { openSecretRequests: 1 }),
+      row('linked', { lastReply: reply }), child('orphan', 'gone')
+    ]
+    const activity: ThreadActivitySnapshot = { a2: 'awaiting_input', b: 'completed', quiet: 'completed' }
+    const saved = rowsAtStart(threads, activity, new Set(['b1', 'linked']))
+    expect(visibleThreads(saved).map((entry) => entry.id)).toEqual(visibleThreads(threads).map((entry) => entry.id))
+    expect(rollUpActivities(saved, activity).a).toBe(rollUpActivities(threads, activity).a)
+    expect(nearestVisibleAncestor('b1', saved)).toBe('b')
+    expect(saved.map((entry) => entry.id)).toEqual(['a', 'a1', 'a2', 'b', 'b1', 'c', 'c1', 'linked', 'orphan'])
+    // The open thread's row, and one a message names, are whole.
+    expect(saved.find((entry) => entry.id === 'b1')?.lastReply).toBe(reply)
+    expect(saved.find((entry) => entry.id === 'linked')?.lastReply).toBe(reply)
+  })
+
+  it('follows single changes: a row, a removal and times that moved, never one older than the list', async () => {
+    const cache = new WarmStartCache(file, { fs, log })
+    cache.noteProfile('prf_a')
+    cache.observe('prf_a', 'threads:updated', { threads: [row('t1'), row('t2'), row('t3')], version: version(5) })
+    cache.observe('prf_a', 'threads:row', { thread: row('t1', { name: 'Older name' }), version: version(4) })
+    cache.observe('prf_a', 'threads:row', { thread: row('t2', { name: 'New name' }), version: version(6) })
+    cache.observe('prf_a', 'threads:row', { removed: 't3', version: version(7) })
+    cache.observe('prf_a', 'threads:row', { thread: row('t4'), version: version(8) })
+    // A list read before those changes, arriving after them.
+    cache.observe('prf_a', 'threads:updated', { threads: [row('t1'), row('t2'), row('t3')], version: version(5) })
+    cache.observe('prf_a', 'threads:touched', [{ id: 't1', updatedAt: '2026-11-25T00:00:00Z' }, { id: 't2', updatedAt: '2026-11-01T00:00:00Z' }])
+    await cache.flush()
+    const saved = (await new WarmStartCache(file, { fs, log }).view())!.threads
+    expect(saved.map((entry) => [entry.id, entry.name, entry.updatedAt])).toEqual([
+      ['t1', 'Thread t1', '2026-11-25T00:00:00Z'],
+      ['t2', 'New name', '2026-11-20T00:00:00Z'],
+      ['t4', 'Thread t4', '2026-11-20T00:00:00Z']
+    ])
+  })
+})
+
+describe('the account it keeps', () => {
+  const status = (extra: object) => ({ enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], ...extra }) as unknown as NetEngineStatus
+  const signedIn = status({ plus: { configured: true, state: 'connected', linkedAccount: 'ada@example.com', plan: 'active', profile: { username: 'ada.l', avatarUrl: 'https://plus.test/a.webp', revision: 3 } } })
+  const next = async () => (await new WarmStartCache(file, { fs, log }).view())?.account
+
+  it('is the name and picture, never the email, and stays while the service does not say', async () => {
+    const cache = new WarmStartCache(file, { fs, log })
+    showWindow(cache)
+    cache.noteAccount('prf_a', signedIn)
+    // The next service, still starting: networking not on yet, then its helper without a word on the account.
+    cache.noteAccount('prf_a', status({ on: false, helper: { state: 'off' } }))
+    cache.noteAccount('prf_a', status({ helper: { state: 'starting' } }))
+    await cache.flush()
+    expect(await next()).toEqual({ configured: true, state: 'connected', profile: { username: 'ada.l', avatarUrl: 'https://plus.test/a.webp', revision: 3 } })
+    expect(await readFile(file, 'utf8')).not.toContain('ada@example.com')
+  })
+
+  it('is gone at the next start for a person who signed out, whichever was read first: the file or the sign-out', async () => {
+    const first = new WarmStartCache(file, { fs, log })
+    showWindow(first)
+    first.noteAccount('prf_a', signedIn)
+    await first.flush()
+    const cache = new WarmStartCache(file, { fs, log })
+    void cache.load()
+    cache.noteAccount('prf_a', status({ plus: { configured: true, state: 'unlinked' } }))
+    await cache.flush()
+    expect(await next()).toBeNull()
+    expect(await readFile(file, 'utf8')).not.toContain('ada.l')
   })
 })

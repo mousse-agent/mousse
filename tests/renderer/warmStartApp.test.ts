@@ -194,6 +194,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
@@ -209,6 +210,31 @@ describe('the window before the service answers', () => {
     expect(chatText()).toContain('Writing the cache now')
     expect(callsNaming(WARM_PROFILE)).toEqual([])
     expect(calls.map((call) => call.method)).toContain('profiles.status')
+  })
+
+  it('shows the account it was signed in with from the first frame, and keeps it once bound', async () => {
+    stubBridge({ ...warmView, account: { configured: true, state: 'connected', profile: { username: 'ada.l', revision: 1 } } })
+    await launch()
+    const shown = () => host.querySelector('.profile-sidebar-trigger strong')?.textContent
+    expect(shown()).toBe('ada.l')
+    await bind(WARM_PROFILE)
+    expect(shown()).toBe('ada.l')
+  })
+
+  it('keeps two checkouts of a repository as one project while the service has not read them yet', async () => {
+    window.localStorage.setItem(`mousse-profile-${WARM_PROFILE}-workspace`, JSON.stringify({ threadsSidebarView: 'projects', lastThreadListView: 'projects' }))
+    const checkout = (id: string, name: string, order: number) => ({ id, name, path: `/code/${name}`, createdAt: T, order })
+    const listed = [checkout('p1', 'atlas', 0), checkout('p2', 'atlas-fix', 1)]
+    const repositoryOrigin = `origin_${'a'.repeat(64)}`
+    stubBridge({ ...warmView, projects: listed.map((project) => ({ ...project, repositoryOrigin })) as never })
+    await launch()
+    const names = () => ['atlas-fix', 'atlas'].filter((name) => [...host.querySelectorAll('[data-mousse="sidebar"] span')].some((span) => span.textContent === name))
+    expect(names()).toEqual(['atlas'])
+    await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages, projects: listed })
+    expect(names()).toEqual(['atlas'])
+    await act(async () => { listeners['projects.onUpdated']!([{ ...listed[0], repositoryOrigin }, { ...listed[1], repositoryOrigin: null }]) })
+    await settle()
+    expect(names()).toEqual(['atlas-fix', 'atlas'])
   })
 
   it('drops what it showed when the window is bound to another profile', async () => {
@@ -235,6 +261,52 @@ describe('the window before the service answers', () => {
     expect(JSON.stringify(sends()[0]!.args)).toContain('Also cover the quit')
     await settle(20)
     expect(sends()).toHaveLength(1)
+  })
+
+  describe('when connecting takes long', () => {
+    const LIMIT_MS = 30_000
+    const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+    const error = () => host.querySelector('[role="alert"]')?.textContent ?? ''
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }) })
+
+    it.each([['the saved view', warmView], ['the full page', null]])('says so at the limit in %s, then opens by itself', async (_where, view) => {
+      stubBridge(view)
+      await launch()
+      await pass(LIMIT_MS - 5_000)
+      expect(error()).toBe('')
+      await pass(5_000)
+      expect(error()).toContain('Could not connect to workspace')
+      expect(error()).toContain('Retry')
+      expect(calls.filter((call) => call.method === 'profiles.status')).toHaveLength(1)
+
+      await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
+      expect(error()).toBe('')
+      expect(useAppStore.getState().workspaceReady).toBe(true)
+      expect(chatText()).toContain('The cache is written and read at launch')
+    })
+
+    it('has one limit for the binding and the lists after it', async () => {
+      stubBridge(warmView)
+      await launch()
+      await pass(LIMIT_MS - 5_000)
+      await bind(WARM_PROFILE)
+      expect(error()).toBe('')
+      await pass(5_000)
+      expect(error()).toContain('Could not connect to workspace')
+    })
+
+    it('asks again by itself when the app connects after it had given up', async () => {
+      stubBridge(warmView)
+      await launch()
+      await act(async () => { profilesList.reject(new Error('gave up')) })
+      await settle()
+      expect(error()).toContain('Could not connect to workspace')
+      profilesList = deferred()
+      await act(async () => { listeners['app.onServiceConnectionChanged']!('ready') })
+      expect(error()).toBe('')
+      await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
+      expect(useAppStore.getState().workspaceReady).toBe(true)
+    })
   })
 
   describe('what is typed while it says Connecting', () => {

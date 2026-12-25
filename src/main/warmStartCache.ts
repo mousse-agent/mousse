@@ -1,7 +1,11 @@
 import { promises as fsp } from 'node:fs'
 import type { ProfilePublicDto } from '../shared/profiles/types'
 import type { ProjectIconImage } from '../shared/projectIcon'
-import type { ThreadActivitySnapshot, ThreadActivityState } from '../shared/types'
+import { shownPlusAccount, type NetEngineStatus, type ShownPlusAccount } from '../shared/netEngine/local'
+import { withHeldOrigins } from '../shared/projectGroups'
+import { isSubagentThread, remoteSubagentParentId, visibleThreads } from '../shared/threadLineage'
+import { isOlderThreadList, threadRowAction, withThreadRow } from '../shared/types'
+import type { Project, Thread, ThreadActivitySnapshot, ThreadActivityState, ThreadListVersion, ThreadRowPayload } from '../shared/types'
 import type { WarmStartAppInfo, WarmStartView } from '../shared/warmStart'
 
 /**
@@ -12,14 +16,14 @@ import type { WarmStartAppInfo, WarmStartView } from '../shared/warmStart'
  * Everything here is noted from what main already sends to a window; nothing asks the service. The file is read once
  * at startup and written in the background: a write waits for updates to settle (`WARM_START_WRITE_DELAY_MS`, at most
  * `WARM_START_MAX_WRITE_DELAY_MS` while they keep coming; a change to the threads' settled states at most
- * `WARM_START_WRITE_DELAY_MS`), goes to a temporary file that then replaces the old one, and is skipped rather than
- * grown past `WARM_START_MAX_BYTES`.
+ * `WARM_START_WRITE_DELAY_MS`) and goes to a temporary file that then replaces the old one. Of the thread list only
+ * what the sidebar draws at a start is kept (`rowsAtStart`), so the file stays small however many threads there are.
  */
 
 const FILE_VERSION = 1
 /** Messages kept of the open thread: enough to fill a window. */
 export const WARM_START_MAX_MESSAGES = 40
-/** The file never grows past this; messages, then other profiles, go first. */
+/** The file never grows past this; messages, then other profiles, then the threads used longest ago, go first. */
 export const WARM_START_MAX_BYTES = 2 * 1024 * 1024
 /** Profiles kept, the most recently shown first. */
 export const WARM_START_MAX_PROFILES = 4
@@ -35,8 +39,9 @@ const SETTLED: ReadonlySet<ThreadActivityState> = new Set(['completed', 'awaitin
 
 interface ProfileEntry {
   profile?: ProfilePublicDto
-  threads?: unknown[]
-  projects?: unknown[]
+  account?: ShownPlusAccount | null
+  threads?: Thread[]
+  projects?: Project[]
   activeThreadId?: string | null
   transcript?: { threadId: string; messages: Array<{ id?: unknown }> } | null
   activity?: ThreadActivitySnapshot
@@ -96,6 +101,69 @@ function rowsOf(data: unknown, key: 'threads' | 'projects'): unknown[] | undefin
   return undefined
 }
 
+/** What an archived thread's row is counted by in the Archived footer, which is closed at a start. */
+const ARCHIVED_FIELDS = ['id', 'name', 'projectId', 'createdAt', 'updatedAt', 'startedAt', 'archivedAt', 'order', 'node', 'startedByBot', 'answeredAs'] as const satisfies ReadonlyArray<keyof Thread>
+
+const archivedRow = (thread: Thread): Thread =>
+  Object.fromEntries(ARCHIVED_FIELDS.flatMap((field) => (thread[field] === undefined ? [] : [[field, thread[field]]]))) as unknown as Thread
+
+/** What only an open thread shows, or only the service reads. */
+const NOT_LISTED: ReadonlySet<string> = new Set(['lastReply', 'goal', 'workspaceBinding', 'permissionMode', 'settingsRevision', 'accessCeiling'] satisfies Array<keyof Thread>)
+
+const listedRow = (thread: Thread): Thread =>
+  Object.fromEntries(Object.entries(thread).filter(([field]) => !NOT_LISTED.has(field))) as unknown as Thread
+
+/**
+ * The rows of `threads` that the sidebar draws at a start, in the list's order: each listed thread, an archived one only
+ * as the Archived count needs it, and a subagent only while it waits on the person, since its parent's row then says so.
+ * `open` names the threads the conversation shows (the open one, and those its messages name): their rows are kept whole.
+ * Whatever is kept keeps its parents, which it lists under.
+ */
+export function rowsAtStart(threads: readonly Thread[], activity: ThreadActivitySnapshot, open: ReadonlySet<string>): Thread[] {
+  const listed = new Set(visibleThreads(threads).map((thread) => thread.id))
+  const whole = new Set<string>()
+  const byId = new Map(threads.map((thread) => [thread.id, thread]))
+  for (const thread of threads) {
+    const waits = isSubagentThread(thread) && (activity[thread.id] === 'awaiting_input' || Boolean(thread.openSecretRequests))
+    if (!waits && !open.has(thread.id)) continue
+    for (let kept: Thread | undefined = thread; kept && !whole.has(kept.id);) {
+      whole.add(kept.id)
+      kept = byId.get(kept.lineage?.parentThreadId ?? remoteSubagentParentId(kept, (id) => byId.has(id)) ?? '')
+    }
+  }
+  return threads.flatMap((thread) => {
+    if (whole.has(thread.id)) return [thread]
+    if (!listed.has(thread.id)) return []
+    return [thread.archivedAt ? archivedRow(thread) : listedRow(thread)]
+  })
+}
+
+/** The newer half of `rows`: the open thread and pinned ones first, then by last use, archived ones last. */
+function newerHalf(rows: readonly Thread[], activeThreadId: string | null | undefined): Thread[] {
+  const rank = (thread: Thread): number => (thread.id === activeThreadId ? 3 : thread.archivedAt ? 0 : thread.pinnedAt ? 2 : 1)
+  const kept = new Set([...rows]
+    .sort((a, b) => rank(b) - rank(a) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, Math.floor(rows.length / 2)))
+  return rows.filter((thread) => kept.has(thread))
+}
+
+/**
+ * An entry as the next start needs it: the rows it draws (`rowsAtStart`), and the settled states of those rows only.
+ * Every word of the kept messages that is a thread's id names a thread: its link or subagent card shows that thread's row.
+ */
+function atStart(entry: ProfileEntry): ProfileEntry {
+  if (!entry.threads) return entry
+  const open = new Set(JSON.stringify(entry.transcript?.messages ?? []).match(/[\w:-]+/g) ?? [])
+  if (entry.activeThreadId) open.add(entry.activeThreadId)
+  const activity = isRecord(entry.activity) ? entry.activity : {}
+  const threads = rowsAtStart(entry.threads, activity, open)
+  return {
+    ...entry,
+    threads,
+    ...(entry.activity ? { activity: Object.fromEntries(threads.flatMap((thread) => (activity[thread.id] ? [[thread.id, activity[thread.id]!]] : []))) } : {})
+  }
+}
+
 export class WarmStartCache {
   private readonly fs: WarmStartFs
   private readonly writeDelayMs: number
@@ -106,6 +174,8 @@ export class WarmStartCache {
   private readonly clearTimer: (handle: unknown) => void
   private readonly log: (message: string) => void
   private readonly entries = new Map<string, ProfileEntry>()
+  /** The version of the thread list each profile's entry holds, to put single rows in (`threads:row`). */
+  private readonly listVersions = new Map<string, ThreadListVersion | undefined>()
   /** Profiles forgotten before the file was read: the file's copy is not taken back. */
   private readonly forgotten = new Set<string>()
   private lastProfileId: string | null = null
@@ -155,15 +225,17 @@ export class WarmStartCache {
   async view(): Promise<WarmStartView | null> {
     await this.load()
     const profileId = this.lastProfileId
-    const entry = profileId ? this.entries.get(profileId) : undefined
-    if (!profileId || !entry?.threads) return null
+    const held = profileId ? this.entries.get(profileId) : undefined
+    if (!profileId || !held?.threads) return null
+    const entry = atStart(held)
     const activeThreadId = typeof entry.activeThreadId === 'string' ? entry.activeThreadId : null
     const transcript = entry.transcript && entry.transcript.threadId === activeThreadId ? entry.transcript.messages : []
     return {
       profileId,
       ...(entry.profile ? { profile: entry.profile } : {}),
-      threads: entry.threads as WarmStartView['threads'],
-      projects: (entry.projects ?? []) as WarmStartView['projects'],
+      ...(entry.account !== undefined ? { account: entry.account } : {}),
+      threads: entry.threads ?? [],
+      projects: entry.projects ?? [],
       activeThreadId,
       messages: transcript as WarmStartView['messages'],
       ...(isRecord(entry.activity) ? { activity: entry.activity } : {}),
@@ -184,6 +256,20 @@ export class WarmStartCache {
     // The most recently read are kept.
     if (ids.length > MAX_ICONS) for (const id of ids.slice(0, ids.length - MAX_ICONS)) delete icons[id]
     entry.projectIcons = icons
+    this.schedule()
+  }
+
+  /**
+   * What the service said of the account a window bound to `profileId` is signed in with (`netEngine.status`). While it
+   * does not know (its networking helper is starting), what is held stays.
+   */
+  noteAccount(profileId: string | undefined, status: unknown): void {
+    if (!profileId || this.forgotten.has(profileId) || !isRecord(status)) return
+    const account = shownPlusAccount(status as unknown as NetEngineStatus)
+    if (account === undefined) return
+    const entry = this.entry(profileId)
+    if (JSON.stringify(entry.account) === JSON.stringify(account)) return
+    entry.account = account
     this.schedule()
   }
 
@@ -223,14 +309,37 @@ export class WarmStartCache {
     switch (channel) {
       case 'threads:updated': {
         const rows = rowsOf(data, 'threads')
-        if (!rows) return
-        this.entry(profileId).threads = rows
+        const version = isRecord(data) ? data.version as ThreadListVersion | undefined : undefined
+        // A list read before a change the window already has is dropped, as the window drops it.
+        if (!rows || isOlderThreadList(version, this.listVersions.get(profileId))) return
+        this.entry(profileId).threads = rows as Thread[]
+        this.listVersions.set(profileId, version)
+        break
+      }
+      case 'threads:row': {
+        // One thread's change, as the window puts it in its list. A row of another list waits for that whole list.
+        const row = data as ThreadRowPayload
+        const threads = this.entries.get(profileId)?.threads
+        if (!threads || threadRowAction(row.version, this.listVersions.get(profileId)) !== 'apply') return
+        this.entry(profileId).threads = withThreadRow(threads, row)
+        this.listVersions.set(profileId, row.version)
+        break
+      }
+      case 'threads:touched': {
+        const threads = this.entries.get(profileId)?.threads
+        if (!threads || !Array.isArray(data)) return
+        const times = new Map((data as Array<{ id: string; updatedAt: string }>).map((touch) => [touch.id, touch.updatedAt]))
+        this.entry(profileId).threads = threads.map((thread) => {
+          const at = times.get(thread.id)
+          return at && Date.parse(at) > Date.parse(thread.updatedAt) ? { ...thread, updatedAt: at } : thread
+        })
         break
       }
       case 'projects:updated': {
         const rows = rowsOf(data, 'projects')
         if (!rows) return
-        this.entry(profileId).projects = rows
+        const entry = this.entry(profileId)
+        entry.projects = withHeldOrigins(rows as Project[], entry.projects)
         break
       }
       case 'threads:activity': {
@@ -347,7 +456,6 @@ export class WarmStartCache {
       // A write never replaces a file not read yet: what it held is merged in first.
       await this.load()
       const text = this.serialize()
-      if (text === null) return
       const temp = `${this.file}.${process.pid}.tmp`
       try {
         await this.fs.writeFile(temp, text, 'utf8')
@@ -366,10 +474,10 @@ export class WarmStartCache {
     return this.writing
   }
 
-  /** The file's text within `maxBytes`, or null when even the last profile's lists do not fit. */
-  private serialize(): string | null {
+  /** The file's text within `maxBytes`. Always something: a file left as it was would show an old list at every start. */
+  private serialize(): string {
     const ordered = [...this.entries].sort(([a], [b]) => (a === this.lastProfileId ? -1 : b === this.lastProfileId ? 1 : 0))
-    let profiles = ordered.slice(0, WARM_START_MAX_PROFILES).map(([id, entry]) => [id, { ...entry }] as [string, ProfileEntry])
+    let profiles = ordered.slice(0, WARM_START_MAX_PROFILES).map(([id, entry]) => [id, atStart(entry)] as [string, ProfileEntry])
     const text = (): string => JSON.stringify({ version: FILE_VERSION, lastProfileId: this.lastProfileId, profiles } satisfies WarmStartFile)
     let out = text()
     // Too large: fewer messages first (halving), then fewer profiles, the least recent first.
@@ -385,9 +493,9 @@ export class WarmStartCache {
       profiles = profiles.slice(0, -1)
       out = text()
     }
-    if (Buffer.byteLength(out, 'utf8') > this.maxBytes) {
-      this.log('Warm start cache skipped: the thread list is larger than its limit')
-      return null
+    while (Buffer.byteLength(out, 'utf8') > this.maxBytes && profiles[0]?.[1].threads?.length) {
+      profiles = profiles.map(([id, entry]) => [id, { ...entry, threads: newerHalf(entry.threads ?? [], entry.activeThreadId) }])
+      out = text()
     }
     return out
   }
