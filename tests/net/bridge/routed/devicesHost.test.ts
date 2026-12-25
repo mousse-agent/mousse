@@ -12,6 +12,7 @@ import type { NodeId } from '../../../../src/shared/net'
 import type { BridgeNodePolicy } from '../../../../src/shared/net/local'
 import { accessPreset } from '../../../../src/shared/net/accessPresets'
 import { DevicesHost, type DevicesHostPorts } from '../../../../src/mms/bridge/routed/devicesHost'
+import type { BotsForDeviceSource } from '../../../../src/mms/bots/deviceMethods'
 import type { PeerRow } from '../../../../src/mms/bridge/peers'
 import type { NetEngineDevice, NetEngineStatus } from '../../../../src/shared/netEngine/local'
 
@@ -21,6 +22,8 @@ const PHONE = 'nod_phone' as NodeId
 const LAN = 'tcp://192.168.1.20:47100'
 const TAILNET = 'tcp://100.101.7.2:47100'
 const RELAY = 'relay://secret-relay.example:443'
+/** Bots of the target: which of them each device can use is `botsOf` in `setup`. */
+const [OURS, HIDDEN, THIRD] = ['1', '2', '3'].map((n) => `bot-${n.repeat(12)}`) as [string, string, string]
 const FULL: BridgeNodePolicy = { blocked: false, ...accessPreset('full').fields, bots: 'full' }
 
 /** A pairing, as the engine's status has it. */
@@ -49,6 +52,22 @@ function setup() {
   let gate: Promise<void> | undefined
   let reading: Promise<void> | undefined
   let siblings: NodeId[] = []
+  /** Per device, the bots it can use. */
+  const botsOf = new Map<string, Set<string>>([[CALLER, new Set([OURS, THIRD])], [LAPTOP, new Set([HIDDEN])]])
+  const bots: BotsForDeviceSource = {
+    devices: async () => [],
+    bots: () => [OURS, HIDDEN, THIRD].map((id) => ({ id, name: id === HIDDEN ? 'Secret bot' : 'Bot', look: { colour: 'teal', accessory: 'cap' } })),
+    access: {
+      get: (id) => ({ access: id === THIRD ? { mode: 'every_device' } : { mode: 'chosen', nodes: [] }, unreadable: false }),
+      settled: () => true,
+      setForDevice: (node, ids, on) => {
+        const has = botsOf.get(node) ?? new Set()
+        for (const id of ids) if (on.has(id)) has.add(id); else has.delete(id)
+        botsOf.set(node, has)
+      }
+    },
+    reach: () => ({ deviceReaches: (id, node) => !!botsOf.get(node)?.has(id), deviceBlocked: () => false, botsPicked: () => undefined })
+  }
   const saves: Array<{ device: NodeId; change: unknown }> = []
   const ports: DevicesHostPorts = {
     policy: { get: (node) => ({ node, ...policies.get(node)! }) as never, list: () => [] },
@@ -75,6 +94,7 @@ function setup() {
       return { finished: false }
     },
     setWorkOnThreads: () => undefined,
+    bots: () => bots,
     changed: () => undefined
   }
   let open!: () => void
@@ -82,6 +102,8 @@ function setup() {
     host: new DevicesHost(ports),
     policies,
     saves,
+    botsOf: (node: NodeId) => [...(botsOf.get(node) ?? [])].sort(),
+    giveBots: (node: NodeId, ids: string[]) => void botsOf.set(node, new Set(ids)),
     hold: () => (gate = new Promise<void>((resolve) => (open = resolve))),
     release: () => open(),
     holdReads: () => (reading = new Promise<void>((resolve) => (open = resolve))),
@@ -275,5 +297,58 @@ describe('Settings → Devices from another computer, on the target', () => {
     expect(devices.map((row) => [row.device, row.others])).toEqual([[LAPTOP, [again]], [CALLER, []]])
     await t.host.write(CALLER, 'devices.policy', { device: again, change: { terminal: false }, revision: devices[0]!.revision })
     expect(t.saves).toEqual([{ device: LAPTOP, change: { terminal: false } }])
+  })
+
+  it("tells Full control only of the bots it reaches itself, and leaves every other one as it was until all are turned off", async () => {
+    const t = setup()
+    const { bots } = await t.host.read(CALLER)
+    expect(bots?.map(({ botId, every }) => [botId, every])).toEqual([[OURS, undefined], [THIRD, true]])
+    const row = await laptopOf(t)
+    expect(row.bots?.on).toEqual([])
+    expect(JSON.stringify(await t.host.read(CALLER))).not.toMatch(new RegExp(`Secret bot|${HIDDEN}`))
+
+    const set = (botIds: string[], revision = row.bots!.revision) => t.host.write(CALLER, 'devices.bots', { device: LAPTOP, botIds, revision })
+    // One it can't see, named anyway, is answered as one that isn't there.
+    await expect(set([OURS, HIDDEN])).rejects.toMatchObject({ code: 'bot_not_found' })
+    await expect(set(['bot-999999999999'])).rejects.toMatchObject({ code: 'bot_not_found' })
+    expect(t.botsOf(LAPTOP)).toEqual([HIDDEN])
+    const { device } = await set([OURS])
+    expect(device?.bots?.on).toEqual([OURS])
+    expect(t.botsOf(LAPTOP)).toEqual([OURS, HIDDEN])
+    // Someone else changed them since they were read.
+    await expect(set([])).rejects.toMatchObject({ code: 'changed_there' })
+    const both = await set([OURS, THIRD], device!.bots!.revision)
+    const one = await set([THIRD], both.device!.bots!.revision)
+    expect(t.botsOf(LAPTOP)).toEqual([HIDDEN, THIRD])
+    // None is none: also not the one it was never told of, and still isn't.
+    const none = await set([], one.device!.bots!.revision)
+    expect(t.botsOf(LAPTOP)).toEqual([])
+    expect(JSON.stringify([both, one, none])).not.toMatch(new RegExp(`Secret bot|${HIDDEN}`))
+  })
+
+  it('sets no bots for someone who may only look, nor the bots of the computer that asks', async () => {
+    const t = setup()
+    const { devices } = await t.host.read(CALLER)
+    const own = devices.find((row) => row.caller)!
+    await expect(t.host.write(CALLER, 'devices.bots', { device: CALLER, botIds: [], revision: own.bots!.revision })).rejects.toMatchObject({ code: 'bad_request' })
+    expect(t.botsOf(CALLER)).toEqual([OURS, THIRD])
+    const row = await laptopOf(t)
+    // Lowered while the write waited its turn: nothing is saved.
+    t.holdReads()
+    const write = t.host.write(CALLER, 'devices.bots', { device: LAPTOP, botIds: [OURS], revision: row.bots!.revision })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    t.policies.set(CALLER, { ...FULL, ...accessPreset('work').fields })
+    t.release()
+    await expect(write).rejects.toMatchObject({ details: { reason: 'full_control_needed' } })
+    expect(t.botsOf(LAPTOP)).toEqual([HIDDEN])
+    const looking = await t.host.read(CALLER)
+    expect(looking.bots ?? looking.devices.find((each) => each.bots)).toBeUndefined()
+  })
+
+  it('moves the revision the lists carry when a device is given a bot', async () => {
+    const t = setup()
+    const before = await t.host.digest()
+    t.giveBots(LAPTOP, [HIDDEN, OURS])
+    expect(await t.host.digest()).not.toBe(before)
   })
 })
