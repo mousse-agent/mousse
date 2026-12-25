@@ -383,6 +383,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** A Group bot this computer answers for went online or offline. */
+    onGroupBotPresence: (cb: (change: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:bot-presence', handler)
+      return () => ipcRenderer.removeListener('groups:bot-presence', handler)
+    },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
