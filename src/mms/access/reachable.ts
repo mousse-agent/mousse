@@ -3,6 +3,7 @@ import type { LiveKind } from '../../shared/bridge/live'
 import { ROUTED_METHODS, ROUTED_TRANSPORT_METHODS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../shared/bridge/routed'
 import type { TunnelKind } from '../../shared/net/tunnel'
 import { PHONE_SPEECH_METHODS } from '../../shared/speechRelay'
+import { VOICE_LEARNING_REMOTE_METHODS } from '../../shared/voiceLearning'
 import { BRIDGE_REMOTE_METHODS } from '../bridge/remote/capabilities'
 
 /**
@@ -48,6 +49,7 @@ const BOTH = [
   'bridge.artifacts.open',
   'bridge.dispatch',
   ...Object.values(PHONE_SPEECH_METHODS),
+  ...Object.values(VOICE_LEARNING_REMOTE_METHODS),
   ...REMOTE_BOT_METHOD_NAMES,
   ...[...Object.keys(ROUTED_TRANSPORT_METHODS), ...Object.keys(ROUTED_METHODS)].map(routedNetMethod)
 ]
@@ -85,5 +87,11 @@ export const READS: ReadonlySet<string> = new Set([
 ])
 export const isReadCall = (method: string): method is ReadCall => (READ_ROWS as readonly string[]).includes(method)
 
-/** Changing people, their levels and whose a computer is: from one of the owner's own computers alone. */
-export const OWNER_ONLY: ReadonlySet<string> = new Set(['people.place', 'people.change', 'people.ends', 'people.remove'].map(routedNetMethod))
+/**
+ * From one of the owner's own computers or phones alone: changing people, their levels and whose a computer is, and Voice
+ * Learning, which sends what the owner said to a model.
+ */
+export const OWNER_ONLY: ReadonlySet<string> = new Set([
+  ...['people.place', 'people.change', 'people.ends', 'people.remove'].map(routedNetMethod),
+  ...Object.values(VOICE_LEARNING_REMOTE_METHODS)
+])

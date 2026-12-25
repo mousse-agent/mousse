@@ -125,6 +125,8 @@ export interface ListsState {
   groups?: string
   /** What waits for the reader, oldest first; beside the thread rows, which leave some threads out. */
   waiting?: WaitingMessage[]
+  /** Moves when Voice Learning's switch or model changes, so the reader asks for them again (`speech.learning`). */
+  voiceLearning?: string
 }
 
 /** One change of the lists: a thread's row (none: it left the lists), or one of the other parts, whole. */
@@ -136,6 +138,7 @@ export type ListsChange =
   | { type: 'lists.devices'; data: string | null }
   | { type: 'lists.groups'; data: string | null }
   | { type: 'lists.waiting'; data: WaitingMessage[] }
+  | { type: 'lists.voiceLearning'; data: string | null }
 
 /** The lists after `changes`. `held` is left as it is, and what did not change keeps its object. */
 export function applyLists(held: ListsState, changes: readonly LiveChange[]): ListsState {
@@ -165,6 +168,9 @@ export function applyLists(held: ListsState, changes: readonly LiveChange[]): Li
         break
       case 'lists.waiting':
         next.waiting = change.data
+        break
+      case 'lists.voiceLearning':
+        next.voiceLearning = change.data ?? undefined
         break
     }
   }

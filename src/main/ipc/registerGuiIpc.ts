@@ -40,6 +40,7 @@ import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
 import { PEOPLE_METHODS } from '../../shared/people'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
+import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
  * Does not take a MousseMainService / owner lease.
@@ -362,6 +363,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...PEOPLE_METHODS,
   'devices.read',
   ...BUG_REPORT_METHODS,
+  ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
   ...WORKFLOW_RUN_METHODS,

@@ -318,8 +318,8 @@ describe('what the gate decides', () => {
     return { access, refused, ask }
   }
 
-  it('lets the owner change people from their own computers, and nobody else, whatever their level', () => {
-    expect(OWNER_ONLY.size).toBe(4)
+  it('lets the owner change people and Voice Learning from their own computers, and nobody else, whatever their level', () => {
+    expect(OWNER_ONLY.size).toBe(6)
     for (const name of OWNER_ONLY) {
       expect(answers({ id: ME }).ask(name), name).toBe('open')
       expect(answers({}).ask(name), name).toBe('owner_only')

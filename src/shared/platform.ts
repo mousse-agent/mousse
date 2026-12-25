@@ -14,6 +14,7 @@ import type { SecretMethod } from './secretRequests'
 import type { ComputerUseMethod } from './computerUse'
 import type { SourceControlMethod } from './sourceControl'
 import type { BugReportMethod } from './bugReports'
+import type { VoiceLearningMethod } from './voiceLearning'
 import type { RolloutMethod } from './updateRollout'
 import type { PeopleMethod } from './people'
 
@@ -28,6 +29,7 @@ export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'group
   | ComputerUseMethod
   | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'
   | BugReportMethod
+  | VoiceLearningMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'
   | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive' | 'workflows.unarchive'
   | 'workflows.duplicate' | 'workflows.importBundle' | 'workflows.exportBundle'
