@@ -21,12 +21,6 @@ export const LOCAL_RUNTIME_LABELS: Readonly<Record<LocalRuntimeKind, string>> = 
 }
 
 /**
- * The window a model with no reported window is planned at (chat and titles). Agent turns need a real number first
- * (`Window unknown · Set`): Ollama's OpenAI endpoint silently cuts a longer prompt.
- */
-export const LOCAL_PLANNING_WINDOW = 4096
-
-/**
  * Tool calling, best evidence first: `passed` a round-trip check on this model; `failed` it; `reported` the server
  * says yes; `none` the server says no; `unknown` nothing said.
  */
@@ -34,7 +28,10 @@ export type LocalToolSupport = 'passed' | 'failed' | 'reported' | 'none' | 'unkn
 
 /** What Mousse knows of one model a local server lists, beside its pi-ai definition. */
 export interface LocalModelFacts {
-  /** The window the server runs the model at, when it said; absent: unknown (planned at {@link LOCAL_PLANNING_WINDOW}). */
+  /**
+   * The window the server runs the model at, when it said; absent: unknown. Agent turns need a real number first
+   * (`Window unknown · Set`): Ollama's OpenAI endpoint silently cuts a longer prompt.
+   */
   loadedWindow?: number
   /** The window the person set (`Window unknown · Set`); wins over the server's. */
   windowOverride?: number
@@ -56,6 +53,8 @@ export interface LocalModelFacts {
    * nothing about thinking is sent (the server's default applies).
    */
   reasoning?: LocalReasoning | false
+  /** The most tokens one reply may use, thinking included, when the server's list says. */
+  replyLimit?: number
 }
 
 /** The thinking levels a server offers for a model. */

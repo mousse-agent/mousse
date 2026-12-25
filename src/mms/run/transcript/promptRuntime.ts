@@ -52,6 +52,17 @@ export class CumulativeStream {
   }
 
   /**
+   * The source took back the end of its text: `content` is what is left, and what streams next follows it. A segment
+   * with nothing left closes empty (`complete` with no text), and the next opens another.
+   */
+  rewind(content: string): void {
+    this.offset = Math.min(this.offset, content.length)
+    this.update(content)
+    this.seen = content.length
+    if (!this.latest) this.break()
+  }
+
+  /**
    * The source put `sep` into its cumulative text at `atOffset` (a blank line between two replies, or
    * two summaries): a segment that opens there drops it. Recorded whether a segment is open or not.
    */

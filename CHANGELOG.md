@@ -35,6 +35,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot or agent browses beside your chat, the pages it opens no longer take the keyboard while you type.
 - In a bot chat, what you send while the bot works now shows below what it said before. Its words no longer stay at the bottom under your new messages.
 - Models on your own server (llama.cpp, Ollama, LM Studio) now offer the thinking levels the server itself gives them, or just Off and On. Long replies can use all the room the chat has left.
+- A model on your own server or an added API that thinks for long now has room left to answer. Before, thinking and answer together were often cut at 8,192 tokens.
+- When a model on your own server or an added API runs out of room before it finishes, the chat now says so. Before, it could just say "Done."
+- Models on Unsloth Studio now show the thinking levels the server offers.
 - An applet that fits itself to its width no longer shakes without end in the chat.
 - When Claude Code no longer has a chat's saved session, your message now goes on in a new one with the chat so far. Before, that message failed.
 - A long list of actions beside a thread now shows five at a time and scrolls, so the Nest below stays in view. Collapse the parts below it to see the whole list.
@@ -624,6 +627,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing the last tab of the side panel no longer leaves the conversation a little too wide for a moment before it settles beside Thread details.
 - A profile you just made now opens with a new chat of its own. Before, it said "Could not load workspace" until you clicked Retry.
 - With a bot's Sandbox on, Blocked, Public web and Direct now all work whichever provider the bot runs on, on Linux and macOS. Before, a bot on Antigravity could run no commands, and some choices did nothing on the others. When a command fails because the network is Blocked, the bot says it is your setting and where to change it.
+- Mousse now starts faster after an update or a restart when you have long bot chats.
 - When a bot asks for a key or a password, you can now give it from the phone or from Mousse on another computer too. Before, those showed only "Working…" and the bot waited.
 - Reading a Group channel on your phone no longer interrupts what you are typing in another one on your computer.
 
