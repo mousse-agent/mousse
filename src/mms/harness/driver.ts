@@ -143,6 +143,8 @@ export interface AuthReading {
   ownedByMousse?: boolean
   /** What the instance runs on (`InstanceSnapshot.auth.credential`), from what the driver already knows: never another check. */
   credential?: CredentialKind
+  /** A `subscription` sign-in that is no plan (`InstanceSnapshot.auth.billedByUse`). */
+  billedByUse?: true
 }
 
 export interface DriverContext {

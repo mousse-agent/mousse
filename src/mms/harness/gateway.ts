@@ -3133,7 +3133,8 @@ export class Harness implements HarnessGateway {
         canSignOut: Boolean(runtime.signOut) && (auth.state === 'signed_in' || auth.state === 'expired') && (this.ownsSignIn(record) || auth.ownedByMousse === true),
         ...(runtime.signIn && auth.canSignIn ? { canSignIn: true } : {}),
         ...(runtime.adoptApiKey ? { canTakeKey: true } : {}),
-        ...(auth.credential ? { credential: auth.credential } : {})
+        ...(auth.credential ? { credential: auth.credential } : {}),
+        ...(auth.billedByUse ? { billedByUse: true as const } : {})
       },
       ...(update ? { update } : {}),
       ...(rollback ? { rollback } : {}),

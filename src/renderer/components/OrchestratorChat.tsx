@@ -140,7 +140,7 @@ import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, o
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openAddProvider, openProvider, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
+import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast, useToastObstruction } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
@@ -2050,10 +2050,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   noAiRef.current = noAi
   const connectAi = () => {
     if (remoteNode) return openProvidersOf(remoteNode)
-    // An agent that only needs its sign-in is shown with it, rather than offered as another account.
-    const signedOut = providerSnapshots?.find((entry) => entry.enabled.effective && entry.install.state === 'installed' && describeStatus(entry).nextStep?.action === 'sign_in')
-    if (signedOut) openProvider(signedOut.instanceId)
-    else openAddProvider({ andReturn: true })
+    openConnectAi(providerSnapshots)
   }
   useEffect(() => {
     if (sidePanel || !workspaceReady || !selectionRead) return

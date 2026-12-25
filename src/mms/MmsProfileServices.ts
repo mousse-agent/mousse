@@ -1243,6 +1243,7 @@ export class MmsProfileServices {
       // By hand (#673): each ready entry's models that can hold a bot here, named by the entry, with their reasoning levels,
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
+      suggestedModel: () => botModels.suggested(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
       images: { options: () => botImages.options() },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
