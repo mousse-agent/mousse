@@ -64,6 +64,7 @@ import { DomainRpcError, type DomainConnectionContext } from '../../protocol/dom
 import { dispatchMethod, type HandlerContext } from '../../protocol/handlers'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import { CommandRejection } from '../../run/db/RunStoreError'
+import { PARENT_MESSAGE_OUTCOMES } from '../../run/ParentMessages'
 import { QueueConflictError, QueueValidationError } from '../../queue/ThreadMessageQueue'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { Clock, RpcContext, RpcDispatcher, RpcMethod } from '../../net/contracts'
@@ -778,8 +779,9 @@ export class OwnerRoutes {
         const message = this.options.services.orchestrator.parentMessages?.read(node, String(params.threadId), String(params.messageId))
         result = message ? { text: message.text } : null
       } else if (method === ROUTED_SETTLE_PARENT_MESSAGE_METHOD) {
-        if (params.outcome !== 'taken' && params.outcome !== 'gone') throw new DomainRpcError('invalid_params', 'outcome is taken or gone.')
-        this.options.services.orchestrator.parentMessages?.settle(node, String(params.threadId), String(params.messageId), params.outcome)
+        const outcome = PARENT_MESSAGE_OUTCOMES.find((each) => each === params.outcome)
+        if (!outcome) throw new DomainRpcError('invalid_params', `outcome is one of ${PARENT_MESSAGE_OUTCOMES.join(', ')}.`)
+        this.options.services.orchestrator.parentMessages?.settle(node, String(params.threadId), String(params.messageId), outcome)
         result = { ok: true }
       }
       // A thread's browser: its hold and input are the device's, bound to it, never to a window here.

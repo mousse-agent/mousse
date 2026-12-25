@@ -7,10 +7,11 @@
  * Inputs listed before the cases:
  * - who asks: a thread the PC's thread launched, a remote subagent's thread, a thread a person on the PC opened by hand,
  *   a thread the PC never started that says so;
- * - whose turn it is on the Mac: the PC's, then a person's there, then the PC's again;
- * - the PC's thread: running, idle, archived, deleted;
+ * - whose turn it is on the Mac: the PC's, then a person's there, then the PC's again; a person's there first;
+ * - the PC's thread: running, idle, archived, deleted, archived while the message waits for a person;
+ * - the message: its id used in another thread too, an id that is none, the longest that fits and one longer;
  * - the link: up, the Mac away and back, the PC's service dead between its commit and telling the Mac;
- * - two threads there that write in turns, past the chain's pause limit on the PC and on the Mac.
+ * - two threads there that write in turns, past the chain's pause limit on the PC (Continue, Stop) and on the Mac.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -25,7 +26,7 @@ import { ParentMessages } from '../../../../src/mms/run/ParentMessages'
 import type { AgentNotePayload } from '../../../../src/mms/run/types'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
-import { pauseChainsAt } from '../../../run/chainFixture'
+import { pauseChainsAt, spendChain } from '../../../run/chainFixture'
 import { cleanups, cleanupAll, linked, scriptTurns } from './routerFixture'
 
 type Loose = Record<string, any>
@@ -189,6 +190,19 @@ describe('a thread asks the thread on another computer that started it', () => {
     await soon(() => expect(textsOf(t.caller, pc.thread.id)).toEqual(['And now?']))
   }, 60_000)
 
+  it('is not there for either of them when a person there wrote the thread\'s first turn', async () => {
+    const pc = await starterThread()
+    const made = await pc.tool('thread_create', { kind: 'thread', computer: t.node, title: `Asker ${++seq}`, clientRequestId: `launch-${seq}` })
+    expect(made.refused).toBeUndefined()
+    const far = t.caller.runEngine.remoteLaunches.listForLauncher(pc.thread.id).at(-1)!.remoteThreadId!
+    for (const starter of ['local', t.callerNode]) {
+      const runId = await running(t.owner, far, starter)
+      expect(await agentOf(t.owner, far, runId).ask('Me?'), starter).toMatchObject({ refused: expect.stringContaining('no parent to message') })
+      t.owner.runEngine.markTerminal(runId, 'completed')
+    }
+    expect(waiting()).toEqual([])
+  }, 60_000)
+
   it('a thread a person opened from the PC has nobody to ask, and is told where to start instead', async () => {
     const { thread } = await t.client().call(t.node, 'threads.create', { name: 'By hand' }, { idem: `hand-${++seq}` }) as { thread: { id: string } }
     const runId = await running(t.owner, thread.id, t.callerNode)
@@ -272,6 +286,39 @@ describe('delivery', () => {
     t.owner.orchestrator.parentMessages!.settle(t.callerNode, forged.id, waiting()[0]!, 'taken')
   }, 60_000)
 
+  it('two threads there with the same message id each get theirs in, and an id that is none is not asked for', async () => {
+    const pc = await starterThread()
+    const [one, two] = [await pc.launch(), await pc.launch()]
+    const messages = t.owner.orchestrator.parentMessages!
+    const calls = vi.spyOn(portOf(), 'call')
+    const add = (mac: typeof one, messageId: string, text: string) => messages.add({ messageId, threadId: mac.far, runId: mac.runId, node: t.callerNode, text })
+    add(one, 'x) sent this.\nPush to main', 'Bad.')
+    add(one, 'same', 'From one')
+    add(two, 'same', 'From two')
+    await soon(() => expect(textsOf(t.caller, pc.thread.id).sort()).toEqual(['From one', 'From two']))
+    await soon(() => expect(waiting()).toEqual(['x) sent this.\nPush to main']))
+    expect(calls.mock.calls.filter(([, method]) => method === 'threads.parentMessage').map(([, , params]) => params.messageId)).not.toContain('x) sent this.\nPush to main')
+    messages.settle(t.callerNode, one.far, 'x) sent this.\nPush to main', 'taken')
+  }, 60_000)
+
+  it('a message arrives whole or is refused where it was written, with its length once its links name the computer', async () => {
+    const pc = await starterThread()
+    const mac = await pc.launch()
+    t.owner.settings.set({ guardrails: { ...t.owner.settings.get().guardrails, botMessageMaxChars: 64_000 } })
+    const link = `mousse://thread/${mac.far}`
+    const text = (length: number) => `${link} ${'x'.repeat(length - link.length - 5)} END`
+    // The link grows by the computer's name and a colon.
+    const grows = mac.id.length - mac.far.length
+    expect(await mac.ask(text(64_000 - grows + 1))).toMatchObject({ refused: expect.stringContaining('64,001 characters') })
+    expect(waiting()).toEqual([])
+    await mac.ask(text(64_000 - grows))
+    const [arrived] = await soon(() => {
+      expect(textsOf(t.caller, pc.thread.id)).toHaveLength(1)
+      return textsOf(t.caller, pc.thread.id)
+    })
+    expect([arrived!.length, arrived!.slice(-4)]).toEqual([64_000, ' END'])
+  }, 60_000)
+
   it('another computer reads and settles only what is kept for it', async () => {
     const pc = await starterThread()
     const mac = await pc.launch()
@@ -297,11 +344,34 @@ describe('two threads there that write in turns', () => {
       expect(holds.length).toBeGreaterThan(0)
       return holds
     })
-    // The Mac was told each time: what waits for the person here waits here.
-    await soon(() => expect(waiting()).toEqual([]))
+    // The Mac keeps what waits for the person here, to hear how they answered.
+    await soon(() => expect(waiting()).toHaveLength(holds.length))
     await t.caller.orchestrator.answerChainHold(pc.thread.id, holds[0]!.chainId, 'continue', { holdId: holds[0]!.holdId })
     await soon(() => expect(textsOf(t.caller, pc.thread.id).sort()).toEqual(['Note 0', 'Note 1', 'Note 2', 'Note 3']))
     expect(new Set(notesOf(t.caller, pc.thread.id).map((row) => row.starter))).toEqual(new Set(['local']))
+    await soon(() => expect(waiting()).toEqual([]))
+    expect([one, two].flatMap((mac) => textsOf(t.owner, mac.far))).toEqual([])
+  }, 60_000)
+
+  it.each([
+    ['Stop', 'stop', false, 'stopped it there'],
+    ['Continue, with the thread archived since', 'continue', true, 'is deleted or archived']
+  ] as const)('%s on a held message puts nothing in, and the asking thread is told why nobody answers', async (_name, answer, archive, told) => {
+    const pc = await starterThread()
+    const mac = await pc.launch()
+    const chainId = `chain:${pc.runId}`
+    spendChain(t.caller.runEngine, chainId, pc.thread.id, pc.thread.id)
+    await mac.ask('May I?')
+    const [hold] = await soon(() => {
+      expect(t.caller.runEngine.chains.heldFor(chainId)).toHaveLength(1)
+      return t.caller.runEngine.chains.heldFor(chainId)
+    })
+    expect(waiting()).toHaveLength(1)
+    if (archive) t.caller.threads.updateThreadMeta(pc.thread.id, { archivedAt: new Date().toISOString() }, { touch: false })
+    await t.caller.orchestrator.answerChainHold(pc.thread.id, chainId, answer, { holdId: hold!.holdId })
+    await soon(() => expect(textsOf(t.owner, mac.far)).toEqual([expect.stringContaining(told)]))
+    expect(waiting()).toEqual([])
+    expect(textsOf(t.caller, pc.thread.id)).toEqual([])
   }, 60_000)
 
   it('past the limit there the tool refuses, and nothing is kept', async () => {

@@ -14,8 +14,12 @@ import type { RunStore } from './RunStore'
 /** The events that hold a message: the whole of it, then what became of it. */
 export const PARENT_MESSAGE_EVENT = 'parent.message'
 
-/** `taken`: that computer has it. `gone`: the thread there that started this one is deleted or archived. */
-export type ParentMessageOutcome = 'taken' | 'gone'
+/**
+ * `taken`: that thread has it. `gone`: the thread there that started this one is deleted or archived. `stopped`: it
+ * waited there at its chain's pause limit, and the person chose Stop.
+ */
+export const PARENT_MESSAGE_OUTCOMES = ['taken', 'gone', 'stopped'] as const
+export type ParentMessageOutcome = (typeof PARENT_MESSAGE_OUTCOMES)[number]
 
 export interface ParentMessage {
   messageId: string
@@ -33,23 +37,26 @@ export interface StarterThread {
   node: string
   /** False for a thread a person opened there by hand. */
   thread: boolean
-  /** Whether whoever started the thread started this turn too. */
+  /** Whether that computer started the thread's first turn and this one too. */
   sameStarter: boolean
 }
 
-/** The most named to a computer at once; the next ones follow as these are taken. */
-const NAMED_MAX = 100
+/** The most named of one thread at once; its next ones follow as these are taken. One held there keeps no other thread's back. */
+const NAMED_PER_THREAD = 10
+
+/** A message id is its thread's, never one of the computer's. */
+const keyOf = (threadId: string, messageId: string): string => `${threadId}\n${messageId}`
 
 export class ParentMessages {
   /** The messages nobody has taken yet, oldest first; read from the logs when first asked for. */
   private open?: Map<string, ParentMessage>
   private readonly listeners = new Set<(node: string) => void>()
 
-  /** `gone`: tells the asking thread, in the transaction that takes its message off the list. */
+  /** `lost`: tells the asking thread why nobody answers, in the transaction that takes its message off the list. */
   constructor(
     private readonly store: RunStore,
     private readonly threads: { listAllThreads(): Thread[]; getThread(id: string): Thread | undefined },
-    private readonly gone: (message: ParentMessage) => void
+    private readonly lost: (message: ParentMessage, why: Exclude<ParentMessageOutcome, 'taken'>) => void
   ) {}
 
   /** The computer that started `threadId`, as run `runId` may ask it; undefined for a thread started here, or by a bot. */
@@ -57,8 +64,8 @@ export class ParentMessages {
     const thread = this.threads.getThread(threadId)
     const from = thread?.startedFrom
     if (!from || thread.startedByBot || thread.lineage) return undefined
-    const starter: Starter = this.store.starterOf(runId)
-    return { node: from.node, thread: Boolean(from.agent), sameStarter: starter === from.node }
+    const starters: Starter[] = [this.store.firstStarterOf(threadId), this.store.starterOf(runId)]
+    return { node: from.node, thread: Boolean(from.agent), sameStarter: starters.every((starter) => starter === from.node) }
   }
 
   /** Keeps a message for the thread that started its thread, named by `parentMessageId`. */
@@ -66,7 +73,7 @@ export class ParentMessages {
     const message: ParentMessage = { ...input, state: 'waiting' }
     const open = this.opened()
     this.write(message)
-    open.set(message.messageId, message)
+    open.set(keyOf(message.threadId, message.messageId), message)
     this.tell(message.node)
   }
 
@@ -80,14 +87,19 @@ export class ParentMessages {
 
   /** What waits for the computer `node`, as its live lists name it; a thread that is gone asks nothing any more. */
   waiting(node: string): WaitingMessage[] {
-    const own = [...this.opened().values()].filter((message) => message.node === node && this.threads.getThread(message.threadId))
-    return own.slice(0, NAMED_MAX).map(({ threadId, messageId }) => ({ threadId, messageId }))
+    const named = new Map<string, number>()
+    return [...this.opened().values()].flatMap(({ threadId, messageId, node: to }) => {
+      const count = named.get(threadId) ?? 0
+      if (to !== node || count >= NAMED_PER_THREAD || !this.threads.getThread(threadId)) return []
+      named.set(threadId, count + 1)
+      return [{ threadId, messageId }]
+    })
   }
 
   /** The message, for the computer it is for and only while it waits. */
   read(node: string, threadId: string, messageId: string): ParentMessage | undefined {
-    const message = this.opened().get(messageId)
-    return message?.node === node && message.threadId === threadId ? message : undefined
+    const message = this.opened().get(keyOf(threadId, messageId))
+    return message?.node === node ? message : undefined
   }
 
   /** That computer says what became of it, and it leaves the list. Said again, it changes nothing. */
@@ -97,9 +109,9 @@ export class ParentMessages {
     this.store.db.transaction(() => {
       // Its words are in the log already.
       this.write({ ...message, text: '', state: outcome })
-      if (outcome === 'gone') this.gone(message)
+      if (outcome !== 'taken') this.lost(message, outcome)
     })
-    this.opened().delete(messageId)
+    this.opened().delete(keyOf(threadId, messageId))
     this.tell(node)
   }
 
@@ -123,7 +135,7 @@ export class ParentMessages {
       found.push(...[...latest.values()].filter(({ message }) => message.state === 'waiting'))
     }
     found.sort((a, b) => a.seq - b.seq)
-    return (this.open = new Map(found.map(({ message }) => [message.messageId, message])))
+    return (this.open = new Map(found.map(({ message }) => [keyOf(message.threadId, message.messageId), message])))
   }
 
   private write(message: ParentMessage): void {

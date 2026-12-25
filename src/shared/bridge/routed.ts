@@ -110,7 +110,7 @@ export interface RoutedRow {
 
 /**
  * A message a thread there keeps for the thread on the calling computer that started it (`message_parent`): its words
- * while it waits, else null; and what became of it (`taken` or `gone`), which takes it off the caller's lists. Only the
+ * while it waits, else null; and what became of it (`taken`, `gone` or `stopped`), which takes it off the caller's lists. Only the
  * computer it is for is answered (`run/ParentMessages.ts`).
  */
 export const ROUTED_PARENT_MESSAGE_METHOD = 'threads.parentMessage'
