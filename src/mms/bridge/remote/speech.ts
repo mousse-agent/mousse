@@ -164,7 +164,8 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       return p
     case PHONE_SPEECH_METHODS.listen:
       exactKeys(p, ['upload', 'mimeType'], ['model', 'voice'])
-      namedModel(p)
+      // `voice` is not a reading voice here, as `namedModel` takes it.
+      if (Object.hasOwn(p, 'model')) selectionChoice(p.model)
       if (Object.hasOwn(p, 'voice') && p.voice !== true) bad()
       uploadId(p.upload)
       if (
@@ -229,7 +230,7 @@ async function handlePhoneSpeech(
     case PHONE_SPEECH_METHODS.listen:
       // Written with the owner's names, so asked again for all it is sent: the device can become somebody else's meanwhile.
       // Voice chat's names include what was learned from the owner's own voice, so only the owner's recording says it is one.
-      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...named(params), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
+      return relay.listen(node, params.upload as string, { mimeType: params.mimeType, ...(params.model !== undefined ? { model: params.model } : {}), ...(params.voice === true && options.from?.owner ? { voice: true } : {}) }, {
         ...options, ...(options.from?.owner ? { stillMay: () => isOwners(node) } : {})
       })
     case PHONE_SPEECH_METHODS.upload: {
