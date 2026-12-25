@@ -15,6 +15,7 @@ import {
   phoneLanAddresses
 } from '../../../src/mms/net/transports/phoneLan'
 import { newId } from '../../../src/shared/net'
+import { mine } from '../../access/people'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -45,6 +46,7 @@ async function fixture(hostAddresses: () => ReadonlySet<string>) {
   await vi.waitFor(() => expect(phone.net.session(computerNode).state()).toBe('open'), {
     timeout: 10_000
   })
+  mine(computer.net.runtime().people, phone.net.runtime().identity.self()!.node)
   return { computer, phone, computerNode }
 }
 

@@ -28,8 +28,6 @@ export interface EditorHelp {
   command?: { text: string; label: string }
   /** The one action; with `steps`, it follows them. */
   actions: EditorHelpAction[]
-  /** Show the action next to the `stepsLabel` link instead of after it (the steps are a side path, not the way on). */
-  stepsAlongside?: boolean
 }
 
 const retry: EditorHelpAction = { kind: 'retry', label: 'Retry' }

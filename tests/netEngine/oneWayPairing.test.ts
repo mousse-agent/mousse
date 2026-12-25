@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { give, personHere } from '../access/people'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
 import { stopsLettingIn } from './linkStateKit'
 import { readView } from './watchedView'
@@ -58,15 +58,6 @@ async function joinOneWay(owner: Computer, caller: Computer, approve?: (request:
   } finally {
     stop()
   }
-}
-
-/** The access `on` saved for `node`, if it saved one. */
-function policyOf(on: Computer, node: NodeId): Record<string, unknown> | undefined {
-  return (
-    on.mms.netEngine as unknown as { started: { rt: { policy: { list(): Array<Record<string, unknown>> } } } }
-  ).started.rt.policy
-    .list()
-    .find((policy) => policy.node === node)
 }
 
 /** `caller` opens `owner`'s Send link and types the code `owner` shows; `back` is Connect's "Also let". */
@@ -131,9 +122,9 @@ describe('pairing one way', () => {
       const client = caller.mms.netEngine.client(host)
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
       expect(device(owner, node)?.other).toBeUndefined()
-      // The phone descriptor leaves the saved Work policy intact.
-      const limit = () => owner.mms.net.runtime().policy.get(node)
-      expect(limit()).toMatchObject({ maxPermissionMode: 'accept_edits', terminal: false, editor: false, agentReach: 'launched' })
+      // What it says it is changes nothing of whose it is.
+      const { id } = personHere(owner, node)
+      expect(personHere(owner, node).level).toBe('full')
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
@@ -152,15 +143,17 @@ describe('pairing one way', () => {
       await eventually(() => expect(changes).toEqual(['access.changed']))
       owner.mms.botDeviceAccess.set(ids[0]!, { mode: 'this_computer' })
       await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed']))
-      await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'ask' }, true)
+      give(owner, node, 'off')
       await eventually(() => expect(changes).toEqual(['access.changed', 'access.changed', 'access.changed']))
       watch.end()
-      await expect(readView(client, { kind: 'bot', botId: ids[0] })).rejects.toMatchObject({ code: 'stream_unknown' })
-      // The saved limit still applies when the phone says hello after restart.
-      await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'accept_edits' }, true)
+      await expect(readView(client, { kind: 'bot', botId: ids[0] })).rejects.toMatchObject({ code: 'forbidden' })
+      // It is still that person's when the phone says hello after a restart.
+      give(owner, node, 'full')
+      const kim = personHere(owner, node)
+      expect(kim.id).not.toBe(id)
       await fabric.restartEngine(owner)
       await fabric.connect(caller, host)
-      expect(limit().maxPermissionMode).toBe('accept_edits')
+      expect(personHere(owner, node)).toEqual(kim)
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
       expect(owner.mms.botReach!.enrolledPhone!(node)).toBe(true)
       expect(owner.mms.botDeviceAccess.get(ids[0]!).access).toEqual({ mode: 'this_computer' })
@@ -219,34 +212,30 @@ describe('pairing one way', () => {
     }
   }, 60_000)
 
-  it('saves the level picked in Allow before the grant, under the id the row takes', async () => {
+  it('saves whose it is as said in Allow before the grant, under the id the row takes', async () => {
     const owner = await computer(fabric, 'level-owner'),
       caller = await computer(fabric, 'level-caller')
-    const view = accessPreset('view').fields
-    const policies = () =>
-      (
-        owner.mms.netEngine as unknown as { started: { rt: { policy: { list(): Array<Record<string, unknown>> } } } }
-      ).started.rt.policy.list()
-    // What the policy table held when the helper was told Yes.
-    let atAnswer: Array<Record<string, unknown>> | undefined
+    const kim = { name: 'Kim', level: 'read' } as const
+    // Whose each device was when the helper was told Yes.
+    let atAnswer: ReadonlyArray<{ name: string; level: string }> | undefined
     const request = owner.engine.request.bind(owner.engine)
     owner.engine.request = ((op: string, ...rest: unknown[]) => {
-      if (op === 'approval.answer') atAnswer = policies()
+      if (op === 'approval.answer') atAnswer = owner.mms.net.runtime().people.list()
       return (request as (...args: unknown[]) => Promise<Record<string, unknown>>)(op, ...rest)
     }) as typeof owner.engine.request
     const { node: ownerOnCaller } = await joinOneWay(owner, caller, (answer) =>
-      owner.dispatch('netEngine.approve', { request: answer, yes: true, access: view }, true)
+      owner.dispatch('netEngine.approve', { request: answer, yes: true, whose: kim }, true)
     )
     const onOwner = await eventually(() => {
       const row = rowFor(owner, caller)
       expect(row?.state).toBe('connected')
       return row!
     })
-    const saved = atAnswer?.find((policy) => policy.node === onOwner.localId)
-    expect(saved).toMatchObject(view)
-    // The joiner is served under that level from its first call.
+    expect(atAnswer).toContainEqual(expect.objectContaining(kim))
+    expect(personHere(owner, onOwner.localId)).toMatchObject(kim)
+    // The joiner is served as that from its first call.
     await eventually(() => expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true))
-    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ work: false })
+    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ level: 'read' })
   }, 60_000)
 
   it('says what this computer may do on the other one, and that it may do nothing once the other turned it off', async () => {
@@ -255,13 +244,13 @@ describe('pairing one way', () => {
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     // As the Devices page of the caller asks it: a computer that never used the old networking gets an answer too.
     const there = () => caller.dispatch('bridge.access.there', { node: ownerOnCaller }, true)
-    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { blocked: false, threads: true } }))
-    await owner.dispatch('bridge.policy', { node: callerOnOwner, blocked: true }, true)
+    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { level: 'full' } }))
+    give(owner, callerOnOwner, 'off')
     await fabric.connect(caller, ownerOnCaller)
-    expect(await there()).toMatchObject({ state: 'known', access: { blocked: true, threads: false, work: false, bots: 'off' } })
-    await owner.dispatch('bridge.policy', { node: callerOnOwner, blocked: false }, true)
+    expect(await there()).toMatchObject({ state: 'known', access: { level: 'off' } })
+    give(owner, callerOnOwner, 'full')
     await fabric.connect(caller, ownerOnCaller)
-    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { blocked: false } }))
+    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { level: 'full' } }))
   }, 60_000)
 
   it('lets a computer in no more and goes on using it, and that one stops using it by itself', async () => {
@@ -301,10 +290,10 @@ describe('pairing one way', () => {
     expect(sent(caller, 'grant.add')).toEqual([])
   }, 60_000)
 
-  it('keeps the level picked at Allow when writing the row fails, for the next start to use', async () => {
+  it('keeps whose it is as said in Allow when writing the row fails, for the next start to use', async () => {
     const owner = await computer(fabric, 'insert-owner'),
       caller = await computer(fabric, 'insert-caller')
-    const view = accessPreset('view').fields
+    const kim = { name: 'Kim', level: 'read' } as const
     const peers = (owner.mms.netEngine as unknown as { started: { peers: { add: (...args: any[]) => unknown } } })
       .started.peers
     const add = peers.add.bind(peers)
@@ -317,7 +306,7 @@ describe('pairing one way', () => {
       return add(row, ...rest)
     }
     const { node: ownerOnCaller } = await joinOneWay(owner, caller, (request) =>
-      owner.dispatch('netEngine.approve', { request, yes: true, access: view }, true)
+      owner.dispatch('netEngine.approve', { request, yes: true, whose: kim }, true)
     )
     await eventually(() => expect(failed).toBe(true))
     expect(rowFor(owner, caller)).toBeUndefined()
@@ -327,8 +316,8 @@ describe('pairing one way', () => {
       expect(row?.state).toBe('connected')
       return row!
     })
-    expect(policyOf(owner, onOwner.localId)).toMatchObject(view)
+    expect(personHere(owner, onOwner.localId)).toMatchObject(kim)
     await fabric.connect(caller, ownerOnCaller)
-    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ work: false })
+    expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ level: 'read' })
   }, 60_000)
 })

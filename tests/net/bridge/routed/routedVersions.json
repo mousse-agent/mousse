@@ -174,36 +174,6 @@
     "digest": "6ddcd18d1392f10c",
     "security": "4f2aa5f92e3a87e6"
   },
-  "devices.block": {
-    "version": 2,
-    "digest": "57c3c437c5eec96b",
-    "security": "6f4539c345ae2836"
-  },
-  "devices.policy": {
-    "version": 2,
-    "digest": "b1c3e2b1549be00f",
-    "security": "6f4539c345ae2836"
-  },
-  "devices.read": {
-    "version": 1,
-    "digest": "e1b2634dfa7c5469",
-    "security": "2455464eaace895f"
-  },
-  "devices.remove": {
-    "version": 2,
-    "digest": "0447f4a8764c12c5",
-    "security": "6f4539c345ae2836"
-  },
-  "devices.workOnThreads": {
-    "version": 1,
-    "digest": "153b2c15294d07dd",
-    "security": "6f4539c345ae2836"
-  },
-  "editor.ask": {
-    "version": 1,
-    "digest": "e1b2634dfa7c5469",
-    "security": "2455464eaace895f"
-  },
   "editor.folder": {
     "version": 1,
     "digest": "2a27f073e7829290",
@@ -473,6 +443,31 @@
     "version": 1,
     "digest": "83b9cedb5d27da5e",
     "security": "ceacd93869361a7a"
+  },
+  "people.change": {
+    "version": 1,
+    "digest": "6fbde1167088efd3",
+    "security": "6f4539c345ae2836"
+  },
+  "people.ends": {
+    "version": 1,
+    "digest": "e4c08a6b2d5ef48d",
+    "security": "2455464eaace895f"
+  },
+  "people.list": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "2455464eaace895f"
+  },
+  "people.place": {
+    "version": 1,
+    "digest": "59b1e76d6599c015",
+    "security": "6f4539c345ae2836"
+  },
+  "people.remove": {
+    "version": 1,
+    "digest": "0ef37ca20167b03a",
+    "security": "6f4539c345ae2836"
   },
   "projects.icon": {
     "version": 1,

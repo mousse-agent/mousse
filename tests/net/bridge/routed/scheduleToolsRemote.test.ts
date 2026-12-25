@@ -17,7 +17,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
-import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
 import { appToolRegistry, appTurn, refusalOf } from '../../../run/appToolsFixture'
@@ -25,7 +24,6 @@ import { cleanups, cleanupAll, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
-let policy: SqliteNodePolicy
 let projectThere: string
 let seq = 0
 
@@ -36,7 +34,6 @@ const manual = (name: string, extra: Record<string, unknown> = {}) => ({ name, p
 
 beforeAll(async () => {
   t = await linked()
-  policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = realpathSync(mkdtempSync(join(tmpdir(), 'remote-schedules-')))
   cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   projectThere = t.owner.projects.openProject(path).id
@@ -44,7 +41,6 @@ beforeAll(async () => {
 afterAll(cleanupAll)
 afterEach(() => {
   vi.restoreAllMocks()
-  policy.set(t.callerNode, { work: true, agentReach: 'launched', maxPermissionMode: 'full' })
 })
 
 /** A thread on the caller with a live run in `auto`, and its agent's tools. */
@@ -96,43 +92,6 @@ describe('the schedule tools on the jobs of another computer (#2202)', () => {
     expect(listed.body.jobs).toEqual(expect.arrayContaining([expect.objectContaining({ id, createdByAgent: false, createdByYou: false })]))
     expect((await tool('schedule_update', { jobId: id, name: 'Person\'s report, weekly' })).isError).toBeUndefined()
     expect(t.owner.scheduled.getJob(person.id)?.name).toBe('Person\'s report, weekly')
-  }, 120_000)
-
-  it('hold a job bound to a person\'s thread there to that computer\'s thread reach for this one', async () => {
-    const { tool } = await caller()
-    const personThread = t.owner.threads.createThread(`Person ${++seq}`, projectThere, undefined, { started: true } as never)
-    const bound = { ...manual('Bound there'), threadId: t.qualified(personThread.id) }
-    // Agents here may change only the threads they started there: a job that sends turns to a person's thread is refused.
-    expect((await tool('schedule_create', bound)).body).toMatchObject({ code: 'outside_agent_reach', computer: nameOf() })
-    const person = t.owner.scheduled.createJob({ ...manual('Person\'s bound job'), threadId: personThread.id } as never)
-    expect((await tool('schedule_run', { jobId: t.qualified(person.id) })).body).toMatchObject({ code: 'outside_agent_reach' })
-    expect(t.owner.scheduled.getJob(person.id)?.runHistory ?? []).toHaveLength(0)
-    // All threads: the same job is made.
-    policy.set(t.callerNode, { agentReach: 'all' })
-    const made = await tool('schedule_create', bound)
-    expect(made.isError, made.text).toBeUndefined()
-    expect(jobThere(made.body.job.id)?.threadId).toBe(personThread.id)
-  }, 120_000)
-
-  it('start a job there only when it runs within that computer\'s limit for this device, and leave a refused one paused', async () => {
-    policy.set(t.callerNode, { maxPermissionMode: 'ask' })
-    const { tool } = await caller()
-    const wide = t.owner.scheduled.createJob({ ...manual('Full report'), projectId: projectThere } as never)
-    // A person there set it to Full access.
-    t.owner.scheduled.updateJob(wide.id, { permissionMode: 'full', permissionCeiling: 'full' })
-    const run = await tool('schedule_run', { jobId: t.qualified(wide.id) })
-    expect(run.isError).toBe(true)
-    expect(run.text).toMatch(/at most/)
-    expect(t.owner.scheduled.getJob(wide.id)?.runHistory ?? []).toHaveLength(0)
-    t.owner.scheduled.pauseJob(wide.id)
-    expect((await tool('schedule_update', { jobId: t.qualified(wide.id), enabled: true })).isError).toBe(true)
-    expect((await tool('schedule_run', { jobId: t.qualified(wide.id) })).isError).toBe(true)
-    expect(t.owner.scheduled.getJob(wide.id)?.state).toBe('paused')
-    // One within the limit resumes.
-    const narrow = t.owner.scheduled.createJob({ ...manual('Ask report'), projectId: projectThere, permissionMode: 'ask' } as never)
-    t.owner.scheduled.pauseJob(narrow.id)
-    expect((await tool('schedule_update', { jobId: t.qualified(narrow.id), enabled: true })).isError).toBeUndefined()
-    expect(t.owner.scheduled.getJob(narrow.id)?.state).not.toBe('paused')
   }, 120_000)
 
   it('refuse Run now on a paused job with a run still waiting, and leave it paused', async () => {

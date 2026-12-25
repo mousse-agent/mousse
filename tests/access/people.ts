@@ -16,3 +16,11 @@ export function letThem(people: People, node: NodeId, level: Level, projects: Pr
 }
 /** `node` is one of the owner's own. */
 export const mine = (people: People, node: NodeId): void => void people.place([node], ME)
+
+/** A computer of the tests. */
+type On = Parameters<typeof peopleOf> extends [infer Mms] ? { mms: Mms } : never
+/** On `on`, `node` is somebody else's, who has `level`. */
+export const give = (on: On, node: NodeId, level: Level, projects?: ProjectScope): void => letThem(peopleOf(on.mms), node, level, projects)
+/** On `on`, `node` is its owner's own. */
+export const own = (on: On, node: NodeId): void => mine(peopleOf(on.mms), node)
+export const personHere = (on: On, node: NodeId) => peopleOf(on.mms).personOf(node)

@@ -21,6 +21,8 @@ import {
   type NetEngineReach,
   type NetEngineStatus
 } from '../../shared/netEngine/local'
+import { ME } from '../../shared/accessByPerson'
+import { isPersonName, type PeopleView, type Whose } from '../../shared/people'
 import { NET_ENGINE_HELP } from '../help'
 
 /** What a `net-engine` command line asks for, checked before anything connects. */
@@ -497,7 +499,8 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       answered.add(approval.request)
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined
       const yes = /^y(es)?$/i.test(answer?.trim() ?? '')
-      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes })
+      const whose = yes && !approval.person ? await whoseIsIt(client, io, approval.name) : undefined
+      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes, ...(whose ? { whose } : {}) })
       if (yes) allowed = true
       else io.say(`${approval.name} was not let in.`)
     }
@@ -508,6 +511,26 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       return 1
     }
     await io.changed(io.interrupted)
+  }
+}
+
+/** Whose a computer let in here is: me, somebody on the list, or somebody new, who may read. Nothing typed: nobody's yet. */
+async function whoseIsIt(client: NetEngineCliClient, io: NetEngineCliIO, computer: string): Promise<Whose | undefined> {
+  for (;;) {
+    const typed = (await io.ask(`Whose is ${computer}? Type me, or a name: `))?.trim()
+    if (!typed) {
+      io.say('It can do nothing here until you say whose it is: mousse-cli people.')
+      return undefined
+    }
+    if (typed.toLowerCase() === ME) return ME
+    const { people } = await client.request<PeopleView>('people.list', {})
+    const known = people.filter((person) => person.name.toLowerCase() === typed.toLowerCase())
+    if (known.length === 1) return known[0]!.id
+    if (!known.length && isPersonName(typed)) {
+      io.say(`${typed} can read threads here. Change it with mousse-cli people.`)
+      return { name: typed, level: 'read' }
+    }
+    io.say(known.length ? 'More than one person has that name.' : 'A name has up to 64 characters.')
   }
 }
 

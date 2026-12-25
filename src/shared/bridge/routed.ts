@@ -1058,8 +1058,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // nothing of it. The caller's page reads with `providers.events` what happened to the operations it started
   // (progress, sign-in prompts) and whether the entries changed: answered from memory, never written to disk on either
   // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
-  // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
-  // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
+  // entry again keeps nothing in the ledger but starts its agent, so it needs Full.
   // `ack` (version 2): what the window that started an operation has applied of it, so its events go for every window.
   'providers.events': read('computer', ['after', 'ack'], KEYS, { version: 2, since: { ack: 2 } }),
   'providers.catalog.addOptions': read('computer', [], KEYS),
@@ -1301,18 +1300,6 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
-
-/**
- * What a computer says when this device's terminals are off there. A window cannot read the reason of an
- * error that crossed the process boundary, only its text, so the terminal panel recognises this one to say
- * how to turn terminals on.
- */
-export const terminalOffMessage = (computer: string): string =>
-  `Terminals from this device are off on ${computer}.`
-export function parseTerminalOffMessage(message: string): { computer: string } | undefined {
-  const found = /Terminals from this device are off on (.+)\.\s*$/m.exec(message)
-  return found ? { computer: found[1] } : undefined
-}
 
 /** The most one numbered input call carries; the caller cuts a longer paste into calls of this size, in order. */
 export const ROUTED_PTY_INPUT_MAX_CHARS = 16 * 1024

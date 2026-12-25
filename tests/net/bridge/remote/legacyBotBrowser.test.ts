@@ -195,10 +195,8 @@ describe('the rows of the phone apps released before the native browser', () => 
     })
   })
 
-  it('refuses holds and input to a device at Use, and every row once the bot is out of its reach', async () => {
-    const use = computer({ level: 'use' })
-    expect((await refusal(call(use.methods, 'bots.browser.hold', { botId: BOT, viewId: 'v1', request: { op: 'take' } }, 'phone', 'use'))).code).toBe('forbidden')
-    expect((await refusal(call(use.methods, 'bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] }, 'phone', 'use'))).code).toBe('forbidden')
+  it('refuses every row once the bot is out of its reach', async () => {
+    const use = computer()
     await call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone')
     use.access.reach = false
     expect((await refusal(call(use.methods, 'bots.browser.get', { botId: BOT }, 'phone'))).code).toBe('stream_unknown')
@@ -700,7 +698,7 @@ describe('a hold and its input', () => {
     const viewOnly = await call(c.methods, 'bots.browser.get', { botId: BOT, viewId: 'v2' }, other.node) as { browser: Record<string, unknown> }
     expect(viewOnly.browser.ask).toBeUndefined()
     expect(viewOnly.browser.hostAsks).toBeUndefined()
-    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'use'))).toMatchObject({ code: 'forbidden' })
+    expect(await refusal(call(c.methods, 'bots.browser.resume', { botId: BOT, viewId: 'v2', holdId: 'hold_1', requestId: askId }, other.node, 'off'))).toMatchObject({ code: 'forbidden' })
     c.access.level = 'full'
 
     // Resume without holding is refused with hold_ended.

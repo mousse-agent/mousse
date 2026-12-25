@@ -38,7 +38,7 @@ async function owner(options: { onFirstProject?: (info: { node: NodeId; name: st
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy: f.policy,
+    people: f.people,
     audit,
     track: (work) => work,
     deviceName: () => 'Hub caller',
@@ -93,11 +93,11 @@ describe('what a device did on this computer', () => {
     await ok('threads.rename', { threadId: thread.id, name: 'Renamed again' })
     await call('threads.rename', { threadId: 'missing', name: 'x' })
     const opened = await ok('projects.open', { path: repo() })
-    const refused = await call('projects.open', { path: f.targetPath })
+    const refused = await call('projects.open', { path: join(f.targetPath, 'missing') })
     expect(refused).toMatchObject({ ok: false, error: { code: 'project_refused' } })
     await ok('threads.get', { threadId: thread.id })
 
-    const activity = deviceActivityOf(sources(), f.callerNode)
+    const activity = deviceActivityOf(sources(), { node: f.callerNode })
     expect(Object.fromEntries(activity.counts.map((row) => [row.method, row.count]))).toMatchObject({
       'threads.rename': 2,
       'projects.open': 1
@@ -125,7 +125,7 @@ describe('what a device did on this computer', () => {
     expect(activity.reads.calls).toBeGreaterThanOrEqual(1)
     expect(activity.reads.hours.length).toBeGreaterThanOrEqual(1)
     // Another device has nothing of it.
-    expect(deviceActivityOf(sources(), newId('node') as never)).toMatchObject({ counts: [], refused: 0, entries: [] })
+    expect(deviceActivityOf(sources(), { node: newId('node') as never })).toMatchObject({ counts: [], refused: 0, entries: [] })
   }, 120_000)
 })
 
@@ -140,7 +140,7 @@ describe('the "Always" rules a device made', () => {
     rule(f, thread.id, 'mine', { kind: 'user', via: 'gui' })
     rule(f, thread.id, 'theirs', { kind: 'user', via: 'bridge', node: newId('node') })
 
-    const listed = deviceActivityOf(sources(), f.callerNode).rules
+    const listed = deviceActivityOf(sources(), { node: f.callerNode }).rules
     expect(listed.map((row) => [row.threadName, row.rule.id, row.rule.summary]).sort()).toEqual([
       ['More rules', 'fp-device-c', 'run device-c'],
       ['Rules', 'fp-device-a', 'run device-a'],

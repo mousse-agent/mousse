@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { mine } from '../../access/people'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import { Harness } from '../../../src/mms/harness/gateway'
 import { newId } from '../../../src/shared/net'
@@ -63,6 +64,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
   await caller.net.request('bridge.join', { invite: invite.invite })
   await caller.net.request('net.protect', { passphrase: 'caller-native-fixture' })
   const node = target.net.runtime().identity.self()!.node
+  mine(target.net.runtime().people, caller.net.runtime().identity.self()!.node)
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 10_000 })
   const provider = target.providerAuth.models
     .getProviders()

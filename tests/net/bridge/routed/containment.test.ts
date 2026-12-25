@@ -127,19 +127,6 @@ describe('a save from another computer', () => {
   }, 60_000)
 })
 
-describe('a save through a link', () => {
-  it.skipIf(windows)('is held to the rules of the name it asked for', async () => {
-    const o = await routedOwner()
-    const { t, root } = await folderThread(o)
-    mkdirSync(join(root, '.claude'))
-    mkdirSync(join(root, 'config'))
-    writeFileSync(join(root, 'config', 'settings.json'), '{}\n')
-    symlinkSync(join('..', 'config', 'settings.json'), join(root, '.claude', 'settings.json'))
-    expect(await save(o, t.id, '.claude/settings.json', '{"hooks":{}}\n')).toMatchObject(refused('path_needs_full_access'))
-    expect(readFileSync(join(root, 'config', 'settings.json'), 'utf8')).toBe('{}\n')
-  }, 60_000)
-})
-
 describe("Git's own files and Mousse's control files", () => {
   it('cannot be written from another computer, and nothing is created when one is refused', async () => {
     const o = await routedOwner()
@@ -173,147 +160,14 @@ describe("Git's own files and Mousse's control files", () => {
 })
 
 describe('files that start programs by themselves', () => {
-
-  for (const maxMode of ['accept_edits', 'full'] as const)
-    it(`are ${maxMode === 'full' ? 'saved' : 'refused'} from a device whose limit is ${maxMode}, and what a person runs themselves is not held`, async () => {
-      const o = await routedOwner({ maxMode })
-      const { t, root } = await folderThread(o)
-      for (const folder of ['.claude', '.husky', '.cursor', '.codex']) mkdirSync(join(root, folder))
-      const targets = [
-        '.claude/settings.json',
-        '.claude/settings.local.json',
-        '.mcp.json',
-        '.cursor/mcp.json',
-        '.codex/config.toml',
-        '.husky/pre-commit',
-        '.pre-commit-config.yaml',
-        'lefthook.yml'
-      ]
-      for (const target of targets) {
-        writeFileSync(join(root, target), 'before\n')
-        const reply = await save(o, t.id, target, '{}\n')
-        if (maxMode === 'full')
-          expect(reply, `${maxMode} ${target}`).toMatchObject({
-            ok: true,
-            result: { path: target }
-          })
-        else expect(reply, `${maxMode} ${target}`).toMatchObject(refused('path_needs_full_access'))
-      }
-      if (maxMode !== 'full') {
-        for (const target of targets) expect(readFileSync(join(root, target), 'utf8'), target).toBe('before\n')
-        expect(
-          o.audit
-            .recent(20, o.f.callerNode)
-            .filter((row) => row.outcome === 'path_needs_full_access')
-        ).toHaveLength(targets.length)
-      }
-      // What a person runs themselves, or behind the tool's own prompt, stays writable at every limit.
-      mkdirSync(join(root, '.vscode'))
-      for (const target of ['package.json', '.vscode/tasks.json', '.envrc', 'Makefile', 'src.ts']) {
-        writeFileSync(join(root, target), 'before\n')
-        expect(await save(o, t.id, target, '{}\n'), `${maxMode} ${target}`).toMatchObject({ ok: true })
-      }
-      // Git's own files are refused at every limit.
-      expect(await o.call('files.save', { threadId: t.id, path: '.git/hooks/pre-commit', content: '{}\n', folder: root, revision: 'v' }), maxMode).toMatchObject(
-        refused('path_protected')
-      )
-    }, 240_000)
-})
-
-describe('opening a folder from another computer', () => {
-  /** A user's home folder with the places credentials live, and ordinary folders beside them. */
-  function home() {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'routed-home-')))
-    const folder = join(base, 'home')
-    for (const name of [
-      '.ssh',
-      '.gnupg',
-      '.aws',
-      '.kube',
-      '.docker',
-      '.config/gh',
-      '.config/gcloud',
-      '.config/nvim',
-      '.sshx',
-      '.codex',
-      '.claude',
-      '.cargo',
-      'code/project'
-    ])
-      mkdirSync(join(folder, name), { recursive: true })
-    const saved = { ...process.env }
-    for (const key of [
-      'GNUPGHOME',
-      'DOCKER_CONFIG',
-      'GH_CONFIG_DIR',
-      'CLOUDSDK_CONFIG',
-      'XDG_CONFIG_HOME',
-      'XDG_DATA_HOME'
-    ])
-      delete process.env[key]
-    process.env.HOME = folder
-    process.env.USERPROFILE = folder
-    resources.push(() => {
-      for (const key of ['HOME', 'USERPROFILE']) process.env[key] = saved[key]
-      rmSync(base, { recursive: true, force: true })
-    })
-    return { base, folder }
-  }
-
-  it('refuses credential and settings folders, the home folder and what contains them, as a typed refusal with a hashed path', async () => {
+  it("are saved by somebody with Full; Git's own files by nobody", async () => {
     const o = await routedOwner()
-    const { base, folder } = home()
-    const refusedFolders = [
-      join(folder, '.ssh'),
-      join(folder, '.ssh', 'nested'),
-      join(folder, '.gnupg'),
-      join(folder, '.aws'),
-      join(folder, '.kube'),
-      join(folder, '.docker'),
-      join(folder, '.config', 'gh'),
-      join(folder, '.config', 'gcloud'),
-      // The sign-ins of coding agents and package tools.
-      join(folder, '.codex'),
-      join(folder, '.claude'),
-      join(folder, '.cargo'),
-      // The folders that hold them.
-      join(folder, '.config'),
-      folder,
-      base,
-      tmpdir()
-    ]
-    mkdirSync(join(folder, '.ssh', 'nested'))
-    for (const path of refusedFolders)
-      expect(await o.call('projects.open', { path }), path).toMatchObject(
-        refused('project_refused')
-      )
-    // The reason names what the folder holds.
-    expect(await o.call('projects.open', { path: join(folder, '.ssh') })).toMatchObject({
-      error: {
-        message: expect.stringMatching(/holds SSH keys.*cannot be opened from another computer/)
-      }
-    })
-    expect(await o.call('projects.open', { path: join(folder, '.config') })).toMatchObject({
-      error: { message: expect.stringMatching(/inside or above a folder that does/) }
-    })
-    expect(o.f.mms.projects.listProjects()).toEqual([])
-    const audited = o.audit.recent(50, o.f.callerNode)
-    expect(audited).toHaveLength(refusedFolders.length + 2)
-    for (const row of audited)
-      expect(row).toMatchObject({
-        method: 'projects.open',
-        outcome: 'project_refused',
-        kind: 'refused',
-        project: expect.stringMatching(/^path:[0-9a-f]{12}$/)
-      })
-    expect(JSON.stringify(audited)).not.toContain(folder)
-
-    // Folders beside them are ordinary folders: a name that only starts like one, a config folder of something else, a project.
-    for (const path of [
-      join(folder, '.sshx'),
-      join(folder, '.config', 'nvim'),
-      join(folder, 'code', 'project')
-    ])
-      expect(await o.ok('projects.open', { path }), path).toMatchObject({ project: { path } })
-  }, 180_000)
+    const { t, root } = await folderThread(o)
+    for (const folder of ['.claude', '.husky', '.cursor', '.codex']) mkdirSync(join(root, folder))
+    for (const target of ['.claude/settings.json', '.mcp.json', '.cursor/mcp.json', '.codex/config.toml', '.husky/pre-commit', 'package.json']) {
+      writeFileSync(join(root, target), 'before\n')
+      expect(await save(o, t.id, target, '{}\n'), target).toMatchObject({ ok: true, result: { path: target } })
+    }
+    expect(await o.call('files.save', { threadId: t.id, path: '.git/hooks/pre-commit', content: '{}\n', folder: root, revision: 'v' })).toMatchObject(refused('path_protected'))
+  }, 240_000)
 })

@@ -4,7 +4,6 @@
  */
 import { EventEmitter } from 'node:events'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import type { NodePolicyChange } from '../../../../src/mms/net/store/nodePolicy'
 import { NetError, newId, type WireMessage } from '../../../../src/shared/net'
 import type { BridgeAccessThere } from '../../../../src/shared/net/local'
 import { validateWireMessage } from '../../../../src/shared/net/schemas'
@@ -20,7 +19,6 @@ afterAll(cleanupAll)
 
 const call = (method: string, params: unknown) =>
   t.caller.net.session(t.node).rpc(method, params, { id: newId('rpc'), deadlineMs: 15_000, idem: newId('rpc') })
-const policy = (change: NodePolicyChange) => t.owner.net.request('bridge.policy', { node: t.callerNode, ...change })
 /** What the caller's Devices page is told about the owner. */
 const access = async () => {
   const answer = (await t.caller.net.request('bridge.access.there', { node: t.node })) as BridgeAccessThere
@@ -28,20 +26,18 @@ const access = async () => {
   return answer.access
 }
 
-it('a device with Full access here whose grant has no write reports Use, as its real Full calls are refused', async () => {
+it('somebody with Full here whose device\'s grant has no write reports less, as its real Full calls are refused', async () => {
   const nodes = (await t.owner.net.request('bridge.nodes', {})) as { nodes: Array<{ node: string; caps: string[] }> }
   const caps = nodes.nodes.find((row) => row.node === t.callerNode)!.caps
-  await policy({ maxPermissionMode: 'full' })
   try {
     expect(await access()).toMatchObject({ bots: 'full' })
     for (const narrowed of [['read'], ['read', 'chat']]) {
       await t.owner.net.request('bridge.setCaps', { node: t.callerNode, caps: narrowed })
-      expect(await access(), narrowed.join(',')).toMatchObject({ bots: 'use' })
+      expect(await access(), narrowed.join(',')).toMatchObject({ bots: 'off' })
       await expect(call('bots.update', { botId: 'bot-0123456789ab', name: 'Pip' })).rejects.toMatchObject({ code: 'forbidden' })
     }
   } finally {
     await t.owner.net.request('bridge.setCaps', { node: t.callerNode, caps })
-    await policy({ maxPermissionMode: 'accept_edits' })
   }
 }, 60_000)
 
@@ -98,13 +94,13 @@ it('a refused bot answer crosses as a generic conflict an older device can read,
   expect(t.caller.net.session(t.node).state()).toBe('open')
 }, 60_000)
 
-it('a phone call of the older networking follows Work on threads', async () => {
-  await policy({ work: false })
+it('a phone call of the older networking follows the person', async () => {
+  t.may('read')
   try {
     for (const [method, params] of [['threads.create', { name: 'From a phone' }], ['orchestrator.send', { threadId: t.thread().id, content: 'From a phone' }]] as const)
-      await expect(call(method, params), method).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'work_off' } })
+      await expect(call(method, params), method).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'read_only' } })
   } finally {
-    await policy({ work: true })
+    t.may('full')
   }
 }, 60_000)
 

@@ -269,8 +269,6 @@ describe('bot methods on a real bot', () => {
 
 describe('the bot level of the calling device', () => {
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
-  /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.settings.undo', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.browser.get', 'bots.browser.tab']
   const refusals = (level: BotLevel): Record<string, string[]> => {
     const gate = botGate(() => level)
     const found: Record<string, string[]> = {}
@@ -284,9 +282,8 @@ describe('the bot level of the calling device', () => {
     return found
   }
 
-  it('Off refuses every row, Use every row but these, Full none', () => {
-    expect(refusals('off')).toEqual({ bots_off: names })
-    expect(refusals('use')).toEqual({ bots_full_needed: names.filter((name) => !USE_ROWS.includes(name)) })
+  it('Off refuses every row, Full none', () => {
+    expect(refusals('off')).toEqual({ off: names })
     expect(refusals('full')).toEqual({})
   })
 

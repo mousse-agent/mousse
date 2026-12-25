@@ -11,7 +11,7 @@ import { keepsResponseForReplay } from '../../src/mms/protocol/replayCache'
 import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
 import { validateRequest } from '../../src/mms/protocol/validators'
 import { classifyRoutedMethod, routedNetMethod } from '../../src/shared/bridge/routed'
-import { METHOD_ACCESS, REACHABLE } from '../../src/shared/net/accessClasses'
+import { REACHABLE } from '../../src/mms/access/reachable'
 
 const first: MeetingSegment = { start: 150, end: 440, source: 'You', text: 'First line\nNew line' }
 const second: MeetingSegment = { start: 0, end: 530, source: 'Others', text: '你好' }
@@ -199,8 +199,7 @@ describe('the local meeting record', () => {
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
-        expect(Object.hasOwn(METHOD_ACCESS, name)).toBe(false)
-        expect(Object.hasOwn(REACHABLE.engine, name)).toBe(false)
+        expect(REACHABLE.net.has(name) || REACHABLE.engine.has(name)).toBe(false)
       }
       for (const caller of refused)
         await expect(call(method, {}, caller)).rejects.toMatchObject({ code: 'forbidden' })

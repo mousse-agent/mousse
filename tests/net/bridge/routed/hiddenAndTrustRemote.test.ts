@@ -1,8 +1,7 @@
 /**
  * Show in sidebar (`threads.setHidden`) and Trust this repository's Git settings (`projects.trustGitSettings`) from a
  * window of another computer, over two real profiles linked by Bridge: each acts on the computer that runs the thread or
- * holds the project, with the owner's own checks. Trusting also needs terminal access there, since Mousse then runs the
- * repository's filters. An owner from before these rows says to update it.
+ * holds the project, with the owner's own checks. Trusting needs Full there, as any change does. An owner from before these rows says to update it.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -23,10 +22,7 @@ afterAll(async () => {
   rmSync(folder, { recursive: true, force: true })
   await cleanupAll()
 })
-afterEach(async () => {
-  vi.restoreAllMocks()
-  await t.policy({ terminal: false })
-})
+afterEach(() => void vi.restoreAllMocks())
 
 /** A thread an agent started on the owner, kept out of its sidebar. */
 const agentThread = () => {
@@ -45,15 +41,10 @@ const ownerProject = () => {
 }
 
 describe("Trust this repository's Git settings on a project of another computer", () => {
-  it('trusts them there only while that computer lets this one use its terminal', async () => {
+  it('trusts them there, on the project of that computer', async () => {
     const project = ownerProject()
     const id = t.qualified(project.id)
     const trusted = vi.spyOn(t.owner.projects, 'trustGitSettings')
-    const refusal = await t.refused(t.dispatch('projects.trustGitSettings', { projectId: id }))
-    expect(refusal.message).toBe("Trusting a repository's Git settings on that computer needs terminal access to it.")
-    expect(trusted).not.toHaveBeenCalled()
-
-    await t.policy({ terminal: true })
     await expect(t.dispatch('projects.trustGitSettings', { projectId: id })).resolves.toEqual({ filters: [] })
     expect(trusted).toHaveBeenCalledWith(project.id)
     // This computer's own projects are untouched.
@@ -62,15 +53,10 @@ describe("Trust this repository's Git settings on a project of another computer"
 })
 
 describe('Trust this folder on a thread of another computer whose project folder Git refuses', () => {
-  it('trusts it there only while that computer lets this one use its terminal', async () => {
+  it('trusts it there', async () => {
     const thread = t.thread('Refused folder')
     const id = t.qualified(thread.id)
     const trusted = vi.spyOn(t.owner.orchestrator, 'trustSetupFolder').mockResolvedValue({ path: 'C:/Users/NinjaRunner/game', added: true })
-    const refusal = await t.refused(t.dispatch('orchestrator.trustSetupFolder', { threadId: id }))
-    expect(refusal.message).toBe("Trusting a project's folder for Git on that computer needs terminal access to it.")
-    expect(trusted).not.toHaveBeenCalled()
-
-    await t.policy({ terminal: true })
     await expect(t.dispatch('orchestrator.trustSetupFolder', { threadId: id })).resolves.toEqual({ path: 'C:/Users/NinjaRunner/game', added: true })
     expect(trusted).toHaveBeenCalledWith(thread.id, expect.objectContaining({ label: 'Trust this folder' }), undefined)
   }, 60_000)
