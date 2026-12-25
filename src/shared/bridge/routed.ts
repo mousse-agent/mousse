@@ -1136,6 +1136,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
   // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
   'devices.read': read('computer', [], KEYS),
+  'devices.let': write('computer', ['device', 'access', 'revision', 'clientRequestId'], KEYS, {
+    required: ['device', 'access', 'revision']
+  }),
   'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
     required: ['device', 'change', 'revision'],
     version: 2,

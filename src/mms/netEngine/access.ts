@@ -564,10 +564,14 @@ export class EngineAccess {
     this.asked.decide(node, request, yes ? 'allow' : 'not_now')
   }
 
-  /** This owner sets what `node` may do here, letting it in first when it was only used. */
-  async let(node: NodeId, access: AccessPresetFields, save: SaveAccess): Promise<void> {
+  /**
+   * This owner sets what `node` may do here, letting it in first when it was only used. `check` runs right before
+   * anything is saved and throws to refuse it.
+   */
+  async let(node: NodeId, access: AccessPresetFields, save: SaveAccess, check?: () => void): Promise<void> {
     // A second press while the helper makes the grant waits for it.
     while (this.granting.has(node)) await this.granting.get(node)!.catch(() => undefined)
+    check?.()
     const row = this.port.peers.serving(node)
     if (!row || row.deviceKind) throw new NetError('bad_request', 'Unknown device.')
     if (this.grants(row)) return save(access)

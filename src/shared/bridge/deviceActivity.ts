@@ -188,6 +188,7 @@ const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'cha
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 // Settings → Devices of this computer, changed from another of the user's computers with Full control here.
+const DEVICE_LET: Phrase = phrase('Let a device in here', 'let a device in here', 'let {n} devices in here')
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
 const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
@@ -371,6 +372,7 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
+  'devices.let': DEVICE_LET,
   'devices.policy': DEVICE_ACCESS,
   'devices.block': DEVICE_BLOCK,
   'devices.remove': DEVICE_REMOVE,

@@ -441,6 +441,7 @@ const METHODS: Readonly<Record<string, AccessClass>> = {
     // Settings → Devices of this computer, from another one: viewing it passes for any device this computer serves;
     // changing it needs Full control, checked again by `DevicesHost` after any wait.
     'devices.read': 'devices_view',
+    'devices.let': 'devices_full',
     'devices.policy': 'devices_full',
     'devices.block': 'devices_full',
     'devices.remove': 'devices_full',

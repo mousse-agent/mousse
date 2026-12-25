@@ -135,11 +135,8 @@ export interface DevicePolicyChange {
   node: NodeId
   change: NodePolicyChange
   running?: Running
-  /**
-   * Another computer asks for it: the rules it is held to, run again right before the save. Its refusal names no thread.
-   * `itself`: the device lowers its own access, which `check` holds it to.
-   */
-  fromComputer?: { check: () => void; itself?: true }
+  /** Another computer asks for it: the rules it is held to, run again right before the save. Its refusal names no thread. */
+  fromComputer?: { check: () => void }
 }
 
 /**
@@ -159,7 +156,7 @@ export async function setDevicePolicy(
     requireAnswer(services, runs, running, !fromComputer)
   }
   const saved = services.netEngine.isEngine(node)
-    ? await services.netEngine.setPolicy(node, change, { check, fromComputer: !!fromComputer && !fromComputer.itself, also })
+    ? await services.netEngine.setPolicy(node, change, { check, also })
     : await services.net.policyChecked(node, { ...change }, check)
   // A block stops them itself (`cleanUpDevice`).
   if (stops(running) && !change.blocked) await stopDeviceRuns(services, runs)
