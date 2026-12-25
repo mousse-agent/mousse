@@ -39,8 +39,8 @@ describe('the access table', () => {
 
 describe('speech (dictation and read-aloud)', () => {
   it('is admitted for every access preset and refused only to a blocked device', async () => {
-    // Deleting a model and changing speech settings change this computer: they follow "Work on threads".
-    const manage = ['speech.delete', 'speech.configure']
+    // Deleting a model, changing speech settings and Voice Learning change this computer: they follow "Work on threads".
+    const manage = ['speech.delete', 'speech.configure', 'speech.setLearning']
     const speech = Object.keys(METHOD_ACCESS).filter((name) => name.startsWith('speech.') && !manage.includes(name))
     expect(speech).toContain('speech.listen')
     // Its own class, which no device switch reads: not the bots class it shared before.

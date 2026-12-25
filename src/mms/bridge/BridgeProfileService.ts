@@ -31,6 +31,7 @@ import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
 import { cleanDeviceName } from '../../shared/bridge/editorAsk'
+import { voiceLearningRemoteMethods } from '../voiceLearning/methods'
 import { phoneSpeechMethods } from './remote/speech'
 import { DispatchService, mmsDispatchRuntime, type DispatchRuntime } from './dispatch'
 import { ProviderEventRelay } from './routed/providerEvents'
@@ -274,6 +275,7 @@ export class BridgeProfileService {
         ...method,
         handle: (params, context) => this.track(method.handle(params, context))
       })
+    for (const method of voiceLearningRemoteMethods(services.voiceLearning)) rt.rpc.register(method)
     // The methods another of the user's computers calls on the threads this one runs. Registered with
     // the rest of Bridge; each call is refused unless the owner's switch is on (see `NetService`).
     const staging = new RoutedStaging({
