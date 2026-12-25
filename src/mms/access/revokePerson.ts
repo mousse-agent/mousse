@@ -50,8 +50,8 @@ export function endsOf(services: MmsProfileServices, nodes: readonly NodeId[]): 
  * Taking access away from somebody ends what they have going here at once (docs/plans/access-by-person.md, rule 8).
  * What they have open is closed at any change. Below Full, their turns end, a bot's answers to them too, and what would
  * start later goes with them: queued messages, messages of their agents that wait for a person, goals, schedules (those
- * they gave a bot as well), wake-ups and what runs in the background, and the "Always for this thread" rules they made,
- * which would answer other people's turns.
+ * they gave a bot as well), wake-ups, reminders a bot has for them, what runs in the background, and the "Always for this
+ * thread" rules they made, which would answer other people's turns.
  *
  * Work is theirs by its starter. Everybody else's goes on, in the same threads too. Each step goes on when another fails,
  * and running it twice does no harm.
@@ -93,6 +93,7 @@ export async function revokePerson({ services, closeOpen }: RevokeParts, { befor
     monitors.stopSetBy(setByThem)
     threadWakes.cancelSetBy(setByThem)
     orchestrator.stopProviderTasksOf(setByThem)
+    services.personalBots?.cancelRemindersOf(theirs)
   })
   step('revoke rules', () => {
     for (const node of nodes) orchestrator.clearApprovalRulesMadeBy(node)
