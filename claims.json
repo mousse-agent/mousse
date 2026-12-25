@@ -38,18 +38,6 @@
       "expiresAt": "2026-12-25T09:32:13.968Z"
     },
     {
-      "task": "group-names-on-sync",
-      "session": "pc-edd4ed-12b621",
-      "machine": "pc-edd4ed",
-      "branch": "group-names-on-sync",
-      "paths": [
-        "src/mms/groups/hosted/ManagedHosted.ts",
-        "src/renderer/stores/groupsStore.ts"
-      ],
-      "claimedAt": "2026-12-25T06:51:11.999Z",
-      "expiresAt": "2026-12-25T08:51:11.999Z"
-    },
-    {
       "task": "local-server-levels",
       "session": "pc-0db3bc-931fc6",
       "machine": "pc-0db3bc",
