@@ -433,6 +433,21 @@ describe('phone speech jobs', () => {
       expect(await safe(routed({ 'speech.options': there }), 'dictation')).toBeUndefined()
     })
 
+    it('sends a dictation warm-up on only while the chosen computer says it leaves dictation running, asked each time', async () => {
+      const there = { ok: true, takesModel: true, kind: 'dictation', selection: null, providers: [], local: [] }
+      const answers: Record<string, unknown> = { 'speech.options': { ...there, warmKeepsListening: true } }
+      const fake = routed(answers)
+      const warm = () => runPhoneSpeechJob(fromPhone(job('warm', 'dictation')), fake.deps, io().io)
+      const sent = () => fake.calls.filter((call) => call.method === 'speech.warm').length
+      expect(await warm()).toEqual({ ok: true })
+      expect(sent()).toBe(1)
+      // The computer now chosen, or the one that came back, is older.
+      answers['speech.options'] = there
+      expect(await warm()).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(await warm()).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(sent()).toBe(1)
+    })
+
     it('sends a warm-up on to the chosen computer and words its refusal for the phone', async () => {
       const warmLocal = vi.fn()
       const fake = routed({ 'speech.warm': { ok: false, code: 'no_host', error: 'Mousse is not open.' } })
