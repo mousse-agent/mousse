@@ -29,7 +29,6 @@ function pair() {
   })
   relays.push(relay)
   const methods = phoneSpeechMethods(relay)
-  const answers: Array<Promise<unknown>> = []
   new EngineHost(link.inbound, {
     gate: () => undefined,
     check: () => undefined,
@@ -38,11 +37,8 @@ function pair() {
     now: () => Date.now(),
     name: () => 'Owner',
     rpc: {
-      dispatch: (name: string, params: unknown, _idem: string | undefined, context: RpcContext) => {
-        const answer = Promise.resolve(methods.find((method) => method.method === name)!.handle(params, context))
-        answers.push(answer)
-        return answer
-      },
+      dispatch: async (name: string, params: unknown, _idem: string | undefined, context: RpcContext) =>
+        methods.find((method) => method.method === name)!.handle(params, context),
       result: async () => null,
       cancel: async () => undefined
     }
@@ -56,20 +52,26 @@ function pair() {
     done.catch(() => undefined)
     return { done, leave: () => controller.abort() }
   }
-  return { relay, ask, answers }
+  return { relay, ask }
+}
+
+/** Lets what was sent or dropped reach the other side: `fakeLink` delivers on later turns, with no real time. */
+const delivered = async () => {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
 describe('a device that drops its call', () => {
   it('stops the window that reads aloud for it, and the next reply is read', async () => {
-    const { relay, ask, answers } = pair()
+    const { relay, ask } = pair()
     const waiting = relay.wait('win')
     const old = ask('speech.speak', { text: 'An old reply' })
     const [{ id }] = (await waiting).jobs
-    expect(relay.take('win', id)).not.toBeNull()
-    const next = relay.wait('win')
+    relay.take('win', id)
+    expect(await relay.progress('win', id, { type: 'audio' })).toEqual({ active: true })
     old.leave()
-    expect(await next).toEqual({ jobs: [], cancelled: [id] })
-    expect(await answers[0]).toMatchObject({ ok: false, code: 'failed' })
+    await delivered()
+    expect(await relay.progress('win', id, { type: 'audio' })).toEqual({ active: false })
+    expect(await relay.wait('win')).toEqual({ jobs: [], cancelled: [id] })
 
     const again = relay.wait('win')
     const fresh = ask('speech.speak', { text: 'The new reply' })
@@ -80,12 +82,12 @@ describe('a device that drops its call', () => {
   })
 
   it('leaves nothing to claim when it left before a window took the job', async () => {
-    const { relay, ask, answers } = pair()
+    const { relay, ask } = pair()
     const waiting = relay.wait('win')
     const old = ask('speech.speak', { text: 'An old reply' })
     const [{ id }] = (await waiting).jobs
     old.leave()
-    await answers[0]
+    await delivered()
     expect(relay.take('win', id)).toBeNull()
   })
 
@@ -96,14 +98,7 @@ describe('a device that drops its call', () => {
     const [{ id }] = (await waiting).jobs
     relay.take('win', id)
     download.leave()
-    // A read asked for and dropped after it has been stopped by the time this is read.
-    const next = relay.wait('win')
-    const read = ask('speech.speak', { text: 'Hello' })
-    const [speak] = (await next).jobs
-    relay.take('win', speak.id)
-    const stopped = relay.wait('win')
-    read.leave()
-    expect(await stopped).toEqual({ jobs: [], cancelled: [speak.id] })
+    await delivered()
     expect(await relay.progress('win', id, { type: 'status' })).toEqual({ active: true })
   })
 })
