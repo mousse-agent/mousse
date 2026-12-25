@@ -1,4 +1,4 @@
-import { agentMessageWords } from '../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
 import { IMAGE_ONLY_TEXT } from '../utils/messageAttachments'
 
@@ -101,6 +101,16 @@ export function splitQueuedContent(content: string): { text: string; markers: st
 export function queuedContentWithText(content: string, text: string): string {
   const unsaid = content.trim().startsWith(IMAGE_ONLY_TEXT) && !splitQueuedContent(content).text ? IMAGE_ONLY_TEXT : ''
   return [text.trim() || unsaid, splitQueuedContent(content).markers].filter(Boolean).join('\n\n')
+}
+
+/**
+ * What a queued message is saved as once a person changed its typed text to `text`. An agent's message becomes the
+ * person's own words, with no header; the question of a review keeps the guidance its agent reads before it.
+ */
+export function editedQueuedContent(item: Pick<QueuedMessage, 'content' | 'origin'>, text: string): string {
+  const words = queuedWords(item.content, item.origin)
+  const guidance = isPersonsReviewQuestion(item.content, item.origin) ? item.content.slice(0, item.content.length - words.length) : ''
+  return guidance + queuedContentWithText(words, text)
 }
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */

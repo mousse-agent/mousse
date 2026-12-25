@@ -60,7 +60,8 @@ function queueRow(item: QueuedMessage): Record<string, unknown> {
     state: item.state,
     // As the queue's snapshot and updates have it: a device reads the list after its own change to the queue.
     ...(item.heldAfterStop ? { heldAfterStop: true } : {}),
-    ...(item.source ? { source: item.source } : {})
+    ...(item.source ? { source: item.source } : {}),
+    ...(item.origin ? { origin: item.origin } : {})
   }
 }
 
@@ -607,7 +608,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
           const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
           return {
             ok: true,
-            item: queueRow(item),
+            item: queueRow(s.orchestrator.queueAsShown(threadId, [item])[0]!),
             items: s.orchestrator.listQueue(threadId).map(queueRow)
           }
         } catch (error) {
@@ -817,7 +818,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listVisibleQueue(s.runEngine.queue.list(threadId))
+      ? s.orchestrator.queueAsShown(threadId, listVisibleQueue(s.runEngine.queue.list(threadId)))
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {
