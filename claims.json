@@ -221,21 +221,6 @@
       "expiresAt": "2026-12-25T01:19:53.941Z"
     },
     {
-      "task": "starter-decides",
-      "session": "pc-0db3bc-41eec2",
-      "machine": "pc-0db3bc",
-      "branch": "starter-decides",
-      "paths": [
-        "src/mms/access",
-        "src/mms/bridge/routed",
-        "src/mms/orchestrator/RemoteSubagents.ts",
-        "src/mms/orchestrator/RemoteThreadLaunches.ts",
-        "src/mms/run/delegation/wake.ts"
-      ],
-      "claimedAt": "2026-12-25T15:30:33.490Z",
-      "expiresAt": "2026-12-26T15:30:33.490Z"
-    },
-    {
       "task": "voice-listener",
       "session": "pc-0db3bc-28919d",
       "machine": "pc-0db3bc",
