@@ -144,19 +144,6 @@
       "expiresAt": "2026-12-25T01:00:09.139Z"
     },
     {
-      "task": "queued-sender",
-      "session": "pc-0db3bc-080e6c",
-      "machine": "pc-0db3bc",
-      "branch": "queued-sender",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/bridge/remote/MmsBackend.ts",
-        "src/renderer/components/QueuedMessages.tsx"
-      ],
-      "claimedAt": "2026-12-25T14:50:00.105Z",
-      "expiresAt": "2026-12-25T16:50:00.105Z"
-    },
-    {
       "task": "reader-view",
       "session": "pc-0db3bc-6342b3",
       "machine": "pc-0db3bc",
