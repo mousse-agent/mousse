@@ -11131,11 +11131,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.known.delete(thread.threadId)
     }
     // P7: the scratch folders of ended activations.
-    // A bot's chat folder (`scratchFor`), which many ended turns name, is only emptied, once no turn holds it.
+    // A bot's chat folder (`scratchFor`), which many ended turns name, is only emptied, once no turn holds it. Which are
+    // held is read once: asked for each ended turn, it took over 2 s of a start with 800 of them on a held folder.
+    const held = new Set(this.store.activationsWith(NOT_ENDED).map((row) => row.scratch))
     for (const row of this.store.activationsWith(['done', 'failed', 'cancelled'])) {
       if (!row.scratch || !existsSync(row.scratch)) continue
       if (basename(row.scratch) === row.id) this.cleanup(row)
-      else if (!this.scratchHeld(row.scratch, row.id)) {
+      else if (!held.has(row.scratch)) {
         try { rmSync(row.scratch, { recursive: true, force: true }) } catch { /* The next chat turn's start empties it. */ }
       }
     }
