@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn(), drain: vi.fn(async () => {}), setEnabled: vi.fn() },
   openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
+  listenThere: vi.fn(),
+  warmRemoteDictation: vi.fn(),
+  dictationNode: null as string | null,
   transcribeRecording: vi.fn(),
   /** This computer's clean-up of a finished live transcript; it passes text through as is. */
   postProcessDictation: vi.fn((text: string) => text),
@@ -19,15 +22,16 @@ const mocks = vi.hoisted(() => ({
 }))
 // The tail after a stop is covered in `speech/microphoneIsolation.test.ts`; here a stop waits for the drain alone.
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone, finishMicrophone: mocks.finishMicrophone }))
+vi.mock('../src/renderer/dictation/listenThere', () => ({ listenThere: mocks.listenThere }))
+vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ warmRemoteDictation: mocks.warmRemoteDictation }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({
   transcribeRecording: mocks.transcribeRecording,
   postProcessDictation: mocks.postProcessDictation,
-  postProcessWords: (words: unknown) => words,
-  transcribeThere: vi.fn()
+  postProcessWords: (words: unknown) => words
 }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true, gone: {} }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true, gone: {}, dictationNode: mocks.dictationNode }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
@@ -78,6 +82,8 @@ beforeEach(async () => {
   mocks.openMicrophone.mockResolvedValue(mocks.microphone)
   mocks.finishMicrophone.mockReset().mockImplementation((microphone: { drain: () => Promise<void> }) => microphone.drain())
   mocks.startLiveTranscription.mockReset()
+  mocks.listenThere.mockReset()
+  mocks.dictationNode = null
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
   mocks.claimMicrophone.mockReset().mockResolvedValue({ token: 1 })
@@ -101,6 +107,35 @@ const select = (selection: Parameters<ReturnType<typeof useDictationStore.getSta
   useDictationStore.setState({ selection, selectionProfileId: 'profile' })
 
 describe('the composer microphone', () => {
+  it('shows the words while another computer hears them, and records nothing for the end', async () => {
+    mocks.dictationNode = 'studio'
+    let onWords: (words: unknown) => void = () => undefined
+    mocks.listenThere.mockImplementation(async (_node: string, _stream: unknown, options: { onWords: typeof onWords }) => {
+      onWords = options.onWords
+      return { ending: vi.fn(), cancel: vi.fn(), finish: () => ({ captured: Promise.resolve(), text: Promise.resolve('Ask not.') }) }
+    })
+    await act(async () => dictation.start())
+    expect(mocks.warmRemoteDictation).toHaveBeenCalledWith('studio')
+    expect(mocks.listenThere).toHaveBeenCalledWith('studio', mocks.microphone.stream, expect.anything())
+    expect(FakeRecorder.all).toHaveLength(0)
+    await act(async () => onWords({ settled: 'Ask', open: ' not' }))
+    expect(dictation.words).toEqual({ settled: 'Ask', open: ' not' })
+    await act(async () => dictation.stop())
+    expect(transcripts).toEqual(['Ask not.'])
+    expect(dictation.words).toBeNull()
+  })
+
+  it('says why another computer cannot listen, and never records for the model here instead', async () => {
+    mocks.dictationNode = 'studio'
+    select({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' })
+    mocks.listenThere.mockRejectedValue(new Error('No sound'))
+    await act(async () => dictation.start())
+    expect(dictation.isRecording).toBe(false)
+    expect(dictation.error).toBeTruthy()
+    expect(FakeRecorder.all).toHaveLength(0)
+    expect(mocks.microphone.stop).toHaveBeenCalled()
+  })
+
   /** A local recording stopped and held in its tail: the tail ends only when the test says. */
   async function stopIntoTail() {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
@@ -140,6 +175,28 @@ describe('the composer microphone', () => {
     expect(mocks.microphone.stop).toHaveBeenCalled()
     await act(async () => tail.resolve())
     expect(live.finish).not.toHaveBeenCalled()
+    root = createRoot(host)
+  })
+
+  it('ends the work on a stopped recording when the composer goes away before its text, and not after it', async () => {
+    mocks.dictationNode = 'studio'
+    const text = Promise.withResolvers<string>()
+    const live = { ending: vi.fn(), cancel: vi.fn(), finish: () => ({ captured: Promise.resolve(), text: text.promise }) }
+    mocks.listenThere.mockResolvedValue(live)
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    expect(dictation.transcribing).toBe(true)
+    await act(async () => root.unmount())
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+
+    root = createRoot(host)
+    await act(async () => root.render(createElement(Probe)))
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    await act(async () => text.resolve('Ask not.'))
+    expect(transcripts).toEqual(['Ask not.'])
+    await act(async () => root.unmount())
+    expect(live.cancel).toHaveBeenCalledTimes(1)
     root = createRoot(host)
   })
 

@@ -113,8 +113,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   // Deleting a model or changing speech settings changes this computer: "Work on threads" governs them.
   'speech.delete': 'work',
   'speech.configure': 'work',
+  'speech.listen': 'speech',
   'speech.upload': 'speech',
-  'speech.transcribe': 'speech',
   'speech.speak': 'speech',
   'speech.warm': 'speech',
 

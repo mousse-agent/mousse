@@ -15,9 +15,14 @@ import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { NET_LOCAL_CAPABILITY } from '../../../../src/shared/net/local'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
 import {
+  PHONE_SPEECH_IDLE_MS,
   PHONE_SPEECH_MAX_TEXT_BYTES,
-  PHONE_SPEECH_STREAM_IDLE_MS,
-  PHONE_SPEECH_UPLOAD_CHUNK_CHARS
+  PHONE_SPEECH_MAX_UNREAD_BYTES,
+  PHONE_SPEECH_MAX_UPLOADS,
+  PHONE_SPEECH_UNREAD_WAIT_MS,
+  PHONE_SPEECH_WORK_MS,
+  PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
+  SPEECH_HOST_FRESH_MS
 } from '../../../../src/shared/speechRelay'
 
 /** A clock whose timers run only when the test advances it. */
@@ -91,12 +96,13 @@ describe('phone speech methods', () => {
       'speech.cancelDownload',
       'speech.delete',
       'speech.configure',
-      'speech.upload',
-      'speech.transcribe',
       'speech.speak',
       'speech.warm'
     ] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
+    // Several a second while someone speaks: neither these calls nor what was said is written to disk.
+    for (const method of ['speech.listen', 'speech.upload'] as const)
+      expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: false, ephemeral: true })
     expect(
       phoneSpeechMethods(new SpeechRelay(new ManualClock()))
         .map((row) => row.method)
@@ -144,28 +150,22 @@ describe('phone speech methods', () => {
     bad('speech.configure', { speed: 1, serveRemoteSpeech: true })
     bad('speech.configure', { voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: '' } })
     bad('speech.configure', { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] })
-    ok('speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAAA' })
-    bad('speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAA' })
-    bad('speech.upload', { upload: 'rec_12345678', index: 0, data: '****' })
-    bad('speech.upload', { upload: 'rec_12345678', index: -1, data: 'AAAA' })
-    bad('speech.upload', { upload: 'short', index: 0, data: 'AAAA' })
-    bad('speech.upload', {
-      upload: 'rec_12345678',
-      index: 0,
-      data: 'A'.repeat(PHONE_SPEECH_UPLOAD_CHUNK_CHARS + 4)
-    })
-    ok('speech.transcribe', {
-      upload: 'rec_12345678',
-      parts: 1,
-      mimeType: 'audio/webm;codecs=opus'
-    })
-    ok('speech.transcribe', {
-      upload: 'rec_12345678',
-      parts: 1,
-      mimeType: 'audio/ogg; codecs=opus'
-    })
-    bad('speech.transcribe', { upload: 'rec_12345678', parts: 1, mimeType: 'video/webm' })
-    bad('speech.transcribe', { upload: 'rec_12345678', parts: 0, mimeType: 'audio/webm' })
+    const upload = 'rec_12345678'
+    ok('speech.upload', { upload, at: 0, data: 'AAAA' })
+    ok('speech.upload', { upload, at: 3, data: '', end: true })
+    ok('speech.upload', { upload, at: 0, data: '', cancel: true })
+    bad('speech.upload', { upload, at: 0, data: '' })
+    bad('speech.upload', { upload, at: 0, data: 'AAAA', end: false })
+    bad('speech.upload', { upload, at: 0, data: 'AAA' })
+    bad('speech.upload', { upload, at: 0, data: '****' })
+    bad('speech.upload', { upload, at: -1, data: 'AAAA' })
+    bad('speech.upload', { upload: 'short', at: 0, data: 'AAAA' })
+    bad('speech.upload', { upload, at: 0, data: 'A'.repeat(PHONE_SPEECH_UPLOAD_CHUNK_CHARS + 4) })
+    ok('speech.listen', { upload, mimeType: 'audio/webm;codecs=opus' })
+    ok('speech.listen', { upload, mimeType: 'audio/ogg; codecs=opus' })
+    ok('speech.listen', { upload, mimeType: 'audio/pcm;rate=16000', model: { source: 'local', modelId: 'moonshine-base' } })
+    bad('speech.listen', { upload, mimeType: 'audio/pcm;rate=48000' })
+    bad('speech.listen', { upload, mimeType: 'video/webm' })
     ok('speech.speak', { text: 'Hello there' })
     ok('speech.speak', { text: 'Hello there', speed: 2.5 })
     // A piece of a voice reply with nothing to say is answered with no clips, not refused.
@@ -325,198 +325,139 @@ describe('phone speech methods', () => {
   })
 })
 
-describe('phone recordings', () => {
-  const piece = (bytes: number[]) => Buffer.from(bytes).toString('base64')
-
-  it('assembles pieces in order, accepts a repeated piece and rejects gaps', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    expect(
-      await call(relay, 'speech.upload', {
-        upload: 'rec_12345678',
-        index: 0,
-        data: piece([1, 2, 3])
-      })
-    ).toEqual({ ok: true, bytes: 3 })
-    expect(
-      await call(relay, 'speech.upload', {
-        upload: 'rec_12345678',
-        index: 0,
-        data: piece([1, 2, 3])
-      })
-    ).toEqual({ ok: true, bytes: 3 })
-    expect(
-      await call(relay, 'speech.upload', {
-        upload: 'rec_12345678',
-        index: 2,
-        data: piece([9, 9, 9])
-      })
-    ).toMatchObject({ ok: false, code: 'invalid' })
-    expect(
-      await call(relay, 'speech.upload', {
-        upload: 'rec_12345678',
-        index: 1,
-        data: piece([4, 5, 6])
-      })
-    ).toEqual({ ok: true, bytes: 6 })
-    expect(relay.recording(phone.node, 'rec_12345678', 2)).toEqual(Buffer.from([1, 2, 3, 4, 5, 6]))
-    // Another phone cannot read or extend it.
-    expect(relay.recording(otherPhone.node, 'rec_12345678', 2)).toMatchObject({ ok: false })
-  })
-
-  it('transcribes a complete recording and keeps it when no model is chosen yet', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    await call(relay, 'speech.upload', { upload: 'rec_12345678', index: 0, data: piece([1, 2, 3]) })
-    expect(
-      await call(relay, 'speech.transcribe', {
-        upload: 'rec_12345678',
-        parts: 2,
-        mimeType: 'audio/webm'
-      })
-    ).toMatchObject({ ok: false, code: 'invalid' })
-
-    let waiting = nextJobs(relay)
-    let answer = call(relay, 'speech.transcribe', {
-      upload: 'rec_12345678',
-      parts: 1,
-      mimeType: 'audio/webm;codecs=opus'
-    })
-    let { jobs } = await waiting
-    const job = relay.take('window-a', jobs[0].id)
-    expect(job).toMatchObject({
-      op: 'transcribe',
-      kind: 'dictation',
-      params: { mimeType: 'audio/webm;codecs=opus' },
-      audioBase64: piece([1, 2, 3])
-    })
-    relay.finish('window-a', jobs[0].id, { ok: false, code: 'no_model', error: 'Choose a model' })
-    expect(await answer).toMatchObject({ code: 'no_model' })
-
-    waiting = nextJobs(relay)
-    answer = call(relay, 'speech.transcribe', {
-      upload: 'rec_12345678',
-      parts: 1,
-      mimeType: 'audio/webm'
-    })
-    ;({ jobs } = await waiting)
-    relay.take('window-a', jobs[0].id)
-    relay.finish('window-a', jobs[0].id, { ok: true, text: 'hello' })
-    expect(await answer).toEqual({ ok: true, text: 'hello' })
-    expect(relay.recording(phone.node, 'rec_12345678', 1)).toMatchObject({ ok: false })
-  })
-
-  it('keeps the recording when no window is open, so the phone can try again', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    await call(relay, 'speech.upload', { upload: 'rec_12345678', index: 0, data: piece([1, 2, 3]) })
-    const params = { upload: 'rec_12345678', parts: 1, mimeType: 'audio/webm' }
-    expect(await call(relay, 'speech.transcribe', params)).toMatchObject({
-      ok: false,
-      code: 'no_host'
-    })
-    const waiting = nextJobs(relay)
-    const answer = call(relay, 'speech.transcribe', params)
-    const { jobs } = await waiting
-    relay.take('window-a', jobs[0].id)
-    relay.finish('window-a', jobs[0].id, { ok: true, text: 'hello' })
-    expect(await answer).toEqual({ ok: true, text: 'hello' })
-  })
-
-  it('drops the recording once the window ran it, even when the run failed', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    await call(relay, 'speech.upload', { upload: 'rec_12345678', index: 0, data: piece([1, 2, 3]) })
-    const waiting = nextJobs(relay)
-    const answer = call(relay, 'speech.transcribe', {
-      upload: 'rec_12345678',
-      parts: 1,
-      mimeType: 'audio/webm'
-    })
-    const { jobs } = await waiting
-    relay.take('window-a', jobs[0].id)
-    relay.finish('window-a', jobs[0].id, { ok: false, code: 'failed', error: 'Decoding failed' })
-    expect(await answer).toMatchObject({ code: 'failed' })
-    expect(relay.recording(phone.node, 'rec_12345678', 1)).toMatchObject({ ok: false })
-  })
-})
-
-describe('phone recordings transcribed while they arrive', () => {
+describe('recordings transcribed while they are made', () => {
   const piece = (bytes: number[]) => Buffer.from(bytes).toString('base64')
   const upload = 'rec_12345678'
+  const about = { upload, mimeType: 'audio/webm;codecs=opus' }
+  const send = (relay: SpeechRelay, at: number, bytes: number[], end?: true) =>
+    call(relay, 'speech.upload', { upload, at, data: piece(bytes), ...(end ? { end } : {}) })
 
   /** The jobs a waiting window hears of before the test moves on; none when nothing was handed to it. */
   const heard = (waiting: ReturnType<typeof nextJobs>) =>
     Promise.race([waiting.then((result) => result.jobs), flush().then(() => [])])
 
-  /** A window waits, the phone sends the first piece, and the window takes the job that piece started. */
+  /** A window waits, the device asks for its words, and the window takes the job. */
   async function listening(clock = new ManualClock()) {
     const relay = new SpeechRelay(clock)
     const waiting = nextJobs(relay)
-    await call(relay, 'speech.upload', { upload, index: 0, data: piece([1, 2, 3]) })
-    const jobs = await heard(waiting)
-    expect(jobs.map((job) => job.op)).toEqual(['listen'])
-    const id = jobs[0].id
-    expect(relay.take('window-a', id)).toMatchObject({ op: 'listen', kind: 'dictation', params: {} })
-    return { relay, clock, id }
+    const words: unknown[] = []
+    const answer = call(relay, 'speech.listen', about, context({ progress: (data) => void words.push(data) }))
+    const [job] = await heard(waiting)
+    expect(relay.take('window-a', job.id)).toMatchObject({ op: 'listen', kind: 'dictation', params: { mimeType: about.mimeType } })
+    return { relay, clock, id: job.id, answer, words }
   }
+  const words = (settled: string, open = '') => ({ type: 'words', settled, open })
 
-  it('hands the recording to a window piece by piece, so asking for the text waits only for its end', async () => {
-    const { relay, id } = await listening()
-    expect(await relay.audio('window-a', id, 0)).toEqual({ pieces: [piece([1, 2, 3])], end: false })
+  it('hands the sound to a window as it comes, and the words back meanwhile', async () => {
+    const { relay, id, answer, words: shown } = await listening()
+    const first = relay.audio('window-a', id, 0)
+    expect(await send(relay, 0, [1, 2, 3])).toEqual({ ok: true, bytes: 3 })
+    expect(await first).toEqual({ pieces: [piece([1, 2, 3])], end: false })
+    expect(await relay.progress('window-a', id, words('', 'hello'))).toEqual({ active: true })
     const second = relay.audio('window-a', id, 1)
-    await call(relay, 'speech.upload', { upload, index: 1, data: piece([4, 5]) })
-    expect(await second).toEqual({ pieces: [piece([4, 5])], end: false })
-    // Text the window has before the phone asks for it goes nowhere yet.
-    expect(await relay.progress('window-a', id, { type: 'partial', text: 'early' })).toEqual({ active: true })
-
-    const last = relay.audio('window-a', id, 2)
-    const progress: unknown[] = []
-    const answer = call(
-      relay,
-      'speech.transcribe',
-      { upload, parts: 2, mimeType: 'audio/webm;codecs=opus' },
-      context({ progress: (data) => void progress.push(data) })
-    )
-    expect(await last).toEqual({ pieces: [], end: true })
-    await relay.progress('window-a', id, { type: 'partial', text: 'hello' })
-    const later = nextJobs(relay)
+    expect(await send(relay, 3, [4, 5], true)).toEqual({ ok: true, bytes: 5 })
+    expect(await second).toEqual({ pieces: [piece([4, 5])], end: true })
+    await relay.progress('window-a', id, words('hello', ' world'))
     relay.finish('window-a', id, { ok: true, text: 'hello world' })
     expect(await answer).toEqual({ ok: true, text: 'hello world' })
-    expect(progress).toEqual([{ type: 'partial', text: 'hello' }])
-    // No job transcribes the whole recording again, and the recording leaves the computer.
-    expect(await heard(later)).toEqual([])
-    expect(relay.recording(phone.node, upload, 2)).toMatchObject({ ok: false })
+    expect(shown).toEqual([words('', 'hello'), words('hello', ' world')])
   })
 
-  it('transcribes the whole recording when the window could not transcribe it as it came', async () => {
+  it('takes sound that comes twice once, and none after a gap', async () => {
     const { relay, id } = await listening()
-    relay.finish('window-a', id, { ok: false, code: 'unavailable', error: 'This model transcribes whole recordings.' })
-    await call(relay, 'speech.upload', { upload, index: 1, data: piece([4, 5]) })
-    const waiting = nextJobs(relay)
-    const answer = call(relay, 'speech.transcribe', { upload, parts: 2, mimeType: 'audio/webm' })
-    const [job] = await heard(waiting)
-    expect(relay.take('window-a', job.id)).toMatchObject({ op: 'transcribe', audioBase64: piece([1, 2, 3, 4, 5]) })
-    relay.finish('window-a', job.id, { ok: true, text: 'hello' })
-    expect(await answer).toEqual({ ok: true, text: 'hello' })
+    await send(relay, 0, [1, 2, 3])
+    // The answer was lost: the same sound comes again, with more after it.
+    expect(await send(relay, 0, [1, 2, 3, 4])).toEqual({ ok: true, bytes: 4 })
+    expect(await send(relay, 9, [9])).toEqual({ ok: true, bytes: 4 })
+    expect(await relay.audio('window-a', id, 0)).toEqual({ pieces: [piece([1, 2, 3]), piece([4])], end: false })
+    // Another device cannot add to it: the same name is another recording for it.
+    expect(await call(relay, 'speech.upload', { upload, at: 4, data: piece([5]) }, context({ caller: otherPhone }))).toEqual({ ok: true, bytes: 0 })
   })
 
-  it('stops the window when the phone sends nothing more for a while or cancels the text', async () => {
+  it('goes on while the link is away, and a device that asks again gets the words so far and the text', async () => {
+    const { relay, id, answer } = await listening()
+    await send(relay, 0, [1, 2, 3])
+    await relay.progress('window-a', id, words('hello'))
+    const later = nextJobs(relay)
+    const again: unknown[] = []
+    const second = call(relay, 'speech.listen', about, context({ progress: (data) => void again.push(data) }))
+    // The call before it ends, and no second window job starts.
+    expect(await answer).toMatchObject({ ok: false, code: 'failed' })
+    expect(await heard(later)).toEqual([])
+    expect(again).toEqual([words('hello')])
+    await relay.progress('window-a', id, words('hello world'))
+    expect(again).toEqual([words('hello'), words('hello world')])
+    relay.finish('window-a', id, { ok: true, text: 'hello world' })
+    expect(await second).toEqual({ ok: true, text: 'hello world' })
+    // The answer itself may be lost with the link.
+    expect(await call(relay, 'speech.listen', about)).toEqual({ ok: true, text: 'hello world' })
+  })
+
+  it('holds no sound it has never had, so a device whose computer started again sends all of it', async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    // Each asks under its own name, and none of them takes a place among the recordings sent at once.
+    for (let index = 0; index < PHONE_SPEECH_MAX_UPLOADS; index++)
+      expect(await call(relay, 'speech.upload', { upload: `rec_1234567${index}`, at: 4000, data: piece([1]) })).toEqual({ ok: true, bytes: 0 })
+    expect(await call(relay, 'speech.upload', { upload: 'rec_another1', at: 0, data: piece([1]) })).toEqual({ ok: true, bytes: 1 })
+  })
+
+  it('stops the window when no sound comes for a while, when the call is cancelled and when the recording is thrown away', async () => {
     const quiet = await listening()
-    quiet.clock.advance(PHONE_SPEECH_STREAM_IDLE_MS - 1)
+    await send(quiet.relay, 0, [1])
+    quiet.clock.advance(PHONE_SPEECH_IDLE_MS - 1)
     expect(await heard(quiet.relay.wait('window-a'))).toEqual([])
     const stopped = quiet.relay.wait('window-a')
     quiet.clock.advance(1)
     expect(await stopped).toEqual({ jobs: [], cancelled: [quiet.id] })
 
+    const thrown = await listening()
+    const cancelled = thrown.relay.wait('window-a')
+    expect(await call(thrown.relay, 'speech.upload', { upload, at: 0, data: '', cancel: true })).toEqual({ ok: true, bytes: 0 })
+    expect(await cancelled).toEqual({ jobs: [], cancelled: [thrown.id] })
+    expect(await thrown.answer).toMatchObject({ ok: false, code: 'failed' })
+  })
+
+  it('gives a slow model longer than the quiet time once all of the sound is here', async () => {
+    const { relay, clock, id, answer } = await listening()
+    await send(relay, 0, [1], true)
+    clock.advance(PHONE_SPEECH_WORK_MS - 1)
+    relay.finish('window-a', id, { ok: true, text: 'hello' })
+    expect(await answer).toEqual({ ok: true, text: 'hello' })
+  })
+
+  it('takes no more sound than a window may leave unread, and more once it reads', async () => {
     const { relay, id } = await listening()
-    const abort = new AbortController()
-    const answer = call(
-      relay,
-      'speech.transcribe',
-      { upload, parts: 1, mimeType: 'audio/webm' },
-      context({ signal: abort.signal })
-    )
-    const cancelled = relay.wait('window-a')
-    abort.abort()
-    expect(await cancelled).toEqual({ jobs: [], cancelled: [id] })
-    expect(await answer).toMatchObject({ ok: false, code: 'failed' })
+    relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
+    let taken = false
+    const next = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1]).then(() => { taken = true })
+    await flush()
+    expect(taken).toBe(false)
+    expect((await relay.audio('window-a', id, 0)).pieces).toHaveLength(2)
+    void relay.audio('window-a', id, 2)
+    await next
+    expect(taken).toBe(true)
+  })
+
+  it.each([['in the middle', undefined], ['at the end', true]] as const)('answers a piece %s after a while though the window reads nothing, so the link does not seem broken', async (_name, end) => {
+    const { relay, clock, id } = await listening()
+    void relay.appendUpload(phone.node, upload, 0, Buffer.alloc(PHONE_SPEECH_MAX_UNREAD_BYTES), false)
+    const last = send(relay, PHONE_SPEECH_MAX_UNREAD_BYTES, [1], end)
+    // The window reads no more after the end, so it never makes room then.
+    if (end) expect(await relay.audio('window-a', id, 0)).toMatchObject({ end: true })
+    clock.advance(PHONE_SPEECH_UNREAD_WAIT_MS)
+    expect(await Promise.race([last, flush()])).toEqual({ ok: true, bytes: PHONE_SPEECH_MAX_UNREAD_BYTES + 1 })
+  })
+
+  it('says when no window is open, and waits for one when the service just started', async () => {
+    const clock = new ManualClock()
+    const relay = new SpeechRelay(clock)
+    const answer = call(relay, 'speech.listen', about)
+    const [job] = await heard(nextJobs(relay))
+    relay.take('window-a', job.id)
+    relay.finish('window-a', job.id, { ok: true, text: 'hello' })
+    expect(await answer).toEqual({ ok: true, text: 'hello' })
+    clock.advance(SPEECH_HOST_FRESH_MS)
+    expect(await call(relay, 'speech.listen', { ...about, upload: 'rec_another1' })).toMatchObject({ ok: false, code: 'no_host' })
   })
 })
 
