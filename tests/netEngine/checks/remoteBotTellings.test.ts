@@ -56,7 +56,6 @@ describe('notifications of another computer’s bots', () => {
     // Out of the viewer's reach until the first test adds it.
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Server keeper', description: 'keeper', clientRequestId: 'tellings-bot-1' })).bot.id
     owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
     // A window that shows notifications is open on the viewer.
     viewer.mms.setTellingWindows(1)
   }, 300_000)

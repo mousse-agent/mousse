@@ -1,10 +1,10 @@
 /**
  * Owner check `phase1b.no-rpc-without-grant`, the app's side (design §6.3, cases 6 and the app half of 4 to 6): what
  * reaches this computer's daemon from a connection is refused unless it carries the pairing's live grant, and a granted
- * device with its editor switch off reaches the editor tunnels and is refused there. Each case is sent at the stream
+ * device whose person is below Full reaches the editor tunnels and is refused there. Each case is sent at the stream
  * level, as the route probe sends it, over a link attached to the owner's engine service:
  *
- * - a granted device with the editor off opens `mousse.tunnel` with kind `ssh`: it hears `tunnel.close editor_off`,
+ * - a granted device at Read-only opens `mousse.tunnel` with kind `ssh`: it hears `tunnel.close capability`,
  *   and no endpoint session starts and no call is authorized;
  * - a stale grant (a pairing re-made, or one the helper should not have let up) opening `mousse.rpc`,
  *   `mousse.hello` or `mousse.tunnel`: each is refused, and nothing is authorized;
@@ -37,6 +37,7 @@ import {
 import type { EnginePeerStore } from '../../../src/mms/netEngine/store'
 import { KEY_B } from '../../net/ssh/bed'
 import { fakeLink } from '../fakeLink'
+import { give } from '../../access/people'
 import { CHECK_ROUTE, Fabric, REAL_HELPER, eventually, inviteWay, rowFor, step, type Computer } from './harness'
 
 /** `mousse-check probe` from the kit's checkout (run.mjs builds it), with the real helper. */
@@ -198,7 +199,8 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
   }
   const tunnelOpen = () => ({ t: 'tunnel.open', tunnel: randomBytes(16).toString('hex'), kind: 'ssh' })
 
-  it('a granted device with its editor switch off is refused at the tunnels, and no endpoint session starts', async () => {
+  it('a granted device at Read-only is refused at the tunnels, and no endpoint session starts', async () => {
+    give(owner, onOwner, 'read')
     const row = rowFor(owner, caller)!
     expect(owner.mms.netEngine.status().devices.find((device) => device.node === onOwner)).toBeTruthy()
     const { outbound, attached } = link(onOwner, row.grant)
@@ -214,7 +216,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       expect(served).toEqual([])
       expect(authorized()).toBe(before)
     })
-    await step('wire_accepted', () => expect(answer.message).toMatchObject({ t: 'tunnel.close', reason: 'editor_off' }))
+    await step('wire_accepted', () => expect(answer.message).toMatchObject({ t: 'tunnel.close', reason: 'capability' }))
   }, 60_000)
 
   it('a stale grant reaches nothing: mousse.rpc, mousse.hello and mousse.tunnel are each refused', async () => {

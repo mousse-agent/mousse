@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import type { LiveViews } from '../../../src/mms/bridge/live/LiveViews'
 import { watchView, type WatchedView } from '../watchedView'
+import { give } from '../../access/people'
 import { Fabric, type Computer } from './harness'
 
 describe('bots read live over an engine pairing', () => {
@@ -33,8 +34,6 @@ describe('bots read live over an engine pairing', () => {
     keeper = await make('Keeper')
     writer = await make('Writer')
     for (const botId of [keeper, writer]) share(botId)
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
-    expect((await owner.dispatch('netEngine.status', {}, true)).workOnThreads).toBe(false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
@@ -53,7 +52,7 @@ describe('bots read live over an engine pairing', () => {
   const listed = ({ last }: WatchedView): string[] =>
     (last && 'full' in last ? (last.full as any) : (last?.changes.at(-1)?.data as any)).bots.map((bot: { id: string }) => bot.id)
 
-  it('reads the bots and a chat with thread sharing off, and what happens in it', async () => {
+  it('reads the bots and a chat, and what happens in it', async () => {
     const { feed, chat } = await both(callers.devices)
     expect(feed.full.bots).toMatchObject([{ id: keeper, name: 'Keeper', readSeq: expect.any(Number), telling: { attention: [] } }, { id: writer }])
     expect(chat.full).toMatchObject({ bot: { id: keeper }, page: { messages: expect.any(Array) }, replies: [] })
@@ -88,14 +87,14 @@ describe('bots read live over an engine pairing', () => {
     for (const view of [feed, other, back]) view.close()
   }, 60_000)
 
-  it('loses both at once when it is blocked, and may not read them again, though it may still connect', async () => {
+  it('loses both at once when it is Off, and may not read them again, though it may still connect', async () => {
     const { computer, onOwner, ownerOn } = callers.blocked
     const { feed, chat } = await both(callers.blocked)
-    await owner.dispatch('bridge.policy', { node: onOwner, blocked: true }, true)
+    give(owner, onOwner, 'off')
     await vi.waitFor(() => expect([feed.error, chat.error].every(Boolean)).toBe(true), { timeout: 20_000 })
     await fabric.connect(computer, ownerOn)
     for (const view of [watch(callers.blocked), watch(callers.blocked, keeper)])
-      await vi.waitFor(() => expect(view.error?.code).toBe('policy_denied'), { timeout: 20_000 })
+      await vi.waitFor(() => expect(view.error?.code).toBe('forbidden'), { timeout: 20_000 })
   }, 60_000)
 
   it('loses the chat of a deleted bot, then everything once unpaired', async () => {
