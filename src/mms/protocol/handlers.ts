@@ -5618,7 +5618,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
     }
     case 'providers.instances.computerSignIns':
-      return { agents: await harnessGateway(ctx).instances.computerSignIns() }
+      return { state: await harnessGateway(ctx).instances.computerSignIns(asAddInstanceInput(params).driver) }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
