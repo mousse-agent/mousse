@@ -14,11 +14,11 @@ const POOL_SIZE = 2
 const NATIVE_POOL_SIZE = 1
 /** Segments voiced ahead of the one currently playing or handed off. */
 const LOOKAHEAD_SEGMENTS = 8
-/** Unload idle workers after 5 minutes so the next paragraph does not reload the model. */
+/** Unload workers 5 minutes after the last read or voice chat, so the next one soon after does not reload the model. */
 const IDLE_DISPOSE_MS = 5 * 60_000
 const WARM_UP_TEXT = 'Hi.'
 
-let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>>; openedByStream?: true } | null = null
+let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>> } | null = null
 let disposing = false
 let lastRequestId = 0
 let activeSessions = 0
@@ -105,16 +105,14 @@ function scheduleIdleDispose(): void {
   }, IDLE_DISPOSE_MS)
 }
 
-/** Keeps `modelId` loaded and warm for voice chat until the returned release function runs. */
+/** Keeps `modelId` loaded and warm for voice chat until the returned release function runs, then to the idle unload. */
 export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () => void {
   const model = findLocalTtsModel(modelId)
   if (!model) return () => undefined
   cancelIdleDispose()
   activeSessions++
   const lease = {}
-  const previousPool = pool
   const workers = ensurePool(model, Infinity, lease)
-  if (pool && pool !== previousPool) pool.openedByStream = true
   for (const worker of workers) {
     send(worker, { type: 'speak', id: ++lastRequestId, text: WARM_UP_TEXT, voice: voice ?? model.defaultVoice, speed: 1, cut: { startsMidSentence: false, endsMidSentence: false } })
   }
@@ -124,10 +122,7 @@ export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () =>
     released = true
     releaseWorkers(lease, workers, new Map())
     activeSessions--
-    if (activeSessions === 0 && pool) {
-      if (pool.openedByStream) disposeLocalEngine()
-      else scheduleIdleDispose()
-    }
+    if (activeSessions === 0 && pool) scheduleIdleDispose()
   }
 }
 
@@ -195,7 +190,6 @@ interface QueueDriver {
   voice: string | undefined
   speed: () => number
   lookahead?: number
-  openedByStream?: boolean
   /** Called in chunk order once a chunk finishes synthesizing, with the speed it was voiced at. */
   onReady: (samples: Float32Array, sampleRate: number, chunk: SpeechChunk, isLast: boolean, speed: number) => void | Promise<void>
   /** Optional hook before settling (e.g. wait for AudioBufferSourceNode playback to drain). */
@@ -233,9 +227,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
 
     const ensureWorkers = (): void => {
       if (workers.length > 0) return
-      const previousPool = pool
       workers = ensurePool(model, driver.feed ? Infinity : Math.max(1, chunks.length), lease)
-      if (driver.openedByStream && pool && pool !== previousPool) pool.openedByStream = true
       for (const worker of workers) worker.addEventListener('message', onMessage)
       sessionStops.add(settle)
     }
@@ -245,10 +237,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
       settled = true
       sessionStops.delete(settle)
       activeSessions--
-      if (activeSessions === 0 && pool) {
-        if (driver.openedByStream && pool.openedByStream) disposeLocalEngine()
-        else scheduleIdleDispose()
-      }
+      if (activeSessions === 0 && pool) scheduleIdleDispose()
       for (const worker of workers) worker.removeEventListener('message', onMessage)
       releaseWorkers(lease, workers, inFlight)
       inFlight.clear()
@@ -422,7 +411,6 @@ export function speakWithLocalStream(modelId: LocalTtsModelId, pieces: AsyncIter
     signal: options.signal,
     voice: options.voice,
     speed: options.speed,
-    openedByStream: true,
     feed: async (push, signal) => {
       for await (const piece of pieces) {
         if (signal.aborted) return

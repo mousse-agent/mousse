@@ -319,6 +319,47 @@ describe('warming a model before voice mode reads', () => {
   })
 })
 
+describe('how long a voice stays loaded', () => {
+  const MINUTE = 60_000
+
+  it('is five minutes after voice chat ends, and a new voice chat meanwhile reuses it', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(30 * MINUTE)
+    end()
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    const endAgain = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(engines.map((entry) => entry.terminated)).toEqual([0])
+    endAgain()
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    expect(engines[0].terminated).toBe(0)
+    await vi.advanceTimersByTimeAsync(MINUTE + 1)
+    expect(engines[0].terminated).toBe(1)
+  })
+
+  it('is five minutes after the last warm-up from a phone', async () => {
+    engine.warmLocalEngine('kokoro-82m')
+    await answerAll()
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    engine.warmLocalEngine('kokoro-82m')
+    await vi.advanceTimersByTimeAsync(4 * MINUTE)
+    expect(engines.map((entry) => entry.terminated)).toEqual([0])
+    await vi.advanceTimersByTimeAsync(MINUTE + 1)
+    expect(engines[0].terminated).toBe(1)
+  })
+
+  it('ends at once when another voice model is wanted, so two never stay loaded', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    end()
+    engine.warmLocalEngine('supertonic-3')
+    await flush()
+    expect(engines[0].terminated).toBe(1)
+  })
+})
+
 describe('playback speed and pause scaling', () => {
   it('scales inter-chunk pauses down when speaking above 1x', async () => {
     const runAt = async (speed: number): Promise<number> => {
