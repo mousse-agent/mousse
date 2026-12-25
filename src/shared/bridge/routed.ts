@@ -157,7 +157,7 @@ const write = (target: RoutedTarget, keys: readonly string[], refs: MethodRefs, 
 export const ROUTED_SEND_WINDOW_KEY = 'window'
 
 /**
- * On the seven rows below (and on `threads.archive` from `ROUTED_AGENT_ARCHIVE_SINCE`), set only by the calling computer's
+ * On the six rows below (and on `threads.archive` from `ROUTED_AGENT_ARCHIVE_SINCE`), set only by the calling computer's
  * daemon for an agent's call:
  * `{ thread, run, title, hops, mode, webhookRooted }`, the sending thread and run by their ids there, its title, the count
  * of agent messages in a row this one is, the mode the sender runs in, and whether a webhook request started its work.

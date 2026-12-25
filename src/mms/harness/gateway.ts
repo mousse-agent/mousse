@@ -368,7 +368,7 @@ export interface BindInput {
   /** Shorthand for `policy.approvals`. */
   approvals?: RunPolicy['approvals']
   /**
-   * The permission mode the thread asks for (its own, narrowed by its lineage's ceiling). The
+   * The permission mode the turn asks for (its thread's, narrowed by the turn's own limit). The
    * binding records the mode the instance can enforce: this one, the nearest stricter one, or the
    * bind is refused with `permission_mode_unenforceable`. Absent reads as the profile default.
    */

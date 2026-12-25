@@ -1,0 +1,201 @@
+/**
+ * A thread's permission mode is chosen before its first turn and stays (docs/plans/access-by-person.md, section 5).
+ * Inputs: each mode on each kind of agent; the profile default changed after a thread started; a model without the
+ * mode, on create, first message, fork and model change; the one-time write for threads from before, run twice.
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ProviderCapabilities } from '../../src/mms/harness/adapter'
+import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
+import { CLAUDE_CODE_CAPS } from '../../src/mms/harness/drivers/claudeCode'
+import { CODEX_CAPS, CODEX_PERMISSION_LIMITS } from '../../src/mms/harness/drivers/codex'
+import { CURSOR_CAPS } from '../../src/mms/harness/drivers/cursor'
+import { OPENCODE_CAPS } from '../../src/mms/harness/drivers/opencode'
+import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi/engines/rpc'
+import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { adapterDriver, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
+import type { HarnessCaps } from '../../src/shared/harness/types'
+import { PERMISSION_MODES, type PermissionLimits, type PermissionMode } from '../../src/shared/permissionMode'
+import type { ModelOverride, ProviderDriverKind } from '../../src/shared/providerInstances'
+import type { Thread } from '../../src/shared/types'
+import { PI_TEST_CAPABILITIES } from '../support/piStub'
+import { phase6Daemon, PI, ScriptedAdapter, type Phase6Daemon } from './phase6Fixture'
+
+interface Agent { kind: ProviderDriverKind; caps: HarnessCaps; limits?: PermissionLimits; model: ModelOverride; modes: PermissionMode[] }
+
+const on = (instanceId: string): ModelOverride => ({ instanceId, llmProvider: instanceId === 'claude' ? 'claude-subscription' : instanceId, model: 'm' })
+const AGENTS: Agent[] = [
+  { kind: 'claude', caps: { ...CLAUDE_CODE_CAPS, autoPermissionMode: true }, model: on('claude'), modes: ['ask', 'accept_edits', 'auto', 'full'] },
+  { kind: 'codex', caps: CODEX_CAPS, limits: CODEX_PERMISSION_LIMITS, model: on('codex'), modes: ['ask', 'full'] },
+  { kind: 'antigravity', caps: ANTIGRAVITY_CAPS, model: on('antigravity'), modes: ['ask', 'accept_edits', 'full'] },
+  { kind: 'opencode', caps: OPENCODE_CAPS, model: on('opencode'), modes: ['ask', 'accept_edits', 'full'] },
+  { kind: 'cursor', caps: CURSOR_CAPS, model: on('cursor'), modes: ['full'] },
+  { kind: 'pi', caps: PI_RPC_CAPS, model: PI, modes: ['ask', 'accept_edits', 'full'] }
+]
+const agent = (kind: ProviderDriverKind) => AGENTS.find((entry) => entry.kind === kind)!
+
+let home: string | undefined
+let daemon: Phase6Daemon | undefined
+afterEach(async () => {
+  await daemon?.shutdown()
+  daemon = undefined
+  vi.unstubAllEnvs()
+  if (home) rmSync(home, { recursive: true, force: true })
+})
+
+function world() {
+  const root = home = mkdtempSync(join(tmpdir(), 'mousse-thread-modes-'))
+  vi.stubEnv('MOUSSE_HOME', root)
+  const instances = withBuiltInAgents()
+  for (const driver of ['cursor', 'opencode'] as const) instances.setEntry(driver, { driver, enabled: true })
+  const d = daemon = phase6Daemon(root, [], {
+    instances,
+    drivers: AGENTS.map(({ kind, caps, limits }) => {
+      const { contextUsage: _derived, ...own } = caps
+      const adapter = new ScriptedAdapter(kind, { ...PI_TEST_CAPABILITIES, containment: caps.containment } as ProviderCapabilities, () => 'Done')
+      return adapterDriver(adapter, { ...own, ...(limits ? { runtime: { permissionLimits: () => limits } } : {}) })
+    })
+  })
+  const ctx = {
+    mms: {
+      threads: d.store, projects: d.projects, orchestrator: d.orch, runEngine: d.engine, harness: d.orch['harness'], providerInstances: instances,
+      settings: { get: () => d.settings, set: () => d.settings }, lineEditStats: { record: () => undefined }
+    },
+    connection: { id: 'window', clientType: 'gui' }, globalSequence: () => 0
+  } as unknown as HandlerContext
+  const call = <T>(method: string, params: Record<string, unknown>) => dispatchMethod(ctx, method, params) as Promise<T>
+  const create = async (params: Record<string, unknown>) => (await call<{ thread: Thread }>('threads.create', { name: 'New Chat', ...params })).thread
+  const mode = (threadId: string) => d.store.getThread(threadId)?.permissionMode
+  /** Sends a message and returns the mode its turn ran in. */
+  const ranIn = async (threadId: string, expected?: PermissionMode) => {
+    await call('orchestrator.send', { threadId, content: 'Go', ...(expected ? { expect: { permissionMode: expected } } : {}) })
+    return d.engine.bindingForRun(d.engine.listRuns(threadId).at(-1)!.runId)?.policy.permissionMode
+  }
+  return { d, call, create, mode, ranIn, root }
+}
+
+const MISSING = { code: 'permission_mode_unenforceable' }
+
+describe('each mode on each kind of agent', () => {
+  it.each(AGENTS)('$kind has $modes', async ({ model, modes, kind }) => {
+    const w = world()
+    for (const permissionMode of PERMISSION_MODES) {
+      const threads = w.d.store.listAllThreads().length
+      if (modes.includes(permissionMode)) {
+        const thread = await w.create({ model, permissionMode })
+        expect(await w.ranIn(thread.id), `${kind} in ${permissionMode}`).toBe(permissionMode)
+        expect(w.mode(thread.id)).toBe(permissionMode)
+      } else {
+        await expect(w.create({ model, permissionMode })).rejects.toMatchObject({ ...MISSING, message: expect.stringContaining(' has no ') })
+        expect(w.d.store.listAllThreads()).toHaveLength(threads)
+      }
+    }
+  }, 60_000)
+})
+
+describe('a mode nobody picked', () => {
+  it('is the profile default, written when the first turn starts; a default changed later changes no started thread', async () => {
+    const w = world()
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'accept_edits' }
+    const thread = await w.create({ model: agent('claude').model })
+    const waiting = await w.create({ model: agent('claude').model })
+    expect(w.mode(thread.id)).toBeUndefined()
+    expect(await w.ranIn(thread.id)).toBe('accept_edits')
+    expect(w.mode(thread.id)).toBe('accept_edits')
+
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'full' }
+    expect(await w.ranIn(thread.id)).toBe('accept_edits')
+    expect(w.mode(thread.id)).toBe('accept_edits')
+    // One that hadn't started takes the default as it is then.
+    expect(await w.ranIn(waiting.id)).toBe('full')
+  })
+
+  it('becomes the nearest stricter one the model has, and the thread is written with it', async () => {
+    const w = world()
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'accept_edits' }
+    const thread = await w.create({ model: agent('codex').model })
+    expect(await w.ranIn(thread.id)).toBe('ask')
+    expect(w.mode(thread.id)).toBe('ask')
+  })
+})
+
+describe('the first message of a chat made early', () => {
+  it('chooses the mode; the next one cannot', async () => {
+    const w = world()
+    const thread = await w.create({ model: agent('claude').model, permissionMode: 'full' })
+    expect(await w.ranIn(thread.id, 'ask')).toBe('ask')
+    expect(w.mode(thread.id)).toBe('ask')
+    await expect(w.ranIn(thread.id, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(w.mode(thread.id)).toBe('ask')
+  })
+
+  it('is refused in a mode the model lacks, and starts nothing', async () => {
+    const w = world()
+    const thread = await w.create({ model: agent('codex').model })
+    await expect(w.ranIn(thread.id, 'accept_edits')).rejects.toMatchObject({ ...MISSING, message: expect.stringContaining('It has Ask before acting and Full access.') })
+    expect(w.d.engine.listRuns(thread.id)).toEqual([])
+    expect(w.mode(thread.id)).toBeUndefined()
+  })
+})
+
+describe('a started thread', () => {
+  it('is not given a model without its mode, and forks onto it in a mode the model has', async () => {
+    const w = world()
+    const thread = await w.create({ model: agent('claude').model, permissionMode: 'accept_edits' })
+    const codex = agent('codex').model
+    // Before its first message the mode is still open, so any model goes.
+    await w.call('threads.setModel', { threadId: thread.id, model: codex })
+    await w.call('threads.setModel', { threadId: thread.id, model: agent('claude').model })
+    await w.ranIn(thread.id)
+    await expect(w.call('threads.setModel', { threadId: thread.id, model: codex })).rejects.toMatchObject(MISSING)
+    expect(w.d.store.getThread(thread.id)?.modelOverride?.instanceId).toBe('claude')
+
+    const fork = (params: Record<string, unknown>) => w.call<{ threadId: string }>('thread.fork', { sourceThreadId: thread.id, atRunOrdinal: 'latest_stable', ...params })
+    const threads = w.d.store.listAllThreads().length
+    await expect(fork({ model: codex })).rejects.toMatchObject(MISSING)
+    await expect(fork({ model: codex, permissionMode: 'auto' })).rejects.toMatchObject(MISSING)
+    expect(w.d.store.listAllThreads()).toHaveLength(threads)
+    const forked = w.d.store.getThread((await fork({ model: codex, permissionMode: 'full' })).threadId)
+    expect(forked).toMatchObject({ permissionMode: 'full', modelOverride: { instanceId: 'codex' } })
+    expect(w.mode(thread.id)).toBe('accept_edits')
+  })
+})
+
+describe('threads from before modes were written', () => {
+  it('get the mode they run in once: the default, what a parent held them to, what their model has; a second start writes nothing', () => {
+    const w = world()
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'accept_edits' }
+    const old = (name: string, meta: Partial<Thread> = {}) => {
+      const { id } = w.d.store.createThread(name, undefined, undefined, { started: true })
+      w.d.store.updateThreadMeta(id, { modelOverride: agent('claude').model, ...meta }, { touch: false })
+      return id
+    }
+    const follows = old('Follows the default')
+    const own = old('Own mode', { permissionMode: 'full' })
+    const codex = old('On Codex', { modelOverride: agent('codex').model })
+    const strict = old('Strict parent', { permissionMode: 'ask' })
+    const child = old('Child', { permissionMode: 'full', lineage: { parentThreadId: strict, relationship: 'subagent' } as Thread['lineage'] })
+    const elsewhere = old('On another computer', { runsOn: { node: 'n', computerName: 'Studio' } as unknown as Thread['runsOn'] })
+    const empty = w.d.store.createThread('Empty').id
+    const updated = w.d.store.getThread(follows)!.updatedAt
+
+    expect(w.d.orch.writeExistingThreadModes(w.root)).toBe(3)
+    const all = () => [follows, own, codex, strict, child, elsewhere, empty].map(w.mode)
+    expect(all()).toEqual(['accept_edits', 'full', 'ask', 'ask', 'ask', undefined, undefined])
+    expect(w.d.store.getThread(follows)!.updatedAt).toBe(updated)
+    expect(existsSync(join(w.root, 'thread-modes-written'))).toBe(true)
+
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'full' }
+    expect(w.d.orch.writeExistingThreadModes(w.root)).toBeNull()
+    expect(all()).toEqual(['accept_edits', 'full', 'ask', 'ask', 'ask', undefined, undefined])
+  })
+})
+
+it('no setter of a thread\'s mode is left', async () => {
+  const w = world()
+  const thread = await w.create({ permissionMode: 'ask' })
+  await expect(w.call('threads.setPermissionMode', { threadId: thread.id, mode: 'full' })).rejects.toThrow()
+  expect(w.mode(thread.id)).toBe('ask')
+})

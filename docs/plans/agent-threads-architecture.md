@@ -84,7 +84,7 @@ Tool results say what to do next, because an agent may not read a tool's descrip
 
 ### 4.3 Marking agent calls between computers
 
-A key `agent` on the routed rows `threads.create`, `threads.setModel`, `threads.setPermissionMode`, `orchestrator.send`, `orchestrator.steer`, `queue.enqueue` and `orchestrator.abort`:
+A key `agent` on the routed rows `threads.create`, `threads.setModel`, `orchestrator.send`, `orchestrator.steer`, `queue.enqueue` and `orchestrator.abort`:
 
 ```
 agent: { thread, run, title, hops, mode }
@@ -121,8 +121,8 @@ Stored sender for a message from another computer: `origin.from {node, thread, r
 
 1. Local checks: "Let agents work on your other devices" is on and the computer is ticked (the existing `agentAccess.remoteSubagents` key and list, reworded; off and empty by default, read at every call); the caller is not a private thread and was not itself started from another device; caps and hops.
 2. Project: `projects.match` (a root commit and a remote in common). No strong match, or several, refuses with the candidates and their ids. Nothing is cloned (#484).
-3. The local receipt is written (`thread_create:<caller>:<key>`, now with the computer). The launch then runs as the durable sequence `RemoteSubagents.advanceStart` already uses, moved into a state machine both features share: `threads.create` → `threads.setModel` → `composer.options` → `threads.setPermissionMode` → `orchestrator.send`, each with its own idempotency key, every write marked.
-4. The owner stores the limits **with the thread** at the first call: `startedFrom.agent` and the mode (the launcher's own, narrowed to the device limit; §4.7). A launch cut off there leaves a thread already held to those limits, with no turn. A marked `setPermissionMode` above the stored mode is refused.
+3. The local receipt is written (`thread_create:<caller>:<key>`, now with the computer). The launch then runs as the durable sequence `RemoteSubagents.advanceStart` already uses, moved into a state machine both features share: `threads.create` (with the model and the mode) → `orchestrator.send`, each with its own idempotency key, every write marked.
+4. The owner stores the limits **with the thread** at the first call: `startedFrom.agent` and the mode (the launcher's own, narrowed to the device limit; §4.7). A launch cut off there leaves a thread already held to those limits, with no turn. No later call changes the mode.
 5. The caller records the launch in a new table `remote_launches {launcherThreadId, node, remoteThreadId, creationKey, state}`, writes the launcher's note with a chip, and returns `{threadId: "<node>:<id>", runId?, computer, link, firstMessage: "sent" | "failed" | "uncertain"}`. A thread that was created is returned even when its first message failed, so a retry with the same `clientRequestId` continues the same launch and never makes a second thread.
 6. A launch nobody completes is finished at boot, or archived there with `threads.archive`.
 
