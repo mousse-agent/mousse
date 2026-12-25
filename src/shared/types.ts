@@ -71,7 +71,7 @@ export interface ScheduledJobRunRecord {
   queueItemId?: string
   /** The model the run actually used (the run's binding), not the job's field. */
   selection?: ModelOverride
-  /** The permission mode the run's binding enforced (the stricter of the job, its ceiling and the thread). */
+  /** The permission mode the run's binding enforced (its thread's). */
   permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace
   occurrenceKey?: string
@@ -310,13 +310,8 @@ export interface ScheduledJob {
   /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
-  /** How much the job's runs may do without asking; never wider than `permissionCeiling`. Absent = the thread's mode. */
+  /** The mode of the threads it opens, one for each run. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
   permissionMode?: PermissionMode
-  /**
-   * The widest mode a run of this job may have: the mode its creator (or last editor) held. The daemon
-   * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
-   */
-  permissionCeiling?: PermissionMode
   /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
   starter: Starter
   /**
@@ -423,8 +418,6 @@ export interface CreateScheduledJobInput {
   workspace?: ScheduledJobWorkspace
   permissionMode?: PermissionMode
   tellMe?: TellMe
-  /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
-  permissionCeiling?: PermissionMode
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */
@@ -453,8 +446,7 @@ export interface ScheduledJobPatch {
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
-  /** `null` clears it: the run follows its thread's mode again. The job's ceiling is not part of a patch. */
-  permissionMode?: PermissionMode | null
+  permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace | null
   tellMe?: TellMe
   /** A thread-event job: what on its pull request wakes it. */
@@ -1067,12 +1059,6 @@ export interface ChatMessage {
    * migration. Legacy messages omit this and are treated as `agent`.
    */
   mode?: ChatMode
-  /**
-   * Permission mode the turn ran in (the effective one) when this user turn was sent. Stored on
-   * visible user messages and silent permission-change notices so a mid-thread change is detected
-   * on later turns, including after a restart. Legacy messages omit this and read as the default.
-   */
-  permissionMode?: PermissionMode
   kind?:
     | 'message'
     /** Legacy: how older threads stored a Plan-mode reply. Its content is the reply's text and shows as a plain reply. */
@@ -1382,8 +1368,6 @@ export interface QueuedMessage {
    * sent again whenever it changes.
    */
   waitsFor?: QueuedMessageWait
-  /** A mode this turn must not exceed, set by a daemon-side sender (a scheduled job); it only tightens. */
-  permissionMode?: PermissionMode
   /** Who sent it, or last edited it. */
   starter: Starter
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
@@ -1391,9 +1375,8 @@ export interface QueuedMessage {
   /** The daemon received this message from its own GUI or CLI. */
   localSender?: true
   /**
-   * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text, and
-   * only when the run's mode is no stricter than the item's own; any other run that meets the item reverts it
-   * to a pending message, so a promotion never reaches a run it was not checked against.
+   * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text; any other run
+   * that meets the item reverts it to a pending message, so a promotion never reaches a run it was not made for.
    */
   steerRunId?: string
   /**
@@ -1723,6 +1706,13 @@ export interface SubagentWorkspaceBinding {
   startSha?: string
 }
 
+/** What a window's fork names: the turn it starts after, and the fork's own mode and model where they differ from the thread's. */
+export interface ThreadForkOptions {
+  atRunId?: string
+  permissionMode?: PermissionMode
+  model?: ModelOverride
+}
+
 /**
  * The device that started a thread on this one through Bridge (its Net node id), and the id of the
  * project it was started from on that device, which only that device can read.
@@ -1734,9 +1724,9 @@ export interface ThreadStartedFrom {
   projectId?: string
   /**
    * Set when an agent on that device started the thread (a routed `threads.create` marked as an agent's): the sender's
-   * thread there (its id on that device, never rewritten), its title then, and the mode the thread was held to when it
-   * was made. A marked `threads.setPermissionMode` never goes above that mode. `createdByThreadId` stays unset: a foreign
-   * id there would be rewritten to a thread of this computer that does not exist.
+   * thread there (its id on that device, never rewritten), its title then, and the mode the thread was made with.
+   * `createdByThreadId` stays unset: a foreign id there would be rewritten to a thread of this computer that does not
+   * exist.
    *
    * `subagent` is set when that agent started the thread as its subagent (`delegate_task` with `computer`), not as a
    * thread of its own (`thread_create`): only such a thread shows below the agent's thread in the title bar's path. A
@@ -1745,7 +1735,7 @@ export interface ThreadStartedFrom {
    * `hidden` is set when that agent's create asked to hide the thread here. It shows all the same: only a personal bot's
    * is hidden, once its first message names the bot (#2004, #2003).
    */
-  agent?: { thread: string; title: string; mode: PermissionMode; subagent?: true; hidden?: true }
+  agent?: { thread: string; title: string; subagent?: true; hidden?: true }
 }
 
 /** The computer a thread's latest routed message came from. */
@@ -1987,7 +1977,8 @@ export interface Thread {
    */
   settingsRevision?: number
   /**
-   * The thread was made for a message a window is about to send, and none has been saved yet. Its first message runs only
+   * The thread is listed, and no message of its own has been saved yet: a chat made for a message a window is about to
+   * send, a fork, an empty thread with a title or one an agent made. Its first message runs only
    * bound to the settings the window showed (`orchestrator.send` `expect`): a window always binds it, and the service
    * refuses an unbound send from a window while this is set. Cleared when the thread's first message is saved. Listing
    * the thread early (`startedAt`) is for the sidebar only.

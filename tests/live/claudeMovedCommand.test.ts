@@ -141,7 +141,7 @@ describe.skipIf(!live || !existsSync(binary) || process.platform === 'win32')('a
     stops.push(async () => service.stop(), d.stop)
     const thread = d.store.createThread(name)
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    d.orch.setThreadPermissionMode(thread.id, 'full')
+    d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
     /** Sends "next" and returns the request that held it. */

@@ -5,13 +5,14 @@ import { composerThreadActions } from './composerThreadActions'
 import { prepareComposerThread } from './createComposerThread'
 import { holdNewChat } from './pendingThreadRows'
 import { normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import type { ModelOverride } from '../../shared/providerInstances'
+import { listingServes, type ModelOverride } from '../../shared/providerInstances'
 import type { SendExpectation, Thread } from '../../shared/types'
-import { pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
+import { pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore, type PickerProvider } from './providerSnapshots'
 import { composerCreatesThread } from './createComposerThread'
 import { newThreadPickFor } from './newThreadPicks'
 import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
-import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
+import { boundSendRefusal, sameModel, sendIsFirst, setupRefusalLine } from './threadSetup'
+import { modeOnModel } from '../components/ComposerPermissionPicker'
 import { computerComposerOptions, readComputerModels } from './computerModels'
 import { remotePermissionMode } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
@@ -48,17 +49,6 @@ export async function threadForSend(profileId: string, beforeSwitch?: (threadId:
   return (await preparedThreadForSend(profileId, beforeSwitch, false))?.threadId ?? null
 }
 
-/** What a send's turn must run on: the model, mode and revision of the thread as made or shown (`expect`). */
-function expectationOf(thread: Thread, defaultMode: Thread['permissionMode']): SendExpectation | undefined {
-  const permissionMode = thread.permissionMode ?? defaultMode
-  if (!permissionMode) return undefined
-  return {
-    permissionMode,
-    ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
-    ...(typeof thread.settingsRevision === 'number' ? { settingsRevision: thread.settingsRevision } : {})
-  }
-}
-
 /** A new chat's thread could not be given what was picked for it, so nothing was sent; the message says why. */
 export class SetupRefusedError extends Error {
   constructor(message: string) {
@@ -68,50 +58,51 @@ export class SetupRefusedError extends Error {
 }
 
 /**
- * What the first message of a new chat on another computer runs on, as the composer's Send does: that computer makes
- * the thread with neither the model nor the permission mode picked for the chat, so they are set there, each only on
- * the revision this send last read (`threads.applySettings`), and the send is bound to the result. Without a pick, the
- * mode is the one shown, that computer's default. A refusal sends nothing
- * (`SetupRefusedError`); null when the chat was left meanwhile.
+ * What the first message of a chat runs on (`expect`), as the composer's Send binds it: the thread's model, and the
+ * mode this message chooses for it: the one picked for the chat, else the thread's own, else the last picked, else the
+ * default of the computer that runs it, held to what the model has.
+ * `model` is given to the thread first, only on the revision last read. A refusal sends nothing (`SetupRefusedError`);
+ * null when the chat was left meanwhile.
  */
-async function remoteExpectation(basis: Thread, workspace: ComposerWorkspace, stillVisible: () => boolean): Promise<SendExpectation | null> {
-  const node = basis.node as NodeId
-  const permission = (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission
+async function firstExpectation(basis: Thread, wanted: { model?: ModelOverride; pickedMode?: PermissionMode; lastMode?: PermissionMode; defaultMode?: PermissionMode }, stillVisible: () => boolean): Promise<SendExpectation | null> {
+  const node = basis.node as NodeId | undefined
+  const permission = node ? (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission : undefined
   if (!stillVisible()) return null
-  const thread = await withSetup(basis, { model: workspace.model, permissionMode: workspace.permissionMode }, stillVisible)
+  const thread = wanted.model && !sameModel(basis.modelOverride, wanted.model) ? await withModel(basis, wanted.model, stillVisible) : basis
   if (!thread) return null
+  const mode = wanted.pickedMode ?? thread.permissionMode ?? wanted.lastMode
+  const shown = node ? remotePermissionMode(mode, permission) : mode ?? normalizePermissionMode(wanted.defaultMode)
+  const model = thread.modelOverride
   return {
-    permissionMode: remotePermissionMode({ threadMode: thread.permissionMode, permission }),
-    ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
-    settingsRevision: thread.settingsRevision!
+    permissionMode: modeOnModel(shown, model && listedProviders(node, thread.projectId).find((entry) => listingServes(entry, model))),
+    ...(model ? { model } : {}),
+    ...(typeof thread.settingsRevision === 'number' ? { settingsRevision: thread.settingsRevision } : {})
   }
 }
 
-/**
- * The thread given the model and mode it lacks, each set only on the revision last read (`threads.applySettings`). A
- * refusal sends nothing (`SetupRefusedError`); null when the chat was left meanwhile.
- */
-async function withSetup(basis: Thread, wanted: { model?: ModelOverride; permissionMode?: PermissionMode }, stillVisible: () => boolean): Promise<Thread | null> {
+/** The thread given `model`, only on the revision last read. A refusal sends nothing; null when the chat was left meanwhile. */
+async function withModel(basis: Thread, model: ModelOverride, stillVisible: () => boolean): Promise<Thread | null> {
   const computer = basis.node ? useComputersStore.getState().byNode[basis.node as NodeId]?.name ?? UNKNOWN_COMPUTER_NAME : 'this computer'
-  const setupFor = (thread: Thread): ThreadSetup => ({
-    ...(wanted.model && !sameModel(thread.modelOverride, wanted.model) ? { model: wanted.model } : {}),
-    ...(wanted.permissionMode && thread.permissionMode !== wanted.permissionMode ? { permissionMode: wanted.permissionMode } : {})
-  })
   let thread = basis
-  // Read first when its revision is not known: the send is bound to it.
   if (typeof thread.settingsRevision !== 'number') {
     const fresh = await window.mousse.threads.get(basis.id).catch(() => null)
     if (!stillVisible()) return null
     if (!fresh || typeof fresh.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(fresh ? 'computer_outdated' : 'failed', computer))
     thread = fresh
+    if (sameModel(thread.modelOverride, model)) return thread
   }
-  const setup = setupFor(thread)
-  if (!needsSetup(setup)) return thread
-  const result = await window.mousse.threads.applySettings(thread.id, setup, thread.settingsRevision!)
+  const result = await window.mousse.threads.applyModel(thread.id, model, thread.settingsRevision!)
   if (result.thread) useAppStore.getState().upsertThread(result.thread)
   if (!stillVisible()) return null
-  if (!result.ok || typeof result.thread?.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
+  if (!result.ok) throw new SetupRefusedError(setupRefusalLine(result.code, computer))
   return result.thread
+}
+
+/** The model listings a composer on that computer (this one without `node`) picks from, as far as they are read. */
+function listedProviders(node: NodeId | undefined, projectId: string | undefined): PickerProvider[] {
+  return node
+    ? pickerProviders(undefined, computerComposerOptions(node)?.providers ?? [])
+    : pickerProviders(useProviderSnapshotsStore.getState().scopes[scopeKey(projectScope(projectId))]?.snapshots, [])
 }
 
 /**
@@ -126,19 +117,13 @@ function lastPicksFor(store: ReturnType<typeof useAppStore.getState>, workspace:
   const pick = newThreadPickFor(store.newThreadPicks, workspace.node)
   const permissionMode = !workspace.permissionMode && defaults?.permissionMode !== null && !own?.permissionMode ? pick.permissionMode : undefined
   let model = !workspace.model && defaults?.model !== null && !own?.model ? pick.model : undefined
-  if (model) {
-    const providers = workspace.node
-      ? pickerProviders(undefined, computerComposerOptions(workspace.node)?.providers ?? [])
-      : pickerProviders(useProviderSnapshotsStore.getState().scopes[scopeKey(projectScope(workspace.projectId))]?.snapshots, [])
-    if (!pickerListsModel(model, providers)) model = undefined
-  }
+  if (model && !pickerListsModel(model, listedProviders(workspace.node, workspace.projectId))) model = undefined
   return { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
 }
 
 /**
- * `threadForSend` with what the first turn of a new chat is bound to. A thread it makes is made with what was picked for
- * the chat (its draft's model and mode), else its project's remembered choices, else the profile's default mode, as the
- * composer shows them; the send then runs only on what that thread was made with.
+ * `threadForSend` with what the first turn of a new chat is bound to: what was picked for the chat (its draft's model
+ * and mode), else its project's remembered choices, else the last picks, else the default mode, as the composer shows them.
  */
 async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId: string) => void, bind = true): Promise<{ threadId: string; expect?: SendExpectation } | null> {
   const store = requireActiveProfile(profileId)
@@ -150,7 +135,7 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
     if (bind && thread && sendIsFirst(thread, store.turnStates[startId]?.phase, store.threadActivity[startId])) {
       const defaultMode = normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode)
-      const expect = expectationOf(thread, defaultMode)
+      const expect = await firstExpectation(thread, { defaultMode }, () => true)
       return { threadId: startId, ...(expect ? { expect } : {}) }
     }
     return { threadId: startId }
@@ -174,10 +159,7 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
     if (!stillVisible()) return null
     const creates = composerCreatesThread(thread, workspace)
-    // As the composer shows it: picked, else the project's, else the last picked for that computer (unless the project
-    // follows the profile's setting), else the profile's default.
     const lastPicks = bind ? lastPicksFor(store, workspace) : {}
-    const permissionMode = workspace.permissionMode ?? rememberedChoiceOf(store.projects, workspace.projectId)?.permissionMode ?? lastPicks.permissionMode ?? defaultMode
     const model = workspace.model ?? lastPicks.model
     let made: Thread | undefined
     const threadId = await prepareComposerThread({
@@ -187,8 +169,8 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
       started: bind,
       ...composerThreadActions(),
       ...(bind ? {
-        shown: { ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}) },
-        picked: [...(workspace.model ? ['model' as const] : []), ...(workspace.permissionMode ? ['permissionMode' as const] : [])],
+        shown: model ? { model } : {},
+        picked: workspace.model ? ['model' as const] : [],
         rememberedChoices: true
       } : {}),
       stillVisible,
@@ -206,24 +188,12 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     if (!threadId) return null
     // Bound to the thread as it was made, else as it was shown at the start (the empty thread this send reuses).
     const basis = made ?? (!creates && thread?.id === threadId ? thread : undefined)
-    if (bind && basis?.node) {
-      // One on another computer is made there with neither the model nor the mode picked for the chat (nor the last
-      // picks shown for it): they are set now.
-      const expect = await remoteExpectation(basis, { ...workspace, ...lastPicks, ...(workspace.model ? { model: workspace.model } : {}), ...(workspace.permissionMode ? { permissionMode: workspace.permissionMode } : {}) }, stillVisible)
-      return expect === null ? null : { threadId, expect }
-    }
-    // An empty thread reused for the chat was made before the last picks it shows: what it lacks of them is set now.
-    let bound = basis
-    if (bind && basis && !made) {
-      const missing = { ...(!basis.modelOverride && lastPicks.model ? { model: lastPicks.model } : {}), ...(!basis.permissionMode && lastPicks.permissionMode ? { permissionMode: lastPicks.permissionMode } : {}) }
-      if (needsSetup(missing)) {
-        const updated = await withSetup(basis, missing, stillVisible)
-        if (!updated) return null
-        bound = updated
-      }
-    }
-    const expect = bind && bound ? expectationOf(bound, defaultMode) : undefined
-    return { threadId, ...(expect ? { expect } : {}) }
+    if (!bind || !basis) return { threadId }
+    // An empty thread reused for the chat was made before the model it shows: it is given it now. One of this computer
+    // lacks only a last pick, since a model picked for the chat makes a new thread.
+    const lacks = !made && (basis.node || !basis.modelOverride) ? model : undefined
+    const expect = await firstExpectation(basis, { model: lacks, pickedMode: workspace.permissionMode, lastMode: lastPicks.permissionMode, defaultMode }, stillVisible)
+    return expect && { threadId, expect }
   } finally {
     releaseHold()
     const current = useAppStore.getState()

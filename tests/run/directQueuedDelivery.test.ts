@@ -21,7 +21,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     w.d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
     const session = w.d.orch.getOrCreateSession(w.parent.id)
     session.turnAdmitted = true
-    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, undefined, { starter: 'local' })
+    ;(w.d.orch as any).enqueueLateSteer(w.parent.id, 'x', { inboxIds: [row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, { starter: 'local' })
     // The steer is spent (its rows belong to the item); a pending one would hold up the control lane.
     w.d.engine.outbox.cancel(effect.effectId, new Date().toISOString(), 'test')
     const [item] = w.d.engine.queue.list(w.parent.id)

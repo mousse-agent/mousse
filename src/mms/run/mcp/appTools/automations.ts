@@ -64,8 +64,7 @@ const FIELDS = {
   trigger: TRIGGER_SCHEMA,
   prompt: { type: 'string', description: 'What the agent is asked to do on each run, written for an agent that has none of this conversation.' },
   project: { type: ['string', 'null'], description: 'The project it runs in, by id or name. Required before it can be turned on.' },
-  context: { type: 'string', description: 'What "this" or "that" means in the conversation, in one or two sentences (the test, the file, the PR). Every run gets it.' },
-  permissionMode: { type: 'string', enum: ['ask', 'accept_edits', 'auto', 'full'], description: 'How much a run may do without asking. Held to what the person holds; leave it out for their default.' }
+  context: { type: 'string', description: 'What "this" or "that" means in the conversation, in one or two sentences (the test, the file, the PR). Every run gets it.' }
 }
 
 /**
@@ -145,7 +144,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
       ...common,
       name: AUTOMATION_ENABLE_TOOL,
       description:
-        'Turn an automation on yourself, as if the person pressed Turn on: it runs on its trigger until the person pauses or deletes it, in no wider a permission mode than yours. Pass draftId alone to turn on a draft, or the fields of automation_draft_save (with draftId to change a draft you wrote) to write one and turn it on at once. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
+        'Turn an automation on yourself, as if the person pressed Turn on: it runs on its trigger until the person pauses or deletes it. One that may do more than your thread is refused. Pass draftId alone to turn on a draft, or the fields of automation_draft_save (with draftId to change a draft you wrote) to write one and turn it on at once. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
       botDescription:
         'Turn an automation on yourself, as if your owner pressed Turn on: it runs on its trigger in their permission mode until they pause or delete it. Only for a bot its owner allowed to "create and turn on automations" (without it, write a draft and ask with escalate {tool:"automation_enable"}). Pass draftId alone to turn on a draft you wrote, or the fields of automation_draft_save (with draftId to change one you wrote) to write one and turn it on at once. Turn one on only when your owner asked for it to run. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
       inputSchema: { type: 'object', properties: { draftId: { type: 'string' }, ...FIELDS } },
@@ -178,7 +177,7 @@ export function automationTools(host: AppToolHost, engine: RunEngine | undefined
       ...common,
       name: 'automation_update',
       description:
-        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). A bot can change its own drafts and bot schedules. Changes to a running automation take effect without pausing it. Pass enabled: true to resume a paused automation. Its permission mode can only be lowered here.',
+        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). A bot can change its own drafts and bot schedules. Changes to a running automation take effect without pausing it. Pass enabled: true to resume a paused automation. One that may do more than your thread takes only a new name or a pause from you; what its runs may do is the person\'s pick.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' }, ...FIELDS, enabled: { type: 'boolean', const: true, description: 'Resume a paused automation.' } }, required: ['id'] },
       class: 'mutation',
       handler: (args, ctx) => run(ctx, (tools) => ({ automation: tools.drafts.update(args, editor(tools, ctx)) }))

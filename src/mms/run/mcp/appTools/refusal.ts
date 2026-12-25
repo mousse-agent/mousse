@@ -11,7 +11,7 @@
 export const REFUSAL_CODES = [
   /** The call names a thread, project or job the caller may not reach. */
   'scope_denied',
-  /** The caller's permission mode is stricter than what the call would need (a steer of a run bound to a looser mode). */
+  /** The caller's permission mode is stricter than what the call would need (work for a thread in a looser mode). */
   'ceiling_exceeded',
   /** A read-only subagent called a tool that changes something. */
   'read_only',
@@ -153,7 +153,7 @@ const LATER_CONFLICTS: ReadonlySet<string> = new Set([
 ])
 
 /** Conflicts no retry gets past in this turn. */
-const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded'])
+const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded', 'ceiling_exceeded'])
 
 /** Codes of another computer's refusals that its person decided: no retry gets past one before that person changes it. */
 const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['computer_not_shared', 'private_thread', 'computer_forbidden'])

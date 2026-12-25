@@ -16,6 +16,7 @@ import { acquireRepositoryLease, type RepositoryLeaseHandle } from '../../src/mm
 import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
 import { ThreadActionService } from '../../src/mms/actions/ThreadActionService'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from '../../src/mms/worktree/worktreeLayout'
+import { ThreadJournal } from '../../src/mms/data/ThreadJournal'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -170,6 +171,32 @@ describe('Stop while the thread\'s repository is busy', () => {
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === other.id), 'the other thread to start', 20_000)
     await w.d.orch.send('Try again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
     await waitFor(() => w.adapter.turns.some((turn) => turn.threadId === thread.id), 'the stopped thread to start again', 20_000)
+  })
+
+  it('ends a turn stopped while its thread\'s journal is still being read, and the next message runs', async () => {
+    const w = world()
+    const thread = w.thread('Long')
+    let read = () => {}
+    let waitedFor = false
+    const held = new Promise<void>((resolve) => { read = resolve })
+    // The read starts before the turn waits for it: this says when the wait begins.
+    const heldRead = { then: (...args: Parameters<typeof held.then>) => { waitedFor = true; return held.then(...args) } } as unknown as Promise<void>
+    const reading = vi.spyOn(ThreadJournal.prototype, 'readAhead').mockImplementationOnce(() => heldRead)
+    try {
+      const sent = await w.d.orch.send('Hello', false, { threadId: thread.id, clientRequestId: 'long', awaitMode: 'ack' })
+      await waitFor(() => waitedFor, 'the turn to wait for the journal')
+      await w.d.orch.stopThread(thread.id, 'user')
+      await waitFor(() => !w.running(thread.id), 'the stopped turn to end while the journal is still being read')
+      expect(w.adapter.turns).toHaveLength(0)
+      expect(['cancelled', 'interrupted']).toContain(w.d.engine.listRuns(thread.id).find((run) => run.runId === sent.runId)?.status)
+      await w.d.orch.send('Try again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
+      await waitFor(() => w.adapter.turns.length === 1, 'the next message to run', 20_000)
+      expect(w.adapter.turns[0]!.prompt).toContain('Try again')
+      await waitFor(() => !w.running(thread.id), 'that turn to end')
+    } finally {
+      read()
+      reading.mockRestore()
+    }
   })
 
   it('ends a turn stopped while the thread is told that the drive of its worktree is not connected', async () => {

@@ -21,6 +21,7 @@ import { ProcessingCues, type CuePlayback } from './processingCues'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
+import { writeVoiceNames, writeVoiceWords } from './voiceNames'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
 
@@ -76,8 +77,10 @@ interface Reply {
   lastProse: string
   /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
   activeRowId?: string
-  /** What the voice was given of that row: not the row's text once that was rewritten. */
-  activeRowGiven?: string
+  /** What the voice was given of each row, as it reads now. */
+  given: Map<string, string>
+  /** What it was given of the active row before `speaker` began. */
+  givenBefore: string
   activeHighlightKey?: string
 }
 
@@ -284,7 +287,7 @@ export class VoiceSession {
           // The reply stops as soon as the words are settled; what they are is decided at the pause. One with no sound yet has
           // nothing to stop.
           if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && words && interruptsReply(words.settled)) this.dropReply()
-          this.words = words
+          this.words = words && writeVoiceWords(words)
           this.publish()
         },
         onError: (error) => {
@@ -824,7 +827,8 @@ export class VoiceSession {
       // the wait goes right after them.
       const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
-        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after } : {}) })
+        // Only now, so that "wait" and "okay" are known as they were said, and with the names as they are listed at this moment.
+        await this.target.send(writeVoiceNames(words), { spoken: true, requestId: id, ...(after ? { after, write: () => writeVoiceNames(words) } : {}) })
         this.turn.apply({ type: 'saved', id })
         for (const reply of this.untilSent) {
           reply.suppressed = true
@@ -870,7 +874,7 @@ export class VoiceSession {
     if (this.closed) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
     if (!this.reply) this.toldRest = false
-    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: [], lastProse: '' }
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: [], lastProse: '', given: new Map(), givenBefore: '' }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
@@ -884,15 +888,19 @@ export class VoiceSession {
       }
       return
     }
-    // Corrections may replace words already sent to playback. Only an extending row adds speech.
-    if (previous !== undefined && !update.text.startsWith(previous)) return
     // Read from the whole row, not from what is new: a `chat-only` block may have opened before a tool ended the speaker.
     const spoken = withoutChatOnly(update.text)
-    const delta = spoken.slice(previous === undefined ? 0 : withoutChatOnly(previous).length)
+    const given = reply.given.get(update.rowId) ?? ''
+    if (!spoken.startsWith(given)) {
+      this.rewriteRow(reply, update.rowId, spoken)
+      return
+    }
+    const delta = spoken.slice(given.length)
     if (!delta) return
     if (spoken.trim()) reply.lastProse = spoken
     const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.sourceTurnId ?? update.turnId}` : `message:${update.rowId}`
     const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
+    if (!reply.speaker || rowChanged) reply.givenBefore = given
     if (!reply.speaker) {
       const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId, highlightKey)
       if (!speaker) return
@@ -901,23 +909,43 @@ export class VoiceSession {
       reply.speaker.append('', 'tool')
       reply.speaker.setHighlightKey?.(highlightKey)
     }
-    reply.activeRowGiven = (reply.activeRowId === update.rowId ? reply.activeRowGiven ?? '' : '') + delta
+    reply.given.set(update.rowId, spoken)
     reply.activeRowId = update.rowId
     reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
+    this.awaitLine()
+  }
+
+  /**
+   * A row no longer begins with what the voice was given of it (it was corrected, or moved into a part only the chat
+   * shows). What the voice was not given yet of its old words is dropped, and it goes on with the new ones. When those do
+   * not begin with what was said, or another row is read by now, the row says nothing more.
+   */
+  private rewriteRow(reply: Reply, rowId: string, spoken: string): void {
+    if (!reply.speaker || reply.activeRowId !== rowId) return
+    const rest = spoken.startsWith(reply.givenBefore) ? spoken.slice(reply.givenBefore.length) : ''
+    const goesOn = reply.speaker.rewrite(rest) && spoken.startsWith(reply.givenBefore)
+    if (goesOn) {
+      reply.given.set(rowId, spoken)
+      if (spoken.trim()) reply.lastProse = spoken
+    }
+    if (goesOn && rest.trim()) this.awaitLine()
+    else this.finishStretch()
+  }
+
+  private awaitLine(): void {
     clearTimeout(this.lineTimer)
     this.lineTimer = setTimeout(() => { if (this.reply?.speaker?.whole()) this.finishStretch() }, LINE_WHOLE_MS)
   }
 
   /**
    * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
-   * sentence may go on in the next message, so it still waits for that; so does one rewritten after its first words went
-   * to the voice, which are not what it says now.
+   * sentence may go on in the next message, so it still waits for that; so does one whose words the voice was not given.
    */
   private finishRow(rowId: string): void {
     const { reply } = this
     if (this.closed || !reply || reply.activeRowId !== rowId) return
-    if (reply.activeRowGiven === withoutChatOnly(reply.rows.get(rowId) ?? '') && reply.speaker?.whole()) this.finishStretch()
+    if (reply.given.get(rowId) === withoutChatOnly(reply.rows.get(rowId) ?? '') && reply.speaker?.whole()) this.finishStretch()
   }
 
   /** The first sound of `speaker`. */

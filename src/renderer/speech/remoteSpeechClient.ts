@@ -21,7 +21,7 @@ import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } f
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from './olderComputer'
-import { currentSpeechPreferences, type RemoteSpeechModel } from './speechPreferences'
+import { currentSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel } from './speechPreferences'
 
 export { RemoteSpeechError }
 
@@ -94,7 +94,10 @@ export async function remoteSpeechCall<T>(
       node,
       method,
       params,
-      requestId
+      requestId,
+      // This window may run with a service from before the update, which would send the warm-up without asking that
+      // computer whether its dictation goes on. It refuses a field it does not know, and nothing goes out.
+      ...(method === PHONE_SPEECH_METHODS.warm && params.kind === 'dictation' ? { asksFirst: true } : {})
     })
   } finally {
     options.signal?.removeEventListener('abort', onAbort)
@@ -135,6 +138,22 @@ export async function fetchRemoteSpeechOptions(
     const { voice: _voice, modelVoices: _voices, ...offer } = await read(plain)
     return offer
   }
+}
+
+/** Saves which model `node` itself uses for `kind`; nothing changes on this computer. */
+export async function chooseRemoteSpeechModel(
+  node: string,
+  kind: PhoneSpeechKind,
+  selection: PhoneSpeechChoice
+): Promise<PhoneSpeechSelection> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.choose, { kind, selection })
+  return unwrapSpeechAnswer<{ ok: true; selection: PhoneSpeechSelection }>(answer, 'Could not save the model on the other computer.').selection
+}
+
+/** Saves the speed or the voice `node` itself reads aloud with. */
+export async function configureRemoteSpeech(node: string, patch: SpeechConfigureParams): Promise<void> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.configure, { ...patch })
+  unwrapSpeechAnswer<{ ok: true }>(answer, 'Could not save the setting on the other computer.')
 }
 
 export async function downloadRemoteSpeechModel(
@@ -192,10 +211,17 @@ export async function deleteRemoteSpeechModel(
 // Remote STT (Dictation)
 // ---------------------------------------------------------------------------------------------
 
-/** Gets the dictation model `node` runs for this computer ready. */
+/**
+ * Gets the dictation model `node` runs for this computer ready, unless another computer is chosen first. The service
+ * sends it only where it cannot stop a dictation (`registerSpeechRemoteMethods.ts`).
+ */
 export function warmRemoteDictation(node: string): void {
   const model = modelAskedOf(node, 'dictation')?.model
-  void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }).catch(() => undefined)
+  const stop = new AbortController()
+  const unfollow = useSpeechPreferences.subscribe(({ preferences }) => preferences.dictationNode !== node && stop.abort())
+  void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }, { signal: stop.signal })
+    .catch(() => undefined)
+    .finally(unfollow)
 }
 
 const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code)

@@ -364,8 +364,8 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
       carried = { inboxIds: [row.inboxId], effectId: 'effect-1' }
     }
     const origin = from === 'agent' ? agent : undefined
-    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full', { starter: 'local' })).toBe(true)
-    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin, undefined, { starter: 'local' })
+    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, { starter: 'local' })).toBe(true)
+    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin, { starter: 'local' })
     w.adapter.release('first')
     await first
     await w.idle('queue drained')
