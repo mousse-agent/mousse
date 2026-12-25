@@ -196,7 +196,9 @@ function runInstaller(platform: NodeJS.Platform, version: string): Promise<void>
   })
 }
 
+/** Not from tests: it writes the settings file of the person whose computer runs them, once per started service. */
 function runTelemetryOff(path: string): Promise<void> {
+  if (underTest()) return Promise.resolve()
   return new Promise((resolve) => {
     execFile(path, ['telemetry', 'disable'], { timeout: VERSION_TIMEOUT_MS, windowsHide: true, maxBuffer: 64 * 1024, env: driverEnv() }, () => resolve())
   })
