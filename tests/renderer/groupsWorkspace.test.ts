@@ -283,6 +283,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     pending,
     decide,
     status,
+    /** As `push`, for a server that says it while it answers a call. */
+    tell: (event: GroupWatchEvent) => pushed?.(event),
     push: (event: GroupWatchEvent) =>
       act(async () => {
         pushed?.(event)
@@ -6450,4 +6452,96 @@ it('takes the text box away when only admins may post after a change', async () 
   expect(host.textContent).toContain('Only admins can post')
   expect(document.body.querySelector('textarea')).toBeNull()
   expect(host.textContent).toContain('Notes for design')
+})
+
+/** A server on which making or revoking an invitation is a new revision of the Group, told to every window at once. */
+async function inviting() {
+  const issue = api.enableInvitations()
+  const client = profileClient([...EDITS, 'groups.invite'], [], { watch: true })
+  const committed = async (request: Parameters<typeof issue>[0]) => {
+    const result = await issue(request)
+    api.group.revision = String(BigInt(api.group.revision) + 1n)
+    client.tell(revised())
+    return result
+  }
+  client.invite.mockImplementation(committed)
+  await openDesign()
+  await settle()
+  await typeMessage('Half a thought')
+  const field = composer()!
+  const log = host.querySelector('.group-transcript')
+  return {
+    ...client,
+    untouched() {
+      expect(composer()).toBe(field)
+      expect(field.value).toBe('Half a thought')
+      expect(host.querySelector('.group-transcript')).toBe(log)
+    }
+  }
+}
+
+it('makes and revokes an invitation over the open channel, though each changes the Group', async () => {
+  const { invite, untouched } = await inviting()
+  await click('Invite people')
+  await settle()
+  expect(inviteLink()?.value).toMatch(/^mousse:/)
+  untouched()
+  await click('Revoke link')
+  await settle()
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Link revoked.')
+  untouched()
+  // Each was asked once: new details of the Group are no reason to ask again.
+  expect(invite.mock.calls.map(([r]) => r.action)).toEqual(['invite.issue', 'invite.revoke'])
+})
+
+it.each(['making', 'revoking'])('keeps the channel when %s an invitation meets a Group that changed first, and can be tried again', async (what) => {
+  const { invite, untouched } = await inviting()
+  const changedFirst = async () => {
+    await elsewhere()
+    throw coded('stale_revision')
+  }
+  if (what === 'making') invite.mockImplementationOnce(changedFirst)
+  await click('Invite people')
+  await settle()
+  if (what === 'revoking') {
+    invite.mockImplementationOnce(changedFirst)
+    await click('Revoke link')
+    await settle()
+  }
+  untouched()
+  expect(useGroupsStore.getState().view!.group.revision).toBe(api.group.revision)
+  const again = what === 'making' ? 'Try creating the link again' : 'Try revoking again'
+  await click(again)
+  await settle()
+  const [first, second] = invite.mock.calls.slice(-2)
+  expect(second[0]).toEqual(first[0])
+  expect(find(again)).toBeUndefined()
+  untouched()
+})
+
+it('takes the invitation away as soon as this person may not invite any more', async () => {
+  api.group.membersCanInvite = true
+  api.group.myMemberId = 'jo'
+  api.group.role = 'member'
+  const { push, untouched } = await inviting()
+  await click('Invite people')
+  await settle()
+  expect(inviteLink()).toBeTruthy()
+  api.group.membersCanInvite = false
+  api.group.revision = String(BigInt(api.group.revision) + 1n)
+  await push(revised())
+  await settle()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  expect(inviteLink()).toBeNull()
+  untouched()
+})
+
+it('shows nothing of the Group when an invitation is refused', async () => {
+  const { invite } = await inviting()
+  invite.mockRejectedValueOnce(coded('access_denied'))
+  vi.spyOn(api, 'groups.info').mockRejectedValue(coded('access_denied'))
+  await click('Invite people')
+  await settle()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  expect(host.textContent).not.toContain('Notes for design')
 })
