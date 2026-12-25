@@ -2,9 +2,8 @@ import type { PermissionMode } from '../permissionMode'
 import type { AgentReach, BridgeNodePolicy } from './local'
 
 /**
- * Three ways to set what another computer may do here at once, each a whole set of its per-device fields
- * (`bridge.policy`). Settings, Devices shows them as one control on each computer's row; fields that match none show
- * as Custom, and the single switches and Limits stay as they are. Blocked is left out: it keeps its own control.
+ * The sets of limits a device could have here, by name, for the code that still asks for one. Round 2 of
+ * `docs/plans/access-by-person.md` takes them away with the limits.
  */
 export type AccessPresetId = 'view' | 'work' | 'full'
 

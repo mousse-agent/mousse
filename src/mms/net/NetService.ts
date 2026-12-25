@@ -2438,7 +2438,15 @@ export class NetService {
   }
   /** What the bots feed tells the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. */
   botGrant(caller: RpcCaller): BotLevel {
-    return this.gatePasses(caller)('bots.update') ? 'full' : 'off'
+    const rt = this.requireEnrolled()
+    try {
+      rt.rpc.authorizedMethod('bots.update', caller)
+      return 'full'
+    } catch (error) {
+      // Full, and refused: a pairing that is between two connections. That is no word on what the device may do.
+      if (isEngineCaller(caller) && rt.people.personOf(caller.node).level === 'full') throw error
+      return 'off'
+    }
   }
   /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
   private gatePasses(caller: RpcCaller): (method: string) => boolean {
