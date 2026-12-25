@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   PHONE_SPEECH_CAPABILITIES,
   phoneSpeechMethods,
@@ -11,9 +11,13 @@ import {
 } from '../../../../src/mms/speech/registerSpeechHostMethods'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
-import type { RpcContext } from '../../../../src/mms/net/contracts'
+import { systemClock } from '../../../../src/mms/net/clock'
+import type { IdentityService, RpcContext } from '../../../../src/mms/net/contracts'
+import { NetDatabase } from '../../../../src/mms/net/store/database'
+import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
+import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NET_LOCAL_CAPABILITY } from '../../../../src/shared/net/local'
-import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
+import { newId, type NodeCapability, type NodeDelegation, type NodeId, type Roster, type UserId } from '../../../../src/shared/net'
 import {
   PHONE_SPEECH_IDLE_MS,
   PHONE_SPEECH_MAX_TEXT_BYTES,
@@ -24,6 +28,7 @@ import {
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
   SPEECH_HOST_FRESH_MS
 } from '../../../../src/shared/speechRelay'
+import { makeTempDir } from '../../harness/tmp'
 
 /** A clock whose timers run only when the test advances it. */
 class ManualClock implements SpeechRelayClock {
@@ -77,6 +82,33 @@ function call(
   return entry.handle(params, ctx)
 }
 
+const closers: Array<() => void> = []
+afterEach(() => {
+  for (const close of closers.splice(0).reverse()) close()
+})
+
+/** The speech methods behind the real dispatcher, for a phone whose pairing grants `caps`. */
+function dispatcher(caps: NodeCapability[]) {
+  const db = new NetDatabase({ profileDir: makeTempDir('speech-methods-').path })
+  closers.push(() => db.close())
+  const delegation = {
+    subject: phone.node, keyEpoch: 1, issuedAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, caps
+  } as unknown as NodeDelegation
+  const identity = {
+    self: () => ({ user: phone.user, node: newId('node') }),
+    pinnedRootKey: () => 'root',
+    roster: () => ({ nodes: [delegation], revoked: [] }) as unknown as Roster,
+    rosterState: () => 'ok',
+    verifySigned: (signed: unknown) => signed
+  } as unknown as IdentityService
+  const rpc = new DurableRpcDispatcher({ db, executions: new SqliteExecutionLedger(db), identity, clock: systemClock })
+  const relay = new SpeechRelay(new ManualClock())
+  for (const method of phoneSpeechMethods(relay)) rpc.register(method)
+  const dispatch = (method: string, params: unknown, idem?: string) =>
+    rpc.dispatch(method, params, idem, { ...context(), caller: { ...phone, delegation } })
+  return { relay, dispatch }
+}
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** A window that waits once and returns the jobs it hears of. */
@@ -96,12 +128,12 @@ describe('phone speech methods', () => {
       'speech.cancelDownload',
       'speech.delete',
       'speech.configure',
-      'speech.speak',
-      'speech.warm'
+      'speech.speak'
     ] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: true })
     // Several a second while someone speaks: neither these calls nor what was said is written to disk.
-    for (const method of ['speech.listen', 'speech.upload'] as const)
+    // Loading a model leaves nothing to replay either, and phones up to 0.5.2-rc.19 send no key with it.
+    for (const method of ['speech.listen', 'speech.upload', 'speech.warm'] as const)
       expect(PHONE_SPEECH_CAPABILITIES[method]).toEqual({ capability: 'chat', mutating: false })
     expect(
       phoneSpeechMethods(new SpeechRelay(new ManualClock()))
@@ -191,6 +223,30 @@ describe('phone speech methods', () => {
     expect(relay.take('window-a', jobs[0].id)).toMatchObject({ op: 'warm', kind: 'dictation', params: {} })
     relay.finish('window-a', jobs[0].id, { ok: true })
     expect(await answer).toEqual({ ok: true })
+  })
+
+  it.each([
+    ['without a key, as phones up to 0.5.2-rc.19 ask', undefined],
+    ['with the same key again', 'one-key']
+  ])('loads both kinds of model every time a phone asks %s', async (_name, idem) => {
+    const { relay, dispatch } = dispatcher(['chat'])
+    for (const kind of ['dictation', 'readAloud', 'dictation', 'readAloud']) {
+      const waiting = nextJobs(relay)
+      const answer = dispatch('speech.warm', { kind }, idem)
+      const { jobs } = await Promise.race([waiting, answer.then(() => ({ jobs: [] }))])
+      expect(jobs).toMatchObject([{ op: 'warm', kind }])
+      relay.take('window-a', jobs[0].id)
+      relay.finish('window-a', jobs[0].id, { ok: true })
+      expect(await answer).toEqual({ ok: true })
+    }
+  })
+
+  it('refuses a warm-up from a device that may only read, before any window hears of it', async () => {
+    const { relay, dispatch } = dispatcher(['read'])
+    const waiting = nextJobs(relay)
+    await expect(dispatch('speech.warm', { kind: 'dictation' })).rejects.toMatchObject({ code: 'forbidden' })
+    relay.close()
+    expect(await waiting).toEqual({ jobs: [], cancelled: [] })
   })
 
   it('hands a request to a waiting window and carries its progress and answer back', async () => {

@@ -33,7 +33,9 @@ export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.listen]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: false },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true },
-  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: true }
+  // Loading a model leaves nothing to replay, so asking needs no key: phones up to 0.5.2-rc.19 send none. A key sent
+  // again (`registerSpeechRemoteMethods.ts`) loads the model again instead of getting the answer of last time.
+  [PHONE_SPEECH_METHODS.warm]: { capability: 'chat', mutating: false }
 } as const satisfies Record<string, { capability: NodeCapability; mutating: boolean }>
 
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
