@@ -20,7 +20,7 @@ import { showChatOnly } from '../../shared/chatOnly'
 import { extractChatReferences } from '../../shared/chatReferences'
 import { NetError } from '../../shared/net'
 import { isSideChatThread, isSubagentThread } from '../../shared/threadLineage'
-import { isThreadActivityActive, type ChatMessage, type Thread } from '../../shared/types'
+import type { ChatMessage, Thread } from '../../shared/types'
 import { remoteFileType } from '../bridge/remote/botFiles'
 import { MmsRemoteBackend } from '../bridge/remote/MmsBackend'
 import { personSees } from '../data/localOnlyThreads'
@@ -338,7 +338,8 @@ export class ReaderView {
         ...(projectId ? { projectId } : {}),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
-        working: isThreadActivityActive(this.services.threadRuntimes.knownActivity(row.id))
+        // A turn runs. `waiting` goes on after one: for a moment, or as long as a background job takes.
+        working: this.services.threadRuntimes.knownActivity(row.id) === 'processing'
       }
     })
   }

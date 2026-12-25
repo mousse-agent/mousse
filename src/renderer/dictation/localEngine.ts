@@ -13,6 +13,8 @@ interface Answer {
 }
 
 interface Pending {
+  /** False for a warm-up, which another model may replace. */
+  transcribes: boolean
   resolve: (answer: Answer) => void
   reject: (error: Error) => void
 }
@@ -132,8 +134,9 @@ export function createLocalEngine() {
       // Before the request is registered: switching models stops the old worker and fails its requests.
       const target = ensureWorker(model)
       const id = ++lastRequestId
-      pending.set(id, { resolve, reject })
-      target.worker.postMessage(message(id), transfer)
+      const request = message(id)
+      pending.set(id, { resolve, reject, transcribes: request.type === 'transcribe' })
+      target.worker.postMessage(request, transfer)
     })
   }
 
@@ -145,12 +148,14 @@ export function createLocalEngine() {
 
   /**
    * Starts the worker for `modelId` and loads its model, so a recording that starts now does not wait
-   * for loading when it stops. Does nothing more when that model is loaded or loading. A failure is
-   * left for the transcription that follows to report.
+   * for loading when it stops. When that model is loaded or loading it only restarts the idle unload. Never replaces
+   * a model that is transcribing: that would fail the words of whoever is using it. A failure is left for the
+   * transcription that follows to report.
    */
   function warmLocalEngine(modelId: LocalSttModelId): void {
     const model = findLocalSttModel(modelId)
     if (!model) return
+    if (worker && worker.modelId !== model.id && [...pending.values()].some((request) => request.transcribes)) return
     const release = hold()
     const current = ensureWorker(model)
     if (current.warming || current.ready) {

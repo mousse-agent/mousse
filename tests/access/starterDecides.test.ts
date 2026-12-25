@@ -331,8 +331,10 @@ describe('the starter decides', () => {
       await vi.waitFor(() => expect(held.has(lastRun(threadId)?.runId)).toBe(true), { timeout: 15_000 })
     }
     const job = (starter: Starter) => scheduled.createJob({ name: 'Report', prompt: 'Go.', schedule: { kind: 'interval', minutes: 60 }, threadId: shared, starter } as never).id
-    const jobs = { sam: job(sam), mine: job('local') }
     const later = new Date(Date.now() + 3_600_000).toISOString()
+    // One each is paused until later, when it would go on by itself.
+    const jobs = { sam: job(sam), samLater: job(sam), mine: job('local'), mineLater: job('local') }
+    for (const id of [jobs.samLater, jobs.mineLater]) scheduled.pauseJob(id, undefined, later)
     await threadWakes.add(shared, { brief: 'Sam’s', setByRun: theirs, dueAt: later })
     await threadWakes.add(shared, { brief: 'Mine', setByRun: kept, dueAt: later })
     // A shell each, and what each device made an "Always" rule of.
@@ -344,7 +346,7 @@ describe('the starter decides', () => {
     const rules = vi.spyOn(orchestrator, 'clearApprovalRulesMadeBy')
 
     // What the page says it would stop is what stops, and none of it is the owner's.
-    const going = { turns: 2, messages: 1, goals: 1, schedules: 1, terminals: 1 }
+    const going = { turns: 2, messages: 1, goals: 1, schedules: 2, terminals: 1 }
     expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'off' } })).toEqual(going)
     expect(await pc.mms.people.handle(undefined, 'people.ends', { change: { person: peopleOf(pc.mms).personOf(sam as NodeId).id, level: 'full' } })).toEqual(NOTHING)
     const said = await reminders('Gamma')
@@ -356,7 +358,10 @@ describe('the starter decides', () => {
     expect(status(queued.runId!)).toBe('cancelled')
     expect(threads.getThread(both[sam]!)?.goal?.state).toBe('stopped')
     await vi.waitFor(() => expect(lastRun(both[sam]!).status).toBe('interrupted'), { timeout: 15_000 })
-    expect(scheduled.getJob(jobs.sam)).toMatchObject({ enabled: false, pausedReason: `${peopleOf(pc.mms).personOf(sam as NodeId).name} no longer has Full here` })
+    for (const id of [jobs.sam, jobs.samLater]) {
+      expect(scheduled.getJob(id)).toMatchObject({ enabled: false, pausedReason: `${peopleOf(pc.mms).personOf(sam as NodeId).name} no longer has Full here` })
+      expect(scheduled.getJob(id)?.resumeAt).toBeUndefined()
+    }
     expect(threadWakes.list(shared).map((wake) => wake.brief)).toEqual(['Mine'])
 
     await vi.waitFor(() => expect(endsOf(pc.mms, [sam as NodeId])).toEqual(NOTHING), { timeout: 15_000 })
@@ -366,6 +371,7 @@ describe('the starter decides', () => {
     expect(status(kept)).toBe('running')
     expect(threads.getThread(both.local!)?.goal?.state).toBe('working')
     expect(scheduled.getJob(jobs.mine)?.enabled).toBe(true)
+    expect(scheduled.getJob(jobs.mineLater)?.resumeAt).toBe(later)
     // The owner's message waited behind Sam's turn, in the same thread: it runs next, unheld.
     await vi.waitFor(() => expect(held.has(next.runId!)).toBe(true), { timeout: 15_000 })
     expect(runEngine.getRun(next.runId!)!.starter).toBe('local')

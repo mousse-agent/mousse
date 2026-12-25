@@ -2053,7 +2053,9 @@ export class EnginePairing {
       }
       return
     }
-    if (binding) this.keepAllowed(identity)
+    // On the account again: whose it was before it left is its again.
+    if (account && existing) peers.takeBack(identity, existing.localId)
+    if (binding) peers.keepAllowed(identity)
     const reservedFor = binding ? computerReservation(identity) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     let older: EnginePeerRow | undefined
@@ -2131,15 +2133,6 @@ export class EnginePairing {
     this.port.granted?.(row.localId)
     this.clearOld(row.localId)
     this.port.changed()
-  }
-
-  /** Whose its owner here said a computer is in an Allow holds when the account links it by itself. */
-  private keepAllowed(identity: string): void {
-    const { peers } = this.port
-    const allowed = peers.reserved(accountReservation(identity))
-    if (!allowed) return
-    peers.placeTogether([allowed], peers.pendingAccess(computerReservation(identity)))
-    peers.dropAccountReservation(accountReservation(identity))
   }
 
   /**
@@ -2292,9 +2285,9 @@ export class EnginePairing {
       // by its own key, so whose it is, is kept for it.
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
       const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
-      // Signed out or removed on another computer, as a lost one is: nobody's here from now on, so what it has going ends,
-      // and back on the account it is asked again whose it is. Signing out here leaves whose it is as it was.
-      if (removedAccount && !unlinked && !present?.has(row.endpoint)) this.port.peers.forgetWhose(row.endpoint)
+      // Signed out or removed on another computer, as a lost one is: nobody's here while the account doesn't have it, so
+      // what it has going ends. Signing out here leaves whose it is as it was.
+      if (removedAccount && !unlinked && !present?.has(row.endpoint)) this.port.peers.setAside(row.localId)
       if (removedAccount && row.source !== 'account') this.accountLeft(row)
       // Still signed in here, and the account lists that computer no more: it signed out there.
       else if (removedAccount && !unlinked && row.computerBinding) this.endedByOther(row.localId, 'signed_out_there')
@@ -2436,8 +2429,8 @@ export class EnginePairing {
     if (row.grant === grant && row.accountGrant === binding) return true
     if (row.state !== 'connected' && row.state !== 'awaiting_pairback' && row.state !== 'ssh_granted') return false
     if (row.grant !== grant && listed.some((item) => String(item.grant) === row.grant)) return false
-    // What was kept for the account's own row of that computer: this pairing has its own.
-    peers.dropAccountReservation(computerReservation(identity))
+    // What was kept for that computer is this pairing's, unless it has its own.
+    peers.takeBack(identity, row.localId)
     if (row.grant !== grant) this.port.endServing?.(row.localId)
     peers.updateReleasing(row.localId, { grant, accountGrant: binding, regrant: null }, undefined)
     this.helper().claim(identity)

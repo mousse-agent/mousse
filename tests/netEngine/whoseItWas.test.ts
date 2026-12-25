@@ -231,6 +231,71 @@ describe('which device it is', () => {
     expect(whose(add(AUTOMATIC, peers.reserved(key) ? key : undefined))).toBe('')
   })
 
+  describe('one that left the Mousse ID and is back', () => {
+    const key = computerReservation(KEY)
+    type World = ReturnType<typeof setup>
+    /** `gone`: its row ended and still shows that it signed out, or went at once. */
+    const away = (world: World, gone: 'ended' | 'dropped', first?: Whose) => {
+      const node = world.add(AUTOMATIC)
+      if (first) world.people.place([node], first)
+      world.peers.setAside(node)
+      // Asked again before the row is gone, it is kept all the same.
+      world.peers.setAside(node)
+      expect(world.whose(node)).toBe('')
+      if (gone === 'dropped') world.peers.prune(node, true)
+      else {
+        world.peers.markRemoving([node], { ended: { at: 1, why: 'signed_out_there' } })
+        world.peers.endRow(node)
+      }
+      return node
+    }
+    const back = (world: World) => world.people.personOf(world.add({ ...AUTOMATIC, computerBinding: 'b'.repeat(64) }, world.peers.reserved(key) && key))
+    const kim = ({ people, peers }: World) => people.personOf(peers.reserved(key)!).id
+
+    it.each<['ended' | 'dropped', string, Whose | undefined, (world: World, node: ReturnType<World['add']>, tablet: ReturnType<World['add']>) => void, Record<string, unknown>]>(
+      (['ended', 'dropped'] as const).flatMap((gone) => [
+        [gone, 'is whose it was', KIM, () => undefined, KIM],
+        [gone, 'has the level that person has now', KIM, (world) => world.people.change(kim(world), { level: 'off' }), { name: 'Kim', level: 'off' }],
+        [gone, 'is nobody\'s once that person was removed', KIM, (world, _node, tablet) => { world.people.place([tablet], kim(world)); world.peers.prune(tablet) }, NOBODY],
+        [gone, 'is nobody\'s once that person\'s last device was given to another', KIM, (world, _node, tablet) => { world.people.place([tablet], kim(world)); world.people.place([tablet], ME) }, NOBODY],
+        [gone, 'is whose it was, though somebody else\'s device was removed', KIM, (world, _node, tablet) => { world.people.place([tablet], { name: 'Asha', level: 'full' }); world.peers.prune(tablet) }, KIM],
+        [gone, 'is still nobody\'s', undefined, () => undefined, NOBODY],
+        [gone, 'is whose an Allow said since', KIM, (world) => { world.people.place([world.peers.pendingAccess(accountReservation(KEY))], ME); world.peers.keepAllowed(KEY) }, { id: ME }]
+      ])
+    )('%s: %s', (gone, _what, first, meanwhile, expected) => {
+      const world = setup()
+      const tablet = world.add({ endpoint: '55'.repeat(32) })
+      meanwhile(world, away(world, gone, first), tablet)
+      expect(back(world)).toMatchObject(expected)
+      expect([world.peers.reserved(key), world.peers.reserved(accountReservation(KEY))]).toEqual([undefined, undefined])
+    })
+
+    it('is whose its owner said, or nobody\'s once it was removed, while its row still showed that it signed out', () => {
+      const placed = setup()
+      placed.people.place([away(placed, 'ended', KIM)], { name: 'Asha', level: 'read' })
+      expect(back(placed)).toMatchObject({ name: 'Asha' })
+      expect(placed.people.list().map(({ name }) => name)).not.toContain('Kim')
+      const removed = setup()
+      removed.peers.prune(away(removed, 'ended', KIM))
+      expect(back(removed)).toMatchObject(NOBODY)
+    })
+
+    it('leaves whose it is where it was when a stop comes between, or a pairing made by hand lets it in', () => {
+      const world = setup()
+      const node = world.add(AUTOMATIC)
+      world.people.place([node], KIM)
+      world.db.database.exec("CREATE TRIGGER stopped BEFORE DELETE ON net_node_person BEGIN SELECT RAISE(ABORT,'stopped'); END")
+      expect(() => world.peers.setAside(node)).toThrow()
+      world.db.database.exec('DROP TRIGGER stopped')
+      expect([world.whose(node), world.peers.reserved(key)]).toEqual(['Kim', undefined])
+      const byHand = setup()
+      const row = byHand.add()
+      byHand.people.place([row], KIM)
+      byHand.peers.setAside(row)
+      expect(byHand.whose(row)).toBe('Kim')
+    })
+  })
+
   it('goes to the row an add over SSH waits with only together with the computer it is', () => {
     const { db, people, peers, add, whose } = setup()
     const first = add(AUTOMATIC)

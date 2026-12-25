@@ -3,6 +3,7 @@ import type { NodeId } from '../../shared/net'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import { remoteChainPrefix } from '../bridge/routed/remoteAgent'
 import type { AccessChange } from '../net/store/people'
+import { runsByItself } from '../scheduled/ScheduledJobService'
 import type { PersonEnds } from '../../shared/people'
 
 export interface RevokeParts {
@@ -21,7 +22,7 @@ const workOf = ({ runEngine: engine, scheduled, threads }: MmsProfileServices, n
   return {
     messages: () => waiting().filter((item) => !item.internal),
     goals: () => threads.listAllThreads().filter((thread) => thread.goal?.state === 'working' && theirs(thread.goal.starter)),
-    schedules: () => scheduled.listJobs().filter((job) => job.enabled && theirs(job.starter)),
+    schedules: () => scheduled.listJobs().filter((job) => runsByItself(job) && theirs(job.starter)),
     /** Every one that isn't over, those a queued message has ready for its turn too. */
     turns: () => engine.store.listNonTerminalRuns().filter((run) => theirs(run.starter)),
     queuedRuns: () => new Set(waiting().map((item) => item.runId))

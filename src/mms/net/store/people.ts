@@ -18,6 +18,12 @@ const nobody = (node: NodeId): Person => ({ id: node, name: '', level: 'off', pr
 export const isUnplaced = (person: Person, node: NodeId): boolean => person.id === node
 
 const PERSON_OF = 'SELECT p.id,p.name,p.level,p.projects FROM net_node_person n JOIN net_person p ON p.id=n.person WHERE n.node=?'
+/**
+ * What is kept for a computer the Mousse ID links by itself (`computerReservation`, netEngine/store.ts), and the pairings
+ * that are over or ending: no device its owner sees.
+ */
+const KEPT = "SELECT local_id FROM net_engine_pending_access WHERE invitation LIKE 'account:computer:%'"
+const OVER = "SELECT local_id FROM net_engine_peers WHERE state IN ('removing','removed','replaced','key_replaced','ended')"
 const FORGET_EMPTY = `DELETE FROM net_person WHERE id!='${ME}' AND id NOT IN (SELECT person FROM net_node_person)`
 
 function toPerson(row: Record<string, unknown>): Person {
@@ -86,7 +92,9 @@ export class SqlitePeople {
         this.db.database.prepare('INSERT INTO net_person(id,name,level,projects) VALUES(?,?,?,?)')
           .run(id, whose.name.trim(), whose.level, saved(whose.level, whose.projects))
       }
+      const before = nodes.map((node) => personIn(this.db, node)?.id).filter((held) => held !== undefined && held !== id)
       for (const node of nodes) assign(this.db, node, id)
+      for (const held of before) forgetGone(this.db, held!)
       return this.person(id)!
     })
   }
@@ -113,7 +121,9 @@ export class SqlitePeople {
   /** Nobody's any more, so nothing may be done from them. */
   forget(nodes: readonly NodeId[]): void {
     this.write(() => {
+      const before = nodes.map((node) => personIn(this.db, node)?.id)
       for (const node of nodes) forgetNode(this.db, node)
+      for (const held of before) if (held !== undefined) forgetGone(this.db, held)
     })
   }
 
@@ -183,6 +193,17 @@ export function forgetNode(db: NetDatabase, node: NodeId): boolean {
   const gone = Number(db.database.prepare('DELETE FROM net_node_person WHERE node=?').run(node).changes) === 1
   if (gone) db.database.exec(FORGET_EMPTY)
   return gone
+}
+/**
+ * Somebody whose last device was removed or given to another here is gone, so a computer of theirs that is away from the
+ * Mousse ID is nobody's when it is back. In the caller's transaction.
+ */
+export function forgetGone(db: NetDatabase, person: PersonId): void {
+  if (person === ME || !db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_pending_access'").get()) return
+  const theirs = 'net_node_person WHERE person=? AND node'
+  if (db.database.prepare(`SELECT 1 FROM ${theirs} NOT IN (${KEPT}) AND node NOT IN (${OVER}) LIMIT 1`).get(person)) return
+  db.database.prepare(`DELETE FROM ${theirs} IN (${KEPT})`).run(person)
+  db.database.exec(FORGET_EMPTY)
 }
 /** `to` is another pairing of the device `from`, so it is the same person's. */
 export function placeLike(db: NetDatabase, from: NodeId, to: NodeId): void {
