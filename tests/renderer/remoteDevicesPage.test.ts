@@ -56,6 +56,7 @@ const request = vi.fn(async (method: string, params?: Record<string, unknown>): 
     case 'net.ssh.list': return { records: [] }
     case 'devices.read':
       return structuredClone(view)
+    case 'devices.let':
     case 'devices.policy':
       return await new Promise((resolve, reject) => { pendingWrite = { params: params!, resolve, reject } })
     default: return {}
@@ -125,6 +126,14 @@ describe('Settings → Devices of another computer', () => {
     await flush()
     expect(document.body.textContent).not.toContain('May have happened')
     expect(select('Access')?.textContent).toBe('View and chat')
+  })
+
+  it('lets in a device that computer only used, at the access last chosen for it there', async () => {
+    view = { ...view, devices: [view.devices[0]!, row('nod_laptop', 'Laptop', { ...full, ...accessPreset('view').fields }, { direction: 'out' })] }
+    await pick('Mac mini')
+    await click(document.querySelector('[role="switch"][aria-label="Laptop can use Mac mini"]'))
+    expect(calls('devices.policy')).toEqual([])
+    expect(pendingWrite?.params).toMatchObject({ node: 'nod_mac', device: 'nod_laptop', access: accessPreset('view').fields, revision: view.devices[1]!.revision })
   })
 
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {
