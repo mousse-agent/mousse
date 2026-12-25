@@ -2,6 +2,7 @@ import { botModelTier, type BotModelTier } from '../../shared/bots/personal/mode
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { InstanceModel } from '../../shared/harness/types'
 import type { ModelCatalog } from '../../shared/modelCatalog'
+import { isLocalInstanceId } from '../../shared/localServers'
 import { lowestReasoningLevel } from '../../shared/modelVariants'
 
 /**
@@ -21,6 +22,17 @@ export function credentialOf(snapshot: InstanceSnapshot): ModelCredential {
   // Codex runs only on a ChatGPT sign-in (never an API key) and sets no credential of its own.
   if (snapshot.driver === 'codex') return 'subscription'
   return snapshot.auth.credential ?? 'unknown'
+}
+
+/**
+ * Whether an entry's requests are never billed by use, as far as Mousse can tell: a plan's sign-in (Antigravity's is
+ * always a Google account's plan) or a model server of the owner's. An entry that can't tell is not.
+ */
+export function runsUnbilled(snapshot: InstanceSnapshot): boolean {
+  if (isLocalInstanceId(snapshot.instanceId) || snapshot.driver === 'antigravity') return true
+  // Read before `credentialOf`: a Codex entry on a model route of its own runs on that route's key.
+  if (snapshot.auth.credential && snapshot.auth.credential !== 'subscription') return false
+  return credentialOf(snapshot) === 'subscription'
 }
 
 /** The signed-in account's id (a salted hash), when the entry can tell it. */

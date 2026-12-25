@@ -7,6 +7,7 @@ import type { ModelCatalog } from '../../../shared/modelCatalog'
 import { shortModelName } from '../../../shared/modelNames'
 import { modelCatalog } from '../../models/modelCatalog'
 import { UsageLimitTracker } from '../../models/usageLimits'
+import { runsUnbilled } from '../../models/modelCandidates'
 import type { BotModelResolution, BotModelResolver, BotPickMiss, BotPickReason, BotRuntimeHold } from '../seams'
 import { botModelCandidates, instanceReady, signInCandidate } from './candidates'
 import { levelInstead } from '../../../shared/modelVariants'
@@ -154,6 +155,21 @@ export class BotModelChooser implements BotModelResolver {
     const snapshots = await this.deps.snapshots()
     const entries = new Map(snapshots.map((snapshot) => [snapshot.instanceId, snapshot.displayName]))
     return this.candidatesOf(snapshots).map((candidate) => this.optionOf(candidate, entries))
+  }
+
+  /**
+   * The model New bot starts on while the owner's last bot gives none: never one that may bill by use. Only entries on a
+   * plan's sign-in or on this computer count (not an API key, a cloud account, nor an entry that can't tell); among them
+   * the Settings default, else the best by usage. Undefined: the owner picks.
+   */
+  async suggested(): Promise<{ instanceId: string; model: string } | undefined> {
+    const now = this.now()
+    const snapshots = await this.deps.snapshots()
+    const unbilled = new Set(snapshots.filter(runsUnbilled).map((snapshot) => snapshot.instanceId))
+    const candidates = this.candidatesOf(snapshots).filter((candidate) => unbilled.has(candidate.instanceId))
+    const wanted = this.defaultCandidate(candidates, now)
+    const result = wanted ? selectionOf(wanted) : chooseBotModel({ mode: 'auto' }, candidates, now)
+    return 'selection' in result ? { instanceId: result.selection.instanceId, model: result.selection.model } : undefined
   }
 
   /**

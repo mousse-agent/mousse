@@ -363,6 +363,8 @@ export class BotChatService {
     now(): number
     /** The models the owner may pick by hand (#673): each ready entry's models that can hold a bot here (`BotModelChooser.pickable`). */
     modelOptions?(): Promise<BotModelOption[]>
+    /** The model New bot starts on while the owner's last bot gives none (`BotModelResolver.suggested`). */
+    suggestedModel?(): Promise<BotModelPick | undefined>
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     canHoldBot?(instanceId: string, policy: RunPolicy, model?: string): Enforceability
@@ -2088,7 +2090,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const { last: _last, suggested: _suggested, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -2098,9 +2100,9 @@ export class BotChatService {
   /**
    * `bots.model.choices`: what `bots.model.get` offers, before a bot exists (New bot's Runs on). `providers` are every
    * entry's models for the rows' picker, `last` the rows of the owner's newest bot with picks (null where one is not
-   * offered now).
+   * offered now), `suggested` the model a bot starts on without them.
    */
-  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows }> {
+  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick }> {
     const options = await this.pickableOptions().catch(() => [])
     let listing: LlmProviderOption[] = []
     try {
@@ -2112,7 +2114,8 @@ export class BotChatService {
     const last = remembered ? shownRows(remembered) : undefined
     const lastMade = this.engine.lastMade()
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
-    // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
+    const suggested = offeredNow((await this.options.suggestedModel?.().catch(() => undefined)) ?? null)
+    // New bot's Devices: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
@@ -2134,6 +2137,7 @@ export class BotChatService {
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
       ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
+      ...(suggested ? { suggested } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
       sandboxOnCreate: true,

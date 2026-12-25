@@ -641,6 +641,8 @@ export interface BotEngineHost {
   entryLabel?(instanceId: string): string | undefined
   /** The models the owner may pick by hand in About and on the create row (#673): each entry's models, with their reasoning levels. */
   modelOptions?(): Promise<BotModelOption[]>
+  /** The model New bot starts on while the owner's last bot gives none (`BotModelResolver.suggested`). */
+  suggestedModel?(): Promise<BotModelPick | undefined>
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
   modelListing?(): Promise<LlmProviderOption[]>
   /** Runs on's Images row (#1088): the image models on offer (`BotImageMaker`). */
@@ -1494,6 +1496,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.memory ? { memory: host.memory } : {}),
       now: () => this.now(),
       ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
+      ...(host.suggestedModel ? { suggestedModel: host.suggestedModel } : {}),
       ...(host.modelListing ? { modelListing: host.modelListing } : {}),
       ...(host.harness.canHoldBot ? { canHoldBot: (instanceId, policy, model) => host.harness.canHoldBot!(instanceId, policy, model) } : {}),
       ...(host.images ? { images: host.images } : {}),

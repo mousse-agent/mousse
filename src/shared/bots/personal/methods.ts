@@ -386,10 +386,11 @@ export interface BotsPersonalV2Api {
   'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
-   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window
+   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none), and `suggested` the
+   * model it starts on without them: one never billed by use, absent when there is none. `node` (a window
    * only): what that other computer offers, for New bot's "Lives on" there; its devices mark this one `caller`.
    */
-  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows } }
+  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick } }
   /**
    * The bots of other computers, not shared with this one, the owner may tag in bot `botId`'s chat, and what became of
    * those tags (`botOutbox.ts`, `BotEngine.reachable`). This computer's own clients only: never another device.
