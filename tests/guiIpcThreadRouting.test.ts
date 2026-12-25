@@ -495,14 +495,21 @@ describe('a chat is created on another computer', () => {
     ])
   })
 
-  it('makes a thread here with the model and mode the composer shows; another computer gets them set afterwards', async () => {
+  it('makes a thread, here or on another computer, with the model and mode the composer shows', async () => {
     const model = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
     await invoke('threads:create', undefined, 'project-1', { worktreeEnabled: true, model, permissionMode: 'ask' })
     await invoke('threads:create', undefined, qualifyId(NODE, 'project-1'), { worktreeEnabled: true, model, permissionMode: 'ask', node: NODE })
     expect(sent('threads.create').map((call) => call.params)).toEqual([
       { name: 'New Chat', projectId: 'project-1', worktreeEnabled: true, model, permissionMode: 'ask' },
-      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, node: NODE }
+      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, node: NODE, model, permissionMode: 'ask' }
     ])
+  })
+
+  it('forks in the mode and on the model a window names', async () => {
+    const model = { instanceId: 'codex', llmProvider: 'openai-codex', model: 'gpt' }
+    request.mockImplementation(async (method: string, params?: unknown) => { calls.push({ method, params }); return { threadId: 'forked', threads: [] } })
+    await invoke('threads:fork', 't1', { permissionMode: 'ask', model })
+    expect(sent('thread.fork')[0]!.params).toMatchObject({ sourceThreadId: 't1', atRunOrdinal: 'latest_stable', permissionMode: 'ask', model })
   })
 
   it('sends the base branch of a new worktree to the computer that makes it, this one or another', async () => {
@@ -987,9 +994,9 @@ describe('editing a queued message', () => {
   })
 })
 
-describe("a new chat's settings on another computer (threads:applySettings)", () => {
+describe("a new chat's model on another computer (threads:applyModel)", () => {
   const model = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
-  /** Answers the conditional sets in order from `answers`, and `threads.get` with the thread as it now is. */
+  /** Answers the sets in order from `answers`, and `threads.get` with the thread as it now is. */
   function owner(answers: Array<(params: { ifRevision?: number }) => unknown>, now: unknown = { id: REMOTE, permissionMode: 'ask', settingsRevision: 7 }) {
     const queue = [...answers]
     request.mockImplementation(async (method: string, params?: unknown) => {
@@ -999,36 +1006,20 @@ describe("a new chat's settings on another computer (threads:applySettings)", ()
     })
   }
 
-  it('sets the model and then the mode, each on the revision the last one returned', async () => {
-    owner([
-      () => ({ thread: { id: REMOTE, settingsRevision: 1 } }),
-      () => ({ thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 2 } })
-    ])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'ask' }, 0)).toEqual({ ok: true, thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 2 } })
+  it('sets the model on the revision the window last had', async () => {
+    owner([() => ({ thread: { id: REMOTE, settingsRevision: 1 } })])
+    expect(await invoke('threads:applyModel', REMOTE, model, 0)).toEqual({ ok: true, thread: { id: REMOTE, settingsRevision: 1 } })
     expect(sent('threads.setModel').map((call) => call.params)).toEqual([{ threadId: REMOTE, model, ifRevision: 0 }])
-    expect(sent('threads.setPermissionMode').map((call) => call.params)).toEqual([{ threadId: REMOTE, mode: 'ask', ifRevision: 1 }])
   })
 
-  it('race: a mode set elsewhere during the model set refuses the mode, and answers with the thread as it now is', async () => {
-    owner([
-      () => ({ thread: { id: REMOTE, settingsRevision: 1 } }),
-      () => { throw new MmsProtocolError('thread_settings_changed', "This thread's model or permissions changed since it was read.") }
-    ])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'full' }, 0)).toEqual({
+  it('answers a refusal with its code and the thread as it now is', async () => {
+    owner([() => { throw new MmsProtocolError('thread_settings_changed', "This thread's model or permissions changed since it was read.") }])
+    expect(await invoke('threads:applyModel', REMOTE, model, 0)).toEqual({
       ok: false,
       code: 'thread_settings_changed',
       message: "This thread's model or permissions changed since it was read.",
       thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 7 }
     })
-  })
-
-  it('an older computer is refused before anything is set there, and so is one that answers without a revision', async () => {
-    owner([() => { throw new MmsProtocolError('computer_outdated', 'Update Mousse on Studio to do this.') }])
-    expect(await invoke('threads:applySettings', REMOTE, { permissionMode: 'ask' }, 0)).toMatchObject({ ok: false, code: 'computer_outdated' })
-    owner([() => ({ thread: { id: REMOTE } })])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'ask' }, 0)).toMatchObject({ ok: false, code: 'computer_outdated' })
-    // The mode was never sent after the answer without a revision.
-    expect(sent('threads.setPermissionMode')).toHaveLength(1)
   })
 })
 

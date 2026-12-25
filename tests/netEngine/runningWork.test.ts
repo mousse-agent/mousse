@@ -66,7 +66,7 @@ describe('a device whose threads run here', () => {
   }
   const thread = (name: string) => {
     const { id } = owner.mms.threads.createThread(name)
-    owner.mms.orchestrator.setThreadPermissionMode(id, 'full')
+    owner.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     return id
   }
   let sent = 0

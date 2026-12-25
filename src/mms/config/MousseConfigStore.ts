@@ -139,7 +139,6 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     // A job's `mode` is retired (Plan mode is gone): one saved with it runs as an agent's, and the field is dropped here.
     workspace: job.workspace,
     permissionMode: job.permissionMode,
-    permissionCeiling: job.permissionCeiling,
     starter: job.starter,
     createdBy: job.createdBy,
     accessCap: job.accessCap,

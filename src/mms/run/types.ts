@@ -14,7 +14,6 @@ export interface SteerTurnPayload {
   text: string
   inboxIds?: string[]
   origin?: AgentOrigin
-  permissionMode?: PermissionMode
   sentFrom?: ThreadSentFrom
   localSender?: true
   spoken?: true
@@ -538,8 +537,7 @@ export interface AgentActor {
    * Set when the agent is on another of the user's computers (a routed call marked as an agent's): `threadId` and `runId`
    * are then its ids on that computer, and nothing about the sender is looked up here. `node` is the calling computer
    * as the authenticated link names it, `computer` its name from this computer's pairing record, `title` the sender's
-   * cleaned title, and `mode` the most the sender may do here: the narrowest of the mode it carried and the limit this
-   * computer set for that device. `hops` is already the owner's own count (the larger of the carried count and its own).
+   * cleaned title, and `mode` the mode it works in there. `hops` is already the owner's own count (the larger of the carried count and its own).
    */
   remote?: {
     node: string

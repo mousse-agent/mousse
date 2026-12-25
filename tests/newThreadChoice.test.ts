@@ -27,7 +27,7 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
     projects,
     threads: {
       createThread: (name: string, projectId?: string, _path?: string, opts: { worktreeEnabled?: boolean } = {}) => {
-        const thread = { id: `t${++counter}`, name, projectId, createdAt: '', updatedAt: '', ...(opts.worktreeEnabled !== undefined ? { worktreeEnabled: opts.worktreeEnabled } : {}) } as Thread
+        const thread = { id: `t${++counter}`, name, projectId, createdAt: '', updatedAt: '', ...(opts.worktreeEnabled !== undefined ? { worktreeEnabled: opts.worktreeEnabled } : {}), ...(opts.modelOverride ? { modelOverride: opts.modelOverride } : {}), ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}) } as Thread
         threads.set(thread.id, thread)
         return thread
       },
@@ -40,7 +40,6 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
       listAllThreadsVersioned: () => ({ threads: [...threads.values()], version: { epoch: 'test', seq: 0 } })
     },
     orchestrator: {
-      setThreadPermissionMode: (id: string, permissionMode: Thread['permissionMode']) => { const next = { ...threads.get(id)!, permissionMode }; threads.set(id, next); return next },
       setThreadModelOverride: (id: string, model: ModelOverride | undefined) => { threads.set(id, { ...threads.get(id)!, modelOverride: model }); return model },
       // A window showing a new thread with a worktree starts its checkout early (#1771).
       isActiveTurnRunning: () => false,
@@ -73,8 +72,7 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
 describe('new threads remember the choices last made in their project', () => {
   it('only a new chat a window asks for gets the remembered choices: the CLI, scripts and other computers get the defaults', async () => {
     const gui = daemon()
-    const first = await gui.create()
-    await gui.call('threads.setPermissionMode', { threadId: first.id, mode: 'full' })
+    const first = await gui.create({ permissionMode: 'full', picked: ['permissionMode'] })
     await gui.call('threads.setModel', { threadId: first.id, model: OPUS })
     expect(gui.remembered()).toEqual({ permissionMode: 'full', model: OPUS })
     const defaults = (thread: Thread) => {
@@ -84,33 +82,31 @@ describe('new threads remember the choices last made in their project', () => {
     // The CLI (or any script on the protocol) never inherits Full access, even when it asks.
     const cli = { ...gui.ctx, connection: { clientType: 'cli' } } as unknown as HandlerContext
     defaults((await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: gui.project.id }) as { thread: Thread }).thread)
-    const asked = (await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: gui.project.id, rememberedChoices: true }) as { thread: Thread }).thread
-    defaults(asked)
+    defaults((await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: gui.project.id, rememberedChoices: true }) as { thread: Thread }).thread)
     // It keeps what it passes.
     expect((await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: gui.project.id, worktreeEnabled: true }) as { thread: Thread }).thread.worktreeEnabled).toBe(true)
     // A window's create that does not ask (the composer, which sets what it shows itself) gets the defaults too.
     defaults((await gui.call<{ thread: Thread }>('threads.create', { name: 'New Chat', projectId: gui.project.id })).thread)
-    // The CLI's changes are not a person's pick in a window.
-    await dispatchMethod(cli, 'threads.setPermissionMode', { threadId: asked.id, mode: 'ask' })
+    // The CLI's choices are not a person's pick in a window.
+    await dispatchMethod(cli, 'threads.create', { name: 'New Chat', projectId: gui.project.id, permissionMode: 'ask', picked: ['permissionMode'] })
     expect(gui.remembered()).toEqual({ permissionMode: 'full', model: OPUS })
   })
 
   it('a project another computer or an agent works in neither remembers its picks nor hands them out', async () => {
     const gui = daemon()
-    const first = await gui.create()
-    await gui.call('threads.setPermissionMode', { threadId: first.id, mode: 'full' })
+    const first = await gui.create({ permissionMode: 'full', picked: ['permissionMode'] })
     expect(gui.remembered()).toEqual({ permissionMode: 'full' })
 
     // Another computer (a routed call) creates threads on the profile defaults and its picks are not remembered.
     const routed = { ...gui.ctx, connection: { clientType: 'bridge', bridgeCaller: { node: 'n1', user: 'u' } } } as unknown as HandlerContext
     const remote = (await dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: gui.project.id, rememberedChoices: true }) as { thread: Thread }).thread
     expect(remote.permissionMode).toBeUndefined()
-    await dispatchMethod(routed, 'threads.setPermissionMode', { threadId: remote.id, mode: 'ask' })
+    await dispatchMethod(routed, 'threads.create', { name: 'New Chat', projectId: gui.project.id, permissionMode: 'ask', picked: ['permissionMode'] })
     expect(gui.remembered()).toEqual({ permissionMode: 'full' })
 
     // A subagent's thread is an agent's, not a person's pick.
     gui.threads.set(first.id, { ...gui.threads.get(first.id)!, lineage: { parentThreadId: 'p' } as Thread['lineage'] })
-    await gui.call('threads.setPermissionMode', { threadId: first.id, mode: 'ask' })
+    await gui.call('threads.setModel', { threadId: first.id, model: OPUS })
     expect(gui.remembered()).toEqual({ permissionMode: 'full' })
   })
 })

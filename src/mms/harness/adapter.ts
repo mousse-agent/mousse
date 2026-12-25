@@ -78,9 +78,8 @@ export interface TurnInput {
   modelPinned: boolean
   mode: ChatMode
   /**
-   * The permission mode the turn runs in: the binding's (the thread's mode, or the nearest stricter
-   * one the instance can enforce). Each adapter enforces it with its runtime's own controls on every
-   * turn.
+   * The permission mode the turn runs in: the thread's, as the binding records it. Each adapter enforces it with its
+   * runtime's own controls on every turn.
    */
   permissionMode: PermissionMode
   /** Set when the thread is a delegated child; adapters apply it on every turn of the thread. */

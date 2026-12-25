@@ -246,13 +246,14 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(asked).toHaveLength(2)
   }, 120_000)
 
-  it('refuses a steer into a run there that is looser than the agent', async () => {
+  it('refuses a steer into a thread there that is in a looser mode than the agent', async () => {
     standInForTurns()
     const { tool, launch } = await launcher({ mode: 'accept_edits' })
     const { far, id } = await launch()
     // Somebody else's reply is not joined at all; one this computer's owner began there is, in the agent's own mode.
     const run = await personRun(far, 'full', t.callerNode)
-    expect((await tool('thread_send', { intent: 'note', threadId: id, runId: run, content: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
+    t.owner.threads.updateThreadMeta(far, { permissionMode: 'full' })
+    expect((await tool('thread_send', { intent: 'note', threadId: id, runId: run, content: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', message: expect.stringContaining('That thread may do more than this one.'), details: { conflict: 'ceiling_exceeded' } })
   }, 120_000)
 
   it('a kept Stop is given up only once that computer is no longer one of the user\'s computers', async () => {

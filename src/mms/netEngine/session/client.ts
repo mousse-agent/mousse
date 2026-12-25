@@ -48,6 +48,8 @@ export type BridgeClient = Pick<
   | 'state'
   | 'onClosed'
 > & {
+  /** What new calls go out on. It changes when the pairing moves to another link; only an engine session has it. */
+  readonly connection?: EngineConnection
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
   putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
   /** Follows a live view of that computer (`EngineClient.view`); only an engine session has it. */

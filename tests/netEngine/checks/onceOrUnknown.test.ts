@@ -84,7 +84,7 @@ describe('phase1a.once-or-unknown', () => {
     const send = vi.spyOn(pair.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
     try {
       const dropped = dropNextAnswer('routed.orchestrator.send')
-      const call = pair.dispatch('orchestrator.send', { threadId, content: 'once please', requestId: 'once-1' })
+      const call = pair.dispatch('orchestrator.send', { threadId, content: 'once please', requestId: 'once-1', expect: { permissionMode: 'ask' } })
       await dropped
       const from = pair.fabric.crossed.length
       await helperBack()
@@ -114,7 +114,7 @@ describe('phase1a.once-or-unknown', () => {
     })
     const send = vi.mocked(pair.owner.orchestrator.send)
     try {
-      const call = pair.dispatch('orchestrator.send', { threadId, content: 'slow one', requestId: 'once-2' })
+      const call = pair.dispatch('orchestrator.send', { threadId, content: 'slow one', requestId: 'once-2', expect: { permissionMode: 'ask' } })
       await started
       pair.callerComputer.kill()
       await helperBack()

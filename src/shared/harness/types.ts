@@ -137,11 +137,11 @@ export interface RunPolicy {
    */
   approve?: 'host'
   /**
-   * The permission mode the run enforces: the thread's mode, or the nearest stricter one the
-   * instance supports. Absent on bindings recorded before permission modes: they read as Ask.
+   * The permission mode the run enforces: the thread's mode. Absent on bindings recorded before permission modes: they
+   * read as Ask.
    */
   permissionMode?: PermissionMode
-  /** The mode the thread asked for, when `permissionMode` is a stricter fallback. */
+  /** The mode the thread asked for, on a binding from when a turn could fall back to a stricter one (`permissionMode`). */
   requestedPermissionMode?: PermissionMode
   budget?: { maxTurns?: number; maxToolCalls?: number; maxInputTokens?: number; maxOutputTokens?: number; maxUsd?: number; maxWallMs?: number }
   /**

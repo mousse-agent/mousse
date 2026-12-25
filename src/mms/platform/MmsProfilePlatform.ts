@@ -69,7 +69,8 @@ export class MmsProfilePlatform {
     this.workflowBrowser = new MmsWorkflowBrowser(() => services.agentBrowser, () => services.settings.get().integrations.tools)
     this.workflowRuns = new MmsWorkflowCoordinator({ profileId, profileRoot, registry: this.workflowDefinitions,
       // A run started from the Library or the CLI is held to its thread's mode, else the profile default (#338).
-      defaultPermissionMode: (threadId) => services.orchestrator.scheduledCreatorCeiling(threadId),
+      defaultPermissionMode: (threadId, projectId) => threadId ? services.orchestrator.fixPermissionMode(threadId)
+        : services.orchestrator.fitPermissionMode(services.orchestrator.threadPermissionMode(), projectId ? services.projects.getProject(projectId)?.path : undefined),
       incognitoThread: (threadId) => services.orchestrator.isIncognito(threadId),
       threads: services.threads, projects: services.projects,
       adapters: { agent: this.workflowAgents.agent, tool: this.workflowTools.adapter, mcp: this.workflowIntegrations.mcp, skill: this.workflowIntegrations.skill, browser: this.workflowBrowser.adapter },

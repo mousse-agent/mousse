@@ -119,7 +119,6 @@ const PLAIN_CODES = new Set<string>([
   ...Object.values(PROVIDER_INSTANCE_ERROR_CODES),
   ...COMPUTER_ERROR_CODES,
   ...SIZE_ERROR_CODES,
-  'permission_mode_above_ceiling',
   'workflow_not_available_remotely',
   SERVICE_RECONNECTING_CODE
 ])
