@@ -7,10 +7,10 @@ import type { Thread } from './types'
  * commands are safe to run and asks about the rest) or `full` (nothing asks). Every provider enforces
  * it with its own controls; one that cannot is refused at turn admission rather than run unenforced.
  *
- * Only an agent with an auto mode of its own (`HarnessCaps.autoPermissionMode`) runs in `auto`. On any
- * other agent a thread set to Auto runs exactly as Auto-accept edits would (`effectivePermissionMode`),
- * and Mousse's own checks treat `auto` as `accept_edits` (`permissionModeAllows`): only the agent's own
- * auto mode ever lets a command through without asking.
+ * Only an agent with an auto mode of its own (`HarnessCaps.autoPermissionMode`) runs in `auto`. A new thread on any
+ * other agent that would start in Auto starts in Auto-accept edits (`effectivePermissionMode`), and Mousse's own
+ * checks treat `auto` as `accept_edits` (`permissionModeAllows`): only the agent's own auto mode ever lets a command
+ * through without asking.
  */
 export type PermissionMode = 'ask' | 'accept_edits' | 'auto' | 'full'
 
@@ -107,8 +107,16 @@ export function permissionModeSettled(thread: Pick<Thread, 'startedAt' | 'firstS
   return thread.startedAt !== undefined && !thread.firstSendPending
 }
 
+/** Whether the thread's mode is written down for good: nobody picks another, and a changed default leaves it. */
+export function permissionModeFixed(thread: Pick<Thread, 'startedAt' | 'firstSendPending' | 'permissionMode'>): boolean {
+  return thread.permissionMode !== undefined && permissionModeSettled(thread)
+}
+
 /** What an agent is told when it gives work to a thread in a looser mode than its own (`ceiling_exceeded`). */
 export const LOOSER_THREAD = 'That thread may do more than this one.'
+
+/** What an agent is told when it gives a job to a thread whose mode a person can still choose. */
+export const UNFIXED_THREAD = "That thread's permission mode is chosen with its first message, so it takes no scheduled job from you yet. Send it a message first."
 
 /** What a refusal says of a mode the agent doesn't have, with the reason when something on its computer turned it off. */
 export function missingPermissionMode(agent: string, mode: PermissionMode, supported: readonly PermissionMode[], limits?: PermissionLimits): string {
@@ -123,7 +131,7 @@ export type EffectivePermissionMode =
   | { refused: true; reason: string; mode?: undefined }
 
 /**
- * The mode a turn runs in: the requested one when supported, else the nearest stricter supported
+ * The mode a new thread starts in when nobody picked one for it: the requested one when supported, else the nearest stricter supported
  * mode with the reason, else refused (an `ask` or `accept_edits` thread on an agent that approves
  * tools itself has no stricter mode to fall back to). Auto on an agent that cannot run it resolves
  * exactly as Auto-accept edits does there: the same mode or the same refusal, never anything wider.

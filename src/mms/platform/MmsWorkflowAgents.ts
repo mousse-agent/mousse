@@ -602,7 +602,7 @@ export class MmsWorkflowAgents {
       context.projectId,
       { parentTaskId: context.threadId, runId: context.runId },
       // A workflow started in a private thread keeps its agents' threads private too.
-      { localOnly: this.originIsLocalOnly(context.threadId) }
+      { localOnly: this.originIsLocalOnly(context.threadId), permissionMode: manifest.permissionMode }
     )
     this.writeInvocation({
       version: 1, profileId: context.profileId, idempotencyKey: request.idempotencyKey,

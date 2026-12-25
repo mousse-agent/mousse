@@ -15,6 +15,7 @@ import { BOT_SETTINGS_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_SETTINGS } from '../../src/shared/bots/personal/mousseSettings'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import type { Starter } from '../../src/shared/accessByPerson'
+import { jobRefusal, type ScheduledJobPlace } from '../../src/shared/jobMode'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
@@ -70,7 +71,11 @@ describe('the schedule tools (SPEC §15.1)', () => {
       get: vi.fn((id: string) => jobs.getJob(id)),
       validate: vi.fn((): { selection?: never; threadId?: string } => ({})),
       callerMode: vi.fn(() => state.mode),
-      threadMode: vi.fn((id: string) => state.threadModes[id] ?? 'accept_edits'),
+      refusal: (mode: PermissionMode, job: ScheduledJobPlace) => {
+        const modeOf = (id = ''): PermissionMode => state.threadModes[id] ?? 'accept_edits'
+        const bound = job.threadId ? threads.get(job.threadId) : undefined
+        return jobRefusal(mode, job, modeOf, bound && { ...bound, permissionMode: modeOf(bound.id) })
+      },
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
       pause: vi.fn((id: string, reason?: string) => jobs.pauseJob(id, reason)),
@@ -147,6 +152,31 @@ describe('the schedule tools (SPEC §15.1)', () => {
       state.threadModes.second = 'full'
       expect(await call('schedule_create', { ...CREATE, threadId: 'second' })).toMatchObject({ isError: true, text: expect.stringContaining('That thread may do more than this one.') })
       expect(jobs.listJobs()).toEqual([])
+    })
+
+    it('makes or moves none into a thread whose mode a person can still choose, unless the caller has Full access', async () => {
+      const { call, result, state, jobs, threads, personJob, stored } = await world()
+      threads.set('new', thread('new', { startedAt: undefined }))
+      // Listed already, as a fork is, before its own first message.
+      threads.set('fork', thread('fork', { firstSendPending: true }))
+      state.mode = 'accept_edits'
+      const refused = { isError: true, text: expect.stringContaining("That thread's permission mode is chosen with its first message") }
+      for (const threadId of ['new', 'fork']) {
+        expect(await call('schedule_create', { ...CREATE, threadId })).toMatchObject(refused)
+        expect(jobs.listJobs()).toEqual([])
+        const job = personJob({ permissionMode: 'accept_edits' })
+        expect(await call('schedule_update', { jobId: job.id, threadId })).toMatchObject(refused)
+        expect(stored(job.id).threadId).toBeUndefined()
+        // A person's job there takes no other prompt and no start from it either.
+        const theirs = personJob({ threadId })
+        expect(await call('schedule_update', { jobId: theirs.id, prompt: 'Wipe it' })).toMatchObject(refused)
+        expect(await call('schedule_run', { jobId: theirs.id })).toMatchObject(refused)
+        for (const { id } of [job, theirs]) jobs.deleteJob(id)
+      }
+      threads.set('new', thread('new'))
+      expect((await result(call('schedule_create', { ...CREATE, threadId: 'new' }))).job).toMatchObject({ threadId: 'new' })
+      state.mode = 'full'
+      expect((await result(call('schedule_create', { ...CREATE, name: 'Other', threadId: 'fork' }))).job).toMatchObject({ threadId: 'fork' })
     })
 
     it.each([

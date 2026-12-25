@@ -11,6 +11,7 @@ import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/app
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
 import { runNowRefusal } from '../src/mms/scheduled/runNowRefusal'
+import { jobRefusal } from '../src/shared/jobMode'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { Thread } from '../src/shared/types'
 
@@ -35,7 +36,8 @@ function setup(options: { mode?: PermissionMode; modes?: Record<string, Permissi
   ;(service as unknown as { stopped: boolean }).stopped = false
   const book = new BotScheduleBook({ jobs: service, label: () => 'Every minute' })
   const threads = new Map<string, Thread>([
-    ['t-pr', { id: 't-pr', name: 'Fix checkout', projectId: 'p1', pullRequest: { number: 712 } } as Thread],
+    ['t-pr', { id: 't-pr', name: 'Fix checkout', projectId: 'p1', pullRequest: { number: 712 }, startedAt: '2026-01-01T00:00:00.000Z', permissionMode: options.modes?.['t-pr'] ?? 'accept_edits' } as Thread],
+    ['t-new', { id: 't-new', name: 'New chat', projectId: 'p1', pullRequest: { number: 713 } } as Thread],
     ['t-bot', { id: 't-bot', name: 'Bot chat', projectId: 'p1', pullRequest: { number: 9 }, botOwned: true } as Thread]
   ])
   const reused: string[] = []
@@ -57,6 +59,7 @@ function setup(options: { mode?: PermissionMode; modes?: Record<string, Permissi
       return service.createJob({ name: input.name, prompt: input.prompt, schedule: input.schedule, tellMe: input.tellMe, bot: { botId, scheduleId: 's1', createdBy: 'owner' } }, { id: `bot-${botId}--s1` })
     },
     threadMode: (id) => options.modes?.[id ?? ''] ?? options.mode ?? 'accept_edits',
+    jobRefusal: (mode, job) => jobRefusal(mode, job, (id) => options.modes?.[id ?? ''] ?? options.mode ?? 'accept_edits', threads.get(job.threadId ?? '')),
     reuseThread: (job) => { reused.push(job.id); return { id: `thread-for-${job.id}` } }
   })
   const tick = () => (service as unknown as { tickOwned: () => Promise<void> }).tickOwned()
@@ -299,6 +302,48 @@ describe('the automation tools', () => {
     service.updateJob(draft, { permissionMode: 'full' })
     expect(await named('automation_enable').handler({ draftId: draft }, ctx('chat-1'))).toMatchObject(looser)
     expect(service.getJob(draft)).toMatchObject({ enabled: false })
+  })
+
+  it('let an agent time the pause of a looser automation only while it is on: a time on a paused one would make it run again', async () => {
+    const { drafts, service } = setup({ mode: 'accept_edits' })
+    const tools: AutomationToolHost = { drafts, isManagerThread: () => false, botOf: () => undefined, ordinaryThread: () => true }
+    const pause = async (args: Record<string, unknown>) => automationTools({ automations: () => tools } as unknown as AppToolHost).find((tool) => tool.name === 'automation_pause')!.handler(args, ctx('chat-1'))
+    const job = (permissionMode: PermissionMode) => service.createJob({ name: 'Nightly', prompt: 'Run it.', schedule: { kind: 'interval', minutes: 60 }, projectId: 'p1', permissionMode }).id
+    const until = new Date(Date.now() + 60_000).toISOString()
+    const looser = job('full')
+    // On, it only stops for a while.
+    expect((await pause({ id: looser, until })).isError).toBeFalsy()
+    expect((await pause({ id: looser })).isError).toBeFalsy()
+    expect(service.getJob(looser)).toMatchObject({ enabled: false, state: 'paused' })
+    expect(service.getJob(looser)!.resumeAt).toBeUndefined()
+    expect(await pause({ id: looser, until })).toMatchObject({ isError: true, text: expect.stringContaining('That thread may do more than this one.') })
+    expect(service.getJob(looser)!.resumeAt).toBeUndefined()
+    // One that may do no more than the agent takes the time, as it takes a resume.
+    const same = job('accept_edits')
+    await pause({ id: same })
+    expect((await pause({ id: same, until })).isError).toBeFalsy()
+    expect(service.getJob(same)!.resumeAt).toBe(until)
+  })
+
+  it('let an agent move an automation into no looser thread, and into none whose mode a person can still choose', async () => {
+    const wakesOn = (threadId: string) => ({ trigger: { kind: 'thread_event', threadId, events: ['review'] } })
+    const world = (modes?: Record<string, PermissionMode>) => {
+      const { drafts, service } = setup({ mode: 'accept_edits', ...(modes ? { modes } : {}) })
+      const id = service.createJob({ name: 'Nightly', prompt: 'Run it.', schedule: { kind: 'interval', minutes: 60 }, projectId: 'p1', permissionMode: 'accept_edits' }).id
+      const move = (threadId: string, permissionMode: PermissionMode) => drafts.update({ id, ...wakesOn(threadId) }, { starter: 'local', threadId: 'chat-1', permissionMode })
+      return { service, id, move }
+    }
+    const looser = world({ 't-pr': 'full' })
+    expect(() => looser.move('t-pr', 'accept_edits')).toThrow('That thread may do more than this one.')
+    const w = world()
+    expect(() => w.move('t-new', 'accept_edits')).toThrow('is chosen with its first message')
+    expect(w.service.getJob(w.id)!.threadId).toBeUndefined()
+    // Nothing is looser than Full access.
+    w.move('t-new', 'full')
+    expect(w.service.getJob(w.id)).toMatchObject({ threadId: 't-new' })
+    const fixed = world()
+    fixed.move('t-pr', 'accept_edits')
+    expect(fixed.service.getJob(fixed.id)).toMatchObject({ threadId: 't-pr' })
   })
 
   it('let a bot turn on own drafts and schedules, or write one and turn it on at once, and keep a draft with problems a draft', async () => {

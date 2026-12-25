@@ -152,6 +152,47 @@ describe('the first message of a chat made early', () => {
     expect(await w.ranIn(second.threadId, 'full')).toBe('full')
   })
 
+  it('has it from an agent\'s work on: nobody picks a looser one while that waits, and a changed default leaves it', async () => {
+    const w = world()
+    const asker = await w.create({ model: agent('claude').model, permissionMode: 'ask' })
+    await w.ranIn(asker.id)
+    const actor = { kind: 'agent' as const, threadId: asker.id, runId: w.d.engine.listRuns(asker.id).at(-1)!.runId, toolCallId: 'mcp:t' }
+    const note = (threadId: string) => w.d.orch.mcpToolHost().admitAgentNote!(threadId, `note-${threadId}`, {
+      kind: 'agent_note', senderThreadId: asker.id, senderRunId: actor.runId, senderTitle: null, senderAccess: 'agent', from: 'sibling', text: 'look at this', attention: 'needed'
+    }, actor)
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'ask' }
+    const fresh = await w.create({ model: agent('claude').model })
+    const { threadId: fork } = await w.call<{ threadId: string }>('thread.fork', { sourceThreadId: asker.id, atRunOrdinal: 'latest_stable' })
+    for (const threadId of [fresh.id, fork]) {
+      note(threadId)
+      expect(permissionModeSettled(w.d.store.getThread(threadId)!)).toBe(true)
+      expect(w.mode(threadId)).toBe('ask')
+      await expect(w.ranIn(threadId, 'full')).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    }
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'full' }
+    expect(await w.ranIn(fresh.id)).toBe('ask')
+    // Refused, it leaves the choice as it was.
+    const looser = await w.create({ model: agent('claude').model, permissionMode: 'full' })
+    expect(() => note(looser.id)).toThrow('That thread may do more than this one.')
+    expect(await w.ranIn(looser.id, 'accept_edits')).toBe('accept_edits')
+  })
+
+  it('has it from a slash workflow sent first, before the workflow is admitted', async () => {
+    const w = world()
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'accept_edits' }
+    const thread = await w.create({ model: agent('claude').model })
+    const admittedIn: Array<PermissionMode | undefined> = []
+    const workflowRun = { invocationId: 'i1', profileId: 'p', threadId: thread.id, definitionId: 'd', revisionId: 'r', runId: 'run-1', title: 'Review', state: 'running' as const }
+    w.d.orch.setWorkflowChatExecutor({
+      prepare: async (_thread: string, input: { content: string }) => ({ content: input.content, workflowInvocationId: 'i1' }),
+      execute: async () => { admittedIn.push(w.mode(thread.id)); return workflowRun }
+    } as never)
+    await w.d.orch.send({ content: '/review', workflowInvocationId: 'i1' }, false, { threadId: thread.id, starter: 'local', clientRequestId: 'workflow' })
+    expect(admittedIn).toEqual(['accept_edits'])
+    w.d.settings.permissions = { ...w.d.settings.permissions, defaultMode: 'full' }
+    expect(w.mode(thread.id)).toBe('accept_edits')
+  })
+
   it('chooses it on an empty thread that is listed for its title, as /new and the command line make', async () => {
     const w = world()
     const thread = await w.create({ name: 'Plan the trip', model: agent('claude').model, permissionMode: 'ask' })

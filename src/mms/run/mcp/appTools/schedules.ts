@@ -1,5 +1,5 @@
 import { readStarter, type Starter } from '../../../../shared/accessByPerson'
-import { isStricter, LOOSER_THREAD, type PermissionMode } from '../../../../shared/permissionMode'
+import type { PermissionMode } from '../../../../shared/permissionMode'
 import { opensThreads } from '../../../../shared/jobMode'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
 import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../shared/agentJobLimits'
@@ -400,8 +400,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
   }
   /** Refuses work for a job whose runs may do more than the caller. */
   const assertMayGive = (job: Pick<ScheduledJob, 'threadId' | 'workspace' | 'permissionMode'>, who: JobCaller): void => {
-    const mode = job.threadId ? schedules.threadMode(job.threadId) : job.permissionMode
-    if (mode && isStricter(who.mode(), mode)) throw new McpToolError('mousse_conflict', LOOSER_THREAD, { conflict: 'ceiling_exceeded' })
+    const refusal = schedules.refusal(who.mode(), job)
+    if (refusal) throw new McpToolError('mousse_conflict', refusal, { conflict: 'ceiling_exceeded' })
   }
   /** A project the job may run in: one of the profile's. */
   const checkProject = (projectId: unknown): string => {

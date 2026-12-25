@@ -132,6 +132,8 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'auto', startedFrom: { node: t.callerNode, agent: { thread: thread.id } } })
     expect(far!.createdByThreadId).toBeUndefined()
     expect(out.body).toMatchObject({ permissionMode: 'auto' })
+    // Made with its mode, never changed to it after.
+    expect(far!.settingsRevision ?? 0).toBe(0)
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
     // The first message runs there as the agent's: source mcp, the sender stored.

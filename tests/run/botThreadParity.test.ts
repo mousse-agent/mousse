@@ -204,7 +204,7 @@ describe('a bot uses what a thread\'s agent can', () => {
         trigger: vi.fn(),
         wake: vi.fn(),
         callerMode: () => 'full' as const,
-        threadMode: () => 'full' as const
+        refusal: () => undefined
       } as unknown as AgentScheduleHost
       return { schedules, jobs }
     }

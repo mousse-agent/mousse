@@ -1777,6 +1777,7 @@ export class MmsProfileServices {
         return this.scheduled.getJob(entry.jobId)!
       },
       threadMode: (threadId) => this.orchestrator.threadPermissionMode(threadId),
+      jobRefusal: (mode, job) => this.orchestrator.jobRefusal(mode, job),
       reuseThread: (job, name) => this.threads.ensureExecutionThread(`automation-thread:${job.id}`, name.slice(0, 120), job.projectId, undefined, { permissionMode: job.permissionMode }),
       ...(runs ? { meta: { get: (jobId: string) => runs.meta(jobId), set: (jobId: string, meta: { originThreadId?: string; context?: string }) => runs.setMeta(jobId, meta), move: (from: string, to: string) => runs.moveMeta(from, to) } } : {})
     })

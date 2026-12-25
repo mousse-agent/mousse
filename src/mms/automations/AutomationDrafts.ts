@@ -1,6 +1,6 @@
 import type { Starter } from '../../shared/accessByPerson'
-import { isStricter, LOOSER_THREAD, type PermissionMode } from '../../shared/permissionMode'
-import { opensThreads } from '../../shared/jobMode'
+import type { PermissionMode } from '../../shared/permissionMode'
+import { opensThreads, type ScheduledJobPlace } from '../../shared/jobMode'
 import { DEFAULT_TELL_ME, parseTellMe, tellMeOf, type CreateScheduledJobInput, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe, type Thread, type ThreadEventKind } from '../../shared/types'
 import { asCreateScheduledJobInput } from '../protocol/validators'
 import { computeNextRun, cronProblem } from '../scheduled/computeNextRun'
@@ -96,6 +96,8 @@ export interface AutomationDraftsDeps {
   addBotSchedule?(botId: string, input: { schedule: JobSchedule; prompt: string; name: string; tellMe: TellMe; cliName?: string; ownerBegan: boolean; starter: Starter }): ScheduledJob
   /** The mode this thread runs in, or the profile's without one. */
   threadMode(threadId?: string): PermissionMode
+  /** Why an agent in `mode` may not change or start `job` (`OrchestratorService.jobRefusal`). */
+  jobRefusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined
   /** One reusable thread for every run of an automation (Result: reuse), in the mode the job held. */
   reuseThread(job: Pick<ScheduledJob, 'id' | 'projectId' | 'permissionMode'>, name: string): { id: string }
   /** The scheduler and the page hear of a change. */
@@ -444,8 +446,9 @@ export class AutomationDrafts {
   }
 
   /** Refuses an agent in `mode` work for a job whose runs may do more. */
-  private assertMayGive(job: Pick<ScheduledJob, 'threadId' | 'permissionMode'>, mode: PermissionMode): void {
-    if (isStricter(mode, job.permissionMode ?? this.deps.threadMode(job.threadId))) fail(LOOSER_THREAD)
+  private assertMayGive(job: ScheduledJob, mode: PermissionMode): void {
+    const refusal = this.deps.jobRefusal(mode, job)
+    if (refusal) fail(refusal)
   }
 
   /** Why `editor` may not change or pause `job`, or undefined when it may. */
@@ -568,6 +571,7 @@ export class AutomationDrafts {
 
   /**
    * `automation_pause`: pauses an automation, optionally until a given time. A run already in progress can finish.
+   * A time on one that is paused already makes it run again, so it needs what a resume needs.
    */
   pause(args: Record<string, unknown>, editor: AutomationEditor): AutomationContract {
     const id = text(args.id, 'id', 256)
@@ -582,7 +586,9 @@ export class AutomationDrafts {
       if (!Number.isFinite(at) || at <= this.now().getTime()) fail('until must be a future ISO date and time.')
       until = new Date(at).toISOString()
     }
-    if ((!job.enabled || job.state === 'paused') && job.resumeAt === until) return this.contract(job)
+    const isPaused = !job.enabled || job.state === 'paused'
+    if (isPaused && job.resumeAt === until) return this.contract(job)
+    if (isPaused && until && 'threadId' in editor) this.assertMayGive(job, editor.permissionMode ?? this.deps.threadMode(editor.threadId))
     const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 200) : job.pausedReason
     const paused = this.deps.pause(job.id, reason, until)
     if (!paused) fail(`No automation ${id}.`)

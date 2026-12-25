@@ -308,8 +308,10 @@ import {
   isStricter,
   LOOSER_THREAD,
   normalizePermissionMode,
+  permissionModeFixed,
   type PermissionMode
 } from '../../shared/permissionMode'
+import { jobRefusal, type ScheduledJobPlace } from '../../shared/jobMode'
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
@@ -1631,10 +1633,10 @@ export class OrchestratorService extends EventEmitter {
   /** What runs a job's saved agent (`ScheduledJob.agent`); the profile platform owns the agent definitions. */
   setScheduledAgentRunner(runner: ScheduledAgentRunner | undefined): void { this.scheduledAgentRunner = runner }
 
-  private scheduledJobs?: Omit<AgentScheduleHost, 'callerMode' | 'threadMode'>
+  private scheduledJobs?: Omit<AgentScheduleHost, 'callerMode' | 'refusal'>
 
   /** The profile's scheduled jobs, for the agents' `schedule_*` tools; without them the tools are not registered. */
-  setScheduledJobs(jobs: Omit<AgentScheduleHost, 'callerMode' | 'threadMode'> | undefined): void { this.scheduledJobs = jobs }
+  setScheduledJobs(jobs: Omit<AgentScheduleHost, 'callerMode' | 'refusal'> | undefined): void { this.scheduledJobs = jobs }
   /** The automation drafts the Automation manager and granted bots write (`automation_*`). */
   private automationTools?: AutomationToolHost
   setAutomationTools(tools: AutomationToolHost | undefined): void { this.automationTools = tools }
@@ -6442,7 +6444,7 @@ export class OrchestratorService extends EventEmitter {
   mcpToolHost(): AppToolHost {
     // Read at every use: the registry is built before the profile hands over its scheduled jobs.
     const scheduleHost = (): AgentScheduleHost | undefined =>
-      this.scheduledJobs ? { ...this.scheduledJobs, callerMode: (caller) => this.jobMakerMode(caller), threadMode: (threadId) => this.threadPermissionMode(threadId) } : undefined
+      this.scheduledJobs ? { ...this.scheduledJobs, callerMode: (caller) => this.jobMakerMode(caller), refusal: (mode, job) => this.jobRefusal(mode, job) } : undefined
     return {
       get schedules() {
         return scheduleHost()
@@ -7393,8 +7395,8 @@ export class OrchestratorService extends EventEmitter {
             if (fromStartedThread(current.requestKey) && !this.takesNotes(current.targetThreadId)) throw new Error('The thread is deleted or archived.')
             const note = current.payload as AgentNotePayload
             // Held by an earlier version, which let it through: it starts a turn, as a message does.
-            if (!fromStartedThread(current.requestKey) && note.from !== 'subagent' && isStricter(this.runPermissionMode(note.senderRunId), this.threadPermissionMode(current.targetThreadId)))
-              throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD)
+            if (!fromStartedThread(current.requestKey) && note.from !== 'subagent')
+              this.assertMayGiveWork({ kind: 'agent', threadId: note.senderThreadId, runId: note.senderRunId, toolCallId: '' }, current.targetThreadId)
             engine.store.db.transaction(() => {
               if (!chains.settleHold(current.holdId, 'continued')) return
               chains.count(chainId)
@@ -7504,10 +7506,24 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Refuses work that an agent in a stricter mode sends to a thread in a looser one: it would do there what the agent may
    * not do itself. Every way an agent starts or changes a turn of another thread asks this first. Results, answers and a
-   * Stop don't, and neither does a person or the owner's bot.
+   * Stop don't, and neither does a person or the owner's bot. A thread whose mode could still be chosen has it from here
+   * on: work that waits there never runs in a looser one a person picks meanwhile.
    */
   private assertMayGiveWork(actor: AgentActor, threadId: string): void {
-    if (isStricter(this.senderMode(actor), this.threadPermissionMode(threadId))) throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD)
+    const mode = this.senderMode(actor)
+    if (isStricter(mode, this.threadPermissionMode(threadId))) throw new DomainRpcError('ceiling_exceeded', LOOSER_THREAD)
+    const thread = this.threadStore?.getThread(threadId)
+    if (mode === 'full' || !thread || permissionModeFixed(thread)) return
+    this.markThreadStartedAndNotify(threadId)
+    this.threadStore!.updateThreadMeta(threadId, {
+      firstSendPending: undefined,
+      ...(thread.permissionMode ? {} : { permissionMode: this.fitPermissionMode(this.threadPermissionMode(), thread.modelOverride) })
+    }, { touch: false })
+  }
+
+  /** Why an agent in `mode` may not make, change or start `job` (`jobMode.ts`), or undefined when it may. */
+  jobRefusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined {
+    return jobRefusal(mode, job, (threadId) => this.threadPermissionMode(threadId), job.threadId ? this.threadStore?.getThread(job.threadId) : undefined)
   }
 
   /** What an agent works in: its own run's mode here, or for a sender on another computer the mode it runs in there. */
@@ -7750,7 +7766,7 @@ export class OrchestratorService extends EventEmitter {
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
       modelOverride,
-      permissionMode: this.harness.fitPermissionMode((modelOverride ?? this.defaultAgentModel()).instanceId, permissionMode),
+      permissionMode: this.fitPermissionMode(permissionMode, modelOverride ?? undefined),
       // Its launcher: for a bot, the bot's chat thread, which is how the app shows "Started by <bot>".
       createdByThreadId: options.actor.threadId,
       // An agent in a private thread only ever starts private threads.
@@ -10053,6 +10069,11 @@ export class OrchestratorService extends EventEmitter {
   /** Refuses a mode that `model` (absent: the default one) doesn't have, for a turn of this thread. */
   requirePermissionMode(threadId: string, model: ModelOverride | undefined, mode: PermissionMode): void {
     this.harness.requirePermissionMode((model ?? this.defaultAgentModel()).instanceId, mode, this.getOrCreateSession(threadId).projectCwd)
+  }
+
+  /** `mode`, or the nearest stricter one `model` (absent: the default one) has: for a mode nobody picked for it. */
+  fitPermissionMode(mode: PermissionMode, model: ModelOverride = this.defaultAgentModel()): PermissionMode {
+    return this.harness.fitPermissionMode(model.instanceId, mode)
   }
 
   /** Once per profile, as it starts: threads from before modes were written get theirs (`writeExistingThreadModes`). */
@@ -18279,6 +18300,13 @@ export class OrchestratorService extends EventEmitter {
     // (a workflow's too): a message that names a conversation branch runs only on it.
     if (request.conversationBranchId && request.conversationBranchId !== (recoveryManager?.load()?.conversationBranchId ?? 'main')) throw branchChanged()
 
+    // The mode the turn runs in is known before its message is admitted, so a change reaches the
+    // agent with that message and the message records the mode. A bot's turn runs under its grant, never a thread
+    // permission mode, and nobody is asked before its commands and edits: it gets no mode and no notice of one. (Its
+    // first turn was stamped "Auto-accept edits" and its continuation "Ask before acting", so work that went on past
+    // the turn cap was told, wrongly, that its edits now wait for the owner.) A workflow's run is held to it too.
+    if (!opts?.bot) this.settlePermissionMode(session, mode, opts?.modelOverride)
+
     if (request.workflowInvocationId) {
       this.endSetupStep(session.threadId)
       closeRepositoryFacts()
@@ -18386,12 +18414,6 @@ export class OrchestratorService extends EventEmitter {
     setupSignal.throwIfAborted()
     if (!reuseLastUser && displayUserMessage && !startedAtAdmission) this.nameThreadOnFirstSend(session.threadId, ...this.firstSendWords(input, opts?.agent), draftTitleSignal, namingSignal, this.namingBindingOf(session, input, opts?.modelOverride))
 
-    // The mode the turn runs in is known before its message is admitted, so a change reaches the
-    // agent with that message and the message records the mode. A bot's turn runs under its grant, never a thread
-    // permission mode, and nobody is asked before its commands and edits: it gets no mode and no notice of one. (Its
-    // first turn was stamped "Auto-accept edits" and its continuation "Ask before acting", so work that went on past
-    // the turn cap was told, wrongly, that its edits now wait for the owner.)
-    if (!opts?.bot) this.settlePermissionMode(session, mode, opts?.modelOverride)
     // The approvals this run was started to deliver (a continue turn, or a message that denied them). A run started again
     // after a crash reuses its saved message, and its prompt still carries them.
     const approvalNote = this.approvalDecisionNote(opts?.runId)
@@ -18798,8 +18820,6 @@ export class OrchestratorService extends EventEmitter {
       // fails it before it binds, and it binds to the policy compiled now, never the one captured before.
       const botNow = opts?.bot?.beforeBind?.()
       if (botNow && 'refused' in botNow) throw new AppError({ code: botNow.code, message: botNow.refused, errorInfo: { category: 'unavailable', retryable: false } })
-      // A model without the thread's mode is refused, never run in another one.
-      if (!runBinding && !opts?.bot) this.harness.requirePermissionMode(instance.instanceId, this.threadPermissionMode(session.threadId), session.projectCwd)
       // The attempt's immutable binding; a retry of the same run keeps the one it already has.
       const binding = await this.bindTurn(engineRunId, runBinding, instance, mode, () => opts?.origin ?? this.turnOrigin(session.threadId, request.workflowInvocationId), {
         permissionMode: this.threadPermissionMode(session.threadId),
@@ -20929,7 +20949,7 @@ export class OrchestratorService extends EventEmitter {
     // The job holds the mode of the threads it opens.
     const thread = store.createThread('Scheduled: ' + (ingress.jobName ?? 'job'), ingress.projectId, projectPath, {
       ...(ingress.selection ? { modelOverride: ingress.selection } : {}),
-      permissionMode: this.harness.fitPermissionMode((ingress.selection ?? this.defaultAgentModel()).instanceId, ingress.permissionMode ?? this.threadPermissionMode()),
+      permissionMode: this.fitPermissionMode(ingress.permissionMode ?? this.threadPermissionMode(), ingress.selection),
       scheduledJobId: ingress.jobId,
       ...(ingress.projectId && ingress.workspace?.kind !== 'newWorktree' ? { workspaceBinding: { policy: 'primary' as const } } : {})
     })

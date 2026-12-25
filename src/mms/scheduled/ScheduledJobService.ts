@@ -1129,11 +1129,11 @@ export class ScheduledJobService extends EventEmitter {
           const name = `Scheduled: ${job.name}`.slice(0, 120)
           let thread: { id: string }
           try {
-            thread = this.threadStore.ensureExecutionThread(resultKey, name, job.projectId)
+            thread = this.threadStore.ensureExecutionThread(resultKey, name, job.projectId, undefined, { permissionMode: job.permissionMode })
           } catch (error) {
             // A job whose project was removed still keeps its result, on a thread outside any project.
             if (!job.projectId || !/project is unavailable/i.test(error instanceof Error ? error.message : String(error))) throw error
-            thread = this.threadStore.ensureExecutionThread(resultKey, name)
+            thread = this.threadStore.ensureExecutionThread(resultKey, name, undefined, undefined, { permissionMode: job.permissionMode })
           }
           deliver(thread.id, result.text)
         } else if (job.threadId) {

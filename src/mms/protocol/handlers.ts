@@ -255,6 +255,8 @@ export interface HandlerContext {
   ownerToken?: string
   /** Set by the routing layer after it verifies an agent's call. */
   routedAgent?: true
+  /** The mode a thread it makes has when the call names none (`threads.create`): its agent's own, or the project's default. */
+  newThreadMode?: PermissionMode
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
   emitEvent?: (type: ProtocolEventType, data: unknown, threadId?: string) => void
@@ -2469,7 +2471,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   // A mode the person picked is refused when the model doesn't have it. A default gives the nearest stricter one it has.
   if (pickedMode) ctx.mms.harness?.requirePermissionMode(model?.instanceId, pickedMode, projectPath)
   const projectMode = project?.threadDefaults?.permissionMode
-  const defaultMode = ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode
+  const defaultMode = ctx.newThreadMode ?? (ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller && isPermissionMode(projectMode) ? projectMode : remembered.permissionMode)
   const mode = pickedMode ?? (defaultMode && (ctx.mms.harness?.fitPermissionMode(model?.instanceId, defaultMode, projectPath) ?? defaultMode))
   reservation?.check()
   const thread = ctx.mms.threads.createThread(name, projectId, projectPath, {

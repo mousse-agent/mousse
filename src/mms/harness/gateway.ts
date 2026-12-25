@@ -83,7 +83,6 @@ import {
   missingPermissionMode,
   normalizePermissionMode,
   supportedPermissionModes,
-  type EffectivePermissionMode,
   type PermissionLimits,
   type PermissionMode
 } from '../../shared/permissionMode'
@@ -362,9 +361,8 @@ export interface BindInput {
   /** Shorthand for `policy.approvals`. */
   approvals?: RunPolicy['approvals']
   /**
-   * The permission mode the turn asks for (its thread's). The
-   * binding records the mode the instance can enforce: this one, the nearest stricter one, or the
-   * bind is refused with `permission_mode_unenforceable`. Absent reads as the profile default.
+   * The permission mode the turn runs in: its thread's. An instance that cannot enforce exactly it is refused with
+   * `permission_mode_unenforceable`. Absent reads as the profile default.
    */
   permissionMode?: PermissionMode
   /** The turn's working directory, where project settings that limit the modes are read from. */
@@ -1391,8 +1389,7 @@ export class Harness implements HarnessGateway {
     // The attempt runs on the caps of this moment, whatever the runtime reports meanwhile.
     const caps = record ? this.recordCaps(record) : resolved.caps
     const requested = normalizePermissionMode(input.permissionMode)
-    const { effective, supported } = this.resolvePermissionMode(record, caps, requested, input.cwd ?? undefined)
-    if (effective.refused) throw harnessAppError(permissionModeRefusal(effective.reason, supported, resolved.instanceId))
+    this.refuseMissingMode(record, caps, requested, resolved.instanceId, input.cwd ?? undefined)
     const binary = record ? this.probes.get(record.instanceId)?.lastGood?.fingerprint : undefined
     // The model is fixed here: a runtime that resolves `default` itself runs the bound model on
     // dispatch, retry and recovery, whatever its listing says by then.
@@ -1406,9 +1403,8 @@ export class Harness implements HarnessGateway {
       ...input.policy,
       // A caller's own approvals policy (a definition's, a bot's) wins; otherwise Full access is the
       // agent approving its own tools and every other mode asks.
-      approvals: input.policy?.approvals ?? input.approvals ?? (effective.mode === 'full' ? 'grants' : 'ask'),
-      permissionMode: effective.mode,
-      ...(effective.mode !== requested ? { requestedPermissionMode: requested } : {}),
+      approvals: input.policy?.approvals ?? input.approvals ?? (requested === 'full' ? 'grants' : 'ask'),
+      permissionMode: requested,
       origin: input.origin ?? 'interactive'
     })
     const binding: ExecutionBinding = {
@@ -2157,30 +2153,26 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  /**
-   * The mode a turn asking for `requested` runs in on this instance: the modes it supports come from
-   * its tool control and from what limits them right now (read at this moment, never cached with the
-   * runtime facts, so an edit to the user's Claude settings applies to the next turn).
-   */
-  private resolvePermissionMode(record: InstanceRecord | undefined, caps: HarnessCaps, requested: PermissionMode, cwd?: string): { effective: EffectivePermissionMode; supported: PermissionMode[] } {
-    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
-    const supported = supportedPermissionModes(caps, limits)
-    const agent = record ? this.displayName(record) : 'This provider'
-    return { effective: effectivePermissionMode(requested, supported, { agent, ...(limits ? { limits } : {}) }), supported }
-  }
-
   requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void {
     const record = this.modeRecord(instanceId)
-    if (!record) return
-    const limits = this.permissionLimitsOf(record, cwd ?? undefined)
-    const supported = supportedPermissionModes(this.recordCaps(record), limits)
+    if (record) this.refuseMissingMode(record, this.recordCaps(record), mode, record.instanceId, cwd ?? undefined)
+  }
+
+  /**
+   * A model without the mode is refused, never run in another one. The modes it has come from its tool control and from
+   * what limits them right now (never cached with the runtime facts, so an edit to the user's Claude settings applies to
+   * the next turn).
+   */
+  private refuseMissingMode(record: InstanceRecord | undefined, caps: HarnessCaps, mode: PermissionMode, instanceId: string, cwd?: string): void {
+    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
+    const supported = supportedPermissionModes(caps, limits)
     if (!supported.includes(mode))
-      throw harnessAppError(permissionModeRefusal(missingPermissionMode(this.displayName(record), mode, supported, limits), supported, record.instanceId))
+      throw harnessAppError(permissionModeRefusal(missingPermissionMode(record ? this.displayName(record) : 'This provider', mode, supported, limits), supported, instanceId))
   }
 
   fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode {
     const record = this.modeRecord(instanceId)
-    return record ? this.resolvePermissionMode(record, this.recordCaps(record), mode, cwd ?? undefined).effective.mode ?? mode : mode
+    return record ? effectivePermissionMode(mode, supportedPermissionModes(this.recordCaps(record), this.permissionLimitsOf(record, cwd ?? undefined))).mode ?? mode : mode
   }
 
   private modeRecord(instanceId: string | undefined): InstanceRecord | undefined {

@@ -4,6 +4,7 @@ import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
+import type { ScheduledJobPlace } from '../../../../shared/jobMode'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
@@ -426,9 +427,9 @@ export interface AgentScheduleHost {
    * message the agent can act on; returns the model as the profile stores it and the thread a worktree names.
    */
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
-  /** The mode the caller works in: a job it makes gets it, and one that may do more takes no change or start from it. */
+  /** The mode the caller works in: a job it makes gets it, and one that may do more takes no change or start from it (`refusal`). */
   callerMode(caller: { threadId: string; runId: string }): PermissionMode
-  threadMode(threadId: string): PermissionMode
+  refusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined
   create(input: CreateScheduledJobInput & { starter: Starter }): ScheduledJob
   /** `starter`: who the change is from; the job is theirs from then on. */
   update(id: string, patch: Partial<ScheduledJob> & { starter: Starter }): ScheduledJob | null

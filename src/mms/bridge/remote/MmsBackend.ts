@@ -385,10 +385,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const project = typeof create.projectId === 'string' ? this.services.projects.getProject(create.projectId) : undefined
     if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
     const defaultMode = create.permissionMode === undefined ? project?.threadDefaults?.permissionMode : undefined
-    // A mode nobody picked for this model: the agent's own, or the project's default.
-    const given = started?.permissionMode ?? (isPermissionMode(defaultMode) ? defaultMode : undefined)
-    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}) }, 'threads.create', create)) as
-      { thread: { id: string; modelOverride?: ModelOverride } } & Record<string, unknown>
+    const newThreadMode = started?.permissionMode ?? (isPermissionMode(defaultMode) ? defaultMode : undefined)
+    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}), ...(newThreadMode ? { newThreadMode } : {}) }, 'threads.create', create)) as
+      { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
     // A thread an agent of the device started holds who started it and its mode from this same write on. It starts in the
     // sidebar: an agent's thread is a handoff (#2004), whatever a computer from before that asks. Only a personal bot's is
@@ -400,7 +399,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       result.thread.id,
       {
         startedFrom: { node: caller.node, ...(typeof startedFromProjectId === 'string' ? { projectId: startedFromProjectId } : {}), ...(agent ? { agent } : {}) },
-        ...(given ? { permissionMode: this.services.harness?.fitPermissionMode(result.thread.modelOverride?.instanceId, given, project?.path) ?? given } : {}),
         // A read-only subagent of another computer's agent: held to the read-only tools in its project's folder, as a
         // read-only subagent here is in its parent's (`OrchestratorService.restoreDelegatedWorkspace`). With no project
         // there is no folder to hold it in, and its turn is refused (`read_only_needs_folder`) rather than run with every tool.

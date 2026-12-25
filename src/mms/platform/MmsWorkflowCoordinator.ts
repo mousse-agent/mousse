@@ -276,7 +276,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
       atomicWriteJsonSync(path, record)
     }
     this.assertActive()
-    if (record.executionKey) this.options.threads.ensureExecutionThread(record.executionKey, record.threadName, record.request.projectId)
+    if (record.executionKey) this.options.threads.ensureExecutionThread(record.executionKey, record.threadName, record.request.projectId, undefined, { permissionMode: record.request.permissionMode })
     this.ownedScope(record.request)
     const snapshot = await this.runtime.admit(record.request)
     await this.watch(snapshot.manifest.runId)
