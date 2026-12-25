@@ -347,7 +347,7 @@ describe('registerSpeechRemoteMethods', () => {
       ['an answer about reading aloud', { ...SAFE, kind: 'readAloud' }],
       ['an answer about nothing', { ok: true, warmKeepsListening: true }],
       ['something else than yes', { ...SAFE, warmKeepsListening: 'yes' }],
-      ['a refusal', { ok: false, code: 'no_host', error: 'Mousse is not open.' }],
+      ['a refusal, whatever else it says', { ...SAFE, ok: false, code: 'no_host', error: 'Mousse is not open.' }],
       ['no answer', null],
       ['permission taken away', refuse(new NetError('forbidden'))],
       ['an ended session', refuse(new NetError('stale_generation'))],

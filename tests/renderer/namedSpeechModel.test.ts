@@ -7,6 +7,7 @@ import type { RpcContext } from '../../src/mms/net/contracts'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { registerSpeechHostMethods } from '../../src/mms/speech/registerSpeechHostMethods'
+import { validateSpeechRemoteParams } from '../../src/mms/speech/registerSpeechRemoteMethods'
 import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
@@ -254,6 +255,18 @@ describe('a computer from before requests named a model', () => {
 })
 
 describe('getting the dictation model of another computer ready', () => {
+  it('goes only through a service that asks that computer first: it carries a field an older service refuses', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request: async (_method: string, call: Record<string, unknown>) => (calls.push(call), { ok: true }) } }
+    warmRemoteDictation(STUDIO)
+    await remoteSpeechCall(STUDIO, 'speech.warm', { kind: 'readAloud' })
+    await remoteSpeechCall(STUDIO, 'speech.options', { kind: 'dictation' })
+    expect(calls.map((call) => [call.method, call.asksFirst])).toEqual([['speech.warm', true], ['speech.warm', undefined], ['speech.options', undefined]])
+    // What the window sends is what this service takes; one from before knows no such field.
+    expect(() => validateSpeechRemoteParams('speech.remote.call', calls[0])).not.toThrow()
+    expect(() => validateSpeechRemoteParams('speech.remote.call', { ...calls[0], another: true })).toThrow()
+  })
+
   it('is called off when another computer is chosen before it went out, and by nothing else', async () => {
     const calls: Array<{ method: string; requestId: string }> = []
     let answer: (value: unknown) => void = () => undefined
