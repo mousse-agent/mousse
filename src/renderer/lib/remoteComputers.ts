@@ -117,16 +117,6 @@ export function remotePermissionView(input: { threadMode?: PermissionMode; permi
 }
 
 /**
- * The highest mode the picker offers: the stricter of a subagent's lineage ceiling and the device limit, with the
- * words that say which one holds it down.
- */
-export function remotePermissionCeiling(lineage: PermissionMode | undefined, limit: PermissionMode | undefined, computer: string): { ceiling?: PermissionMode; reason?: string } {
-  if (limit === undefined) return lineage === undefined ? {} : { ceiling: lineage }
-  if (lineage !== undefined && isStricter(lineage, limit)) return { ceiling: lineage }
-  return { ceiling: limit, reason: `${computer} lets this device use ${describePermissionMode(limit)} at most. Raise the limit for this device on ${computer}, in Settings, Devices.` }
-}
-
-/**
  * Why a file, folder or project reference can't go to a chat that runs on `node` (another computer; none for this one):
  * it was taken from a different computer (the thread or project it came from says which), and its path means nothing
  * to the agent there. Null for one of that computer's own, and for every other kind of reference. `nameOf` names a

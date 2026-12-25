@@ -99,7 +99,7 @@ describe('Settings → Devices of another computer', () => {
 
   it('asks before it leaves a thread the device started here beyond its new access, and names none to the other computer', async () => {
     const thread = t.thread('Private plans')
-    t.owner.orchestrator.setThreadPermissionMode(thread.id, 'full')
+    t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'full' })
     const turn = holdTurn(t.owner, 'Done.')
     void t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'Go.', mode: 'agent', clientRequestId: 'running-1' }).catch(() => undefined)
     const runId = await turn.entered

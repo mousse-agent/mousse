@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ROUTED_AGENT_KEY } from '../../src/shared/bridge/routed'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
-import type { PermissionMode } from '../../src/shared/permissionMode'
+import { narrowPermissionMode, type PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
 import { type RemoteSubagents } from '../../src/mms/orchestrator/RemoteSubagents'
 import { useSubagentWorld, type Json } from './subagentWorld'
@@ -30,7 +30,7 @@ class FakeComputer implements RemoteComputersPort {
   /** Refuses the method with this code. */
   refuse: Record<string, string> = {}
   /** The most this computer lets the caller's device set. */
-  limit = 'accept_edits'
+  limit: PermissionMode = 'accept_edits'
   /** What its model picker offers (`providers.snapshots`). */
   snapshots: Json[] = []
   /** Whether it takes calls marked as an agent's; false is a computer from before the mark. */
@@ -75,11 +75,9 @@ class FakeComputer implements RemoteComputersPort {
     if (this.refuse[method]) throw new DomainRpcError(this.refuse[method], `Studio Mac refused ${method}.`)
     switch (method) {
       case 'threads.create':
-        return { thread: { id: `far-thread-${++this.threads}` } }
+        return { thread: { id: `far-thread-${++this.threads}`, permissionMode: narrowPermissionMode(params.permissionMode as PermissionMode, this.limit) }, limit: this.limit }
       case 'composer.options':
         return { providers: [], defaultModel: null, permission: { defaultMode: 'accept_edits', limit: this.limit } }
-      case 'threads.setPermissionMode':
-      case 'threads.setModel':
       case 'threads.archive':
       case 'threads.setExpiry':
         return {}
@@ -145,14 +143,15 @@ describe('remote subagents (issue #469)', () => {
   ]
   it.each(MODE_ROWS)('the mode there: $name', async ({ parent: parentMode, limit, workspace, mode }) => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
-    d.orch.setThreadPermissionMode(parent.id, parentMode)
+    d.store.updateThreadMeta(parent.id, { permissionMode: parentMode })
     mac.limit = limit
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac tester', workspace ? { workspace, role: 'research' } : {})
     }
     await say('go')
     expect(out.started).toMatchObject({ title: 'Mac tester', computer: 'Studio Mac' })
-    expect(mac.calls.find((call) => call.method === 'threads.setPermissionMode')!.params.mode).toBe(mode)
+    // It asks for the parent's mode, and that computer makes the thread in the mode it allows.
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params.permissionMode).toBe(parentMode)
     expect(mac.calls.find((call) => call.method === 'orchestrator.send')!.params).not.toHaveProperty('mode')
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
     // Only a mode that computer's limit made stricter is told, with whose limit it is and where it is changed.
@@ -167,7 +166,7 @@ describe('remote subagents (issue #469)', () => {
 
   it('a stricter mode shows on the subagent and once in the chat that started it, and again after the limit was raised and lowered', async () => {
     const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
-    d.orch.setThreadPermissionMode(parent.id, 'full')
+    d.store.updateThreadMeta(parent.id, { permissionMode: 'full' })
     let n = 0
     const start = async () => {
       const title = `Tester ${++n}`
@@ -185,14 +184,6 @@ describe('remote subagents (issue #469)', () => {
     mac.limit = 'accept_edits'
     await start()
     expect(told()).toHaveLength(2)
-
-    // A follow-up is held to the limit as it is then, and says so too.
-    mac.limit = 'ask'
-    mac.farRun = { status: 'completed', userMessageId: 'far-user-1' }
-    await service.pass()
-    steps['follow'] = async (tools) => { out.follow = await tools.continueSubagent({ subagent: 'Tester 1', prompt: 'Once more' }, { toolCallId: 'follow' }) as Json }
-    await say('follow')
-    expect(out.follow).toMatchObject({ status: 'started', permissionMode: 'ask', modeLimit: { asked: 'full', got: 'ask', by: 'Studio Mac' } })
   })
 
   it('work for one that is busy there is refused with what does reach it, and starts nothing in its thread here', async () => {
@@ -215,24 +206,26 @@ describe('remote subagents (issue #469)', () => {
   it('keeps the selected model and effort when remote setup is retried', async () => {
     const { d, parent, steps, out, say, mac, service, startOnMac } = remoteWorld()
     mac.snapshots = [snapshot({ models: { entries: [model('opus', { capabilities: { efforts: ['high'], images: false } })], source: 'live' } })]
-    mac.refuse['threads.setModel'] = 'computer_offline'
+    mac.refuse['threads.create'] = 'computer_offline'
     steps['go'] = async (tools) => {
       out.started = await startOnMac(tools, 'Mac reviewer', { instanceId: 'claude', model: 'opus', effort: 'high' })
     }
     await say('go')
     const mark = mac.calls.find((call) => call.method === 'threads.create')?.params[ROUTED_AGENT_KEY]
     expect(mark).toMatchObject({ thread: parent.id })
-    const params = { threadId: 'far-thread-1', model: { instanceId: 'claude', model: 'opus', effort: 'high' }, [ROUTED_AGENT_KEY]: mark }
-    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params])
+    const creates = () => mac.calls.filter((call) => call.method === 'threads.create')
+    expect(creates()).toHaveLength(1)
+    expect(creates()[0]!.params.model).toEqual({ instanceId: 'claude', model: 'opus', effort: 'high' })
     expect(mac.methods()).not.toContain('orchestrator.send')
     const { delegationId } = out.started
     expect(d.engine.remoteSubagents.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
     expect(d.engine.delegations.get(delegationId)).toMatchObject({ model: 'opus', effort: 'high' })
 
-    delete mac.refuse['threads.setModel']
+    delete mac.refuse['threads.create']
     await service.launch(delegationId)
-    expect(mac.calls.filter((call) => call.method === 'threads.setModel').map((call) => call.params)).toEqual([params, params])
-    expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
+    // The same request under the same key: a create that had gone through is not made twice.
+    expect(creates()).toHaveLength(2)
+    expect(creates()[1]).toEqual(creates()[0])
     expect(mac.methods()).toContain('orchestrator.send')
   })
 

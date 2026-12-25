@@ -122,7 +122,7 @@ async function listModels(projectIds: string[], options: { sonnetHidden?: boolea
 const permissionChip = () => host.querySelector('.composer-permission-chip')?.getAttribute('aria-label')
 
 describe('a new chat in a project', () => {
-  it('the empty thread New thread opened shows the mode last picked here, and its first send sets it and runs in it', async () => {
+  it('the empty thread New thread opened shows the mode last picked here, and its first message chooses it', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await listModels(['remembers', 'fresh'])
     const empty = threadRow('empty', { projectId: 'fresh', worktreeEnabled: false, modelOverride: OPUS, settingsRevision: 0 })
@@ -134,7 +134,7 @@ describe('a new chat in a project', () => {
     await mountComposer()
     expect(permissionChip()).toBe('Permissions: Full access')
     await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toEqual({ permissionMode: 'full' })
+    expect(daemon.calls.some((call) => call[0] === 'create')).toBe(false)
     expect(daemon.sentWith()?.[0]).toBe('full')
   })
 })
@@ -157,16 +157,14 @@ const threadRow = (id: string, patch: Partial<Thread> = {}): Thread =>
 const OPUS = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
 
 /**
- * The daemon side of a first send: `threads.create` returns `made`, `threads.applySettings` sets the model and then the
- * mode each only while the thread's settings revision is the one it was given (as main and the daemon do), and the send
- * is accepted. Calls are recorded in order, so a test can check what the first turn runs with.
+ * The daemon side of a first send: `threads.create` returns `made`, `threads.applyModel` sets the model only while the
+ * thread's settings revision is the one it was given (as main and the daemon do), and the first message chooses the
+ * thread's mode. Calls are recorded in order, so a test can check what the first turn runs with.
  */
 function daemonForSend(made: Thread, options: {
   select?: number
   /** That computer is too old to set settings conditionally. */
   outdated?: boolean
-  /** Runs between the model set and the mode set, as another window could. */
-  betweenSets?: () => void
   /** Runs synchronously when the new thread is opened, right after it was made, as another window's update could. */
   afterCreate?: () => void
   /** Runs when the send reaches the daemon, before it is admitted. */
@@ -200,29 +198,21 @@ function daemonForSend(made: Thread, options: {
       hook?.()
       if (selectFailures > 0) { selectFailures -= 1; throw new Error('The service did not answer.') }
     }),
-    applySettings: vi.fn(async (id: string, settings: { model?: Thread['modelOverride']; permissionMode?: Thread['permissionMode'] }, ifRevision: number) => {
-      calls.push(['applySettings', id, settings, ifRevision])
+    applyModel: vi.fn(async (id: string, model: Thread['modelOverride'], ifRevision: number) => {
+      calls.push(['applyModel', id, model, ifRevision])
       if (options.outdated) return { ok: false, code: 'computer_outdated', message: 'Update Mousse.', thread: current }
-      let revision = ifRevision
-      const conditional = (patch: Partial<Thread>, name: string) => {
-        if ((current.settingsRevision ?? 0) !== revision) return false
-        write(patch)
-        calls.push([name, patch])
-        revision = current.settingsRevision!
-        return true
-      }
-      if (settings.model && !conditional({ modelOverride: settings.model }, 'setModel')) return { ok: false, code: 'thread_settings_changed', message: 'changed', thread: current }
-      options.betweenSets?.()
-      if (settings.permissionMode && !conditional({ permissionMode: settings.permissionMode }, 'setPermissionMode')) return { ok: false, code: 'thread_settings_changed', message: 'changed', thread: current }
+      if ((current.settingsRevision ?? 0) !== ifRevision) return { ok: false, code: 'thread_settings_changed', message: 'changed', thread: current }
+      write({ modelOverride: model })
       return { ok: true, thread: current }
     })
   }
   bridge.orchestrator = {
-    // Admitted only on the settings the send is bound to (the mode the thread runs in, its model, its revision).
+    // Admitted only on the settings the send is bound to (its model, its revision, and the mode of a started thread).
     sendToThread: vi.fn(async (_id: string, request: { expect?: { permissionMode: string; model?: { model: string }; settingsRevision?: number } }) => {
       options.beforeSend?.()
-      const runsIn = current.permissionMode ?? options.defaultMode
       const bound = request?.expect
+      const settled = current.startedAt !== undefined && !current.firstSendPending
+      const runsIn = settled || !bound ? current.permissionMode ?? options.defaultMode : bound.permissionMode
       if (bound && options.outdated) {
         calls.push(['refused', 'computer_outdated'])
         return { requestAcknowledged: false, error: { code: 'computer_outdated', message: 'Update Mousse on Studio to do this.', details: { name: 'Studio' } } }
@@ -249,7 +239,7 @@ function daemonForSend(made: Thread, options: {
       calls.push(['send', runsIn, current.modelOverride?.model])
       if (!options.keepsFlag) {
         const { firstSendPending: _sent, ...rest } = current
-        current = rest
+        current = { ...rest, permissionMode: runsIn as Thread['permissionMode'] }
       }
       return { message: '', actions: [] }
     }),
@@ -261,8 +251,6 @@ function daemonForSend(made: Thread, options: {
     sentWith: () => calls.find((call) => call[0] === 'send')?.slice(1),
     /** Another window (or computer) changes the thread on the daemon; this window has not heard yet. */
     writeElsewhere: write,
-    /** The computer that runs the thread changes its default permission mode (no write to the thread). */
-    setDefaultMode: (mode: Thread['permissionMode']) => { options.defaultMode = mode },
     /** The thread as the daemon has it now. */
     current: () => current
   }
@@ -364,7 +352,6 @@ describe('the first send of a new chat runs with what the composer shows', () =>
     await send('Fix the parser')
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
     expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'ask', model: { model: 'opus' } })
-    expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(false)
   })
 
   it('while its thread is made, the chip keeps the mode picked at Send, not the profile default', async () => {
@@ -482,17 +469,13 @@ describe("a chat that runs in the profile's permission mode", () => {
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
   })
 
-  it('after a refusal because the profile mode changed unheard, the chip shows the new mode and sending again runs', async () => {
+  it('runs in the mode shown when the profile mode changed unheard', async () => {
     const daemon = await emptyChat()
     expect(permissionChip()).toBe('Permissions: Full access')
-    // Another window sets the profile to Ask; this window did not hear it.
+    // Another window sets the profile to Ask; this window did not hear it. The person saw and sent Full access.
     defaultMode = 'ask'
-    daemon.setDefaultMode('ask')
     await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'refused' && call[1] === 'thread_settings_changed')).toBe(true)
-    expect(permissionChip()).toBe('Permissions: Ask before acting')
-    await send('Fix the parser')
-    expect(daemon.sentWith()).toEqual(['ask', 'opus'])
+    expect(daemon.sentWith()).toEqual(['full', 'opus'])
   })
 })
 
@@ -594,7 +577,6 @@ describe('a new chat on another computer gets its settings in the same send, or 
       threads: [], activeThreadId: null, messages: [],
       composerWorkspaceDrafts: { __blank__: { projectId: `${NODE}:repo`, worktreeEnabled: false, node: NODE as never } }
     })
-    // That computer makes the thread with neither a model nor a mode of its own, and runs it in its default.
     const daemon = daemonForSend(threadRow(`${NODE}:made`, { node: NODE, projectId: `${NODE}:repo` }), { ...options, defaultMode: modes.computerDefault })
     bridge.platformRequest = {
       request: vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
@@ -640,7 +622,7 @@ describe('a new chat on another computer gets its settings in the same send, or 
     const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask' } })
     expect(permissionChip()).toBe('Permissions: Full access')
     await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'full' })
+    expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'full', model: { model: 'opus' } })
     expect(daemon.sentWith()?.[0]).toBe('full')
   })
 
@@ -648,35 +630,23 @@ describe('a new chat on another computer gets its settings in the same send, or 
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     useAppStore.setState({ newThreadPicks: { byComputer: { [NODE]: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } } })
     const daemon = await untouchedChatOnOtherComputer({ permission: { defaultMode: 'ask', limit: 'accept_edits' } })
-    // The chip says why it is not Full access.
-    expect(permissionChip()).toMatch(/^Permissions: Auto-accept edits\. .* lets this device use Auto-accept edits at most\./)
+    expect(permissionChip()).toBe('Permissions: Auto-accept edits')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-permission-chip')!.click() })
+    expect([...document.querySelectorAll('.composer-permission-mode-name')].map((row) => row.textContent)).toEqual(['Ask before acting', 'Auto-accept edits'])
     await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[2]).toMatchObject({ permissionMode: 'accept_edits' })
+    expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ permissionMode: 'accept_edits' })
     expect(daemon.sentWith()?.[0]).toBe('accept_edits')
   })
 
-  it('sets the model and then Ask, each on the revision it last had, and sends in Ask', async () => {
+  it('makes the chat there with the model and Ask in one step, and sends in Ask', async () => {
     const daemon = await chatOnOtherComputer({}, { computerDefault: 'full', pick: 'Ask before acting' })
     await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')).toEqual(['applySettings', `${NODE}:made`, { model: expect.objectContaining({ model: 'opus' }), permissionMode: 'ask' }, 0])
+    expect(daemon.calls.find((call) => call[0] === 'create')?.[3]).toMatchObject({ node: NODE, model: { model: 'opus' }, permissionMode: 'ask' })
+    expect(daemon.calls.some((call) => call[0] === 'applyModel')).toBe(false)
     expect(daemon.sentWith()).toEqual(['ask', 'opus'])
   })
 
-  it('race: Ask set elsewhere while the model was being set refuses the pending Full access, sends nothing, and shows Ask', async () => {
-    let daemon!: ReturnType<typeof daemonForSend>
-    daemon = await chatOnOtherComputer({ betweenSets: () => daemon.writeElsewhere({ permissionMode: 'ask' }) }, { computerDefault: 'ask', pick: 'Full access' })
-    await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(false)
-    expect(daemon.sentWith()).toBeUndefined()
-    expect(host.textContent).toContain("Not sent: couldn't apply your settings on")
-    expect(permissionChip()).toBe('Permissions: Ask before acting')
-    // Nothing is kept for a retry: the next send runs in what is shown.
-    await send('Fix the parser')
-    expect(daemon.calls.filter((call) => call[0] === 'setPermissionMode')).toHaveLength(0)
-    expect(daemon.sentWith()?.[0]).toBe('ask')
-  })
-
-  it('ABA: Ask, Full access, Ask set elsewhere before the setup still moves the revision, so nothing is applied or sent', async () => {
+  it('ABA: Ask, Full access, Ask set elsewhere before the first message still moves the revision, so nothing runs', async () => {
     const daemon = await chatOnOtherComputer({}, { computerDefault: 'ask', pick: 'Full access' })
     const create = bridge.threads.create as ReturnType<typeof vi.fn>
     const made = create.getMockImplementation()!
@@ -688,73 +658,35 @@ describe('a new chat on another computer gets its settings in the same send, or 
       return thread
     })
     await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'setModel' || call[0] === 'setPermissionMode')).toBe(false)
     expect(daemon.sentWith()).toBeUndefined()
-    expect(permissionChip()).toBe('Permissions: Ask before acting')
+    expect(host.textContent).toContain('Not sent: settings changed.')
   })
 
-  it('an older computer that cannot set settings conditionally fails closed: nothing is applied or sent, and says to update it', async () => {
-    const daemon = await chatOnOtherComputer({ outdated: true }, { computerDefault: 'full', pick: 'Ask before acting' })
-    await send('Fix the parser')
-    expect(daemon.sentWith()).toBeUndefined()
-    expect(host.textContent).toMatch(/Update Mousse on .+ to send from here\./)
-    // The chip shows the mode the thread really runs in there.
-    expect(permissionChip()).toBe('Permissions: Full access')
-  })
-
-  it('with nothing to set, an older computer is not asked to set anything, and the bound send is refused as outdated', async () => {
+  it('an older computer refuses the bound send, and the composer says to update it', async () => {
     const daemon = await chatOnOtherComputer({ outdated: true }, { computerDefault: 'full', pick: 'Full access' })
-    // The shown model is that computer's default; the thread there has no model of its own, so it is still set.
-    ;(bridge.threads.create as ReturnType<typeof vi.fn>).mockImplementationOnce(async (...args: unknown[]) => {
-      daemon.calls.push(['create', ...args])
-      return { ...threadRow(`${NODE}:made`, { node: NODE, projectId: `${NODE}:repo` }), modelOverride: OPUS, settingsRevision: 1 }
-    })
     await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'applySettings')).toBe(false)
     expect(daemon.calls.some((call) => call[0] === 'send')).toBe(false)
     expect(host.textContent).toContain('Update Mousse on Studio to send from here.')
   })
 
-  it('untouched picker: that computer changes its default to Full access after Ask was shown, and nothing runs', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    useAppStore.setState({
-      projects: [{ ...project(`${NODE}:repo`), node: NODE }],
-      threads: [], activeThreadId: null, messages: [],
-      composerWorkspaceDrafts: { __blank__: { projectId: `${NODE}:repo`, worktreeEnabled: false, node: NODE as never } }
-    })
-    const daemon = daemonForSend(threadRow(`${NODE}:made`, { node: NODE, projectId: `${NODE}:repo`, modelOverride: OPUS }), { defaultMode: 'ask' })
-    // That computer's composer options: its default mode, as it says it when asked.
-    let remoteDefault = 'ask'
-    const request = vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
-      ? { providers: [{ id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] }], defaultModel: OPUS, permission: { defaultMode: remoteDefault } }
-      : new Promise(() => undefined))
-    bridge.platformRequest = { request }
-    stubBridge()
-    await mountComposer()
+  it('untouched picker: that computer changes its default to Full access after Ask was shown, and the chat runs in Ask', async () => {
+    const permission = { defaultMode: 'ask' }
+    const daemon = await untouchedChatOnOtherComputer({ permission })
     expect(permissionChip()).toBe('Permissions: Ask before acting')
-    daemon.setDefaultMode('full')
-    remoteDefault = 'full'
-    const readsBefore = request.mock.calls.filter((entry) => entry[0] === 'bridge.hub.composerOptions').length
+    permission.defaultMode = 'full'
     await send('Fix the parser')
-    expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
-    expect(daemon.calls.at(-1)).toEqual(['refused', 'thread_settings_changed'])
-    expect(host.textContent).toContain('Not sent: settings changed. Check and send again.')
-    // The refusal reads that computer's options again, so the composer shows the mode the thread really runs in now.
-    await settle()
-    expect(request.mock.calls.filter((entry) => entry[0] === 'bridge.hub.composerOptions').length).toBeGreaterThan(readsBefore)
-    expect(permissionChip()).toBe('Permissions: Full access')
+    expect(daemon.sentWith()?.[0]).toBe('ask')
   })
 
-  it('a change after the last set and before the send is admitted runs nothing', async () => {
+  it('a change after the chat was made and before the send is admitted runs nothing', async () => {
     let daemon!: ReturnType<typeof daemonForSend>
     daemon = await chatOnOtherComputer({ beforeSend: () => daemon.writeElsewhere({ permissionMode: 'full' }) }, { computerDefault: 'full', pick: 'Ask before acting' })
     await send('Fix the parser')
-    expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(true)
     expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
     expect(host.textContent).toContain('Not sent: settings changed.')
   })
 
-  it("another window's update delivered before the settings are applied never stands in for the revision this send read", async () => {
+  it("another window's update delivered before the send never stands in for the revision this send read", async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     let daemon!: ReturnType<typeof daemonForSend>
     // Another window sets Ask and this window hears it, before the composer goes on with the thread it made.
@@ -762,11 +694,8 @@ describe('a new chat on another computer gets its settings in the same send, or 
       afterCreate: () => { daemon.writeElsewhere({ permissionMode: 'ask' }); useAppStore.getState().upsertThread(daemon.current()) }
     }, { computerDefault: 'ask', pick: 'Full access' })
     await send('Fix the parser')
-    // The window's store has the newer thread by now; the conditional set still used the revision creation answered with.
+    // The window's store has the newer thread by now; the send is still bound to the revision creation answered with.
     expect(useAppStore.getState().threads.find((thread) => thread.id === `${NODE}:made`)?.settingsRevision).toBe(1)
-    expect(daemon.calls.find((call) => call[0] === 'applySettings')?.[3]).toBe(0)
-    expect(daemon.calls.some((call) => call[0] === 'setPermissionMode')).toBe(false)
     expect(daemon.calls.find((call) => call[0] === 'send')).toBeUndefined()
-    expect(permissionChip()).toBe('Permissions: Ask before acting')
   })
 })

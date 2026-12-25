@@ -177,7 +177,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
     const thread = (name: string, mode?: PermissionMode) => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      if (mode) d.orch.setThreadPermissionMode(made.id, mode)
+      if (mode) d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made
     }
     const parent = thread('Parent')
@@ -211,13 +211,14 @@ describe('thread_create end to end (SPEC §15.1)', () => {
       await w.run(w.parent.id, GO, 'go-1')
       await w.run(full.id, GO, 'go-2')
 
-      // The profile default is Auto-accept edits: a creator in that mode stores it, and a `full` one cannot widen it.
-      for (const result of Object.values(seen)) expect(result.permissionMode).toBe('accept_edits')
-      for (const result of Object.values(seen)) expect(w.d.store.getThread(result.threadId)?.permissionMode).toBe('accept_edits')
+      // The profile default is Auto-accept edits: a creator that started in it has it written, and one in Full access gives Full access.
+      expect(seen.fromDefault).toMatchObject({ permissionMode: 'accept_edits' })
+      expect(seen.fromFull).toMatchObject({ permissionMode: 'full' })
+      for (const result of Object.values(seen)) expect(w.d.store.getThread(result.threadId)?.permissionMode).toBe(result.permissionMode)
       expect(w.d.store.getThread(seen.fromDefault.threadId)).toMatchObject({ name: 'New Thread', createdByThreadId: w.parent.id })
       // The person loosens the default: the launched threads, their later turns and their forks keep the creator's mode.
       ;(w.d.orch as unknown as { settingsStore: { get(): { permissions: { defaultMode: string } } } }).settingsStore.get().permissions.defaultMode = 'full'
-      for (const result of Object.values(seen)) expect(w.d.orch.requestedPermissionMode(result.threadId)).toBe('accept_edits')
+      for (const result of Object.values(seen)) expect(w.d.orch.requestedPermissionMode(result.threadId)).toBe(result.permissionMode)
     })
 
     it('the first turn runs where the result says: in a worktree on a Git project, in the project folder on any other', async () => {
@@ -291,7 +292,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
         replies[own] = await w.create(mcp!, { title: 'Crash test', instanceId: 'claude', model: 'sonnet', message: 'Start here', clientRequestId: KEY })
         return 'ok'
       })
-      w.d.orch.setThreadPermissionMode(w.parent.id, 'ask')
+      w.d.store.updateThreadMeta(w.parent.id, { permissionMode: 'ask' })
       arm(w)
       await w.attach()
       await w.run(w.parent.id, GO, 'go-1')
@@ -300,7 +301,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
 
     /** The second attempt, from a creator that looks different now: another mode, another model. */
     const retry = async (w: World, replies: Record<string, Rpc>) => {
-      w.d.orch.setThreadPermissionMode(w.parent.id, 'full')
+      w.d.store.updateThreadMeta(w.parent.id, { permissionMode: 'full' })
       w.d.orch.setThreadModelOverride(w.parent.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'haiku' })
       await w.run(w.parent.id, 'again', 'go-2')
       return parse<AgentCreatedThread>(replies.again)
@@ -375,7 +376,7 @@ describe('thread_create end to end (SPEC §15.1)', () => {
       await w.run(id, 'hello from a person', 'person-1')
       ;(w.d.orch as unknown as { recoverAgentThreadCreations(): void }).recoverAgentThreadCreations()
       expect(w.d.store.getThread(id)).toBeDefined()
-      w.d.orch.setThreadPermissionMode(w.parent.id, 'full')
+      w.d.store.updateThreadMeta(w.parent.id, { permissionMode: 'full' })
       await w.run(w.parent.id, 'again', 'go-2')
       expect(refusalOfResponse(replies.again)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_in_use', threadId: id } })
       expect(w.marker(id)).toEqual([])

@@ -565,14 +565,14 @@ describe('a usage limit pauses the run', () => {
       const d = boot(newHome(), [pi], { runs: { resumeAfterUsageLimit: false } })
       const thread = d.store.createThread('Planning')
       d.orch.setThreadModelOverride(thread.id, PI)
-      d.orch.setThreadPermissionMode(thread.id, 'ask')
+      d.store.updateThreadMeta(thread.id, { permissionMode: 'ask' })
       const first = await d.orch.send({ content: 'Build it', mode: 'build' }, false, { threadId: thread.id, clientRequestId: 'build-1' })
       const pausedRun = d.engine.getRun(first.runId!)!
       expect(pausedRun.status).toBe('paused')
       const mode = d.orch.runPermissionMode(pausedRun.runId)
 
       // The thread is loosened while the run waits.
-      d.orch.setThreadPermissionMode(thread.id, 'full')
+      d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
       await d.orch.resumePausedRun(pausedRun.runId)
       await waitFor(() => runsOf(d, thread.id).length === 2 && settled(d, thread.id), 'the continuation to finish')
 

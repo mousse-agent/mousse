@@ -522,8 +522,8 @@ describe('scheduled jobs run as turns', () => {
       const record = await finished(second, job.id)
 
       expect(record).toMatchObject({ status: 'ok', runId })
-      // The thread follows the profile default (Auto-accept edits); the job's own mode is the stricter one.
-      expect(second.orch.requestedPermissionMode(record.threadId!)).toBe('accept_edits')
+      // The thread was made in the job's mode, stricter than the profile default (Auto-accept edits).
+      expect(second.store.getThread(record.threadId!)?.permissionMode).toBe('ask')
       expect(second.engine.bindingForRun(runId)?.policy.permissionMode).toBe('ask')
       expect(record.permissionMode).toBe('ask')
     })
@@ -717,7 +717,7 @@ describe('scheduled jobs run as turns', () => {
     const threadIn = (w: World, mode: 'ask' | 'accept_edits' | 'full') => {
       const project = projectOf(w)
       const thread = w.store.createThread('Target', project.id, project.path, ON_PRIMARY)
-      w.orch.setThreadPermissionMode(thread.id, mode)
+      w.store.updateThreadMeta(thread.id, { permissionMode: mode })
       return { project, thread }
     }
     /** A thread whose person-started turn waits for the returned gate, so a scheduled occurrence queues behind it. */
@@ -851,7 +851,7 @@ describe('scheduled jobs run as turns', () => {
       const w = boot([pi])
       const project = projectOf(w)
       const thread = w.store.createThread('Wide', project.id, project.path, ON_PRIMARY)
-      w.orch.setThreadPermissionMode(thread.id, 'full')
+      w.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
       const busy = await w.orch.send('hold', false, { threadId: thread.id, clientRequestId: 'person-1', awaitMode: 'ack' })
       await waitFor(() => pi.turns.some((turn) => turn.prompt.includes('hold')), 'the busy turn')
       const creator = { threadId: w.store.createThread('Creator', project.id, project.path, ON_PRIMARY).id }

@@ -109,7 +109,7 @@ describe('a message sent now from another device while the reply starts', () => 
     const project = d.projects.openProject(join(home, 'project'))
     const thread = d.store.createThread('Starting', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
-    d.orch.setThreadPermissionMode(thread.id, mode)
+    d.store.updateThreadMeta(thread.id, { permissionMode: mode })
     const ctx = {
       mms: { orchestrator: d.orch, threads: d.store, runEngine: d.engine, settings: { get: () => d.settings }, providerInstances: { overrideFor: (model: typeof MODEL) => model } },
       globalSequence: () => 0,

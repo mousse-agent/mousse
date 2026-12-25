@@ -21178,11 +21178,11 @@ export class OrchestratorService extends EventEmitter {
       }
       if (!gitBacked) throw new Error('The job asks for a new worktree, but the project is no longer backed by a Git repository')
     }
-    // The schedule's mode is the mode of the threads it opens.
-    const jobMode = jobPermissionRequest(ingress)
+    // The profile's mode, or the stricter one the job is held to, is the mode of the threads it opens.
+    const jobMode = narrowPermissionMode(normalizePermissionMode(this.settingsStore.get().permissions.defaultMode), jobPermissionRequest(ingress))
     const thread = store.createThread('Scheduled: ' + (ingress.jobName ?? 'job'), ingress.projectId, projectPath, {
       ...(ingress.selection ? { modelOverride: ingress.selection } : {}),
-      ...(jobMode ? { permissionMode: this.harness.fitPermissionMode((ingress.selection ?? this.defaultAgentModel()).instanceId, jobMode) } : {}),
+      permissionMode: this.harness.fitPermissionMode((ingress.selection ?? this.defaultAgentModel()).instanceId, jobMode),
       scheduledJobId: ingress.jobId,
       ...(ingress.projectId && ingress.workspace?.kind !== 'newWorktree' ? { workspaceBinding: { policy: 'primary' as const } } : {})
     })

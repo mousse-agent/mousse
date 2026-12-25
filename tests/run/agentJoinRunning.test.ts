@@ -155,7 +155,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
     const thread = (name: string, mode: PermissionMode): string => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      d.orch.setThreadPermissionMode(made.id, mode)
+      d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made.id
     }
     const boss = thread('Boss', modes.boss ?? 'accept_edits')
@@ -296,7 +296,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
     await settle()
     expect(w.notices()).toEqual([])
     // Loosened meanwhile: handed back, the message still runs in its sender's mode at most.
-    w.d.orch.setThreadPermissionMode(w.worker, 'full')
+    w.d.store.updateThreadMeta(w.worker, { permissionMode: 'full' })
     await ranAsNextTurn(w, 'too late')
     expect(w.d.engine.bindingForRun(String(sent.runId))!.policy.permissionMode).toBe('accept_edits')
     await waitFor(() => w.notices().length === 1, 'the notice')

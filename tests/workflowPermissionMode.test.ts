@@ -81,7 +81,7 @@ async function fixture() {
   const setDefault = (mode: PermissionMode) => services.settings.set({ permissions: { ...services.settings.get().permissions, defaultMode: mode } })
   const thread = async (name: string, mode: PermissionMode) => {
     const { thread: created } = await rpc.request<{ thread: { id: string } }>('threads.create', { name })
-    services.orchestrator.setThreadPermissionMode(created.id, mode)
+    services.threads.updateThreadMeta(created.id, { permissionMode: mode })
     return created.id
   }
   /** Made as the page makes it: the ceiling is the mode the person holds now (the thread's, else the default). */

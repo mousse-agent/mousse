@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PERMISSION_MODE, describePermissionMode, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionCeilingOf, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
+import { DEFAULT_PERMISSION_MODE, describePermissionMode, effectivePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, permissionModeAllows, supportedPermissionModes } from '../src/shared/permissionMode'
 import { BRIDGE_REMOTE_METHODS } from '../src/mms/bridge/remote/capabilities'
 import type { DriverContext } from '../src/mms/harness/driver'
 import { CODEX_CAPS, CODEX_PERMISSION_LIMITS, codexDriver } from '../src/mms/harness/drivers/codex'
@@ -35,18 +35,6 @@ describe('permission modes', () => {
     expect(permissionModeAllows('accept_edits', 'command')).toBe(false)
     expect(permissionModeAllows('accept_edits', 'tool')).toBe(false)
     expect(permissionModeAllows('full', 'tool')).toBe(true)
-  })
-
-  it('narrows over a lineage: each ancestor counts, not only the parent', () => {
-    const threads = [
-      { id: 'root', permissionMode: 'accept_edits' as const },
-      { id: 'mid', lineage: { parentThreadId: 'root' }, permissionMode: 'full' as const },
-      { id: 'leaf', lineage: { parentThreadId: 'mid' } }
-    ]
-    expect(permissionCeilingOf(threads[2], threads, 'full')).toBe('accept_edits')
-    expect(permissionCeilingOf(threads[0], threads, 'full')).toBe('full')
-    // An ancestor without a stored mode follows the profile default.
-    expect(permissionCeilingOf({ id: 'child', lineage: { parentThreadId: 'plain' } }, [{ id: 'plain' }], 'ask')).toBe('ask')
   })
 
   it('supports every mode with tool control, and only Full access without it', () => {

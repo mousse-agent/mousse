@@ -37,7 +37,7 @@ describe('turns from another computer', () => {
     daemon = phase6Daemon(home!, [piAdapter(async (input) => (input.prompt === 'first' ? (await gate.promise, 'one') : 'done'))])
     const thread = daemon.store.createThread('Limits')
     daemon.orch.setThreadModelOverride(thread.id, PI)
-    daemon.orch.setThreadPermissionMode(thread.id, 'full')
+    daemon.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     const modeOf = (runId: string) => daemon!.engine.bindingForRun(runId)?.policy.permissionMode
 
     // The owner's own message holds the thread while it runs, at the thread's mode.
@@ -67,7 +67,7 @@ describe('turns from another computer', () => {
     daemon = phase6Daemon(home!, [piAdapter(async (input) => (input.prompt === 'first' ? (await gate.promise, 'one') : 'done'))])
     const thread = daemon.store.createThread('Steered')
     daemon.orch.setThreadModelOverride(thread.id, PI)
-    daemon.orch.setThreadPermissionMode(thread.id, 'full')
+    daemon.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     const modeOf = (runId: string) => daemon!.engine.bindingForRun(runId)?.policy.permissionMode
     const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack' })
     await waitFor(() => modeOf(first.runId!) !== undefined, 'the first turn to bind')
@@ -92,7 +92,7 @@ describe('turns from another computer', () => {
     daemon = phase6Daemon(home!, [piAdapter(() => 'ok')])
     const thread = daemon.store.createThread('Strict')
     daemon.orch.setThreadModelOverride(thread.id, PI)
-    daemon.orch.setThreadPermissionMode(thread.id, 'ask')
+    daemon.store.updateThreadMeta(thread.id, { permissionMode: 'ask' })
     const sent = await daemon.orch.send('hello', false, { threadId: thread.id, source: 'gui', permissionMode: 'full' })
     await waitFor(() => daemon!.engine.bindingForRun(sent.runId!) !== undefined, 'the turn to bind')
     expect(daemon.engine.bindingForRun(sent.runId!)?.policy.permissionMode).toBe('ask')

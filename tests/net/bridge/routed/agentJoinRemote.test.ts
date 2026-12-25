@@ -122,7 +122,7 @@ async function working({ mode = 'accept_edits', reply = 'accept_edits' }: { mode
   await tool('thread_create', { kind: 'thread', computer: t.node, title: `Worker ${seq}`, clientRequestId: `join-launch-${seq}` })
   const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
   // The person at that computer starts the reply there, in the thread's mode.
-  t.owner.orchestrator.setThreadPermissionMode(far, reply)
+  t.owner.threads.updateThreadMeta(far, { permissionMode: reply })
   const sent = await t.owner.orchestrator.send(`held ${seq}`, false, { threadId: far, clientRequestId: `join-reply-${seq}`, awaitMode: 'ack' })
   await waitFor(() => owner.prompts.some((turn) => turn.runId === sent.runId) && Boolean(t.owner.runEngine.bindingForRun(sent.runId!)), 'the reply there')
   const calls = vi.spyOn(portOf(), 'call')

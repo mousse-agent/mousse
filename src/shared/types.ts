@@ -1741,6 +1741,13 @@ export interface SubagentWorkspaceBinding {
   startSha?: string
 }
 
+/** What a window's fork names: the turn it starts after, and the fork's own mode and model where they differ from the thread's. */
+export interface ThreadForkOptions {
+  atRunId?: string
+  permissionMode?: PermissionMode
+  model?: ModelOverride
+}
+
 /**
  * The device that started a thread on this one through Bridge (its Net node id), and the id of the
  * project it was started from on that device, which only that device can read.
@@ -1752,9 +1759,9 @@ export interface ThreadStartedFrom {
   projectId?: string
   /**
    * Set when an agent on that device started the thread (a routed `threads.create` marked as an agent's): the sender's
-   * thread there (its id on that device, never rewritten), its title then, and the mode the thread was held to when it
-   * was made. A marked `threads.setPermissionMode` never goes above that mode. `createdByThreadId` stays unset: a foreign
-   * id there would be rewritten to a thread of this computer that does not exist.
+   * thread there (its id on that device, never rewritten), its title then, and the mode the thread was made with.
+   * `createdByThreadId` stays unset: a foreign id there would be rewritten to a thread of this computer that does not
+   * exist.
    *
    * `subagent` is set when that agent started the thread as its subagent (`delegate_task` with `computer`), not as a
    * thread of its own (`thread_create`): only such a thread shows below the agent's thread in the title bar's path. A

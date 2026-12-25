@@ -44,6 +44,14 @@ function engine() {
   return (mms.orchestrator as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine
 }
 
+const sonnet = { instanceId: 'claude', model: 'sonnet' }
+const opus = { instanceId: 'claude', model: 'opus' }
+
+/** A chat that has had its first message, in `mode`. */
+function start(thread: Thread, mode: NonNullable<Thread['permissionMode']>): Thread {
+  return mms.threads.updateThreadMeta(thread.id, { permissionMode: mode, startedAt: new Date().toISOString() } as never)
+}
+
 async function projectThread(): Promise<Thread> {
   const path = join(home, 'repo')
   mkdirSync(path, { recursive: true })
@@ -53,13 +61,13 @@ async function projectThread(): Promise<Thread> {
 }
 
 describe("a thread's settings revision", () => {
-  it('ABA: Ask, Full access, Ask set elsewhere still refuses a set read before them', async () => {
+  it('ABA: Sonnet, Opus, Sonnet set elsewhere still refuses a set read before them', async () => {
     const thread = await projectThread()
-    const read = (await call('threads.setPermissionMode', { threadId: thread.id, mode: 'ask' })).thread
-    for (const mode of ['full', 'ask']) await call('threads.setPermissionMode', { threadId: thread.id, mode })
-    expect(mms.threads.getThread(thread.id)?.permissionMode).toBe(read.permissionMode)
-    await expect(call('threads.setPermissionMode', { threadId: thread.id, mode: 'full', ifRevision: read.settingsRevision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
-    expect(mms.threads.getThread(thread.id)?.permissionMode).toBe('ask')
+    const read = (await call('threads.setModel', { threadId: thread.id, model: sonnet })).thread
+    for (const model of [opus, sonnet]) await call('threads.setModel', { threadId: thread.id, model })
+    expect(mms.threads.getThread(thread.id)?.modelOverride).toEqual(read.modelOverride)
+    await expect(call('threads.setModel', { threadId: thread.id, model: opus, ifRevision: read.settingsRevision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(mms.threads.getThread(thread.id)?.modelOverride?.model).toBe('sonnet')
   })
 })
 
@@ -68,12 +76,11 @@ describe('a send bound to what was shown (expect)', () => {
   function captureTurns() {
     return vi.spyOn(mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [] } as never)
   }
-  const sonnet = { instanceId: 'claude', model: 'sonnet' }
 
   it('runs on the shown model and at most the shown mode, never queues, and refuses anything changed', async () => {
     const thread = await projectThread()
     const set = (await call('threads.setModel', { threadId: thread.id, model: sonnet })).thread
-    const withMode = (await call('threads.setPermissionMode', { threadId: thread.id, mode: 'ask' })).thread
+    const withMode = start(thread, 'ask')
     const turns = captureTurns()
     const expect_ = { permissionMode: 'ask', model: { instanceId: 'claude', llmProvider: set.modelOverride!.llmProvider, model: 'sonnet' }, settingsRevision: withMode.settingsRevision }
     await call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: expect_ })
@@ -83,14 +90,13 @@ describe('a send bound to what was shown (expect)', () => {
     // Each difference is refused before a turn is asked for: the mode, the model, the revision (ABA included).
     await expect(call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { ...expect_, permissionMode: 'full' } })).rejects.toMatchObject({ code: 'thread_settings_changed', details: { permissionMode: 'ask' } })
     await expect(call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { ...expect_, model: { ...expect_.model, model: 'opus' } } })).rejects.toMatchObject({ code: 'thread_settings_changed' })
-    for (const mode of ['full', 'ask']) await call('threads.setPermissionMode', { threadId: thread.id, mode })
+    for (const model of [opus, sonnet]) await call('threads.setModel', { threadId: thread.id, model })
     await expect(call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: expect_ })).rejects.toMatchObject({ code: 'thread_settings_changed', details: { revision: withMode.settingsRevision! + 2 } })
     expect(turns).toHaveBeenCalledTimes(1)
   })
 
   it('is compared again inside the engine admission: a change made while the send waits for the thread lock is refused', async () => {
-    const thread = await projectThread()
-    mms.settings.set({ permissions: { defaultMode: 'ask' } })
+    const thread = start(await projectThread(), 'ask')
     const run = engine()
     const lock = (run as unknown as { mutex: { withLock(key: string, fn: () => Promise<void>): Promise<void> } }).mutex
     let release!: () => void
@@ -100,12 +106,12 @@ describe('a send bound to what was shown (expect)', () => {
     const atDispatch = new Promise<void>((resolve) => { reached = resolve })
     const dispatch = run.dispatch.bind(run)
     vi.spyOn(run, 'dispatch').mockImplementation((...args: Parameters<typeof run.dispatch>) => { reached(); return dispatch(...args) })
-    const sending = call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { permissionMode: 'ask' } })
+    const sending = call('orchestrator.send', { threadId: thread.id, content: 'hi', expect: { permissionMode: 'ask', settingsRevision: thread.settingsRevision } })
     await atDispatch
-    await call('threads.setPermissionMode', { threadId: thread.id, mode: 'full' })
+    await call('threads.setModel', { threadId: thread.id, model: opus })
     release()
     await held
-    await expect(sending).rejects.toMatchObject({ code: 'thread_settings_changed', details: { permissionMode: 'full' } })
+    await expect(sending).rejects.toMatchObject({ code: 'thread_settings_changed', details: { modelOverride: { model: 'opus' } } })
     expect(run.listRuns(thread.id)).toEqual([])
   })
 
@@ -158,7 +164,7 @@ describe('a change another process made, which this daemon has not read yet', ()
 
   it('refuses it under the list lock too, when the change lands after the handler checked', async () => {
     const thread = await projectThread()
-    const shown = (await call('threads.setPermissionMode', { threadId: thread.id, mode: 'accept_edits' })).thread.settingsRevision!
+    const shown = (await call('threads.setModel', { threadId: thread.id, model: sonnet })).thread.settingsRevision!
     mms.threads.listAllThreads()
     const other = anotherProcess()
     // The other process's change lands between the handler's check and this daemon's write.
@@ -168,7 +174,7 @@ describe('a change another process made, which this daemon has not read yet', ()
       other.updateThreadMeta(thread.id, { permissionMode: 'ask' }, { touch: false })
       return before
     })
-    await expect(call('threads.setPermissionMode', { threadId: thread.id, mode: 'full', ifRevision: shown })).rejects.toMatchObject({ code: 'thread_settings_changed' })
-    expect(mms.threads.threadOnDisk(thread.id)!.permissionMode).toBe('ask')
+    await expect(call('threads.setModel', { threadId: thread.id, model: opus, ifRevision: shown })).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(mms.threads.threadOnDisk(thread.id)!.modelOverride?.model).toBe('sonnet')
   })
 })

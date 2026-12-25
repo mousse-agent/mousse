@@ -3,6 +3,7 @@
  * fork's first message resolving it — portable `full_summary` with the fork's own worktree seeded
  * from the source's checkpoint, and a native-capable adapter whose `forkSession` stub falls back.
  */
+import { permissionModeSettled } from '../../src/shared/permissionMode'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -104,21 +105,21 @@ describe('thread fork (SPEC §16.2)', () => {
 
   const reason = (error: unknown) => (error instanceof CommandRejection ? error.reason : error)
 
-  it('a fork keeps the source thread\'s permission mode, and a source without one stays on the profile default', async () => {
+  it('a fork keeps the source thread\'s mode, or takes the looser or stricter one named for it; the source keeps its own', async () => {
     const d = (daemon = phase6Daemon(plainHome(), [piAdapter(() => 'unused')]))
-    const source = d.store.createThread('Source')
-    const plain = d.store.createThread('Plain')
+    const source = d.store.createThread('Source', undefined, undefined, { permissionMode: 'accept_edits' })
     await runIn(d, source.id, 'completed')
-    await runIn(d, plain.id, 'completed')
-    d.orch.setThreadPermissionMode(source.id, 'ask')
-    const forked = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: 'fork-mode' })
-    expect(d.store.getThread(forked.threadId)?.permissionMode).toBe('ask')
-    // A fork is the user's thread: it can be loosened again, which a subagent could not be.
-    expect(d.orch.setThreadPermissionMode(forked.threadId, 'full').permissionMode).toBe('full')
-    expect(d.store.getThread(source.id)?.permissionMode).toBe('ask')
-
-    const unset = await d.engine.forkThread({ sourceThreadId: plain.id, clientRequestId: 'fork-plain' })
-    expect(d.store.getThread(unset.threadId)?.permissionMode).toBeUndefined()
+    const fork = async (permissionMode?: 'ask' | 'full') => {
+      const { threadId } = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: `fork-${permissionMode}`, ...(permissionMode ? { permissionMode } : {}) })
+      const forked = d.store.getThread(threadId)!
+      // A fork has messages, so its mode is fixed from the start.
+      expect(permissionModeSettled(forked)).toBe(true)
+      return forked.permissionMode
+    }
+    expect(await fork()).toBe('accept_edits')
+    expect(await fork('ask')).toBe('ask')
+    expect(await fork('full')).toBe('full')
+    expect(d.store.getThread(source.id)?.permissionMode).toBe('accept_edits')
   })
 
   it('resolves portably on the first message, from the accepted checkpoint even after its source receipt is released', async () => {

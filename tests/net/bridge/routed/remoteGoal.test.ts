@@ -42,7 +42,7 @@ beforeAll(async () => {
 function fullThread(name: string) {
   const thread = t.thread(name)
   t.owner.orchestrator.setThreadModelOverride(thread.id, PI)
-  t.owner.orchestrator.setThreadPermissionMode(thread.id, 'full')
+  t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'full' })
   return thread
 }
 const goalOf = (id: string) => t.owner.threads.getThread(id)?.goal

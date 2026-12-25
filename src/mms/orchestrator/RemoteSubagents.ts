@@ -581,8 +581,8 @@ export class RemoteSubagents {
         }
       })
       // The person sees it on the subagent and in the chat that started it; the agent, in the answer of its call.
-      if (started.modeLimit) {
-        const runsOn: ThreadRunsOn = { ...this.runsOn(record.node), ref: qualifyId(record.node, started.remoteThreadId), modeLimit: started.modeLimit }
+      if (started.mode) {
+        const runsOn: ThreadRunsOn = { ...this.runsOn(record.node), ref: qualifyId(record.node, started.remoteThreadId), ...(started.modeLimit ? { modeLimit: started.modeLimit } : {}) }
         this.deps.setRunsOn(record.childThreadId, runsOn)
         this.deps.modeSet?.(record.childThreadId, runsOn)
       }

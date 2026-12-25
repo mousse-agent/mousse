@@ -142,47 +142,34 @@ describe('reads and refusals', () => {
       })
     })
 
-    // The device's limit: a mode above it is refused with the limit named; a stricter mode is set.
-    const above = await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' })
-    expect(above).toEqual({
+    // The device's limit: a chat made in a mode above it is refused with the limit named; one in a stricter mode is made.
+    const make = { name: 'New Chat', permissionMode: 'full' }
+    const above = {
       ok: false,
       error: expect.objectContaining({
         code: 'permission_mode_above_ceiling',
         details: expect.objectContaining({ limit: 'accept_edits', reason: 'device_limit' })
       })
-    })
-    expect(f.mms.threads.getThread(t.id)!.permissionMode).toBeUndefined()
-    expect(
-      (await ok('threads.setPermissionMode', { threadId: t.id, mode: 'ask' })).thread
-    ).toMatchObject({ permissionMode: 'ask' })
+    }
+    const threads = f.mms.threads.listAllThreads().length
+    expect(await call('threads.create', make)).toEqual(above)
+    expect(f.mms.threads.listAllThreads()).toHaveLength(threads)
+    expect((await ok('threads.create', { name: 'New Chat', permissionMode: 'ask' })).thread).toMatchObject({ permissionMode: 'ask' })
 
     // The refusal is a completed request: a retry with the same key gets the same refusal and runs nothing again.
     const key = 'mode-retry-1'
-    const first = await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' }, key)
+    const first = await call('threads.create', make, key)
     const rows = audit.recent(100, f.callerNode).length
-    expect(await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' }, key)).toEqual(
-      first
-    )
+    expect(await call('threads.create', make, key)).toEqual(first)
     expect(audit.recent(100, f.callerNode).length).toBe(rows)
     const stored = f.targetDb.database
-      .prepare(
-        "SELECT state, result FROM net_executions WHERE target='routed.threads.setPermissionMode' AND trigger=?"
-      )
+      .prepare("SELECT state, result FROM net_executions WHERE target='routed.threads.create' AND trigger=?")
       .get(key) as { state: string; result: string }
     expect(stored.state).toBe('completed')
     expect(JSON.parse(stored.result)).toMatchObject({
       ok: false,
       error: { code: 'permission_mode_above_ceiling' }
     })
-    // The mode change the person made is on the thread's record with the computer that made it.
-    const events = f.mms.runEngine.store.db
-      .statement(
-        "SELECT payload FROM thread_events WHERE thread_id = ? AND type = 'thread.permission_mode'"
-      )
-      .all(t.id) as Array<{ payload: string }>
-    expect(events.map((row) => JSON.parse(row.payload))).toEqual([
-      expect.objectContaining({ to: 'ask', node: f.callerNode })
-    ])
   }, 60_000)
 
   it("refuses a model id with the effort glued on, with the owner's words, and changes nothing", async () => {

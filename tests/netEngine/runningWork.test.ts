@@ -74,7 +74,7 @@ describe('a device whose threads run here', () => {
   }
   const thread = (name: string) => {
     const { id } = owner.mms.threads.createThread(name)
-    owner.mms.orchestrator.setThreadPermissionMode(id, 'full')
+    owner.mms.threads.updateThreadMeta(id, { permissionMode: 'full' })
     return id
   }
   let sent = 0
@@ -168,7 +168,7 @@ describe('a device whose threads run here', () => {
 
   it('a thread that stays within the new access is not asked about', async () => {
     const threadId = thread('Small')
-    owner.mms.orchestrator.setThreadPermissionMode(threadId, 'accept_edits')
+    owner.mms.threads.updateThreadMeta(threadId, { permissionMode: 'accept_edits' })
     const runId = await begins(() => send(threadId))
     await lower('work')({ running: 'ask' })
     expect(stored()).toMatchObject(accessPreset('work').fields)

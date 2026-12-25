@@ -96,17 +96,15 @@ export interface ComposerRunProps {
   contextHidden?: boolean
 }
 
-/** The thread's permission mode and how to change it; it shows beside the model button. */
+/** The chat's permission mode, which shows beside the model button: picked before the first message, then fixed. */
 export interface ComposerPermissionProps {
   mode: PermissionMode
+  /** The thread has started: the menu forks it into another mode. */
+  settled: boolean
   /** The first message is being admitted with the mode selected at Send. */
   disabled?: boolean
-  /** `mode` was picked and is being applied where the thread runs (another computer): what the chip says meanwhile. */
-  pending?: string
-  /** The most the picker offers: a subagent's lineage ceiling, or the limit a thread's computer gives this device. */
+  /** The most a thread's computer lets this device use. */
   ceiling?: PermissionMode
-  /** Why nothing above `ceiling` is offered, when it is not a lineage. */
-  ceilingReason?: string
   onSelect: (mode: PermissionMode) => void
 }
 
@@ -266,7 +264,7 @@ function ComposerVoiceBar({ bar, disabled }: { bar: ComposerVoiceBarProps; disab
 }
 
 /** The permission chip and the model button with its picker. */
-function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunProps; permission?: ComposerPermissionProps; nextTurn: boolean }) {
+function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permission?: ComposerPermissionProps }) {
   const {
     providers,
     selectedProviderId,
@@ -320,7 +318,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   const buttonLabelBase = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
   const buttonLabel = selectedAccount ? `${buttonLabelBase} · ${selectedAccount}` : buttonLabelBase
   const modelButtonTitle = providerAttention ? `${buttonLabelBase} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
-  // An assigned model (a subagent's) cannot change: the button only names it. Its permission mode still can, on the chip.
+  // An assigned model (a subagent's) cannot change: the button only names it.
   const pickerDisabled = modelReadOnly
   const closePicker = () => {
     onModelMenuOpenChange(false)
@@ -376,7 +374,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
 
   return (
     <div className="composer-run-controls">
-      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} pending={permission?.pending} nextTurn={nextTurn} /> : null}
+      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} /> : null}
       {onConnectAi && !modelReadOnly ? (
         <button type="button" className="composer-model-btn" onClick={onConnectAi}>
           <span className="composer-model-btn-label"><span className="composer-model-btn-name">Connect an AI</span></span>
@@ -643,7 +641,7 @@ export function ComposerFooter({
     <div className="composer-footer" data-connecting={connecting ? '' : undefined}>
       {connecting && connectingNote ? <span className="composer-connecting-note" role="status">{connectingNote}</span> : null}
       <div className="composer-footer-left" {...away}>
-        {run ? <ComposerRunControls run={run} permission={permission} nextTurn={Boolean(loading || stoppable)} /> : null}
+        {run ? <ComposerRunControls run={run} permission={permission} /> : null}
       </div>
 
       <div className="composer-footer-right" {...away}>

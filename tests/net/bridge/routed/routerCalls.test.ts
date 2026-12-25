@@ -2,6 +2,7 @@
  * What the router does with a call on its way: refusals that reach the window unchanged, the words for
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
+import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -538,63 +539,32 @@ describe('a picture a remote reply shows in HTML', () => {
   }, 60_000)
 })
 
-describe('the Auto permission mode', () => {
-  it('is set only on a computer that supports it', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const stored = () => t.owner.threads.getThread(thread.id)!.permissionMode
-    // The owner lets this device use Auto at most.
-    await t.policy({ maxPermissionMode: 'auto' })
-    try {
-      await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' })
-      expect(stored()).toBe('auto')
-      await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-      const older = clientWith((real) => ({
-        rpc: async (method: string, params: unknown, options: unknown) => {
-          const answer = await real.rpc(method, params, options)
-          if (method !== 'net.info') return answer
-          const info = answer as { routed: Record<string, number> }
-          // A computer from before Auto: version 1 of the row.
-          return { ...info, routed: { ...info.routed, 'threads.setPermissionMode': 1 } }
-        }
-      }))
-      await withClient(older, async () => {
-        expect(await t.refused(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' }))).toMatchObject({ code: 'computer_outdated', details: { key: 'mode' } })
-        expect(stored()).toBe('ask')
-        // The other modes go as they are.
-        await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-        expect(stored()).toBe('ask')
-      })
-    } finally {
-      await t.policy({ maxPermissionMode: 'accept_edits' })
-    }
-  }, 60_000)
-})
-
 describe('a conditional settings change (ifRevision)', () => {
   it('applies on the current revision across computers, refuses a stale one, and is never sent to an older computer', async () => {
+    withBuiltInAgents(t.owner.providerInstances)
+    const SONNET = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
+    const OPUS = { ...SONNET, model: 'opus' }
     const thread = t.thread()
     const id = t.qualified(thread.id)
     const stored = () => t.owner.threads.getThread(thread.id)!
     const revision = stored().settingsRevision ?? 0
-    const applied = await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask', ifRevision: revision }) as { thread: { settingsRevision?: number } }
-    expect(stored().permissionMode).toBe('ask')
+    const applied = await t.dispatch('threads.setModel', { threadId: id, model: SONNET, ifRevision: revision }) as { thread: { settingsRevision?: number } }
+    expect(stored().modelOverride?.model).toBe('sonnet')
     expect(applied.thread.settingsRevision).toBe(revision + 1)
-    await expect(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits', ifRevision: revision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
-    expect(stored().permissionMode).toBe('ask')
-    // A computer from before ifRevision (version 2 of the row): the call is refused here, not sent without it.
+    await expect(t.dispatch('threads.setModel', { threadId: id, model: OPUS, ifRevision: revision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(stored().modelOverride?.model).toBe('sonnet')
+    // A computer from before ifRevision (version 1 of the row): the call is refused here, not sent without it.
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
         const answer = await real.rpc(method, params, options)
         if (method !== 'net.info') return answer
         const info = answer as { routed: Record<string, number> }
-        return { ...info, routed: { ...info.routed, 'threads.setPermissionMode': 2, 'threads.setModel': 1 } }
+        return { ...info, routed: { ...info.routed, 'threads.setModel': 1 } }
       }
     }))
     await withClient(older, async () => {
       const before = stored().settingsRevision
-      await expect(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits', ifRevision: before })).rejects.toMatchObject({ code: 'computer_outdated' })
-      expect(stored().permissionMode).toBe('ask')
+      await expect(t.dispatch('threads.setModel', { threadId: id, model: OPUS, ifRevision: before })).rejects.toMatchObject({ code: 'computer_outdated' })
       expect(stored().settingsRevision).toBe(before)
     })
   }, 60_000)
@@ -604,10 +574,9 @@ describe('a send bound to what was shown (expect)', () => {
   it('is refused across computers when the mode changed, and never sent to an older computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-    const revision = t.owner.threads.getThread(thread.id)!.settingsRevision
-    await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
-    // The owner's daemon compares and refuses before any turn: Ask was shown, the thread now runs in Auto-accept edits.
+    // A started thread keeps its mode: Ask was shown, and it runs in Auto-accept edits.
+    const revision = t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'accept_edits' }).settingsRevision
+    t.owner.threads.updateThreadMeta(thread.id, { startedAt: new Date().toISOString() } as never)
     await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'hi', expect: { permissionMode: 'ask', settingsRevision: revision } })).rejects.toMatchObject({ code: 'thread_settings_changed' })
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {

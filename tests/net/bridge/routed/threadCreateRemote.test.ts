@@ -183,21 +183,19 @@ describe('thread_create on another computer (issue #1160)', () => {
   it('a launch cut off after the create is finished after a restart, on the same thread, sending its first message once', async () => {
     standInForTurns()
     const { thread, create } = await caller()
-    // The link goes as the thread is set up: the create went through, nothing after it did.
+    // The thread is made, and the launch is held before its first message is sent.
     const port = portOf()
     const real = port.call.bind(port)
     vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
       if (method === 'providers.snapshots') return { snapshots: [snapshot({ models: { entries: [model('opus')], source: 'live' } })] }
-      if (method === 'threads.setModel') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
+      if (method === 'orchestrator.send') throw new DomainRpcError('owner_work_paused', 'Held by the test.')
       return real(node, method, params, options)
     })
     const selection = { instanceId: 'claude', model: 'opus', effort: 'high' }
     const request = { computer: t.node, message: 'Build it.', clientRequestId: 'cut-1', ...selection }
-    const out = await create(request)
+    await create(request)
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
-    // The thread exists there, so it is returned; its first message is not confirmed, never "failed" or "sent".
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain', model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
@@ -228,7 +226,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     // The agent's retry learns the finished launch; another pass sends nothing again.
     await fresh.pass()
     const again = await create(request)
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true, model: selection })
+    expect(again.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'sent', replayed: true, model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     fresh.close()
     launchesOf().start()
@@ -453,7 +451,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     }
   }, 120_000)
 
-  it('keeps the ceiling assigned at creation if the device limit later widens and the first message is retried', async () => {
+  it('keeps the mode it was made in if the device limit later widens and the first message is retried', async () => {
     standInForTurns()
     const permissions = t.owner.settings.get().permissions
     t.owner.settings.set({ permissions: { ...permissions, defaultMode: 'full' } } as never)
@@ -479,8 +477,8 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(replay.body).toMatchObject({ threadId: out.body.threadId, permissionMode: 'accept_edits', firstMessage: 'sent', replayed: true })
       expect(launchedBy(chat.id)).toHaveLength(1)
       await sendersThere(chat.id, 1)
-      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
-      expect(handed?.[0]).toMatchObject({ permissionMode: 'accept_edits' })
+      // The thread keeps the mode it was made in, which holds each of its turns.
+      expect(t.owner.threads.getThread(launchedBy(chat.id)[0]!.id)?.permissionMode).toBe('accept_edits')
     } finally {
       t.owner.settings.set({ permissions } as never)
     }

@@ -86,14 +86,14 @@ describe('Claude Code\'s own check in a thread set to Full access', () => {
     const thread = () => {
       const created = d.store.createThread('Own')
       d.orch.setThreadModelOverride(created.id, CLAUDE)
-      d.orch.setThreadPermissionMode(created.id, 'full')
+      d.store.updateThreadMeta(created.id, { permissionMode: 'full' })
       return created
     }
     /** A thread in Full access and the subagent it started, after the subagent's first turn. */
     const family = async () => {
       mkdirSync(join(home, 'project'))
       const parent = d.store.createThread('Parent', d.projects.openProject(join(home, 'project')).id)
-      d.orch.setThreadPermissionMode(parent.id, 'full')
+      d.store.updateThreadMeta(parent.id, { permissionMode: 'full' })
       await d.orch.send('start', false, { threadId: parent.id, clientRequestId: 'start' })
       expect(started.childRunId, JSON.stringify(started)).toBeTruthy()
       await settled(started.childRunId!, started.childThreadId!)
@@ -127,21 +127,20 @@ describe('Claude Code\'s own check in a thread set to Full access', () => {
     expect(await turn(own.id)).toEqual(RUNS)
   }, 60_000)
 
-  it('asks in a subagent set to Full access once a thread it belongs to is stricter', async () => {
+  it('runs a subagent in the mode it was made with, the mode of the thread that made it', async () => {
     const { d, family, turn } = daemon()
     const { parent, childThreadId } = await family()
     expect(await turn(childThreadId)).toEqual(RUNS)
-    d.orch.setThreadPermissionMode(parent.id, 'accept_edits')
-    expect(d.store.getThread(childThreadId)?.permissionMode).toBe('full')
-    expect(await turn(childThreadId)).toEqual(asks('accept_edits'))
+    expect(d.store.getThread(childThreadId)?.permissionMode).toBe(d.store.getThread(parent.id)?.permissionMode)
   }, 60_000)
 
-  it('asks when the user\'s Claude settings forbid bypassing permissions', async () => {
-    const { thread, turn } = daemon()
+  it('refuses a turn in Full access when the user\'s Claude settings forbid it, instead of running it in another mode', async () => {
+    const { d, thread } = daemon()
     const own = thread()
     writeFileSync(join(home, 'claude-config', 'settings.json'), JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }))
-    const held = await turn(own.id)
-    expect(held.mode).not.toBe('full')
-    expect(held).toEqual(asks(held.mode!))
+    const answer = await d.orch.send('go', false, { threadId: own.id, clientRequestId: 'forbidden' }).catch((error: Error) => ({ message: error.message }))
+    expect(JSON.stringify(answer)).toContain('Claude Code has no Full access')
+    expect(d.engine.listRuns(own.id).filter((run) => run.status === 'completed')).toEqual([])
+    expect(d.store.getThread(own.id)?.permissionMode).toBe('full')
   }, 60_000)
 })

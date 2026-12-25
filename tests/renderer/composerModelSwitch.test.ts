@@ -186,6 +186,35 @@ describe('the model picker keeps the model that was picked', () => {
   })
 })
 
+describe('a model without the mode of the thread', () => {
+  it('stays unpicked, says which modes it has, and offers the fork onto it in the nearest one', async () => {
+    const codex = { instanceId: 'codex', llmProvider: 'openai-codex' }
+    const refusal = 'Codex has no Auto-accept edits. It has Ask before acting and Full access.'
+    stubBridge({ models: [...catalog(), {
+      ...codex, id: 'openai-codex', label: 'Codex', caps: { toolControl: 'exact', autoPermissionMode: false },
+      permissionLimits: { unavailable: { accept_edits: 'Codex cannot ask for commands only' } }, models: [{ id: 'gpt', label: 'GPT 6.2' }]
+    }] })
+    const fork = vi.fn(async () => ({ threadId: 'forked' }))
+    ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.fork = fork
+    setModel.mockRejectedValue(Object.assign(new Error(refusal), { code: 'permission_mode_unenforceable' }))
+    await renderComposer([{ ...withModel('opus'), permissionMode: 'accept_edits' }])
+    const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+    const toasts = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => toasts.render(createElement(ToastHost)))
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-model-btn')!.click() })
+    await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.getAttribute('aria-label') === 'Codex')!.click() })
+    await act(async () => { host.ownerDocument.querySelector<HTMLButtonElement>('.model-picker-row-main')!.click() })
+    await settle()
+    expect(shownModel()).toBe('Model: Opus 5.5')
+    expect(document.querySelector('.ui-toast')?.textContent).toContain(refusal)
+    const action = [...document.querySelectorAll<HTMLButtonElement>('.ui-toast button')].find((button) => button.textContent === 'Fork in Ask before acting')!
+    await act(async () => { action.click() })
+    expect(fork).toHaveBeenCalledWith('thread-a', { permissionMode: 'ask', model: { ...codex, model: 'gpt' } })
+    act(() => toasts.unmount())
+  })
+})
+
 describe('a pick on a thread of another computer', () => {
   const remote = (model: string): Thread => ({ ...withModel(model), id: 'node-studio:thread-a', node: 'node-studio', order: 7 }) as Thread
 

@@ -277,8 +277,7 @@ describe('creating and editing a job through the protocol', () => {
     client.request<{ job: ScheduledJob }>('scheduled.create', { input: { name: 'Job', prompt: 'work', schedule: { kind: 'manual' }, ...input } })
   const update = (id: string, patch: Record<string, unknown>) => client.request<{ job: ScheduledJob }>('scheduled.update', { id, patch })
   const threadWithMode = async (mode: PermissionMode): Promise<string> => {
-    const created = await client.request<{ thread: { id: string } }>('threads.create', { name: `thread-${mode}` })
-    await client.request('threads.setPermissionMode', { threadId: created.thread.id, mode })
+    const created = await client.request<{ thread: { id: string } }>('threads.create', { name: `thread-${mode}`, permissionMode: mode })
     return created.thread.id
   }
 

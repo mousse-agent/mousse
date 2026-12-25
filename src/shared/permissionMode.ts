@@ -149,37 +149,6 @@ export function effectivePermissionMode(
   return { refused: true, reason: missingPermissionMode(agent, requested, supported, context.limits) }
 }
 
-/** The slice of a thread the lineage ceiling reads. */
-export interface PermissionLineageThread {
-  id: string
-  permissionMode?: PermissionMode
-  lineage?: { parentThreadId: string }
-}
-
-/**
- * The narrowest mode on a subagent's lineage above it (each ancestor's own mode, else the profile
- * default); `full` for a thread nobody delegated. The daemon computes the same at every turn
- * (`OrchestratorService.permissionCeilingFor`); the composer uses this to grey out what a subagent
- * may not be set to.
- */
-export function permissionCeilingOf(
-  thread: PermissionLineageThread | undefined,
-  threads: readonly PermissionLineageThread[],
-  defaultMode: PermissionMode
-): PermissionMode {
-  let ceiling: PermissionMode = 'full'
-  const seen = new Set<string>()
-  let parentId = thread?.lineage?.parentThreadId
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId)
-    const parent = threads.find((entry) => entry.id === parentId)
-    if (!parent) break
-    ceiling = narrowPermissionMode(ceiling, parent.permissionMode ?? defaultMode)
-    parentId = parent.lineage?.parentThreadId
-  }
-  return ceiling
-}
-
 /**
  * Silent model-context notice for a mid-thread permission change. Persisted as a hidden user
  * message (never rendered), like the chat-mode notice.

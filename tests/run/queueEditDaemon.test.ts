@@ -160,7 +160,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const thread = (name: string, mode?: PermissionMode) => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      if (mode) d.orch.setThreadPermissionMode(made.id, mode)
+      if (mode) d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made
     }
     const parent = thread('Parent')

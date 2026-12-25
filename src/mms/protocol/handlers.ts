@@ -452,9 +452,9 @@ function refuseStaleRevision(ctx: HandlerContext, threadId: string, ifRevision: 
  * is pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
  *
  * A thread that hasn't started (`permissionModeSettled`) has no mode to compare: this message chooses it (`chosenMode`),
- * and the send writes it to the thread once the message is admitted.
+ * and the send writes it to the thread once the message is admitted. `picked`: it isn't the one the thread would have had.
  */
-function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, limit: PermissionMode | undefined): { permissionMode: PermissionMode; chosenMode?: PermissionMode; model?: ModelOverride } {
+function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, limit: PermissionMode | undefined): { permissionMode: PermissionMode; chosenMode?: PermissionMode; picked?: boolean; model?: ModelOverride } {
   if (!isObject(raw)) throw new DomainRpcError('invalid_params', 'expect must be an object')
   rejectUnknownKeys(raw, ['model', 'permissionMode', 'settingsRevision'])
   const mode = asString(raw.permissionMode, 'expect.permissionMode', 32)
@@ -494,7 +494,9 @@ function boundTurnSettings(ctx: HandlerContext, threadId: string, raw: unknown, 
       ...(runsOn ? { modelOverride: runsOn } : {})
     })
   if (chosenMode) ctx.mms.orchestrator.requirePermissionMode(threadId, runsOn, chosenMode)
-  return { permissionMode: limit ? narrowPermissionMode(mode, limit) : mode, ...(chosenMode ? { chosenMode } : {}), ...(runsOn ? { model: runsOn } : {}) }
+  const given = thread.permissionMode ?? normalizePermissionMode(settings.permissions?.defaultMode)
+  const picked = chosenMode !== undefined && chosenMode !== (ctx.mms.harness?.fitPermissionMode(runsOn?.instanceId, given) ?? given)
+  return { permissionMode: limit ? narrowPermissionMode(mode, limit) : mode, ...(chosenMode ? { chosenMode } : {}), ...(picked ? { picked } : {}), ...(runsOn ? { model: runsOn } : {}) }
 }
 
 /** Which of a new thread's named values the person picked (`threads.create` `picked`), from a list of field names. */
@@ -4047,6 +4049,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           throw new DomainRpcError('first_send_unbound', 'Update Mousse to send the first message in this chat.', { threadId, update: true })
       }
       const bound = p.expect === undefined ? undefined : boundTurnSettings(ctx, threadId, p.expect, limit)
+      if (bound?.picked && bound.chosenMode) rememberPick(ctx, threadId, { permissionMode: bound.chosenMode })
       // Before the send: a send may answer only once its turn has run, and the thread shows in the sidebar from the click.
       showWrittenThread(ctx, threadId)
       return queueItemForClient(await ctx.mms.orchestrator.send(input, false, {

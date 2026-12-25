@@ -27,11 +27,14 @@ import type {
   QueuedMessage,
   SendExpectation,
   SkillChatMode,
-  Thread
+  Thread,
+  ThreadForkOptions
 } from '../../shared/types'
+import { listingServes } from '../../shared/providerInstances'
+import { modeOnModel } from './ComposerPermissionPicker'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { fileWorkspaceScope } from '../stores/filesStore'
-import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
+import { DEFAULT_PERMISSION_MODE, describePermissionMode, normalizePermissionMode, permissionModeSettled, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import { openSurface, showBrowserTab } from '../lib/surfaces'
@@ -116,8 +119,8 @@ import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadR
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
-import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer, useComputersStore } from '../lib/computers'
 import { useBotsStore } from '../stores/botsStore'
 import { threadTaggableBots } from '../lib/composerBotChips'
@@ -393,19 +396,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [readDefaultMode, setReadDefaultMode] = useState<{ profileId: string | null; mode: PermissionMode } | null>(null)
   const defaultModeKnown = readDefaultMode !== null && readDefaultMode.profileId === profileId
   const defaultPermissionMode = defaultModeKnown ? readDefaultMode.mode : DEFAULT_PERMISSION_MODE
-  // Derive the ceiling inside the selector so unrelated threads' touches or updates do not re-render this chat.
-  const permissionCeiling = usePane((s) => {
-    const active = s.threads.find((thread) => thread.id === s.activeThreadId)
-    return permissionCeilingOf(active, s.threads, defaultPermissionMode)
-  })
   const projects = usePane((s) => s.projects)
   const workspaceDraft = usePane((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
   const setComposerWorkspaceDraft = usePane((s) => s.setComposerWorkspaceDraft)
   const privateThreadExpiry = usePane((s) => s.privateThreadExpiry)
   const privateDefaultMs = privateThreadExpiry === 'never' ? undefined : expiryPresetMs(privateThreadExpiry)
   const workspace = composerWorkspaceFor(workspaceDraft, activeThread, projects)
+  // A thread's mode is picked until its first message is taken, and stays from there.
+  const modeSettled = Boolean(activeThread && permissionModeSettled(activeThread))
   // What was picked for this new chat, kept with its draft (so quick actions see it too) until a send applies it.
-  const pickedMode = workspace.permissionMode
+  const pickedMode = modeSettled ? undefined : workspace.permissionMode
   const pickedModel = workspace.model
   const localName = usePane((s) => localDeviceName(s.appInfo?.deviceName))
   const { devices: runOnDevices, notSharing, refresh: refreshRunOnDevices } = useRunOnDevices()
@@ -450,11 +450,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const lastPick = followsLastPicks ? newThreadPickFor(newThreadPicks, workspace.node) : undefined
   const lastPickedMode = draftProjectDefaults?.permissionMode === null ? undefined : lastPick?.permissionMode
   const lastPickedModel = draftProjectDefaults?.model === null ? undefined : lastPick?.model
-  const permissionMode = createsThread
-    ? pickedMode ?? remembered?.permissionMode ?? lastPickedMode ?? defaultPermissionMode
-    : activeThread?.permissionMode ?? (ownEmptyThread ? lastPickedMode : undefined) ?? defaultPermissionMode
-  // The shown mode is the last pick, which the thread made (or reused) for the chat does not have yet.
-  const lastPickedModeShown = Boolean(lastPickedMode) && !pickedMode && (createsThread ? !remembered?.permissionMode : ownEmptyThread && !activeThread?.permissionMode)
+  const permissionMode = pickedMode ?? (createsThread
+    ? remembered?.permissionMode ?? lastPickedMode
+    : activeThread?.permissionMode ?? (ownEmptyThread ? lastPickedMode : undefined)) ?? defaultPermissionMode
   // Picked once per chat, so it holds while typing; another chat may get another line.
   const emptyHeadline = useMemo(() => emptyThreadHeadline(new Date(), activeThreadId ?? '__blank__'), [activeThreadId])
   // The warm start showed this same empty chat: its logo and glow carry on rather than playing in again. Only for the
@@ -2554,7 +2552,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ? { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider, model: selectedModel.model, ...(selectedModel.effort ? { effort: selectedModel.effort } : {}) }
         : undefined
       const shownMode = shownPermissionMode
-      const lastPickedModeShownAtClick = lastPickedModeShown
       const shownThread = activeThread
       const picked: Array<'model' | 'permissionMode'> = [...(pickedModel ? ['model' as const] : []), ...(pickedMode ? ['permissionMode' as const] : [])]
       const computer = workspace.node ? pickedDeviceName : 'this computer'
@@ -2568,7 +2565,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       // Apply this draft's workspace before sending; a project change creates a
       // new hidden draft instead of moving another thread's transcript storage.
-      // A thread made on this computer is made with the shown model and permission mode, so nothing is left to set.
+      // A new thread is made with the shown model and permission mode, so nothing is left to set.
       const created = openingThread ? await openingThread : undefined
       const reuse = created && (pane.getState().threads.find((thread) => thread.id === created.id) ?? created)
       if (!stillVisible()) return
@@ -2609,7 +2606,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           if (thread.id === reuse?.id) prepared = thread
           actions.update(thread)
         },
-        shown: { ...(wanted ? { model: wanted } : {}), ...(!remoteDraft ? { permissionMode } : {}) },
+        shown: { ...(wanted ? { model: wanted } : {}), permissionMode: shownMode },
         picked,
         stillVisible,
         activate
@@ -2637,17 +2634,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         base = fresh
       }
       let revision = base.settingsRevision!
-      // In this same send, the thread is given what was picked for it and it lacks (the shown model on a thread made on
-      // another computer, and a mode picked for it there), each set only on the revision this send last read. Any refusal
-      // sends nothing, drops the picks, and leaves the composer showing what the thread really has.
-      const setup: ThreadSetup = {
-        ...(wanted && !sameModel(base.modelOverride, wanted) ? { model: wanted } : {}),
-        // The mode shown, where the thread may lack it: on another computer the one picked or remembered for it (held to
-        // the limit that computer gives this device), here the last pick on an empty thread reused for the chat.
-        ...((remoteDraft ? (pickedMode || rememberedRemoteMode) : lastPickedModeShownAtClick) && base.permissionMode !== shownMode ? { permissionMode: shownMode } : {})
-      }
-      if (needsSetup(setup)) {
-        const result = await window.mousse.threads.applySettings(id, setup, revision)
+      // A thread made before this send (an empty one, or one made early on another computer) is given the shown model it
+      // lacks, only on the revision this send last read; the message itself chooses the mode. Any refusal sends nothing,
+      // drops the picks, and leaves the composer showing what the thread really has.
+      if (wanted && !sameModel(base.modelOverride, wanted)) {
+        const result = await window.mousse.threads.applyModel(id, wanted, revision)
         if (!stillVisible()) return
         if (result.thread) pane.getState().upsertThread(result.thread)
         const draft = pane.getState().composerWorkspaceDrafts[id]
@@ -2787,7 +2778,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
 
-    await saveThreadModel(activeThreadId, { ...instance, ...pick }, (error) => setSendError(sendErrorLine(error), error))
+    const model = { ...instance, ...pick }
+    await saveThreadModel(activeThreadId, model, (error) => {
+      // The model lacks the thread's mode: the way there is a fork, in the nearest mode it has.
+      const mode = errorCodeOf(error) === 'permission_mode_unenforceable' ? modeOnModel(shownPermissionMode, provider) : shownPermissionMode
+      if (mode === shownPermissionMode) return setSendError(sendErrorLine(error), error)
+      showToast({
+        key: `model-without-mode:${activeThreadId}`,
+        tone: 'error',
+        message: sendErrorLine(error),
+        action: { label: `Fork in ${describePermissionMode(mode)}`, run: () => forkThread({ permissionMode: mode, model }) }
+      })
+    })
   }
 
   // The project menu lists every computer's projects, whichever one the chat runs on; a project on several is one row.
@@ -2941,62 +2943,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
   }
 
-  // The modes picked for threads of another computer while that computer applies them, by thread, each with the request
-  // it belongs to: the chip of that thread shows its pick as pending until its own request ends, wherever the window
-  // is meanwhile. The ref is the same map, read at once by a second pick.
-  const [remoteModesPending, setRemoteModesPending] = useState<Readonly<Record<string, { mode: PermissionMode; request: number }>>>({})
-  const remoteModesPendingRef = useRef(remoteModesPending)
-  const remoteModeRequests = useRef(0)
-  const updateRemoteModesPending = (change: (pending: typeof remoteModesPending) => typeof remoteModesPending) => {
-    remoteModesPendingRef.current = change(remoteModesPendingRef.current)
-    setRemoteModesPending(remoteModesPendingRef.current)
+  /** Forks the thread after its latest finished turn, in another mode or on another model, and opens the fork. */
+  const forkThread = (options: ThreadForkOptions) => {
+    if (!activeThreadId) return
+    void window.mousse.threads.fork(activeThreadId, options).catch((error: unknown) => {
+      showToast({ tone: failureTone(error), message: readableError(error, "This thread couldn't be forked. Try again.") })
+    })
   }
-  // Applies from the next turn; a running turn and a pending approval keep what they were asked under.
-  const handlePermissionSelect = async (mode: PermissionMode) => {
-    // The next new chat on this computer (or the other one this chat runs on) starts in it; a thread's pick only once
-    // it is taken.
-    const node = remoteNode
-    const remember = () => pane.getState().rememberNewThreadPick(node, { permissionMode: mode })
-    // A chat whose thread is still to be made (here or on another computer): the pick waits with the draft, and goes
-    // to the new thread.
-    if (createsThread || remoteDraft || !activeThreadId) {
-      remember()
-      setComposerWorkspaceDraft(activeThreadId, { ...workspace, permissionMode: mode })
-      return
-    }
-    const current = pane.getState().threads.find((t) => t.id === activeThreadId)
-    if (node) {
-      // That computer decides (its limit for this device, a subagent's ceiling): its answer is shown, never a guess.
-      const threadId = activeThreadId
-      // One change at a time per thread: a second pick waits for that computer's answer to the first.
-      if (remoteModesPendingRef.current[threadId]) return
-      const request = ++remoteModeRequests.current
-      updateRemoteModesPending((pending) => ({ ...pending, [threadId]: { mode, request } }))
-      try {
-        const updated = await window.mousse.threads.setPermissionMode(threadId, mode)
-        remember()
-        if (updated) pane.getState().upsertThread(updated)
-      } catch (error) {
-        setSendError(sendErrorLine(error), error)
-      } finally {
-        updateRemoteModesPending((pending) => {
-          if (pending[threadId]?.request !== request) return pending
-          const { [threadId]: _ended, ...rest } = pending
-          return rest
-        })
-      }
-      return
-    }
-    if (current) pane.getState().upsertThread({ ...current, permissionMode: mode })
-    try {
-      const updated = await window.mousse.threads.setPermissionMode(activeThreadId, mode)
-      remember()
-      if (updated) pane.getState().upsertThread(updated)
-    } catch (error) {
-      // The daemon refused (a subagent above its ceiling): show what the thread really has.
-      if (current) pane.getState().upsertThread(current)
-      setSendError(sendErrorLine(error), error)
-    }
+  const handlePermissionSelect = (mode: PermissionMode) => {
+    if (modeSettled) return forkThread({ permissionMode: mode })
+    // It waits with the draft until the first message is sent; the next new chat on the same computer starts in it.
+    pane.getState().rememberNewThreadPick(remoteNode, { permissionMode: mode })
+    setComposerWorkspaceDraft(activeThreadId, { ...workspace, permissionMode: mode })
   }
 
   // A thread of another computer runs in that computer's default mode unless it has its own, and never above what
@@ -3008,23 +2966,25 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Every mode there is held to that computer's default and its limit for this device: until its rules are read the chip
   // shows no mode, as for this computer's unread default (`modeUnread`), and a first message waits for them.
   const remoteModeUnread = Boolean(remoteNode && !remoteOptions.loaded)
-  const modePendingHere = remoteNode && activeThreadId ? remoteModesPending[activeThreadId] : undefined
   const remoteMode = remoteNode
     ? remotePermissionView({
         threadMode: pickedMode ?? (createsThread ? (remoteModeUnread ? undefined : remoteProjectMode ?? rememberedRemoteMode) : activeThread?.permissionMode),
         permission: remoteOptions.loaded ? remoteOptions.permission : undefined
       })
     : undefined
-  const shownPermissionMode = remoteMode ? remoteMode.mode : permissionMode
+  // Before the first message, the mode is one the chosen model has: what is shown is what the thread gets.
+  const modelListing = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedLlmProvider }))
+  const wantedMode = remoteMode ? remoteMode.mode : permissionMode
+  const shownPermissionMode = modeSettled ? wantedMode : modeOnModel(wantedMode, modelListing)
   // While a first message starts, the chip shows the mode it was sent with, not the blank draft's.
-  const chipPermissionMode = firstSendMode ?? modePendingHere?.mode ?? shownPermissionMode
+  const chipPermissionMode = firstSendMode ?? shownPermissionMode
   // The mode shown would be this profile's default (the thread has no mode of its own; a new chat has none picked or
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
-  const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
+  const modeUnread = !remoteMode && !defaultModeKnown && !pickedMode && (createsThread ? !remembered?.permissionMode && !lastPickedMode : !activeThread?.permissionMode && !(ownEmptyThread && lastPickedMode))
   const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
   const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
-  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst) || Boolean(modePendingHere)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
   // First messages waiting in Send for that computer's rules (`handleSend`): woken once they are read, or told no when
   // the chat goes away.
   const remoteRulesWaiters = useRef(new Set<(read: boolean) => void>())
@@ -3039,9 +2999,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     remoteRulesWaiters.current.clear()
     for (const wake of waiting) wake(false)
   }, [])
-  const shownCeiling = remoteMode
-    ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
-    : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
 
   // A message sent while an approval waits waits for its answer, and never answers it; the composer says so.
   const approvalWaiting = permissionRequests.waiting || Boolean(pendingQuestions?.approval)
@@ -3448,7 +3405,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, disabled: permissionPickDisabled, ...(modePendingHere && remoteNode ? { pending: `Waiting for ${computerName(remoteNode)}…` } : {}), ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={(modeUnread || remoteModeUnread) && !firstSendMode ? undefined : { mode: chipPermissionMode, settled: modeSettled, disabled: permissionPickDisabled, ceiling: remoteMode?.limit, onSelect: handlePermissionSelect }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {

@@ -1191,7 +1191,7 @@
   },
   "threads.create": {
     "version": 10,
-    "digest": "5c2020f0b1421fb4",
+    "digest": "e4bec510a09625f7",
     "security": "38223490f704a80a"
   },
   "threads.delete": {
@@ -1273,11 +1273,6 @@
     "version": 1,
     "digest": "02002d946d9ae691",
     "security": "ceacd93869361a7a"
-  },
-  "threads.setPermissionMode": {
-    "version": 5,
-    "digest": "d0b8e6466145d37f",
-    "security": "926c4af141d1208d"
   },
   "threads.setWorktreeEnabled": {
     "version": 1,

@@ -268,7 +268,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       const made = await w.orch.createThreadAsAgent({ projectId: w.project.id, title: 'Saved job', workspace: 'project' }, { clientRequestId: key, actor: w.actor })
       expect(made.permissionMode).toBe('ask')
       const full = w.d.store.createThread('Full thread', w.project.id)
-      w.d.orch.setThreadPermissionMode(full.id, 'full')
+      w.d.store.updateThreadMeta(full.id, { permissionMode: 'full' })
       const send = () => w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor })
       await expect(send()).rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
 
@@ -427,10 +427,10 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const limited = world({ owner: { limit: 'ask' } })
     const direct = (w: ReturnType<typeof world>, threadId: string) => (w.d.orch as unknown as { assertBotMayDirect(threadId: string, actor: unknown): void }).assertBotMayDirect(threadId, w.actor)
     const wide = limited.d.store.createThread('Full', limited.project.id)
-    limited.d.orch.setThreadPermissionMode(wide.id, 'full')
+    limited.d.store.updateThreadMeta(wide.id, { permissionMode: 'full' })
     expect(() => direct(limited, wide.id)).toThrow(expect.objectContaining({ code: 'device_limit' }))
     const narrow = limited.d.store.createThread('Ask', limited.project.id)
-    limited.d.orch.setThreadPermissionMode(narrow.id, 'ask')
+    limited.d.store.updateThreadMeta(narrow.id, { permissionMode: 'ask' })
     expect(() => direct(limited, narrow.id)).not.toThrow()
   })
 
@@ -440,7 +440,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
     const w = world({ script: (input) => (input.threadId === busy && !input.prompt.includes('Please also check') ? held : 'done') })
     const target = w.d.store.createThread('Busy', w.project.id)
-    w.d.orch.setThreadPermissionMode(target.id, 'full')
+    w.d.store.updateThreadMeta(target.id, { permissionMode: 'full' })
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
