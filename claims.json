@@ -73,17 +73,6 @@
       "expiresAt": "2026-12-25T08:24:59.679Z"
     },
     {
-      "task": "parallel-step-goes-on",
-      "session": "pc-0db3bc-123d85",
-      "machine": "pc-0db3bc",
-      "branch": "parallel-step-goes-on",
-      "paths": [
-        "src/mms/workflows/engine"
-      ],
-      "claimedAt": "2026-12-24T07:53:10.628Z",
-      "expiresAt": "2026-12-24T09:53:10.628Z"
-    },
-    {
       "task": "pictures-stay",
       "session": "pc-0db3bc-986cbc",
       "machine": "pc-0db3bc",
@@ -108,19 +97,6 @@
       ],
       "claimedAt": "2026-12-24T23:00:09.139Z",
       "expiresAt": "2026-12-25T01:00:09.139Z"
-    },
-    {
-      "task": "secret-wait-message",
-      "session": "pc-0db3bc-b5091a",
-      "machine": "pc-0db3bc",
-      "branch": "secret-wait-message",
-      "paths": [
-        "src/mms/secrets",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/run/mcp/appTools/secrets.ts"
-      ],
-      "claimedAt": "2026-12-25T08:47:52.900Z",
-      "expiresAt": "2026-12-25T10:47:52.900Z"
     },
     {
       "task": "start-service-first",
