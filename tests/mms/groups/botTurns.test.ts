@@ -202,7 +202,7 @@ describe('GroupBotRunner', () => {
   })
 
   /** A runner whose retries the test fires by hand. */
-  function retried(poll: (binding: GroupBotBinding) => Promise<'ok'>, bound = [binding]) {
+  function retried(poll: (binding: GroupBotBinding) => Promise<'ok' | 'revoked' | 'unheld'>, bound = [binding], onPresence?: () => void) {
     const waits: { fn: () => void; ms: number }[] = []
     let deliver!: (event: { reason: string; error?: string; revision?: string; channelsAdded?: string[] }) => void
     const watch = vi.fn(async (_input: unknown, _connection: string, fn: typeof deliver): Promise<unknown> => void (deliver = fn))
@@ -214,7 +214,7 @@ describe('GroupBotRunner', () => {
       unwatch: vi.fn()
     }
     const timers = { clear: () => {}, once: (fn: () => void, ms: number) => waits.push({ fn, ms }) }
-    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => bound, groups: groups as never, timers })
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => bound, groups: groups as never, timers, onPresence })
     const next = async () => {
       waits.shift()!.fn()
       await new Promise((resolve) => setImmediate(resolve))
@@ -238,6 +238,49 @@ describe('GroupBotRunner', () => {
     await r.next()
     expect(r.waits).toHaveLength(0)
     expect(poll).toHaveBeenCalledTimes(1)
+    r.runner.stop()
+  })
+
+  it('says a bot is online only while its Group is watched, and tells each change once', async () => {
+    const told: unknown[] = []
+    const r = retried(async () => 'ok', [binding], () => told.push(r.runner.presence().map((p) => p.online)))
+    let open!: () => void
+    r.watch.mockImplementationOnce(async (_input, _connection, fn) => {
+      r.took(fn)
+      await new Promise<void>((resolve) => (open = resolve))
+    })
+    const started = r.runner.start()
+    await vi.waitFor(() => expect(r.watch).toHaveBeenCalled())
+    // Not known yet is not offline.
+    expect(r.runner.presence()).toEqual([])
+    open()
+    await started
+    expect(r.runner.presence()).toEqual([{ groupId, botId: binding.botId, online: true }])
+    r.watch.mockRejectedValueOnce(refusal('unavailable'))
+    r.deliver({ reason: 'ended', error: 'unavailable' })
+    await r.next()
+    expect(told).toEqual([[true], [false]])
+    await r.next()
+    r.deliver({ reason: 'message' })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(told).toEqual([[true], [false], [true]])
+    // The owner lost the Group.
+    r.deliver({ reason: 'ended', error: 'access_denied' })
+    expect(told.at(-1)).toEqual([false])
+    r.runner.stop()
+    expect(r.runner.presence()).toEqual([])
+  })
+
+  it.each([
+    ['was removed from the Group', async () => 'revoked' as const, [false]],
+    ['has no key here', async () => 'unheld' as const, [false]],
+    ['is refused its messages', async () => Promise.reject(refusal('busy')), []],
+    ['is still at work on a mention', async () => Promise.reject(new TurnRunning()), [true]]
+  ])('does not call a bot online by its watch alone: one that %s', async (_what, poll, online) => {
+    const r = retried(poll)
+    await r.runner.start()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(r.runner.presence().map((p) => p.online)).toEqual(online)
     r.runner.stop()
   })
 
