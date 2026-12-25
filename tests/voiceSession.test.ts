@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 import type { MousseSettings } from '../src/shared/settings'
 import type { ChatMessage } from '../src/shared/types'
+import type { MissingSpeech } from '../src/renderer/dictation/missingSpeech'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
 import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
 import type { SpokenSentence } from '../src/renderer/voice/unheard'
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
-  transcribeRecording: vi.fn(),
+  transcribeWithProvider: vi.fn(),
   transcribeOnRemoteComputer: vi.fn(),
   preferences: {} as Record<string, unknown>,
   startStreamingSpeaker: vi.fn(),
@@ -38,7 +39,7 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => 'loading', warmLocalEngine() {} }))
-vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider: mocks.transcribeWithProvider }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
@@ -199,7 +200,7 @@ beforeEach(() => {
     }
   })
   mocks.transcribeLocalSamples.mockResolvedValue('  Hello there. ')
-  mocks.transcribeRecording.mockResolvedValue('Provider words')
+  mocks.transcribeWithProvider.mockReset().mockResolvedValue('Provider words')
   heardAudio = []
   cueLines = []
   mocks.playCue.mockImplementation((_route: unknown, line: string, options: StreamingReadOptions) => {
@@ -255,11 +256,11 @@ it('waits on Send now for the microphone to let out the end of the turn, which t
   // What arrives while the microphone drains is the end of this turn, not the start of the next.
   frames(2, 0.9)
   frames(25, 0)
-  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  expect(mocks.transcribeWithProvider).not.toHaveBeenCalled()
   drained.resolve()
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true, requestId: expect.any(String) }))
-  const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
-  expect(recording.size).toBeGreaterThan(44 + 5 * VAD_FRAME_SAMPLES * 2)
+  expect(mocks.transcribeWithProvider).toHaveBeenCalledWith('openai', 'whisper-1', expect.anything(), 16_000)
+  expect(mocks.transcribeWithProvider.mock.calls[0][2].length).toBeGreaterThan(5 * VAD_FRAME_SAMPLES)
 })
 
 /** Lets the capture buffer flush that playback starts, as it does a few milliseconds in. */
@@ -1016,6 +1017,27 @@ describe('no word is lost', () => {
     session.end()
     refused.reject(new Error('No connection'))
     await vi.waitFor(() => expect(onUnsentAfterEnd).toHaveBeenCalledWith('No connection'))
+  })
+})
+
+describe('a turn with a part that could not be heard', () => {
+  it.each([
+    ['while voice chat goes on', false],
+    ['after End', true]
+  ])('%s: none of it is sent, and its owner gets the sound to hear again', async (_when, ended) => {
+    const onMissing = vi.fn<(missing: MissingSpeech) => void>()
+    session = new VoiceSession({ target: chat.target, onChange: vi.fn(), onMissing })
+    await session.start()
+    const turn = Promise.withResolvers<string>()
+    say(turn.promise)
+    say('And this')
+    if (ended) session.end()
+    turn.reject(new Error('Service unavailable'))
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And this']))
+    expect(onMissing).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Service unavailable', heard: '' }))
+    expect(session.snapshot.error).toBeUndefined()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('All of it')
+    expect(await onMissing.mock.calls[0]![0].retry()).toBe('All of it')
   })
 })
 

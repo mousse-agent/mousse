@@ -24,6 +24,7 @@ import { showToast, useToastObstruction } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
+import { withDraftAppended } from '../../hooks/useThreadQueue'
 import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
@@ -1772,8 +1773,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // speaks with it.
   const voiceChat = useMemo(() => ({
     key: `bot:${bot.id}`,
+    keep: (text: string, instead?: string) => store().setDraft(bot.id, withDraftAppended(store().drafts[bot.id] ?? '', text, instead)),
     target: async () => (await import('../../voice/botVoiceTarget')).createBotVoiceTarget(bot.id)
-  }), [bot.id])
+  }), [bot.id, store])
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 

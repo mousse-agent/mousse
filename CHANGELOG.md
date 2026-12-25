@@ -630,6 +630,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse opens in a few seconds again when you have many chats and a blocked device. Before, it could hang for half a minute after each start, and once more two minutes later.
 - `mousse-cli --profile <name> config providers add`, `sign-in` and `sign-out` sign one profile in and out from a terminal, also over SSH.
 - Dictation and voice chat from your phone, or on a model of another computer, now show the words while you speak too, and a recording no longer stops after five minutes. When the connection drops for a moment, nothing you said is lost.
+- With an online speech model, your words now appear in pieces while you speak: in the message box, in the pill and in voice chat. A recording can be as long as you like, and stretches where nobody speaks are not sent, so you don't pay for them. A piece that fails is tried again, and when that does not help you keep the rest of your words and Retry hears only what is missing.
 - Settings → Storage shows how much space files in chats take, by kind, and can remove them from your archived threads. A removed file then says "Removed to free space".
 - On Linux, Mousse connects again a few seconds sooner after "Restart to update", when it runs as a service that starts at login.
 - After a crash or a restart of a frozen Mousse, the window is connected again much sooner. Before, checking a big history could take up to 20 seconds.

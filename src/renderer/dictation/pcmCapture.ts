@@ -4,8 +4,11 @@
  * each block out. Dictation used to record a compressed file and decode it after the stop.
  */
 export interface PcmCapture {
-  /** Resolves once every sample recorded so far, including what the stream still carried, has reached `onSamples`. */
-  flush: () => Promise<void>
+  /**
+   * Resolves once every sample recorded so far, including what the stream still carried, has reached `onSamples`.
+   * After a quiet tail the stream carries nothing worth `hopSeconds` of waiting: 0 leaves that out.
+   */
+  flush: (hopSeconds?: number) => Promise<void>
   /** Stops capturing; the stream itself stays open. */
   close: () => void
 }
@@ -64,7 +67,8 @@ let processorUrl: string | null = null
 
 /** Starts copying `stream`'s audio, mixed to mono at `sampleRate`, to `onSamples`. */
 export async function capturePcm(stream: MediaStream, sampleRate: number, onSamples: (samples: Float32Array) => void): Promise<PcmCapture> {
-  const context = new AudioContext({ sampleRate })
+  // With no speakers to play on, it goes on when they fail or are unplugged. Without this the words after that were lost.
+  const context = new AudioContext({ sampleRate, sinkId: { type: 'none' } } as AudioContextOptions)
   try {
     processorUrl ??= URL.createObjectURL(new Blob([PROCESSOR_SOURCE], { type: 'text/javascript' }))
     await context.audioWorklet.addModule(processorUrl)
@@ -81,7 +85,7 @@ export async function capturePcm(stream: MediaStream, sampleRate: number, onSamp
     if (context.state !== 'running') throw new Error(`The audio context is ${context.state}`)
     let closed = false
     return {
-      flush: () =>
+      flush: (hopSeconds = STREAM_HOP_SECONDS) =>
         closed
           ? Promise.resolve()
           : new Promise<void>((resolve) => {
@@ -90,7 +94,7 @@ export async function capturePcm(stream: MediaStream, sampleRate: number, onSamp
                 clearTimeout(timer)
                 resolve()
               })
-              node.port.postMessage({ type: 'flush', at: context.currentTime + STREAM_HOP_SECONDS })
+              node.port.postMessage({ type: 'flush', at: context.currentTime + hopSeconds })
             }),
       close: () => {
         if (closed) return

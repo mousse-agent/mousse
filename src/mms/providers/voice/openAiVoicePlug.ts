@@ -1,3 +1,4 @@
+import { knownAppError } from '../../../shared/errors'
 import { UNSAID_VOICE_ABILITY, type VoiceModel, type VoicePrices } from '../../../shared/voiceModels'
 import { pinnedFetch } from '../local/http'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
@@ -19,9 +20,19 @@ function recordingName(mimeType: string): string {
   return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
 }
 
+/** What a "too many requests" answer says of the next one: how long to wait, or that waiting won't help as the money is used up. */
+function limitOf(response: Response, text: string): { retryAfterMs?: number; reason?: string } {
+  if (/"(?:type|code)"\s*:\s*"\w*(?:quota|credit|spend)\w*"/.test(text)) return { reason: 'out_of_credit' }
+  const header = response.headers.get('retry-after')?.trim()
+  if (!header) return {}
+  const ms = Number.isNaN(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
+  return Number.isFinite(ms) ? { retryAfterMs: Math.max(0, Math.round(ms)) } : {}
+}
+
 /**
- * `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. A redirect is refused: it
- * would take the person's text or recording to an address they did not choose.
+ * `POST {baseUrl}{path}`; an error answer throws with its status and the start of what it says, which the person sees
+ * and which decide whether a recording is sent again (`howAgain`). A redirect is refused: it would take the
+ * person's text or recording to an address they did not choose.
  */
 async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${connection.baseUrl.replace(/\/+$/, '')}${path}`
@@ -33,8 +44,10 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
   })
   if (response.ok) return response
   const text = await response.text().catch(() => '')
-  const snippet = text.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
-  throw new Error(`${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}`)
+  const said = /"message"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(text)?.[1] ?? text
+  const snippet = said.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
+  const details = { status: response.status, ...(response.status === 429 ? limitOf(response, text) : {}) }
+  throw knownAppError({ code: 'voice_provider_failed', details, message: `${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}` }, { category: 'unavailable', retryable: false })
 }
 
 /**

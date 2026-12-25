@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
+import { resetPillDictation } from '../../src/renderer/pill/pillDictation'
 import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
@@ -249,6 +250,7 @@ afterEach(() => {
   act(() => root.unmount())
   stop()
   resetPillVoice()
+  resetPillDictation()
   document.body.replaceChildren()
   useAppStore.setState({ profileId: 'default' })
   setBotsClient(null)
@@ -420,6 +422,21 @@ describe('ending voice chat', () => {
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
     expect(bridge.threads.archive).not.toHaveBeenCalled()
     expect(bridge.threads.delete).not.toHaveBeenCalled()
+  })
+
+  it('whose words could not be heard keeps its sound, also after voice chat ends, and Retry hears it', async () => {
+    await mount()
+    await startVoice()
+    mocks.transcribeLocalSamples.mockRejectedValueOnce(new Error('Service unavailable'))
+    await say()
+    await vi.waitFor(() => expect(toast()?.textContent).toContain('Dictation failed: Service unavailable'))
+    expect(bridge.bots.client.send).not.toHaveBeenCalled()
+    await bridge.action('voice-chat')
+    await settle()
+    expect(bar()).toBeNull()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('What is on tomorrow?')
+    await click(button('Retry'))
+    expect(toast()?.querySelector('.pill-dictation-kept')?.textContent).toBe('What is on tomorrow?')
   })
 
   it('gives way to Quick chat: the composer opens and the microphone is released', async () => {

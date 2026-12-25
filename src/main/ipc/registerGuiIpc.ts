@@ -103,7 +103,6 @@ import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechR
 import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
-  PROVIDER_STT_MAX_BYTES,
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
 } from '../../shared/dictation'
@@ -4929,7 +4928,6 @@ export function registerGuiIpc(
     async (_e, request: ProviderTranscriptionRequest): Promise<ProviderTranscriptionResult> => {
       const audio = request?.audio
       if (!(audio instanceof Uint8Array)) throw new Error('No recording to transcribe')
-      if (audio.byteLength > PROVIDER_STT_MAX_BYTES) throw new Error('The recording is too long to transcribe with this provider. Record a shorter message.')
       const res = await guiMms.request<{ text: string }>('providers.transcribeAudio', {
         providerId: request.providerId,
         modelId: request.modelId,

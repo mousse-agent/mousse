@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { normalizeAppError } from '../src/shared/errors'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { loadDictationSelection } from '../src/renderer/dictation/selection'
 import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
@@ -151,10 +152,21 @@ describe('what is sent to the provider', () => {
 
   it.each([['speaking', speak], ['listening', listen]])('says who refused and why when %s fails, briefly and without the key', async (_what, run) => {
     const refusal = JSON.stringify({ error: { message: 'bad '.repeat(200) } })
-    const { message } = await run((async () => new Response(refusal, { status: 401 })) as typeof fetch).then(() => new Error('it worked'), (cause: Error) => cause)
+    const refused = await run((async () => new Response(refusal, { status: 401 })) as typeof fetch).then(() => new Error('it worked'), (cause: Error) => cause)
+    // As the window gets it: any other error is only "Something went wrong" there.
+    const { message } = normalizeAppError(refused)
     expect(message).toMatch(/^OpenAI .* failed \(HTTP 401\): .*bad bad/)
     expect(message).not.toContain('sk-openai-test')
     expect(message.length).toBeLessThan(320)
+  })
+
+  it.each<[string, string | undefined, object]>([
+    ['{"error":{"message":"Slow down","code":"rate_limit_exceeded"}}', '7', { status: 429, retryAfterMs: 7_000 }],
+    ['{"error":{"message":"Slow down","code":429}}', undefined, { status: 429 }],
+    ['{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}', '7', { status: 429, reason: 'out_of_credit' }]
+  ])('says how long to wait after "too many requests": %s', async (body, wait, details) => {
+    const refused = await listen((async () => new Response(body, { status: 429, headers: wait ? { 'retry-after': wait } : {} })) as typeof fetch).then(() => null, (cause: unknown) => cause)
+    expect(normalizeAppError(refused).details).toEqual(details)
   })
 
   it('does not take an empty answer for words or sound', async () => {

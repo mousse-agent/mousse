@@ -6,6 +6,7 @@ import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speech
 import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { VoiceSession, type VoiceSessionSnapshot } from '../voice/VoiceSession'
+import type { MissingSpeech } from '../dictation/missingSpeech'
 import type { VoiceTarget } from '../voice/voiceTarget'
 import { openPillBotVoice, type PillBotVoice } from './pillBotVoice'
 import { voiceToast } from './quickChatStore'
@@ -55,6 +56,6 @@ export function watchSpeakerLevels(onLevels: (levels: AudioLevels | null) => voi
   })
 }
 
-export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void, onUnsentAfterEnd: (error: string) => void): VoiceSession {
-  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange, onUnsentAfterEnd })
+export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void, onUnsentAfterEnd: (error: string) => void, onMissing: (missing: MissingSpeech) => void): VoiceSession {
+  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange, onUnsentAfterEnd, onMissing })
 }

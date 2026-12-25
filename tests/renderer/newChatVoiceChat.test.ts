@@ -34,11 +34,11 @@ vi.mock('../../src/renderer/speech/speechRoute', async (original) => ({
   ...await original<object>(), speechRoute: () => ({ source: 'provider', providerId: 'openai', modelId: 'scripted', label: 'Scripted' })
 }))
 
-const audio = vi.hoisted(() => ({ hear: undefined as ((event: SpeechEvent) => void) | undefined, words: '', spoken: [] as string[] }))
+const audio = vi.hoisted(() => ({ hear: undefined as ((event: SpeechEvent) => void) | undefined, words: '' as string | Error, spoken: [] as string[] }))
 vi.mock('../../src/renderer/voice/voiceInput', () => ({
   startVoiceInput: async ({ onSpeech }: { onSpeech: (event: SpeechEvent) => void }) => {
     audio.hear = onSpeech
-    return { setEnabled() {}, capturing: () => false, drop() {}, settle() {}, settling: () => false, discard() {}, finishTurn: async () => audio.words, close() {} }
+    return { setEnabled() {}, capturing: () => false, drop() {}, settle() {}, settling: () => false, discard() {}, finishTurn: async () => { if (audio.words instanceof Error) throw audio.words; return audio.words }, close() {} }
   }
 }))
 vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({
@@ -190,6 +190,40 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+describe('a spoken message with a part that could not be heard', () => {
+  it('waits in the box of its chat, also when another chat shows by then, and Retry completes it there', async () => {
+    await open(null)
+    const { MissingSpeech } = await import('../../src/renderer/dictation/missingSpeech')
+    const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+    const toasts = document.body.appendChild(document.createElement('div'))
+    const toastRoot = createRoot(toasts)
+    await act(async () => toastRoot.render(createElement(ToastHost)))
+    const retry = () => [...document.querySelectorAll('button')].find((item) => item.textContent === 'Retry')
+    const store = await app()
+    const box = () => host.querySelector('textarea')!.value
+
+    await startVoice()
+    await say('plan the release notes')
+    await answer('Here is a plan.')
+    audio.words = new MissingSpeech(new Error('Service unavailable'), 'One. Three.', async () => 'One. Two. Three.')
+    await act(async () => { audio.hear!('started'); audio.hear!('ended') })
+    await until(() => expect(box()).toBe('One. Three.'))
+    expect(sentTo).toEqual(['made'])
+    expect(voiceState()).toBe('listening')
+    expect(document.body.textContent).toContain('Some words are missing: Service unavailable')
+
+    await act(async () => {
+      store.setState((state) => ({ threads: [...state.threads, emptyThread('other', { name: 'Other', startedAt: now })], activeThreadId: 'other', messages: [] }))
+    })
+    await settle()
+    await act(async () => { retry()!.click() })
+    await until(() => expect(store.getState().composerDrafts['made']).toBe('One. Two. Three.'))
+    expect(box()).toBe('')
+    expect(retry()).toBeUndefined()
+    act(() => toastRoot.unmount())
+  })
 })
 
 describe('voice chat started in a new chat', () => {

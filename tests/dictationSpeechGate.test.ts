@@ -61,7 +61,7 @@ describe('gatedTranscribe edge trimming by model runtime', () => {
       [],
       {}
     )
-    expect(out).toEqual({ text: 'ok', gate: 'speech' })
+    expect(out).toBe('ok')
     expect(seen).not.toBeNull()
     expect(seen!.length).toBe(end - start)
     expect(seen![0]).toBe(start)
@@ -83,7 +83,7 @@ describe('gatedTranscribe edge trimming by model runtime', () => {
       [],
       {}
     )
-    expect(out).toEqual({ text: '', gate: 'none' })
+    expect(out).toBe('')
     expect(called).toBe(false)
   })
 
@@ -102,7 +102,7 @@ describe('gatedTranscribe edge trimming by model runtime', () => {
       [],
       {}
     )
-    expect(out).toEqual({ text: 'ok', gate: 'off' })
+    expect(out).toBe('ok')
     expect(seen).toBe(clip)
   })
 })

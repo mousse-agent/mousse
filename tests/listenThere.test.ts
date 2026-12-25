@@ -10,6 +10,7 @@ vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({
     return sender
   }
 }))
+type MissingSpeech = import('../src/renderer/dictation/missingSpeech').MissingSpeech
 const { listenThere } = await import('../src/renderer/dictation/listenThere')
 
 const RATE = 16_000
@@ -62,6 +63,19 @@ describe('dictation heard by another computer', () => {
     expect(await text).toBe('')
     expect(senders[0]!.cancel).toHaveBeenCalledOnce()
     expect(finish).not.toHaveBeenCalled()
+  })
+
+  it('keeps the words and the sound when the text does not come, and Retry asks for it again', async () => {
+    const live = await start()
+    mic.send(sound(1))
+    senders[0]!.onWords({ settled: 'Ask', open: ' not' })
+    const { finish } = senders[0]!
+    senders[0]!.finish = async () => { throw new Error('No connection') }
+    const failure = await live.finish().text.catch((error: unknown) => error as MissingSpeech)
+    expect(failure).toMatchObject({ message: 'No connection', heard: 'Ask not' })
+    senders[0]!.finish = finish
+    expect(await (failure as MissingSpeech).retry()).toBe(`${RATE * 2} bytes`)
+    expect(senders).toHaveLength(1)
   })
 
   it('keeps each voice turn apart, and sends none that is dropped before it holds enough', async () => {

@@ -2,7 +2,7 @@ import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
-import { createSileroSpeechGate, gatedTranscribe, type SpeechGate, type SpeechGateOutcome } from './speechGate'
+import { createSileroSpeechGate, gatedTranscribe, type SpeechGate } from './speechGate'
 import { resolveWorkerModel } from './workerModel'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
@@ -18,6 +18,13 @@ export interface SttEngine {
   ) => Promise<string>
 }
 
+async function voiceActivityModel(): Promise<Uint8Array> {
+  const { default: url } = await import('../voice/models/silero_vad.onnx?url')
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Could not load the voice-activity model (HTTP ${response.status})`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 /**
  * Message handling shared by the local speech-to-text workers. The page's `init` message names the
  * model; the host checks it belongs to this worker's runtime, points the ONNX runtime and file
@@ -27,7 +34,7 @@ export interface SttEngine {
 export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   runtimes: readonly Runtime[],
   start: (model: Extract<LocalSttModel, { runtime: Runtime }>) => SttEngine,
-  gate: SpeechGate | null = createSileroSpeechGate()
+  gate: SpeechGate | null = createSileroSpeechGate(() => import('onnxruntime-web'), voiceActivityModel)
 ): void {
   const post = (event: LocalSttWorkerEvent): void => {
     ;(self as unknown as Worker).postMessage(event)
@@ -53,11 +60,11 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
     }
   }
 
-  const run = async (id: number, work: (engine: SttEngine) => Promise<{ text: string; gate?: SpeechGateOutcome }>): Promise<void> => {
+  const run = async (id: number, work: (engine: SttEngine) => Promise<string>): Promise<void> => {
     try {
       if (!engine) throw startError
-      const { text, gate } = await work(engine)
-      post({ type: 'result', id, text: text.trim(), ...(gate ? { gate } : {}) })
+      const text = await work(engine)
+      post({ type: 'result', id, text: text.trim() })
     } catch (error) {
       post({ type: 'error', id, message: error instanceof Error ? error.message : String(error) })
     }
@@ -70,7 +77,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
       queue = queue.then(() =>
         run(message.id, async (ready) => {
           await ready.warm()
-          return { text: '' }
+          return ''
         })
       )
     }
