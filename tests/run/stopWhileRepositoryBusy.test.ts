@@ -174,7 +174,7 @@ describe('Stop while the thread\'s repository is busy', () => {
   })
 
   it('ends a turn stopped while its thread\'s journal is still being read, and the next message runs', async () => {
-    const w = world({ git: false })
+    const w = world()
     const thread = w.thread('Long')
     let read = () => {}
     let waitedFor = false
@@ -192,6 +192,7 @@ describe('Stop while the thread\'s repository is busy', () => {
       await w.d.orch.send('Try again', false, { threadId: thread.id, clientRequestId: 'again', awaitMode: 'ack' })
       await waitFor(() => w.adapter.turns.length === 1, 'the next message to run', 20_000)
       expect(w.adapter.turns[0]!.prompt).toContain('Try again')
+      await waitFor(() => !w.running(thread.id), 'that turn to end')
     } finally {
       read()
       reading.mockRestore()
