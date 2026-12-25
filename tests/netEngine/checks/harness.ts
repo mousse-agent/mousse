@@ -13,7 +13,7 @@
  * (`netEngine.join`), the owner's window says Yes, and the apps finish both directions themselves.
  */
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import {
   appendFileSync,
   existsSync,
@@ -35,6 +35,7 @@ import { runNetEngineSsh } from '../../../src/cli/commands/netEngineSsh'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
 import { observeHarnessSpawns } from '../../../src/mms/harness/spawn'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import type { DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections'
@@ -382,6 +383,7 @@ export class Fabric {
       repoRoot: home,
       headless: true,
     })
+    withBuiltInAgents(mms.providerInstances)
     this.cleanups.push(
       () => {
         try {
@@ -575,8 +577,8 @@ export class Fabric {
    * map gives `cls`, so its ticket's hint is outside the automatic rule and only a join that approved it dials it
    * (1b §1.3). Call it before the run's first helper starts: each helper reads the map once.
    */
-  mapClass(name: string, cls: 'tailnet' | 'public'): void {
-    const port = 47390 + this.mappedPorts.size
+  async mapClass(name: string, cls: 'tailnet' | 'public'): Promise<void> {
+    const port = await freePort()
     this.mappedPorts.set(name, port)
     process.env.MOUSSE_NET_TEST_CLASS_MAP = [
       process.env.MOUSSE_NET_TEST_CLASS_MAP,
@@ -1252,13 +1254,20 @@ export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () =>
   return () => clearInterval(timer)
 }
 
-/** A port nothing listens on now. */
-async function freePort(): Promise<number> {
-  const server = createNetServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as { port: number }).port
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  return port
+/**
+ * A free loopback port for a helper that must be given one: another run on this computer may hold any one we would
+ * name. Below the ports the system hands out by itself, so no connection made meanwhile takes it.
+ */
+export async function freePort(): Promise<number> {
+  for (;;) {
+    const port = 20_000 + randomInt(12_000)
+    const server = createNetServer()
+    const free = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
+    })
+    if (free) return port
+  }
 }
 
 /** Taps Use on every "Addresses <B> offered" on `owner`, as its window would, until stopped. */
@@ -1481,7 +1490,7 @@ async function running(mms: MousseMainService, before?: EngineHelper): Promise<E
     engine = mms.netEngine.currentHelper()
     if (status.state !== 'running' || !engine || engine === before || !engine.info.identity)
       throw new Error(
-        `helper ${status.state}${'text' in status && status.text ? `: ${status.text}` : ''}`
+        `helper ${status.state}${'text' in status && status.text ? `: ${status.text}` : ''}${'reason' in status && status.reason ? `: ${status.reason}` : ''}`
       )
   }, 30_000)
   return engine!

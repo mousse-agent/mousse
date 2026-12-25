@@ -118,19 +118,19 @@ export interface NewBotDraft {
   name: string
   description: string
   /**
-   * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model; Work: Same as Talk). null until
-   * Runs on's choices come: then the owner's last bot's picks that are still offered (`seedNewBotRows`), else both rows
-   * empty. Create bot waits until Talk holds a pick.
+   * The bot's models (#673), each a pick or null (Talk: Pick a model; Work: Same model). null until its computer's
+   * choices come: then the owner's last bot's picks that are still offered, else the suggested one for Talk
+   * (`seedNewBotRows`). Create bot waits until Talk holds a pick.
    */
   slots: BotShownRows | null
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
   image: BotModelPick | null
   /**
-   * The Devices step: the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
+   * Devices: the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
    * only to a service that takes it.
    */
   devices: string[]
-  /** The Devices step's "All my devices": null until switched here, which starts it from the owner's last new bot. */
+  /** "All my devices": null until switched here, which starts it from the owner's last new bot. */
   everyDevice: boolean | null
   /**
    * Lives on: another computer the bot is made on (one where this computer has Full bot access), or null for this
@@ -143,23 +143,22 @@ export interface NewBotDraft {
    * bot is made on this computer while that field shows.
    */
   ownerName: string
-  /** The Sandbox step: off by default, with the public web once turned on. Sent only to a service that takes it. */
+  /** Sandbox: off by default, with the public web once turned on. Sent only to a service that takes it. */
   sandbox: NewBotSandbox
   /** The step New bot shows, so closing and reopening returns to it. */
   step: NewBotStep
 }
-/** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
-export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
+/** New bot's steps: the look, then what it does (name, sentence and model), whose More options (`more`) hold the rest. */
+export type NewBotStep = 'look' | 'about' | 'more'
 const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], everyDevice: null, node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
 
 /**
- * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
- * refuses is What it does's. Anything else (no answer, a busy service) stays where Create bot was pressed.
+ * The step that can fix a refused create: a model no longer offered, and a name or sentence the service refuses, are
+ * What it does's. Anything else (no answer, a busy service) stays where Create bot was pressed.
  */
 export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBotStep {
   const code = failureCode(cause)
-  if (code === 'model_unavailable') return 'runsOn'
-  if (code === 'invalid_params' || code === 'bot_invalid') return 'about'
+  if (code === 'model_unavailable' || code === 'invalid_params' || code === 'bot_invalid') return 'about'
   return current
 }
 
@@ -383,10 +382,11 @@ interface BotsState {
   closeNewBot(): void
   setNewBotDraft(change: Partial<Omit<NewBotDraft, 'step'>>): void
   /**
-   * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
-   * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.
+   * New bot's rows once the choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept only
+   * while `offered` (a pick no longer offered is empty again). `suggested` fills Talk where nothing was picked. Seeding is
+   * not putting anything in.
    */
-  seedNewBotRows(last: BotShownRows | undefined, offered: (pick: BotModelPick) => boolean): void
+  seedNewBotRows(last: BotShownRows | undefined, offered: (pick: BotModelPick) => boolean, suggested?: BotModelPick): void
   /** Moves New bot to a step; moving alone is not putting anything in. */
   setNewBotStep(step: NewBotStep): void
   /**
@@ -1721,11 +1721,16 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     setNewBotDraft(change) { set((state) => ({ newBotDraft: { ...state.newBotDraft, ...change } })) },
 
-    seedNewBotRows(last, offered) {
+    seedNewBotRows(last, offered, suggested) {
       set((state) => {
-        const rows = state.newBotDraft.slots ?? last
+        const { slots, step } = state.newBotDraft
+        const rows = slots ?? last
         const keep = (pick: BotModelPick | null | undefined) => (pick && offered(pick) ? pick : null)
-        return { newBotDraft: { ...state.newBotDraft, slots: { talk: keep(rows?.talk), work: keep(rows?.work) } } }
+        // A pick that is gone leaves its row empty, for the owner to pick again; only a row never picked is suggested.
+        const next = { talk: rows?.talk ? keep(rows.talk) : suggested ?? null, work: keep(rows?.work) }
+        // A refused create whose Work pick is the one gone shows Work, under More options.
+        const workGone = step === 'about' && state.error !== null && state.errorBotId === null && slots?.work && !next.work && next.talk
+        return { newBotDraft: { ...state.newBotDraft, slots: next, ...(workGone ? { step: 'more' as const } : {}) } }
       })
     },
 

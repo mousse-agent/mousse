@@ -816,6 +816,8 @@ export class NetEngineService implements EngineDirectoryPort {
         destination: parsed.destination
       })
     } catch (error) {
+      // A failed save can leave the change in place.
+      this.rereadRelays('peers')
       throw relayError(error)
     }
     this.setDismissed(row.endpoint, parsed.destination, !allow)
@@ -897,6 +899,13 @@ export class NetEngineService implements EngineDirectoryPort {
           details: { reason: 'store_failed' }
         })
     }
+  }
+
+  /** A device is gone: its owner's answers about its relays go too, so a new pairing with it starts without them. */
+  private forgetRelayAnswers(identity: string): void {
+    const ofDevice = dismissKey(identity, '')
+    for (const key of [...this.autoAllowed.keys()]) if (key.startsWith(ofDevice)) this.autoAllowed.delete(key)
+    for (const key of [...this.dismissed()]) if (key.startsWith(ofDevice)) this.setDismissed(identity, key.slice(ofDevice.length), false)
   }
 
   // ---------------------------------------------------------------- a lost network key
@@ -2074,7 +2083,11 @@ export class NetEngineService implements EngineDirectoryPort {
     // A relay (a Mousse relay by its opaque key) must be one this pairing's relays offer, as Stop using checks.
     const relay = relayDestination(destination) ? this.relayRoute(node, destination).parsed.destination : undefined
     const target = relay ?? destination
-    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target })
+    await helper.request('peer.route.remove', { identity: row.endpoint, destination: target }).catch((error) => {
+      // A failed save can leave the route removed.
+      if (relay) this.rereadRelays('peers')
+      throw error
+    })
     // The helper's tombstone is the removal; what follows only mirrors it here. A Not now that can't be saved is still
     // kept for this run, the rest is cleaned up, and the save's error is returned last.
     let unsaved: unknown
@@ -3052,6 +3065,7 @@ export class NetEngineService implements EngineDirectoryPort {
         if (!peers.pairings(key).some((node) => node !== row.localId)) this.options.botDeviceAccess?.forgetDevice(key)
       },
       removed: async (row) => {
+        if (!peers.byEndpoint(row.endpoint)) this.forgetRelayAnswers(row.endpoint)
         const host = this.sshHost
         const helper = this.helper
         if (!host || !helper || !row.endpoint) return
@@ -4165,14 +4179,15 @@ export class NetEngineService implements EngineDirectoryPort {
       { details: { reason: 'needs_update' } }
     )
   }  /**
-   * Opens one live view of a thread's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
-   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   * Opens one live view of a browser there, as bulk, so its pictures go behind chat, calls and terminals: a thread's on
+   * a `mousse.rpc` stream of the pairing's thread lane (`THREAD_VIEW_STREAM_METHOD`), a bot's on `mousse.botview`.
    */
-  openThreadView(node: NodeId): EngineStream {
+  openBrowserView(node: NodeId, whose: 'thread' | 'bot'): EngineStream {
     const started = this.started
     if (!started || !started.peers.serving(node) || this.isPhone(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
-    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
+    const { connection } = started.sessions.client(node)
+    return whose === 'bot' ? connection.open('mousse.botview') : connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
 
   client(node: NodeId): EngineClient {

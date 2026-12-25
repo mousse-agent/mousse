@@ -47,9 +47,10 @@ function assertNotClaudeSubscriptionToken(secret: string | undefined): void {
   }
 }
 
-function resolveCredentialApiKey(credential?: Credential): string | undefined {
+/** `environment`: whether a missing credential falls back to `ANTHROPIC_API_KEY`. */
+function resolveCredentialApiKey(credential: Credential | undefined, environment: boolean): string | undefined {
   if (!credential) {
-    const apiKey = process.env.ANTHROPIC_API_KEY
+    const apiKey = environment ? process.env.ANTHROPIC_API_KEY : undefined
     return apiKey && !isClaudeSubscriptionToken(apiKey) ? apiKey : undefined
   }
   if (credential.type === 'api_key' && credential.key) {
@@ -85,9 +86,10 @@ export function toClaudePiModels(
 export async function fetchClaudeSdkModels(
   credential: Credential | undefined,
   template: Model<'anthropic-messages'> = DEFAULT_CLAUDE_MODEL,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  environment = true
 ): Promise<Model<'anthropic-messages'>[]> {
-  const apiKey = resolveCredentialApiKey(credential)
+  const apiKey = resolveCredentialApiKey(credential, environment)
   if (!apiKey) return []
   signal?.throwIfAborted()
   const client = await createClaudeSdkClient({ apiKey })
@@ -106,7 +108,8 @@ function streamClaude(
   method: 'stream' | 'streamSimple',
   model: Model<'anthropic-messages'>,
   context: TranscriptContext,
-  options?: StreamOptions
+  options: StreamOptions | undefined,
+  environment: boolean
 ): AssistantMessageEventStream {
   // Validate synchronously before returning a stream. An injected client owns its own authentication.
   // Each transport keeps its own toolChoice format. Only client injection is shared.
@@ -115,7 +118,7 @@ function streamClaude(
   if (!next.client) {
     if (authorizationToken(next.headers)) throw new Error('Bearer credentials cannot be used with the Anthropic Messages provider.')
     assertNotClaudeSubscriptionToken(next.apiKey)
-    apiKey = next.apiKey || resolveCredentialApiKey()
+    apiKey = next.apiKey || resolveCredentialApiKey(undefined, environment)
   }
   if (next.signal?.aborted) return abortedClaudeStream(model)
   return lazyStream(model, async () => {
@@ -167,7 +170,8 @@ function authorizationToken(headers?: StreamOptions['headers']): string | undefi
 
 export function createClaudeSdkProvider(
   baseline: readonly Model<'anthropic-messages'>[],
-  auth: ProviderAuth
+  auth: ProviderAuth,
+  environment = true
 ) {
   const template = baseline[0] ?? DEFAULT_CLAUDE_MODEL
   const models = baseline.length > 0 ? baseline : [DEFAULT_CLAUDE_MODEL]
@@ -181,7 +185,7 @@ export function createClaudeSdkProvider(
     fetchModels: async (context) => {
       if (!context.allowNetwork) return models
       try {
-        const listed = await fetchClaudeSdkModels(context.credential, template, context.signal)
+        const listed = await fetchClaudeSdkModels(context.credential, template, context.signal, environment)
         if (listed.length === 0) return models
         const byId = new Map(listed.map((model) => [model.id, model]))
         for (const model of models) {
@@ -193,8 +197,8 @@ export function createClaudeSdkProvider(
       }
     },
     api: {
-      stream: (model, context, options) => streamClaude('stream', model as Model<'anthropic-messages'>, context, options),
-      streamSimple: (model, context, options) => streamClaude('streamSimple', model as Model<'anthropic-messages'>, context, options)
+      stream: (model, context, options) => streamClaude('stream', model as Model<'anthropic-messages'>, context, options, environment),
+      streamSimple: (model, context, options) => streamClaude('streamSimple', model as Model<'anthropic-messages'>, context, options, environment)
     }
   })
 }
@@ -207,10 +211,11 @@ export function createClaudeSdkProvider(
 export async function registerClaudeSdkProvider(
   models: MutableModels,
   credentials: CredentialStore,
-  options: { allowNetwork?: boolean; cached?: readonly AnyModel[] } = {}
+  options: { allowNetwork?: boolean; cached?: readonly AnyModel[]; environment?: boolean } = {}
 ): Promise<void> {
   const existing = models.getProvider(CLAUDE_PROVIDER_ID)
   if (!existing) return
+  const environment = options.environment ?? true
   const baseline = existing.getModels() as readonly Model<'anthropic-messages'>[]
   let listed: Model<'anthropic-messages'>[] = []
   if (options.allowNetwork === false) {
@@ -221,12 +226,12 @@ export async function registerClaudeSdkProvider(
   } else {
     try {
       const credential = await credentials.read(CLAUDE_PROVIDER_ID)
-      listed = await fetchClaudeSdkModels(credential, baseline[0] ?? DEFAULT_CLAUDE_MODEL)
+      listed = await fetchClaudeSdkModels(credential, baseline[0] ?? DEFAULT_CLAUDE_MODEL, undefined, environment)
     } catch {
       listed = []
     }
   }
   models.setProvider(
-    createClaudeSdkProvider(listed.length > 0 ? listed : baseline, existing.auth)
+    createClaudeSdkProvider(listed.length > 0 ? listed : baseline, existing.auth, environment)
   )
 }

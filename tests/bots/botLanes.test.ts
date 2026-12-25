@@ -71,6 +71,40 @@ describe('two lanes', () => {
     expect(ran.scratch).not.toBe(two.scratch)
     await finish(f, payload, 'completed', { text: 'Two.' })
   })
+
+  // A start looks at every ended turn, and thousands of them name the one chat folder.
+  it('a start keeps the chat folder a paused turn holds, however many ended turns name it, and removes it once none does', async () => {
+    await send('one', 'm1')
+    const ended = lane('chat', ['running'])[0]!.id
+    const { scratch } = await runDispatch(f, ended, 1, { text: 'One.' })
+    await send('two', 'm2')
+    const paused = lane('chat', ['running'])[0]!.id
+    await start(f, paused)
+    f.store.moveActivation(paused, ['running'], 'paused', { endReason: 'uncertain' })
+    expect(f.store.activation(ended)?.scratch).toBe(f.store.activation(paused)?.scratch)
+    writeFileSync(join(scratch, 'kept.txt'), 'x')
+
+    const read = f.store.activationsWith.bind(f.store)
+    const readsOfAStart = async () => {
+      let reads = 0
+      f.store.activationsWith = (statuses) => { reads++; return read(statuses) }
+      f.bots.close()
+      f.bots = new BotEngine(f.host)
+      await f.bots.reconcileOnStartup()
+      f.store.activationsWith = read
+      return reads
+    }
+    const few = await readsOfAStart()
+    const columns = f.store.all("SELECT name FROM pragma_table_info('bot_activations') WHERE name NOT IN ('id', 'idempotency_key')").map((row) => String(row.name)).join(', ')
+    for (let n = 0; n < 20; n++)
+      f.store.run(`INSERT INTO bot_activations(id, idempotency_key, ${columns}) SELECT id || ?, idempotency_key || ?, ${columns} FROM bot_activations WHERE id = ?`, `-${n}`, `-${n}`, ended)
+    expect(await readsOfAStart()).toBe(few)
+    expect(existsSync(join(scratch, 'kept.txt'))).toBe(true)
+
+    f.store.moveActivation(paused, ['paused'], 'cancelled', { endReason: 'stopped' })
+    await readsOfAStart()
+    expect(existsSync(scratch)).toBe(false)
+  })
 })
 
 /**
@@ -333,5 +367,14 @@ describe('the run lane', () => {
       ['home', { id: chat!.id, lane: 'chat' }],
       ['activation', { id: run.id, lane: 'run' }]
     ]))
+  })
+
+  it('startup capture looks through the dispatches once, not once for each thread', () => {
+    const all = f.store.all.bind(f.store)
+    let sql = ''
+    f.store.all = (query, ...params) => { sql = query; return all(query, ...params) }
+    f.store.captureThreads()
+    const plan = all(`EXPLAIN QUERY PLAN ${sql}`).map((row) => String(row.detail))
+    expect(plan.filter((step) => step.startsWith('CORRELATED'))).toEqual([])
   })
 })

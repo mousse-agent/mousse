@@ -322,6 +322,6 @@ describe('Browse all models', () => {
     expect(dialog()).toBeNull()
     expect(useAppStore.getState().settingsOpen).toBe(true)
     expect(takePendingSettingsRequest()?.section).toBe('providers')
-    expect(takePendingAddProvider()).toBe(true)
+    expect(takePendingAddProvider()).toEqual({ andReturn: false })
   })
 })

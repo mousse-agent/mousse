@@ -19,7 +19,7 @@ function errorText(error: unknown, fallback: string) {
   if (code === 'stale_revision') return 'Group changed. Try again.'
   if (code === 'access_denied') return 'You do not have permission for this action.'
   if (code === 'id_conflict') return 'That key is already used by another bot.'
-  if (code === 'limit') return 'This Group has reached its bot limit.'
+  if (code === 'limit') return 'This Group’s server has no room for another bot.'
   return fallback
 }
 

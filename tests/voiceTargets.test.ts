@@ -97,6 +97,20 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   stop()
 })
 
+it('a bot\'s tool, sent as the service sends it, ends the words before it, and a subagent\'s does not', async () => {
+  const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
+  setBotsClient(fakeBots({ bots: [bot] }).client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const replies = read(createBotVoiceTarget('bot'))
+  const tool = (id: string, more: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'system', kind: 'tool_call', content: '', timestamp: AT, ...more })
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Looking now.', true), false)
+  await vi.waitFor(() => expect(replies.texts()).toEqual(['Looking now.']))
+  noteThreadMessage('home', tool('theirs', { activity: { parentId: 'subagent' } as never }), true)
+  noteThreadMessage('home', tool('own'), true)
+  expect(replies.events.slice(1)).toEqual([expect.objectContaining({ rowId: 'own', kind: 'tool' })])
+  replies.stop()
+})
+
 it('emits bot turn attachments on turn end without double-counting extracted local images in live or posted text', async () => {
   const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
   const service = fakeBots({ bots: [bot] })

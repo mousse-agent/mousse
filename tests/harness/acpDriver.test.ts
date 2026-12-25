@@ -6,7 +6,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
+import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AcpConnection } from '../../src/mms/harness/acp/connection'
 import { acpDriver, returnsToThisComputer } from '../../src/mms/harness/drivers/acp'
@@ -43,7 +43,8 @@ function lateUpdates(connection: AcpConnection): AcpConnection {
   })
 }
 
-function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean; lateUpdates?: boolean; updates?: Update[]; model?: string } = {}) {
+function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean; lateUpdates?: boolean; updates?: Update[]; model?: string; computer?: { signedIn: boolean } } = {}) {
+  const computer = options.computer ?? { signedIn: true }
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-driver-'))
   homes.push(home)
   const calls: string[] = []
@@ -57,15 +58,18 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
       })
       .onRequest(methods.agent.authenticate, () => {
         calls.push('authenticate')
+        computer.signedIn = true
         return {}
       })
       .onRequest(methods.agent.logout, () => {
         calls.push('logout')
+        computer.signedIn = false
         return {}
       })
       .onRequest(methods.agent.session.new, (c) => {
         calls.push('session/new')
         sessionCwds.push(c.params.cwd)
+        if (!computer.signedIn) throw RequestError.authRequired()
         return {
           sessionId: `s${calls.length}`,
           ...(options.model ? { configOptions: [{
@@ -82,7 +86,7 @@ function fixture(authMethods: unknown[] = [], options: { starts?: () => boolean;
       })
   })
   let stored: unknown = {}
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const notices: string[] = []
   let clock = Date.now()
   const connect = (request: Parameters<typeof agent.connect>[0]) => options.lateUpdates ? lateUpdates(agent.connect(request)) : agent.connect(request)
@@ -152,6 +156,51 @@ describe('the generic ACP driver', () => {
     expect(existsSync(expected!)).toBe(true)
     expect(statSync(expected!).isDirectory()).toBe(true)
     expect(relative(home, expected!).startsWith('..')).toBe(false)
+  })
+})
+
+describe('the sign-out of an ACP agent', () => {
+  it('stays in its profile: the agent is not signed out, and another profile still runs on it', async () => {
+    const computer = { signedIn: false }
+    const methodsOffered = [{ id: 'login', name: 'Log in' }]
+    const [one, two] = [fixture(methodsOffered, { computer }), fixture(methodsOffered, { computer })]
+    const id = 'acp:fake-agent'
+    const signIn = async ({ harness }: typeof one) => {
+      const ended = new Promise<string>((resolve) => {
+        const stop = harness.instances.subscribe((event) => {
+          if (event.type !== 'operation' || event.data.kind !== 'sign_in' || !['completed', 'failed'].includes(event.data.phase)) return
+          stop()
+          resolve(event.data.phase)
+        })
+      })
+      await harness.instances.signIn(id)
+      expect(await ended).toBe('completed')
+    }
+    const run = async ({ harness, spec }: typeof one) => {
+      const binding = await harness.bind(harness.resolveStored({ instanceId: id, llmProvider: '', model: 'default' }, { purpose: 'turn' }), { mode: 'agent', permissionMode: 'full' })
+      return (await harness.startTurn(spec(binding)).result).text
+    }
+    for (const profile of [one, two]) {
+      await profile.harness.instances.add({ driver: 'acp', config: { displayName: 'Fake agent', binaryPath: process.execPath } })
+      await signIn(profile)
+      expect((await profile.harness.instances.recheck(id)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
+    }
+
+    expect((await one.harness.instances.signOut(id)).auth).toMatchObject({ state: 'signed_out', message: expect.stringContaining('on this computer is unchanged') })
+    await expect(run(one)).rejects.toMatchObject({ code: 'signed_out' })
+    expect(await run(two)).toBe('hello')
+    expect(one.calls).not.toContain('logout')
+
+    // Signing in again uses the agent's sign-in while it works, and signs in when it does not.
+    const signIns = () => one.calls.filter((call) => call === 'authenticate').length
+    await signIn(one)
+    expect(signIns()).toBe(1)
+    expect(await run(one)).toBe('hello')
+    await one.harness.instances.signOut(id)
+    computer.signedIn = false
+    await signIn(one)
+    expect(signIns()).toBe(2)
+    expect(await run(one)).toBe('hello')
   })
 })
 

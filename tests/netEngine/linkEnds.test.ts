@@ -4,7 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/shared/net/errors'
-import { eventually, type Computer } from './checks/harness'
+import { eventually, REAL_HELPER, type Computer } from './checks/harness'
 import { computer, crashOnce, device, fabricOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
@@ -13,6 +13,9 @@ vi.hoisted(() => {
     MOUSSE_NET_ENGINE_ROW_STUCK_MS: '300'
   })
 })
+
+/** For what only the fake helper can do: fail when told to, or tell which computers it was asked to forget. */
+const withFake = it.skipIf(REAL_HELPER)
 
 /** The helper of `on` cannot save the end of a grant until the answer is called. */
 function cannotEndGrants(on: Computer): () => void {
@@ -34,7 +37,7 @@ describe('Remove and Stop finish whatever happens', () => {
   fabric.network.strict = true
   afterAll(() => fabric.close(), 60_000)
 
-  it('retries a Remove the helper could not save, with nothing pressed again', async () => {
+  withFake('retries a Remove the helper could not save, with nothing pressed again', async () => {
     const owner = await computer(fabric, 'retry-owner'),
       caller = await computer(fabric, 'retry-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -47,7 +50,7 @@ describe('Remove and Stop finish whatever happens', () => {
     })
   }, 60_000)
 
-  it('retries a Remove whose peer record could not be forgotten', async () => {
+  withFake('retries a Remove whose peer record could not be forgotten', async () => {
     const owner = await computer(fabric, 'forget-owner'),
       caller = await computer(fabric, 'forget-caller')
     const { callerOnOwner } = await fabric.pair(owner, caller)
@@ -76,7 +79,47 @@ describe('Remove and Stop finish whatever happens', () => {
       })
     }, 60_000)
 
-  it('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
+  it('removes one that only used this computer while it is off: once back, neither lists the other', async () => {
+    const owner = await computer(fabric, 'away-owner'),
+      caller = await computer(fabric, 'away-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    await fabric.away(caller)
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await fabric.back(caller)
+    // The real helper dials by itself; the fake one only when asked.
+    if (!REAL_HELPER) caller.fake!.emit({ ev: 'dial.failed', identity: owner.endpoint, why: 'not_authorized' })
+    await eventually(() => {
+      expect(caller.mms.netEngine.status().devices).toEqual([])
+      expect(caller.mms.netEngine.status().ended).toEqual([expect.objectContaining({ node: ownerOnCaller, why: 'removed_there' })])
+    }, 25_000)
+    await eventually(async () => {
+      const { peers } = await caller.mms.netEngine.currentHelper()!.request('peers.list')
+      expect(peers).toEqual([])
+    })
+    expect(owner.mms.netEngine.status().devices).toEqual([])
+  }, 60_000)
+
+  it.each(['is connected', 'is off'])('keeps one that only uses this computer when it is blocked while it %s, and it works again once unblocked', async (when) => {
+    const owner = await computer(fabric, `${when}-block-owner`),
+      caller = await computer(fabric, `${when}-block-caller`)
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    const block = (blocked: boolean) => owner.dispatch('bridge.policy', { node: callerOnOwner, blocked }, true)
+    const opens = () => caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })
+    await fabric.connect(caller, ownerOnCaller)
+    if (when === 'is off') await fabric.away(caller)
+    await block(true)
+    if (when === 'is off') await fabric.back(caller)
+    await fabric.connect(caller, ownerOnCaller)
+    // Longer than a refusal waits for its second dial.
+    await sleep(1_000)
+    await expect(opens()).rejects.toMatchObject({ code: 'computer_forbidden' })
+    expect(caller.mms.netEngine.status()).toMatchObject({ devices: [{ node: ownerOnCaller, state: 'connected' }] })
+    await block(false)
+    await eventually(async () => expect(await opens()).toBeTruthy())
+    expect(device(caller, ownerOnCaller)?.state).toBe('connected')
+  }, 60_000)
+
+  withFake('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
@@ -90,7 +133,7 @@ describe('Remove and Stop finish whatever happens', () => {
     expect(device(caller, ownerOnCaller)?.direction).toBe('in')
   }, 60_000)
 
-  it('retries an end of one direction on each computer when its helper fails', async () => {
+  withFake('retries an end of one direction on each computer when its helper fails', async () => {
     const owner = await computer(fabric, 'ends-owner'),
       caller = await computer(fabric, 'ends-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)

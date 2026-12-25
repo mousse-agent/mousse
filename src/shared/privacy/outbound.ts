@@ -175,6 +175,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/secretServices.ts', 'src/mms/secrets/secretFetch.ts']
   },
   {
+    label: 'Claude Code installer (Anthropic)',
+    kind: 'contacted',
+    hosts: ['downloads.claude.ai'],
+    when: 'When you press Install on Claude Code.',
+    sends: 'a download request for the newest version for your system.',
+    sources: ['src/mms/harness/claude/nativeInstall.ts']
+  },
+  {
     label: 'Computer use driver (Cua)',
     kind: 'contacted',
     hosts: ['cua.ai'],

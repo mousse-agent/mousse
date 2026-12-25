@@ -2,9 +2,12 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
-import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '../bridge/routed/threadFiles'
-import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
+import { archivedFiles, removeArchivedFiles } from '../threadFiles/archivedFiles'
+import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { keepAttachedFile } from '../threadFiles/keepCopy'
+import { handedFileNow, readHandedFilePiece } from '../handedFiles/read'
 import { heardPartsOf } from '../../shared/heardReply'
+import { isVoiceAskId, voiceValuesOf } from '../../shared/voiceAsk'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { isRemoteBrowserTabId, parseRemoteBrowserControlAction } from '../../shared/bots/personal/remoteBrowser'
@@ -194,7 +197,7 @@ import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { access, realpath as realpathNative } from 'node:fs/promises'
+import { access, realpath as realpathNative, stat } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
@@ -1132,6 +1135,28 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
   return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
+}
+
+/**
+ * Runs a person's save of the file at `path`. A file an agent of the thread handed over there, which still opens there,
+ * opens as they saved it from now on (`HandedFile.edited`), not as the copy kept of it.
+ */
+async function saveHandedFile<T>(ctx: HandlerContext, threadId: string | undefined, path: string, save: () => Promise<T>): Promise<T> {
+  if (!threadId || !isPerson(ctx.connection) || ctx.routedAgent) return await save()
+  const real = await realpathNative(path).catch(() => path)
+  await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
+  const handed = ctx.mms.orchestrator.getMessages(threadId).flatMap((message) => handedFilesOf(message.handedFiles)).filter((file) => file.realPath === real)
+  const now = await Promise.all(handed.map((file) => handedFileNow(file, ctx.mms.threads.getThreadDir(threadId))))
+  const ids = new Set(handed.filter((file, index) => now[index]!.path === file.path).map((file) => file.id))
+  const saved = await save()
+  if (ids.size) try {
+    const { size, mtime } = await stat(real)
+    ctx.mms.orchestrator.noteHandedFilesEdited(threadId, ids, { size, modifiedAt: mtime.toISOString() })
+  } catch (error) {
+    // The file is saved, whatever the reply says of it.
+    console.warn("a person's save of a handed file could not be noted", { threadId, error: error instanceof Error ? error.message : String(error) })
+  }
+  return saved
 }
 
 /** The calls that take a browsed folder (`root`). */
@@ -3293,6 +3318,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.mms.orchestrator.heardReplies.note(threadId, parts)
       return { ok: true }
     }
+    case 'threads.voiceAnswer': {
+      // What the device a voice chat runs on answers the thread's voice tools; only the one that was asked is taken.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'askId', 'values'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const values = voiceValuesOf(p.values)
+      if (!values || !isVoiceAskId(p.askId)) throw new DomainRpcError('invalid_params', 'values are the voice chat settings of the device')
+      return { taken: ctx.mms.orchestrator.voiceAsks.answer({ threadId }, p.askId, values, sentFromOf(ctx)?.node) }
+    }
     case 'threads.pin': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3636,16 +3670,31 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return image
     }
     case 'thread.attachedFile': {
-      // A file the thread's attachment folder keeps (pasted into its composer here, or sent with a message from another
-      // device), in pages, for another device's chips: only a file directly in that folder (`threadFiles.ts`).
+      // A file kept with the thread (attached in its composer here, or sent with a message from another device), in
+      // pages, for another device's chips: only a file directly in the thread's own folder of files (`threadFiles.ts`).
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'path', 'offset'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const path = asString(p.path, 'path', 4096)
       const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REMOTE_BOT_FILE_BYTES }) ?? 0
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      // Kept in `<temp>` (pasted here, or sent as `files`) or in the thread's own folder (sent raw, `sentFiles`).
-      return await readThreadFilePage(threadId, path, offset, [threadAttachmentsRoot(), sentThreadFilesRoot(ctx.mms.threads.getThreadDir(threadId))])
+      return await readThreadFilePage(threadId, ctx.mms.threads.getThreadDir(threadId), path, offset)
+    }
+    case 'thread.keepFile': {
+      // A file a person attached in a window here, before its message is sent: the message names the copy kept with the
+      // thread (`keepAttachedFile`). The only way a path becomes a copy, and only for such a window: another device, the
+      // CLI and agents may write any path in a message, and none of them ever makes Mousse read it.
+      if (!fromLocalWindow(ctx)) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer attaches a file by its path')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'path'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const path = asString(p.path, 'path', 4096)
+      if (!isAbsolute(path) || path.includes('\0')) throw new DomainRpcError('invalid_params', 'path must be absolute')
+      const thread = ctx.mms.threads.getThread(threadId)
+      if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // A chat without a project has no folder of its own (its Files panel shows the home folder).
+      const workspace = thread.projectId ? await localFilesRoot(ctx, { threadId }) : undefined
+      return { path: await keepAttachedFile({ threadId, threadDir: ctx.mms.threads.getThreadDir(threadId), path, workspace }) }
     }
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a
@@ -3701,7 +3750,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'thread.handedFile': {
       // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id,
-      // never by a path the caller names, and read only while its path still leads to that file (`handedFiles/read.ts`).
+      // never by a path the caller names, and read where it was handed or from the thread's copy (`handedFiles/read.ts`).
       // The reply is read again once the piece is read, so a thread deleted or cleared meanwhile hands nothing over.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId', 'fileId', 'offset', 'length'])
@@ -3717,21 +3766,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       // Another computer reads only through its guard, and only a record that kept where its path leads.
       const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
-      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), offset, length, guard))
+      const piece = await fileCall(ctx, async () => readHandedFilePiece(await handed(), ctx.mms.threads.getThreadDir(threadId), offset, length, guard))
       await handed()
       return piece
     }
     case 'thread.handedFileStates': {
-      // What each file a reply hands is now (as handed, changed since, or no longer there), for its chips: one call per
-      // reply, by the stored records only.
+      // Whether each file a reply hands can be opened, and for a window here where, for its chips: one call per reply, by
+      // the stored records only.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'messageId'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const messageId = asString(p.messageId, 'messageId', 256)
       const files = handedFilesOf((await replyOf(ctx, threadId, messageId))?.handedFiles)
-      // Another computer is told a file in a place it may never read is unavailable, not whether it is there or changed.
+      // Another computer is told a file in a place it may never read is unavailable, not whether it is there.
       const guard = ctx.connection?.bridgeCaller ? guardFor(ctx) : undefined
-      return { files: await Promise.all(files.map(async (file) => ({ id: file.id, state: await handedFileState(file, guard) }))) }
+      return { files: await Promise.all(files.map((file) => handedFileNow(file, ctx.mms.threads.getThreadDir(threadId), guard))) }
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}
@@ -5539,7 +5588,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(p.allowCleartext === true ? { allowCleartext: true } : {}),
         ...(p.hosted === true ? { hosted: true } : {})
       })
-      if (result.ok) ctx.mms.providerAuth.localChanged()
+      if (result.ok) {
+        await harnessGateway(ctx).instances.addInstance({ driver: 'pi', config: { provider: result.providerId } })
+        ctx.mms.providerAuth.localChanged()
+      }
       return result
     }
     case 'providers.local.setModel': {
@@ -5565,6 +5617,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { driver, config } = asAddInstanceInput(params)
       return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
     }
+    case 'providers.instances.computerSignIns':
+      return { state: await harnessGateway(ctx).instances.computerSignIns(asAddInstanceInput(params).driver) }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
@@ -5622,10 +5676,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
       const method = asOptionalString(p.method, 64)
-      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. Read
-      // from the connection, never from the call.
+      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. With
+      // `mousse-cli` they may be too (over SSH). Read from the connection, never from the call.
       const instances = harnessGateway(ctx).instances
-      const operation = ctx.connection?.clientType === 'bridge' ? await instances.signIn(instanceId, method, { remote: true }) : await instances.signIn(instanceId, method)
+      const { clientType, lifetime } = ctx.connection ?? {}
+      const operation = await (clientType === 'bridge' ? instances.signIn(instanceId, method, { remote: true })
+        : clientType === 'cli' && lifetime ? instances.signIn(instanceId, method, { terminal: lifetime })
+        : instances.signIn(instanceId, method))
       return { operation }
     }
     case 'providers.instances.respondSignIn': {
@@ -6295,7 +6352,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const name = guard.contained ? asString(p.path, 'path', 4096) : path
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
         await guard.prepare?.(folder, name, 'write').catch(() => undefined)
-        const saved = await ctx.mms.fileService.saveFile(folder, name, content, revision, guard)
+        const saved = await saveHandedFile(ctx, asOptionalString(p.threadId, 256), resolve(folder, name), () => ctx.mms.fileService.saveFile(folder, name, content, revision, guard))
         ctx.mms.lineEditStats.record('manual', saved.lineEdits)
         return { path, revision: saved.revision }
       })
@@ -7069,6 +7126,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!connectionIsLocal(ctx.connection) || ctx.connection?.clientType !== 'gui') throw new DomainRpcError('forbidden', 'Only a window on this computer reads its browser sessions')
       rejectUnknownKeys(isObject(params) ? params : {}, [])
       return { partitions: ctx.mms.browserPartitions() }
+    }
+    // The files kept with archived threads: what can be removed, and removing it.
+    case 'storage.archivedFiles':
+      assertStorageGui(ctx)
+      return archivedFiles(ctx.mms.threads)
+    case 'storage.removeArchivedFiles': {
+      assertStorageGui(ctx)
+      const resume = await ctx.mms.storageUsage.pause()
+      try {
+        return await removeArchivedFiles(ctx.mms.threads)
+      } finally {
+        resume()
+        ctx.mms.storageUsage.rescanSoon()
+      }
     }
     // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.

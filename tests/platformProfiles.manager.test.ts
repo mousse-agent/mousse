@@ -24,10 +24,10 @@ afterEach(() => {
 })
 
 describe('ProfileManager registry', () => {
-  it('creates isolated A/B identities with revision-checked metadata and a shared provider root', () => {
+  it('creates isolated A/B identities with revision-checked metadata and a key file of their own', () => {
     const previousHome = process.env.MOUSSE_HOME
     const home = tempHome()
-    writeFileSync(join(home, 'auth.json'), '{"openai":{"type":"api_key","key":"shared-key"}}')
+    writeFileSync(join(home, 'auth.json'), '{"openai":{"type":"api_key","key":"old-key"}}')
     const manager = ProfileManager.open(createInstallationPaths(home))
     const original = manager.initializeFresh({ displayName: 'Default' })
     const alice = manager.create({ displayName: 'Alice', slug: 'alice', color: '#4f46e5' })
@@ -43,8 +43,9 @@ describe('ProfileManager registry', () => {
     expect(aliceRuntime.binding.epoch).toBe(1)
     expect(bobRuntime.binding.epoch).toBe(2)
     expect(aliceRuntime.paths.root).not.toBe(bobRuntime.paths.root)
-    expect(aliceRuntime.installation.authJson).toBe(bobRuntime.installation.authJson)
-    expect(readFileSync(aliceRuntime.installation.authJson, 'utf8')).toContain('shared-key')
+    expect(aliceRuntime.paths.authJson).not.toBe(bobRuntime.paths.authJson)
+    // A new profile gets no key of another's.
+    expect(existsSync(aliceRuntime.paths.authJson)).toBe(false)
     expect(existsSync(join(aliceRuntime.paths.root, 'profile.json'))).toBe(true)
     expect(existsSync(aliceRuntime.paths.mcpOAuthDir)).toBe(true)
     expect(existsSync(aliceRuntime.paths.agentConfigsDir)).toBe(true)

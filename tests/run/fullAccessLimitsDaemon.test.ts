@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { jobPermissionRequest } from '../../src/mms/scheduled/jobPermission'
@@ -73,7 +73,7 @@ describe('Claude Code\'s own check in a thread set to Full access', () => {
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
     stops.push(() => service.stop())
-    const instances = new ProviderInstanceService()
+    const instances = withBuiltInAgents()
     instances.setEntry('claude', { driver: 'claude', enabled: true, config: { binaryPath: binary } })
     // A parent on another agent, which starts a subagent on Claude Code.
     const started: { childThreadId?: string; childRunId?: string } = {}

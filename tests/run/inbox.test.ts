@@ -23,6 +23,18 @@ describe('Inbox (SPEC §14.1)', () => {
     expect(() => f!.engine.inbox.markDelivered(['missing'])).toThrow('Unknown inbox row')
   })
 
+  it('finds the open questions of subagents without reading every row', () => {
+    f = delegationFixture()
+    const { db } = f.engine.store
+    const statement = db.statement.bind(db)
+    let sql = ''
+    db.statement = (query) => { sql = query; return statement(query) }
+    f.engine.inbox.listOpenChildQuestions()
+    db.statement = statement
+    const plan = db.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((row) => String(row.detail))
+    expect(plan.filter((step) => step.startsWith('SCAN') && !step.includes('COVERING INDEX'))).toEqual([])
+  })
+
   describe('a paused thread (SPEC §14.3)', () => {
     /** A parent whose subagent finished, with the wake run rule 4 made for it: its row is delivered by the wake's `turn.start`. */
     const wakeOfFinishedChild = async (fixture: DelegationFixture) => {

@@ -26,7 +26,7 @@ export interface RemoteBotChatListener {
   row?(bot: BotFeedRow): void
   /** The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`), unchecked. */
   usage?(usage: unknown): void
-  /** Its live chip or its reply as it is written (`bots.activity`, `bots.reply`): shown, never kept. */
+  /** Its live chip or its reply as it is written (`bots.activity`, `bots.reply`), what the bot's voice tool asks this computer (`voice.ask`), or that its open secret cards changed (`secrets.requests.changed`): never kept. */
   delta?(type: string, data: unknown): void
   /** Where the chat stands. `refused`: this computer lost the bot, or its computer does not show it the chat. */
   state?(state: LiveState): void
@@ -159,7 +159,8 @@ export class RemoteBotChats {
     } else if (type === 'bots.activity') {
       if (!data.chip) chat.writing.clear()
       this.each(chat, (listener) => listener.delta?.(type, data))
-    } else if (type === 'bots.reply' && isReply(data)) {
+    } else if (type === 'voice.ask' || type === 'secrets.requests.changed') this.each(chat, (listener) => listener.delta?.(type, data))
+    else if (type === 'bots.reply' && isReply(data)) {
       const turn = data.botMessageActivationId ?? ''
       if (data.text) chat.writing.set(turn, { ...data, added: false })
       else if (data.added) chat.writing.delete(turn)

@@ -422,6 +422,11 @@ export type ThreadItem =
       agentsStates?: Record<string, { status?: string; message?: string | null }>
     }
   | { type: 'subAgentActivity'; id: string; kind: string; agentThreadId: string; model?: string | null }
+  /**
+   * Codex compacts the thread inside a turn, before the turn's message or between its steps: `item/started`, then
+   * `item/completed` once the summary replaced the history. A failed one gets no completion (Codex 0.180).
+   */
+  | { type: 'contextCompaction'; id: string }
   | { type: string; id: string }
 
 export interface TokenUsageBreakdown {

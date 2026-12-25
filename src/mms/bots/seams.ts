@@ -195,8 +195,8 @@ export interface BotToolHost {
      * `question_answer`: a chat turn the owner's own message started passes on to work the answer they gave in the chat
      * to the question it waits on; `title` is the work's.
      */
-    relay(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; replayed?: true } | { ok: false; text: string }
-    /** Whether `questionId` is a question this bot's work asked its owner, in any state (`request_answer`'s kind). */
+    relay(botId: string, activationId: string, questionId: string, answer: string, requestKey?: string): { ok: true; title: string; chat?: true; replayed?: true } | { ok: false; text: string }
+    /** Whether `questionId` is a question this bot asked its owner itself (its work or its chat, not one it showed for a thread), in any state (`request_answer`'s kind). */
     asked?(botId: string, questionId: string): boolean
   }
   /** Why turn `activationId` may not save these changes of settings now, in words for the bot: they wait for the owner. */
@@ -321,6 +321,11 @@ export interface BotToolHost {
     /** All of one command's kept output, while it runs and for a while after it ended (`watch_list` with its id). */
     output?(botId: string, watcherId: string): import('./watchers').WatcherOutput | undefined
   }
+  /**
+   * Chat turn `activationId` was given, over a tool, how a background command or a thread's run ended: it answers that, so
+   * no turn of its own starts for the same end (`BotEngine.resultRead`). Absent: nothing keeps track.
+   */
+  resultRead?(botId: string, activationId: string, result: { watcherId: string } | { runId: string }): void
 }
 
 /**
@@ -420,6 +425,11 @@ export interface BotContextProvider {
    * compacted the conversation (its own pack holds only what was new).
    */
   chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
+  /**
+   * The runtime opened a new conversation in place of the one the turn was to go on in: the whole pack, now the turn's
+   * own (a continuation sends it again), and the running epoch goes on from it.
+   */
+  chatReplaced?(input: Omit<BotChatContextInput, 'start' | 'keep'>): BotChatContext
   /**
    * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
    * cleared context (`/clear`, a runtime compaction).

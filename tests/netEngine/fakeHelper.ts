@@ -967,6 +967,11 @@ export class FakeHelper {
   refuse(op: string, error: string, reason = 'refused by the test'): void {
     this.refusals.set(op, { error, reason })
   }
+  /** Ops whose next request is done and still answered `store_failed`: its save failed after the change was in place. */
+  private readonly unsaved = new Set<string>()
+  failSave(op: string): void {
+    this.unsaved.add(op)
+  }
   /** What it answers to an op it knows nothing of by itself (the account's), from a test. */
   private readonly answers = new Map<string, () => Record<string, unknown>>()
   answer(op: string, by: () => Record<string, unknown>): void {
@@ -1698,10 +1703,11 @@ export class FakeHelper {
 
   private request(message: Record<string, any>): void {
     const re = message.id
-    const reply = (fields: Record<string, unknown> = {}) => this.send(jsonFrame({ re, ...fields }))
+    const op = String(message.op)
+    const reply = (fields: Record<string, unknown> = {}) =>
+      this.send(jsonFrame({ re, ...(this.unsaved.delete(op) ? { error: 'store_failed', reason: 'disk' } : fields) }))
     this.requests.push(message)
     try {
-      const op = String(message.op)
       const refusal = this.refusals.get(op)
       if (refusal) {
         this.refusals.delete(op)

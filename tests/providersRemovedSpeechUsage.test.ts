@@ -1,7 +1,6 @@
 /**
- * PR 5a-1: pi-ai keys are shared by the profiles, so speech and usage go through one per-profile
- * `providerAccess`. A provider removed from a profile is refused there before any request with the
- * shared key; another profile that still has it keeps using it.
+ * PR 5a-1: speech and usage go through the profile's `providerAccess`. A provider removed from the
+ * profile is refused there before any request, whatever key is still found for it.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,9 +34,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-/** A profile's access over the shared credentials, with `removed` tombstoned in its instance map. */
+/** A profile's access over its credentials, with `removed` tombstoned in its instance map. */
 function profileAccess(removed: string[]): { access: ProviderAccess; instances: ProviderInstanceService } {
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: {}, seedVersion: 1, removed }), write: () => {} }, providerAuth: auth })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: {}, removed }), write: () => {} }, providerAuth: auth })
   return { access: createProviderAccess(auth, instances), instances }
 }
 
@@ -67,7 +66,7 @@ describe('speech and usage on a provider removed from the profile', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('another profile without the tombstone still uses the shared key', async () => {
+  it('a profile without the tombstone uses its key', async () => {
     const { access } = profileAccess([])
     const speech = await access.synthesizeSpeech({ providerId: 'openai', modelId: 'gpt-4o-mini-tts', text: 'Hi' })
     expect(speech.audio.byteLength).toBe(3)

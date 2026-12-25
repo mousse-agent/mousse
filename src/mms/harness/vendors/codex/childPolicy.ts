@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxSystemLine, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
+import { LINUX_RESOLVER_FOLDERS } from '../../../bots/sandbox/mousseRunner'
 import type { CliLaunch } from '../../cliConfig'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
@@ -96,7 +97,7 @@ export interface CodexBotMachine {
   /** The folder of the Codex package that runs the turn (`codexPackageOf`). */
   codexPackage?: string
   platform?: NodeJS.Platform
-  /** Whether a folder exists (default `existsSync`): the program folders are read only where they are. */
+  /** Whether a folder exists (default `existsSync`): the program and resolver folders are read only where they are. */
   exists?: (path: string) => boolean
 }
 
@@ -127,17 +128,19 @@ export const CODEX_MACOS_DENIED: readonly string[] = ['/private/tmp', '/private/
 export const CODEX_MACOS_PROGRAM_FOLDERS: readonly string[] = ['/opt/homebrew', '/usr/local']
 
 /**
- * A bot's Codex commands from its authority: none without `shell`, or while its sandbox is unavailable (or not given);
+ * A bot's Codex commands from its authority: none without `shell`, while its sandbox is unavailable (or not given), or
+ * while Mousse's runner runs them (`command_run`: a network Codex can't give, or the owner's command rules);
  * with the sandbox off, open; held, writable are its files folder and its scratch folder (`BotAuthority.workspace`)
  * and the folders it may change, and nothing else. On Linux and macOS, under `CODEX_BOT_PROFILE`, reading is held to
- * those and the system's own programs (on macOS also Homebrew's, `CODEX_MACOS_PROGRAM_FOLDERS`), and the rest of the
- * disk is denied (`CODEX_BOT_DENIED`). On Windows the resolver makes the sandbox unavailable (`unsandboxed_retry`).
+ * those and the system's own programs (on macOS also Homebrew's, `CODEX_MACOS_PROGRAM_FOLDERS`; on Linux with Direct,
+ * where names are looked up, `LINUX_RESOLVER_FOLDERS`), and the rest of the disk is denied (`CODEX_BOT_DENIED`). On
+ * Windows the resolver makes the sandbox unavailable (`unsandboxed_retry`).
  */
 export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'workspace'>> & { sandbox?: { policy: BotSandboxPolicy } }, machine: CodexBotMachine = {}): CodexBotSandbox {
   const { codexPackage, platform = process.platform, exists = existsSync } = machine
   const policy = bot.sandbox?.policy
   const workspace = bot.workspace
-  if (bot.tools?.has('shell') !== true || !policy || policy.kind === 'unavailable') return { commands: 'off', ...(policy ? { revision: policy.revision } : {}) }
+  if (bot.tools?.has('shell') !== true || !policy || policy.kind === 'unavailable' || (policy.kind === 'held' && policy.runner)) return { commands: 'off', ...(policy ? { revision: policy.revision } : {}) }
   if (policy.kind === 'open') return { commands: 'open', revision: policy.revision }
   if (!workspace) return { commands: 'off', revision: policy.revision }
   const network = policy.network.kind === 'direct'
@@ -145,8 +148,9 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   const writeRoots = workspace.writeRoots ?? (workspace.access === 'write' ? workspace.roots : [])
   const writableRoots = [...new Set([...writeRoots, ...mine])]
   if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
-  const programs = platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => exists(folder)) : []
-  const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : []), ...programs])]
+  // On Linux `/etc/resolv.conf` often leads to a folder `:minimal` doesn't read: without it Direct can look up no name.
+  const system = platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS : network ? LINUX_RESOLVER_FOLDERS : []
+  const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : []), ...system.filter((folder) => exists(folder))])]
   return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [...CODEX_BOT_DENIED, ...(platform === 'darwin' ? CODEX_MACOS_DENIED : [])] } }
 }
 

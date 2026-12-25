@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { isAbsolute, join } from 'node:path'
 import type { RpcCommand } from '@earendil-works/pi-coding-agent'
 import { compareVersions } from '../driver'
+import { EFFORT_LEVELS } from '../../../shared/modelVariants'
 import type { CredentialKind } from '../../../shared/harness/status'
 import { HOME_VARIABLES, INHERITED_CREDENTIALS, lockedEnv, type InstanceEnv } from '../env'
 import { spawnHarness } from '../spawn'
@@ -18,6 +19,11 @@ import { PiRpcClient, type PiRpcHandlers } from './rpcClient'
 export const PI_MIN_NODE_VERSION = '22.19.0'
 
 export type PiThinkingLevel = Extract<RpcCommand, { type: 'set_thinking_level' }>['level']
+
+/** Pi's thinking level for a Mousse effort (a local model's On is `medium`; none or unknown is `off`); Pi runs the nearest one the model offers. */
+export function piThinkingLevel(effort: string | undefined): PiThinkingLevel {
+  return (effort === 'on' ? 'medium' : EFFORT_LEVELS.find((level) => level === effort) ?? 'off')
+}
 
 /** Where `scripts/build-pi-runtime.mjs` puts the runtime. */
 export interface PiRuntimePaths {
@@ -65,7 +71,7 @@ export interface PiLaunchInput {
    * drops. The provider key arrives through the private catalogue bridge.
    */
   locked?: PiLockedLaunch
-  /** Where the instance's own provider key is read from: Mousse's environment unless a test passes one. */
+  /** Where the instance's own provider key is read from: Mousse's environment when absent. */
   ambient?: NodeJS.ProcessEnv
   /** The host process (test seam): its executable and versions. */
   host?: { execPath: string; versions: Partial<NodeJS.ProcessVersions> }

@@ -1,10 +1,7 @@
 import type { LocalModelState } from '../../shared/localModels'
 import {
-  PHONE_SPEECH_AUDIO_MIME,
-  PHONE_SPEECH_MAX_RECORDING_BYTES,
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_METHODS,
-  PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
   type NamedSpeechModel,
   type PhoneSpeechAudioPart,
   type PhoneSpeechChoice,
@@ -13,12 +10,12 @@ import {
   type PhoneSpeechKind,
   type PhoneSpeechMethod,
   type PhoneSpeechOptions,
-  type PhoneSpeechPartial,
   type PhoneSpeechRefusal,
   type PhoneSpeechSelection,
   type SpeechConfigureParams,
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
+import { RecordingSender, type SentWords } from '../../shared/recordingSender'
 import { creditHeard, trackAudioElementCues, type SpeakOptions } from '../readAloud/playback'
 import { projectSpansAcrossParts, type SpeechHighlightSpan, type SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
@@ -195,69 +192,44 @@ export async function deleteRemoteSpeechModel(
 // Remote STT (Dictation)
 // ---------------------------------------------------------------------------------------------
 
-/** Raw byte chunk size whose base64 encoding equals `PHONE_SPEECH_UPLOAD_CHUNK_CHARS` (multiple of 3 bytes). */
-const RAW_UPLOAD_CHUNK_BYTES = Math.floor((PHONE_SPEECH_UPLOAD_CHUNK_CHARS * 3) / 4 / 3) * 3
-
-/** Ensures the MIME type sent to `speech.transcribe` matches `PHONE_SPEECH_AUDIO_MIME`. */
-export function normalizeRemoteAudioMime(mimeType: string | undefined): string {
-  const trimmed = (mimeType ?? '').trim()
-  if (trimmed && PHONE_SPEECH_AUDIO_MIME.test(trimmed)) return trimmed
-  const base = trimmed.split(';')[0]?.trim()
-  if (base && PHONE_SPEECH_AUDIO_MIME.test(base)) return base
-  return 'audio/webm'
+/** Gets the dictation model `node` runs for this computer ready. */
+export function warmRemoteDictation(node: string): void {
+  const model = modelAskedOf(node, 'dictation')?.model
+  void remoteSpeechCall(node, PHONE_SPEECH_METHODS.warm, { kind: 'dictation', ...(model ? { model } : {}) }).catch(() => undefined)
 }
 
+const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code)
+
+/** Codes of a call that did not get through, or whose answer was lost: that computer's link, or this one's own service. */
+const LINK_BROKE: ReadonlySet<string> = new Set([
+  'computer_offline', 'computer_connecting', 'rate_limited', 'deadline_exceeded', 'service_reconnecting', 'service_connection_lost', 'service_timeout'
+])
+
 /**
- * Uploads a recording in Net-frame-sized chunks and transcribes it on `node`, with `model` or else the one this
- * computer asks it for. The first piece names the model too, so `node` starts with it while the rest arrives.
+ * Sends a recording to `node` while it is made: the words so far come back as `onWords`, and `finish` gives the text.
+ * It runs with `model`, or else the one this computer asks `node` for.
  */
-export async function transcribeOnRemoteComputer(
+export function sendRecording(
   node: string,
-  recording: Blob,
-  options: { onPartial?: (text: string) => void; signal?: AbortSignal; model?: PhoneSpeechChoice } = {}
-): Promise<string> {
-  options.signal?.throwIfAborted()
-  const bytes = new Uint8Array(await recording.arrayBuffer())
-  if (bytes.byteLength === 0) return ''
-  if (bytes.byteLength > PHONE_SPEECH_MAX_RECORDING_BYTES) {
-    throw new Error('The recording is too long to transcribe remotely. Record a shorter message.')
-  }
-  const upload = nextRequestId('rec')
-  const asked = options.model ? undefined : modelAskedOf(node, 'dictation')
-  let model = options.model ?? asked?.model
-  const parts = Math.ceil(bytes.byteLength / RAW_UPLOAD_CHUNK_BYTES)
-  for (let index = 0; index < parts; index += 1) {
-    options.signal?.throwIfAborted()
-    const slice = bytes.subarray(index * RAW_UPLOAD_CHUNK_BYTES, (index + 1) * RAW_UPLOAD_CHUNK_BYTES)
-    const send = (params: Record<string, unknown>) =>
-      remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.upload, params, { signal: options.signal })
-    const piece = { upload, index, data: bytesToBase64(slice), ...(model && index === 0 ? { model } : {}) }
-    const uploadResult = await send(piece).catch(async (error: unknown) => {
-      const fewer = options.signal?.aborted ? null : await forOlderComputer(piece, error, () => fetchRemoteSpeechOptions(node, 'dictation', options.signal))
-      if (!fewer) throw error
-      model = undefined
-      return send(fewer)
-    })
-    unwrapSpeechAnswer<{ ok: true; bytes: number }>(uploadResult, 'Could not upload the recording.')
-  }
-  const mimeType = normalizeRemoteAudioMime(recording.type)
-  const answer = await remoteSpeechCall<unknown>(
-    node,
-    PHONE_SPEECH_METHODS.transcribe,
-    { upload, parts, mimeType, ...(model ? { model } : {}) },
-    {
-      signal: options.signal,
-      onProgress: (data) => {
-        const partial = data as Partial<PhoneSpeechPartial> | null
-        if (partial?.type === 'partial' && typeof partial.text === 'string') options.onPartial?.(partial.text)
+  { mimeType, model }: { mimeType: string; model?: PhoneSpeechChoice },
+  onWords: (words: SentWords) => void
+): RecordingSender {
+  const asked = model ? undefined : modelAskedOf(node, 'dictation')
+  const named = model ?? asked?.model
+  return new RecordingSender({
+    call: async (method, params, options) => {
+      try {
+        return unwrapSpeechAnswer(await remoteSpeechCall<unknown>(node, method, params, options), 'Dictation failed on the remote computer.')
+      } catch (error) {
+        // `bad_request` is that computer, `invalid_params` this one's own service, while it runs an older version.
+        if (['bad_request', 'invalid_params'].includes(codeOf(error)))
+          throw new RemoteSpeechError('invalid', 'Dictation on another computer needs the same version of Mousse on both. Update and restart Mousse on both computers.')
+        throw withName(error, asked?.label)
       }
-    }
-  )
-  try {
-    return unwrapSpeechAnswer<{ ok: true; text: string }>(answer, 'Dictation failed on the remote computer.').text
-  } catch (error) {
-    throw withName(error, asked?.label)
-  }
+    },
+    linkBroke: (error) => LINK_BROKE.has(codeOf(error)),
+    encode: bytesToBase64
+  }, { mimeType, ...(named ? { model: named } : {}) }, onWords)
 }
 
 // ---------------------------------------------------------------------------------------------

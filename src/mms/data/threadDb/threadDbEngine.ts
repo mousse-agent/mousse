@@ -25,8 +25,7 @@ export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
 /**
  * Format 2 whose large payloads may be compressed (`payloadCodec.ts`). Only `convertPayloads` makes one.
- * Not 3: `docs/plans/binary-attachments.md` reserves that for rows whose blobs this build would not know to keep, so a
- * format-3 database is refused here.
+ * Not 3: that was planned for rows with other blobs and never written, so a format-3 database is refused here.
  */
 export const THREAD_DB_FORMAT_COMPRESSED = 4
 /** Rows are spaced this far apart, so a message inserted between two others rarely moves anything. */
@@ -122,7 +121,8 @@ export class ThreadDbError extends Error {
 /** How long a statement waits for a lock another connection holds. */
 const LOCK_WAIT_MS = 5_000
 
-interface Connection { db: DatabaseSync; ino: number; format: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
+/** `ino` is a bigint: Windows file numbers do not fit a double, and two neighbours there round to the same one. */
+interface Connection { db: DatabaseSync; ino: bigint; format: number; statements: Map<string, StatementSync>; timer?: ReturnType<typeof setTimeout> }
 
 /** Flushes a file. Opened for writing: Windows flushes only a handle that may write. */
 function fsyncFile(path: string): void {
@@ -273,7 +273,7 @@ export class ThreadDbEngine {
     const path = this.path(dir)
     let stat
     try {
-      stat = statSync(path)
+      stat = statSync(path, { bigint: true })
     } catch {
       this.close(dir)
       throw new ThreadDbError('missing', `No thread database at ${path}`)
@@ -370,7 +370,7 @@ export class ThreadDbEngine {
    * there, or none. The file is checked once it is open and before the first statement, so SQLite has not looked at a
    * WAL yet and closing a wrong one leaves it as it was.
    */
-  checkpoint(dir: string, ino: number, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
+  checkpoint(dir: string, ino: bigint, abandoned?: () => boolean): { busy: number; log: number; checkpointed: number; vacuumed: boolean } | { skipped: true } {
     const path = this.path(dir)
     let db: DatabaseSync
     try {
@@ -381,7 +381,7 @@ export class ThreadDbEngine {
     }
     this.options.onOpenCount?.(this.connections.size + 1)
     try {
-      if (abandoned?.() || statSync(path, { throwIfNoEntry: false })?.ino !== ino) return { skipped: true }
+      if (abandoned?.() || statSync(path, { bigint: true, throwIfNoEntry: false })?.ino !== ino) return { skipped: true }
       db.exec(`PRAGMA busy_timeout=${LOCK_WAIT_MS}; PRAGMA synchronous=FULL;`)
       const { busy, log, checkpointed } = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() as { busy: number; log: number; checkpointed: number }
       let vacuumed = false

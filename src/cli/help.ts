@@ -34,12 +34,12 @@ Global options:
   --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
-                              (shared by every profile on this device). Add one with config providers
+                              (of this profile only). Add one with config providers
   -c, --continue              Continue the most recent thread session
   --session <id>              Use a specific thread/session id. A thread on another of your
                               computers is named <computer id>:<thread id>
   --home <dir>                MOUSSE_HOME directory (default: ~/.mousse)
-  --profile <id|slug>         Bind this invocation to a profile (providers stay shared)
+  --profile <id|slug>         Bind this invocation to a profile, with its own providers and keys
   -v, --version               Show version (with --json, also contract versions)
   -h, --help                  Show help
 
@@ -222,6 +222,19 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config get <dotted.path>
   mousse-cli config set <dotted.path> <json-value>
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
+  mousse-cli config providers add <provider> [--this-computer] [--method <id>]
+  mousse-cli config providers sign-in <provider> [--method <id>]
+  mousse-cli config providers sign-out <provider>
+
+Providers belong to one profile: name it with --profile (default: the default profile).
+  add claude                  Give the profile a Claude Code sign-in of its own, and sign in.
+                              Also codex, antigravity, cursor, or a model provider such as openrouter
+  add claude --this-computer  Use the sign-in Claude Code has on this computer. If it has none,
+                              this signs the computer in. Also codex, antigravity, opencode
+  sign-out claude             Sign out in this profile only. This computer's sign-in stays
+
+A sign-in shows its link or code here and takes the answer here, so it works over SSH
+(with ssh -t). Ctrl+C cancels it.
 `
 
 export const DIAGNOSTICS_HELP = `The service samples memory only while the profiler is on (Settings > Labs).

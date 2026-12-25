@@ -3,6 +3,8 @@
  * handed them, never words the window has to read a path out of. Browser-safe.
  */
 
+import { MAX_STAGED_FILE_BYTES } from './attachedFilesMarker'
+
 /** The largest handed file a window of another computer previews; a larger one it only saves (Save as…). */
 export const HANDED_FILE_PREVIEW_BYTES = 25 * 1024 * 1024
 /**
@@ -23,7 +25,7 @@ export interface HandedFile {
   /** The full path on the computer that ran the turn. */
   path: string
   size: number
-  /** With `size`, what tells a later read that the file changed. */
+  /** With `size`, what tells a later read that the file changed, and so to read the kept copy. */
   modifiedAt: string
   type: HandedFileType
   caption?: string
@@ -32,14 +34,39 @@ export interface HandedFile {
    * (a link put in its place, or in place of a folder on the way). Absent on records written before it was kept.
    */
   realPath?: string
+  /**
+   * The copy kept with the thread, as `<hash>/<name>` in its `SHOWN_FILES_FOLDER`. Absent when none was kept: a file in a
+   * folder of sign-ins and keys, one over `MAX_STAGED_FILE_BYTES`, or no room on the disk.
+   */
+  kept?: string
+  /** The person's own last save of the file at `path`, through Mousse: read there while it is that version. */
+  edited?: { size: number; modifiedAt: string }
 }
 
+/** Where in a thread's own folder the copies of files its agent handed over are, one folder per content. */
+export const SHOWN_FILES_FOLDER = 'shown-files'
+const KEPT = /^[0-9a-f]{8}\/(?!\.{1,2}$)[^\\/\0]+$/
+/** Whether `path` is such a copy: it is shown, never edited, so it stays as it was handed over. */
+export const isShownFilePath = (path: string): boolean => /[\\/]shown-files[\\/][0-9a-f]{8}[\\/][^\\/]+$/.test(path)
+
+/** What is said of a handed file that is gone: with why, when it was too large for a copy. */
+export const handedFileGoneText = (gone: string, size = 0): string => (size > MAX_STAGED_FILE_BYTES ? `${gone} It was too large to keep.` : gone)
+
 /**
- * What a handed file is now, against its record: `ready` as handed, `changed` since (another size or write time, still
- * opened), `gone` (deleted, its worktree removed, or its path now leading to another file; never opened), or, to another
- * computer, `unavailable` (in a place that computer may never read, such as a credentials folder, whatever is there).
+ * What a handed file is now, against its record: `ready` to open (where it was while unchanged, else the kept copy, else
+ * as it is now), `gone` (none of these: deleted, its worktree removed, or its path now leading to another file), or, to
+ * another computer, `unavailable` (in a place that computer may never read, such as a credentials folder, whatever is there).
  */
-export type HandedFileState = 'ready' | 'changed' | 'gone' | 'unavailable'
+export type HandedFileState = 'ready' | 'gone' | 'unavailable'
+
+/** A handed file as `thread.handedFileStates` answers it. `path`, for a window of the thread's own computer: what to open. */
+export interface HandedFileNow {
+  id: string
+  state: HandedFileState
+  path?: string
+  /** With `gone`: its copy was removed to free space (`archivedFiles.ts`). */
+  removed?: true
+}
 
 /** Files one reply holds. */
 export const MAX_HANDED_FILES = 10
@@ -84,11 +111,14 @@ function asHandedFile(value: unknown): HandedFile | undefined {
   const file = value as Record<string, unknown>
   if (typeof file.id !== 'string' || typeof file.name !== 'string' || !file.name || typeof file.path !== 'string' || !file.path) return undefined
   if (typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size < 0 || typeof file.modifiedAt !== 'string') return undefined
+  const edited = file.edited as HandedFile['edited'] | null
   const type = TYPES.includes(file.type as HandedFileType) ? (file.type as HandedFileType) : 'other'
   return {
     id: file.id, name: file.name, path: file.path, size: file.size, modifiedAt: file.modifiedAt, type,
     ...(typeof file.caption === 'string' && file.caption ? { caption: file.caption } : {}),
-    ...(typeof file.realPath === 'string' && file.realPath ? { realPath: file.realPath } : {})
+    ...(typeof file.realPath === 'string' && file.realPath ? { realPath: file.realPath } : {}),
+    ...(typeof file.kept === 'string' && KEPT.test(file.kept) ? { kept: file.kept } : {}),
+    ...(typeof edited?.size === 'number' && typeof edited.modifiedAt === 'string' ? { edited: { size: edited.size, modifiedAt: edited.modifiedAt } } : {})
   }
 }
 

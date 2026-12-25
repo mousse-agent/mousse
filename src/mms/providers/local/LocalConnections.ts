@@ -1,31 +1,31 @@
 import { readFileSync } from 'node:fs'
-import type { Api, Context, Model, MutableModels, Provider, ProviderStreams } from '@earendil-works/pi-ai'
+import type { Api, Context, Model, MutableModels, Provider } from '@earendil-works/pi-ai'
 import { createProvider } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat'
 import {
-  LOCAL_PLANNING_WINDOW,
   LOCAL_RUNTIME_LABELS,
   localEffectiveWindow,
   type LocalCheckToolsResult,
   type LocalConnectInput,
   type LocalConnectResult,
   type LocalModelFacts,
+  type LocalReasoning,
   type LocalModelView,
   type LocalRuntimeKind,
   type LocalServerRow
 } from '../../../shared/localServers'
+import { EFFORT_LEVELS } from '../../../shared/modelVariants'
 import { UNSAID_VOICE_ABILITY, savedVoiceAbility, speaks, voiceAbilityByName, type VoiceAbility, type VoiceName } from '../../../shared/voiceModels'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
 import { voiceNames } from '../voice/saidVoiceAbility'
 import { detectLocalServers, type DetectOptions } from './detect'
-import { isLoopbackHost, pinnedFetch, type LocalFetch, type LocalPin } from './http'
+import { isLoopbackHost, pinnedStreams, plainReplyCap, type LocalFetch, type LocalPin } from './http'
 import { identifyServer, readResidency, readServer, readServerVoices, type IdentifyOutcome, type LocalModelRead, type ReadOptions } from './servers'
 
 /**
- * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside `auth.json` so every
- * profile of this installation sees the same servers, as with keys. A server's own key is in the credential store
- * under the connection's id; a keyless server has none, and pi-ai gets {@link LOCAL_PLACEHOLDER_KEY} in memory only
+ * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside the profile's `auth.json`.
+ * Another profile connects a server for itself. A server's own key is in the credential store under the connection's id; a keyless server has none, and pi-ai gets {@link LOCAL_PLACEHOLDER_KEY} in memory only
  * (it refuses an empty key before sending), which the pinned `fetch` never sends.
  *
  * Each record registers one pi-ai provider on the OpenAI chat completions API, with Pi's own llama.cpp compatibility
@@ -116,38 +116,41 @@ export function hostLabel(host: string): string {
   return bare.includes('.') ? bare : host
 }
 
-function maxTokensFor(window: number): number {
-  return Math.max(256, Math.min(Math.floor(window / 4), 8192))
+/** The most a reply asks for on a server that does not say how its model thinks: a hosted API may count it before it answers. */
+const UNSAID_ROOM = 32_768
+
+/**
+ * The room of a turn's reply, which thinking and answer share (`window` 0: unknown). A model its server says thinks gets
+ * all the chat leaves (pi-ai fits each request to it), one it says does not gets a plain reply's, and one it says
+ * nothing of may think, so it gets half the window: a plain reply's when the window is unknown and the server `cuts`
+ * prompts to fit. Never more than the server's own limit.
+ */
+function replyRoom({ reasoning, replyLimit = Infinity }: LocalModelFacts, window: number, cuts: boolean): number {
+  const plain = plainReplyCap(window)
+  const unsaid = window ? Math.max(plain, Math.min(Math.floor(window / 2), UNSAID_ROOM)) : cuts ? plain : UNSAID_ROOM
+  return Math.min(reasoning === false ? plain : (reasoning && window) || unsaid, replyLimit)
+}
+
+/** KoboldCpp drops the start of a chat to fit `max_tokens`, and so does text-generation-webui, which is read as a plain OpenAI server. */
+const cutsPrompt = (record: LocalConnectionRecord): boolean => record.kind === 'koboldcpp' || (record.kind === 'openai' && !record.hosted)
+
+/** A server's levels as Pi carries them: those it offers (On is Pi's `medium`, see `piThinkingLevel`), and each one's request fields. */
+function thinkingFields({ levels }: LocalReasoning): Pick<Model<'openai-completions'>, 'thinkingLevelMap' | 'samplingParamsByThinkingLevel'> {
+  const { on, ...named } = levels
+  const sent = on ? { ...named, medium: on } : named
+  return { thinkingLevelMap: Object.fromEntries(['off', ...EFFORT_LEVELS].map((level) => [level, sent[level] ? level : null])), samplingParamsByThinkingLevel: sent }
 }
 
 /**
- * A thinking model's output cap: its thoughts and its answer share `max_tokens`, and pi-ai fits the level's budget
- * under it (High's 16,384 plus room to answer), so a long think does not leave the answer no room.
+ * A fresh read's models with how each thinks kept from `saved` where the read could not say (a model out of memory is
+ * read without `/props`: its facts have no `reasoning`), so its levels stay; what a read says wins, nothing included.
  */
-function thinkingMaxTokensFor(window: number): number {
-  return Math.max(256, Math.min(Math.floor(window / 2), 16384 + 8192))
-}
-
-/**
- * The levels a llama.cpp thinking model offers besides Off: pi-ai's default budgets, sent as `thinking_budget_tokens`
- * (Low 2,048, Medium 8,192, High 16,384 tokens). Minimal and Extra high would repeat Low's and High's budgets.
- */
-const LLAMACPP_THINKING_LEVELS = { minimal: null, xhigh: null } as const
-
-/**
- * A fresh read's models with whether each thinks kept from `saved` where the read could not say (a model out of
- * memory is read without `/props`), so its levels stay; a read that says no wins.
- */
-function keepThinking(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
+function keepReasoning(models: LocalModelRead[], saved: readonly LocalModelRead[]): LocalModelRead[] {
   return models.map((model) => {
-    const before = model.facts.thinking === undefined ? saved.find((entry) => entry.id === model.id)?.facts.thinking : undefined
-    return before === undefined ? model : { ...model, facts: { ...model.facts, thinking: before } }
+    if ('reasoning' in model.facts) return model
+    const reasoning = saved.find((entry) => entry.id === model.id)?.facts.reasoning
+    return reasoning === undefined ? model : { ...model, facts: { ...model.facts, reasoning } }
   })
-}
-
-/** Whether a connection's model gets thinking levels: a llama.cpp model whose template thinks. */
-export function localThinks(kind: LocalRuntimeKind, facts: Pick<LocalModelFacts, 'thinking'>): boolean {
-  return kind === 'llamacpp' && facts.thinking === true
 }
 
 /** Whether the server's own list of voices is worth asking for: a model speaks and its row names no voices. */
@@ -227,7 +230,9 @@ export class LocalConnections {
       origin: new URL(record.root).origin,
       keyless: this.savedKey(record.id) === undefined,
       // Unsloth Studio runs its own Python, terminal and web tools unless a request turns them off.
-      ...(record.kind === 'unsloth' ? { extraBody: { enable_tools: false } } : {})
+      ...(record.kind === 'unsloth' ? { extraBody: { enable_tools: false } } : {}),
+      ...(record.kind === 'llamacpp' ? { answerRoom: true } : {}),
+      ...(cutsPrompt(record) ? { cutsPrompt: true } : {})
     }
   }
 
@@ -238,7 +243,7 @@ export class LocalConnections {
     if (!record || !model) return undefined
     const window = record.windows?.[modelId]
     const check = record.toolChecks?.[modelId]
-    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}) }
+    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}), ...(this.savedKey(record.id) !== undefined ? { keyed: true as const } : {}) }
   }
 
   /** What a model does with voice: as the server's list says, else by a well-known name, else anything it is asked. */
@@ -255,7 +260,7 @@ export class LocalConnections {
     }
     if (can) return can
     const facts = this.facts(providerId, modelId)
-    return facts?.tools === 'reported' || facts?.tools === 'passed' || facts?.thinking ? {} : UNSAID_VOICE_ABILITY
+    return facts?.tools === 'reported' || facts?.tools === 'passed' || facts?.reasoning ? {} : UNSAID_VOICE_ABILITY
   }
 
   /** Where the connection's voice endpoints are, with its key when it has one. */
@@ -337,7 +342,7 @@ export class LocalConnections {
       keyed: Boolean(apiKey) || (current?.keyed ?? false),
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
       ...(isHosted ? { hosted: true as const } : {}),
-      models: keepThinking(listed.models, current?.models ?? []),
+      models: keepReasoning(listed.models, current?.models ?? []),
       ...voices,
       refreshedAt: Date.now()
     }
@@ -368,7 +373,7 @@ export class LocalConnections {
     if (!listed?.ok || options.signal?.aborted) return false
     const current = this.records.get(providerId)
     if (!current) return false
-    this.records.set(providerId, { ...current, models: keepThinking(listed.models, current.models), refreshedAt: Date.now() })
+    this.records.set(providerId, { ...current, models: keepReasoning(listed.models, current.models), refreshedAt: Date.now() })
     this.save()
     this.register(providerId)
     // Asked once the models are saved: a server that never answers this keeps nothing else from being known.
@@ -457,8 +462,8 @@ export class LocalConnections {
       messages: [{ role: 'user', content: `Call ${CHECK_TOOL.name} with word "${word}". Do not answer in text.`, timestamp: Date.now() }],
       tools: [CHECK_TOOL as never]
     }
-    // No window: pi-ai keeps 4,096 tokens free below a model's window, which leaves a model with none stated (planned
-    // at 4,096) one token to answer in. The check is small and fits any real window, so it asks its own budget.
+    // No window: pi-ai keeps 4,096 tokens free below a model's window, which leaves a small one almost none to answer
+    // in. The check is small and fits any real window, so it asks its own budget.
     const probe: Model<Api> = { ...model, contextWindow: 0 }
     const first = await this.models.streamSimple(probe, context, { signal, maxTokens: CHECK_REPLY_TOKENS }).result()
     const call = first.content.find((block) => block.type === 'toolCall')
@@ -484,51 +489,35 @@ export class LocalConnections {
   /** The pi-ai definition of one listed model, as Pi's own llama.cpp provider sets it. */
   modelDefinition(record: LocalConnectionRecord, model: LocalModelRead): Model<'openai-completions'> {
     const facts = this.facts(record.id, model.id) ?? model.facts
-    const window = localEffectiveWindow(facts) ?? LOCAL_PLANNING_WINDOW
-    const thinks = localThinks(record.kind, facts)
+    const window = localEffectiveWindow(facts) ?? 0
     return {
       id: model.id,
       name: model.label,
       api: 'openai-completions',
       provider: record.id,
       baseUrl: localApiBase(record),
-      reasoning: thinks,
-      ...(thinks ? { thinkingLevelMap: { ...LLAMACPP_THINKING_LEVELS } } : {}),
-      // Off also ends thinking at once: a template that always thinks ignores `enable_thinking`, but not a zero budget.
-      ...(thinks ? { samplingParamsByThinkingLevel: { off: { thinking_budget_tokens: 0 } } } : {}),
+      reasoning: Boolean(facts.reasoning),
+      ...(facts.reasoning ? thinkingFields(facts.reasoning) : {}),
       input: facts.images ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: window,
-      maxTokens: thinks ? thinkingMaxTokensFor(window) : maxTokensFor(window),
+      maxTokens: replyRoom(facts, window, cutsPrompt(record)),
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
         supportsReasoningEffort: false,
         supportsUsageInStreaming: true,
         supportsStrictMode: false,
-        maxTokensField: 'max_tokens',
-        // Off turns the template's thinking off; a level caps it at that level's budget.
-        ...(thinks
-          ? {
-              thinkingFormat: 'chat-template' as const,
-              chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' as const } },
-              thinkingTokenBudgetField: 'thinking_budget_tokens' as const
-            }
-          : {})
+        maxTokensField: 'max_tokens'
       }
     }
   }
 
   /** The pi-ai provider of a record: its models, its key (or the placeholder), and the pinned transport. */
   provider(record: LocalConnectionRecord): Provider {
-    const stock = openAICompletionsApi()
-    // The pin is read at each request: a key saved later in the entry's editor is sent from then on.
-    const fetch: LocalFetch = (input, init) => pinnedFetch(this.pinOf(this.records.get(record.id) ?? record), this.fetchImpl)(input, init)
-    const pinned: ProviderStreams = {
-      stream: ((model, context, options) => stock.stream(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['stream'],
-      streamSimple: ((model, context, options) => stock.streamSimple(model, context, { ...(options ?? {}), fetch } as never)) as ProviderStreams['streamSimple']
-    }
     const id = record.id
+    // The pin is read at each request: a key saved later in the entry's editor is sent from then on.
+    const pinned = pinnedStreams(openAICompletionsApi(), () => this.pinOf(this.records.get(id) ?? record), { single: true, ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}) })
     return createProvider({
       id,
       name: record.label,

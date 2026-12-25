@@ -50,13 +50,12 @@ describe('the bot method table', () => {
   it('lets a Use device chat, answer, stop and read, and keeps every other remote action for Full', () => {
     expect(Object.fromEntries(REMOTE_BOT_METHOD_NAMES.map((name) => [name, rows[name].level]))).toEqual({
       'bots.get': 'use',
-      'bots.browser.control': 'full',
-      'bots.browser.view': 'use',
       'bots.browser.get': 'use',
       'bots.browser.hold': 'full',
       'bots.browser.resume': 'full',
       'bots.browser.send': 'full',
-      'bots.browser.tab': 'full',
+      // Showing another tab in its own view; Close asks for Full in the row itself.
+      'bots.browser.tab': 'use',
       'bots.chat.list': 'use',
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
@@ -86,6 +85,7 @@ describe('the bot method table', () => {
       'bots.chat.typing': 'use',
       // What the owner did not hear of the bot's reply in voice chat: about its chat, as chat is.
       'bots.chat.heard': 'use',
+      'bots.chat.voiceAnswer': 'use',
       'bots.questions.answer': 'use',
       'bots.questions.skip': 'use',
       'bots.reminders.snooze': 'use',
@@ -101,6 +101,10 @@ describe('the bot method table', () => {
       'bots.secrets.share': 'use',
       'bots.secrets.list': 'use',
       'bots.secrets.revoke': 'use',
+      'bots.secrets.requests.list': 'use',
+      'bots.secrets.requests.answer': 'use',
+      'bots.secrets.requests.useSaved': 'use',
+      'bots.secrets.requests.decline': 'use',
       'bots.asks.answer': 'full',
       'bots.personal.pause': 'full',
       'bots.personal.resume': 'full',

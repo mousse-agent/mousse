@@ -8,7 +8,10 @@ import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService
 import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
 import { piRpcProfileOptions } from '../../src/mms/harness/drivers/pi/profile'
 import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
+import { resolveReasoning } from '../../src/shared/modelVariants'
+import { openAICompletionsApi } from '@earendil-works/pi-ai/compat'
 import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { pinnedStreams } from '../../src/mms/providers/local/http'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
 // test can say exactly what was sent where (headers and body bytes), and that nothing was sent at all.
@@ -474,59 +477,165 @@ describe('local model servers', () => {
     })
   })
 
-  describe('thinking on a llama.cpp model', () => {
-    /** A single-model llama.cpp at a 64K window whose `/props` says what its chat template does. */
-    const llamaCpp = (props: Record<string, unknown>) => ({
-      '/v1/models': (_r: Seen, res: ServerResponse) => json(res, 200, { object: 'list', data: [{ id: 'qwen4-35b-a3b', object: 'model', owned_by: 'llamacpp' }] }),
-      '/props': (_r: Seen, res: ServerResponse) => json(res, 200, { default_generation_settings: { n_ctx: 65536 }, ...props }),
-      '/v1/chat/completions': (_r: Seen, res: ServerResponse) => chatStream(res, 'ok')
+  describe('thinking levels', () => {
+    const chat: Route = (_r, res) => chatStream(res, 'ok')
+    const props = (body: Record<string, unknown>, window = 65536): Route => (_r, res) => json(res, 200, { default_generation_settings: { n_ctx: window }, ...body })
+    /** A single-model llama.cpp whose `/props` says what its chat template does. */
+    const llamaCpp = (body: Record<string, unknown>, window?: number): Record<string, Route> => ({
+      '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', owned_by: 'llamacpp' }] }),
+      '/props': props(body, window),
+      '/v1/chat/completions': chat
     })
-    // As llama.cpp b13043 reports Qwen4-35B-A3B; the template text is trimmed to the part that matters.
-    const thinkingProps = { chat_template_caps: { supports_tool_calls: true, supports_preserve_reasoning: true, supports_reasoning_effort: true }, chat_template: '{%- if enable_thinking %}<think>{%- endif %}' }
+    const ollama = (show: Record<string, unknown>): Record<string, Route> => ({
+      '/api/version': (_r, res) => json(res, 200, { version: '0.30.0' }),
+      '/api/tags': (_r, res) => json(res, 200, { models: [{ name: 'm' }] }),
+      '/api/ps': (_r, res) => json(res, 200, { models: [{ name: 'm', context_length: 65536 }] }),
+      '/api/show': (_r, res) => json(res, 200, show),
+      '/v1/chat/completions': chat
+    })
+    const lmStudio = (reasoning?: Record<string, unknown>): Record<string, Route> => ({
+      '/api/v1/models': (_r, res) => json(res, 200, { models: [{ key: 'm', type: 'llm', loaded_instances: [{ config: { context_length: 65536 } }], capabilities: { vision: false, trained_for_tool_use: true, ...(reasoning ? { reasoning } : {}) } }] }),
+      '/v1/chat/completions': chat
+    })
+    const unsloth = (capabilities: Record<string, unknown>): Record<string, Route> => ({
+      '/api/health': (_r, res) => json(res, 200, { service: 'Unsloth UI Backend' }),
+      '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', context_length: 65536, loaded: true, capabilities: { vision: false, tools: true, ...capabilities } }] }),
+      '/v1/chat/completions': chat
+    })
+    const thinking = { capabilities: ['completion', 'thinking'] }
+    const caps = (levels: string[]) => ({ chat_template_caps: { supports_reasoning_effort: true, reasoning_effort_levels: levels, reasoning_effort_rejected: [] } })
+    const switchOnly = { chat_template_caps: {}, chat_template: '{%- if enable_thinking %}<think>{%- endif %}' }
+    const on = { chat_template_kwargs: { enable_thinking: true } }
+    const off = { chat_template_kwargs: { enable_thinking: false }, thinking_budget_tokens: 0 }
 
-    const sent = async (fake: Fake, service: ProviderAuthService, model: string) => {
-      await runPiOneShot(service.models, 'local-llamacpp', oneShot(model), signal())
-      const body = JSON.parse(chats(fake).at(-1)!.body) as Record<string, unknown>
-      return { kwargs: body.chat_template_kwargs, budget: body.thinking_budget_tokens, maxTokens: body.max_tokens }
+    const connect = async (fake: Fake, hosted = false) => {
+      const { service } = await auth()
+      const connected = await service.local.connect({ address: hosted ? `${fake.root}/v1` : fake.root, hosted })
+      if (!connected.ok) throw new Error(connected.message)
+      const id = connected.providerId
+      const listed = () => service.getConfiguredLlmProviders().find((provider) => provider.id === id)!.models[0]!
+      /** What a turn at `level` puts on the wire about thinking, and its reply cap. */
+      const sent = async (level: string) => {
+        await runPiOneShot(service.models, id, oneShot(`m:${level}`), signal())
+        const { reasoning_effort, enable_thinking, chat_template_kwargs, thinking_budget_tokens, max_tokens } = JSON.parse(chats(fake).at(-1)!.body) as Record<string, any>
+        return { cap: max_tokens as number, said: JSON.parse(JSON.stringify({ reasoning_effort, enable_thinking, chat_template_kwargs, ...(thinking_budget_tokens === 0 ? { thinking_budget_tokens } : {}) })) as object }
+      }
+      /** The cap and the thinking budget of a turn's request at `reasoning`, as the Pi child sends it. */
+      const turn = async (reasoning: 'low' | 'high') => {
+        const streams = pinnedStreams(openAICompletionsApi(), () => service.local.pin(id)!)
+        await streams.streamSimple(service.models.getModel(id, 'm')! as never, { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] } as never, { reasoning, apiKey: LOCAL_PLACEHOLDER_KEY, signal: signal() }).result()
+        const { max_tokens, thinking_budget_tokens } = JSON.parse(chats(fake).at(-1)!.body) as Record<string, number>
+        return { cap: max_tokens!, budget: thinking_budget_tokens }
+      }
+      const picker = () => { const { efforts, defaultEffort, thinkingOff } = listed(); return [efforts, defaultEffort, thinkingOff !== false] }
+      return { service, id, listed, picker, sent, turn }
     }
 
-    it('offers Off, Low, Medium and High, at Medium until a thread chooses, and sends each as the template switch and a token budget', async () => {
-      const llama = await server(llamaCpp(thinkingProps))
-      const { service } = await auth()
-      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, kind: 'llamacpp' })
-      const listed = service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!
-      expect([listed.efforts, listed.defaultEffort]).toEqual([['low', 'medium', 'high'], 'medium'])
-      // Off ends thinking at once even on a template that ignores `enable_thinking`.
-      expect(await sent(llama, service, 'qwen4-35b-a3b:off')).toMatchObject({ kwargs: { enable_thinking: false }, budget: 0 })
-      expect(await sent(llama, service, 'qwen4-35b-a3b:low')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 2048 })
-      expect(await sent(llama, service, 'qwen4-35b-a3b:medium')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 8192 })
-      // High's whole budget fits under the output cap, with room left to answer.
-      const high = await sent(llama, service, 'qwen4-35b-a3b:high')
-      expect(high).toMatchObject({ kwargs: { enable_thinking: true }, budget: 16384 })
-      expect(high.maxTokens as number).toBeGreaterThan(16384)
+    // Each server's documented answer, what the picker shows (levels, default, whether Off is offered), and the request
+    // of each level. A saved level that is not offered runs at the nearest one.
+    it.each<[string, Record<string, Route>, [string[] | undefined, string | undefined, boolean], Record<string, object>]>([
+      ['llama.cpp naming its levels', llamaCpp(caps(['low', 'high', 'xhigh'])), [['low', 'high', 'xhigh'], 'high', true],
+        { off, low: { ...on, reasoning_effort: 'low' }, xhigh: { ...on, reasoning_effort: 'xhigh' }, medium: { ...on, reasoning_effort: 'high' }, max: { ...on, reasoning_effort: 'xhigh' } }],
+      ['llama.cpp whose template has a level for none', llamaCpp(caps(['none', 'medium', 'max'])), [['medium', 'max'], 'medium', true],
+        { off: { ...off, reasoning_effort: 'none' }, max: { ...on, reasoning_effort: 'max' }, on: { ...on, reasoning_effort: 'medium' } }],
+      ['llama.cpp that names no levels', llamaCpp(switchOnly), [['on'], 'on', true], { off, on, high: on }],
+      ['llama.cpp that does not think', llamaCpp({ chat_template_caps: {}, chat_template: '{{ messages }}' }), [undefined, undefined, true], { off: {}, high: {} }],
+      ['Ollama naming its levels, with no off', ollama({ ...thinking, thinking: { values: ['low', 'medium', 'high'], default: 'low' } }), [['low', 'medium', 'high'], 'low', false],
+        { low: { reasoning_effort: 'low' }, high: { reasoning_effort: 'high' }, off: { reasoning_effort: 'low' } }],
+      ['Ollama with a switch', ollama({ ...thinking, thinking: { values: [true, false], default: true } }), [['on'], 'on', true], { on: {}, off: { reasoning_effort: 'none' } }],
+      ['Ollama with a switch that is off by default', ollama({ ...thinking, thinking: { values: [false, true], default: false } }), [['on'], 'off', true], { on: { reasoning_effort: 'medium' }, off: { reasoning_effort: 'none' } }],
+      ['Ollama that only says it thinks', ollama(thinking), [['on'], 'on', true], { on: {}, off: { reasoning_effort: 'none' } }],
+      ['Ollama that does not think', ollama({ ...thinking, thinking: { values: [false], default: false } }), [undefined, undefined, true], { on: {} }],
+      ['LM Studio naming its levels', lmStudio({ allowed_options: ['off', 'low', 'medium', 'high'], default: 'medium' }), [['low', 'medium', 'high'], 'medium', true],
+        { off: { reasoning_effort: 'none' }, high: { reasoning_effort: 'high' } }],
+      ['LM Studio with thinking always on', lmStudio({ allowed_options: ['on'], default: 'on' }), [['on'], 'on', false], { on: {}, off: {} }],
+      ['LM Studio that says nothing', lmStudio(), [undefined, undefined, true], { high: {} }],
+      ['Unsloth Studio with a switch', unsloth({ reasoning: true, reasoning_style: 'enable_thinking', reasoning_always_on: false }), [['on'], 'on', true], { on: { enable_thinking: true }, off: { enable_thinking: false } }],
+      ['Unsloth Studio with a switch and levels', unsloth({ reasoning: true, reasoning_style: 'enable_thinking_effort', reasoning_effort_levels: ['high', 'max'], reasoning_effort_default: 'max' }), [['high', 'max'], 'max', true],
+        { high: { enable_thinking: true, reasoning_effort: 'high' }, off: { enable_thinking: false } }],
+      ['Unsloth Studio with levels and no off', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['low', 'medium', 'high'] }), [['low', 'medium', 'high'], 'medium', false],
+        { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'low' } }],
+      ['Unsloth Studio with levels and none', unsloth({ reasoning: true, reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['none', 'low', 'high'], reasoning_effort_default: 'high' }), [['low', 'high'], 'high', true],
+        { low: { reasoning_effort: 'low' }, off: { reasoning_effort: 'none' } }],
+      ['Unsloth Studio with thinking always on', unsloth({ reasoning: true, reasoning_style: 'enable_thinking', reasoning_always_on: true }), [undefined, undefined, true], { high: {} }]
+    ])('%s', async (_name, routes, shown, requests) => {
+      const { id, listed, picker, sent } = await connect(await server(routes))
+      expect(picker()).toEqual(shown)
+      const model = listed()
+      for (const [level, said] of Object.entries(requests)) {
+        expect((await sent(level)).said, level).toEqual(said)
+        // The picker shows the level that ran, a saved one that is not offered included.
+        const { reasoning } = model.local!
+        if (reasoning) expect(reasoning.levels[resolveReasoning(id, `m:${level}`, [model]).current!], level).toEqual(said)
+      }
     })
 
-    it('sends nothing about thinking for a template that does not think, and offers no level', async () => {
-      const llama = await server(llamaCpp({ chat_template_caps: { supports_tool_calls: true }, chat_template: '{{ messages }}' }))
-      const { service } = await auth()
-      await service.local.connect({ address: llama.root })
-      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toBeUndefined()
-      expect(await sent(llama, service, 'qwen4-35b-a3b')).toMatchObject({ kwargs: undefined, budget: undefined })
+    it('caps a reply at the room the window leaves, and keeps a quarter of it for the answer at every llama.cpp level', async () => {
+      const caps3 = caps(['low', 'medium', 'high'])
+      for (const window of [8192, 65536, 262144]) {
+        const { sent, turn, service, id } = await connect(await server(llamaCpp(caps3, window)))
+        expect(service.models.getModel(id, 'm')!.contextWindow).toBe(window)
+        // A title or another single request does not get a turn's room.
+        expect((await sent('high')).cap).toBe(Math.min(window / 4, 8192))
+        for (const level of ['low', 'high'] as const) {
+          const { cap, budget } = await turn(level)
+          // pi-ai leaves the prompt and 4,096 tokens free.
+          expect(cap, `${window}`).toBeGreaterThan(window - 4096 - 200)
+          expect(cap, `${window}`).toBeLessThan(window - 4096)
+          expect(budget).toBe(Math.floor(cap * 0.75))
+        }
+      }
+    })
+
+    it('LM Studio that stops offering thinking settings takes the levels away and leaves the model room to think', async () => {
+      const studio = await server(lmStudio({ allowed_options: ['off', 'on'], default: 'on' }))
+      const { service, id, listed, turn } = await connect(studio)
+      expect(listed().efforts).toEqual(['on'])
+      studio.route('/api/v1/models', lmStudio()['/api/v1/models']!)
+      expect(await service.local.refresh(id)).toBe(true)
+      expect(listed().efforts).toBeUndefined()
+      expect((await turn('high')).cap).toBe(32768)
+    })
+
+    // A chat with no tools may run on a model whose window nobody knows. An unnamed server on this network may be one that
+    // cuts the chat to fit the reply; a hosted API refuses instead, and is asked for less.
+    it.each([['an unnamed server', false, 8192], ['a hosted API', true, 32768]])('a window that %s does not state', async (_name, hosted, cap) => {
+      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }), '/v1/chat/completions': chat })
+      const { turn } = await connect(api, hosted)
+      expect((await turn('high')).cap).toBe(cap)
+    })
+
+    it('a hosted API that says a model thinks after all gives it room to, whatever it said before or lists beside that', async () => {
+      const list = (fields: Record<string, unknown>): Route => (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model', context_length: 131072, ...fields }] })
+      const api = await server({ '/v1/models': list({ capabilities: { reasoning: false } }), '/v1/chat/completions': chat })
+      const { service, id, turn } = await connect(api, true)
+      expect((await turn('high')).cap).toBe(8192)
+      for (const fields of [{ capabilities: { reasoning: true } }, { supports_reasoning: true, supported_parameters: ['max_tokens'] }, { supported_parameters: ['max_tokens', 'reasoning_effort'] }]) {
+        api.route('/v1/models', list(fields))
+        expect(await service.local.refresh(id)).toBe(true)
+        expect((await turn('high')).cap, JSON.stringify(fields)).toBe(32768)
+      }
     })
 
     it('keeps the levels when a later read or a connect to the same address cannot see /props', async () => {
-      const llama = await server(llamaCpp(thinkingProps))
-      const { service } = await auth()
-      await service.local.connect({ address: llama.root })
+      const llama = await server(llamaCpp(caps(['low', 'high'])))
+      const { service, id, listed } = await connect(llama)
       llama.route('/props', (_r, res) => json(res, 500, {}))
-      expect(await service.local.refresh('local-llamacpp')).toBe(true)
-      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
-      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, providerId: 'local-llamacpp' })
-      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
+      expect(await service.local.refresh(id)).toBe(true)
+      expect(listed().efforts).toEqual(['low', 'high'])
+      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, providerId: id })
+      expect(listed().efforts).toEqual(['low', 'high'])
+      // Other levels on the server reach a Pi process that is already running: the catalogue moves on.
+      const pi = piRpcProfileOptions({ auth: () => service, runtime: piRuntimePaths(tmpdir()), env: {} })!
+      const { revision } = pi.catalog!(id)
+      llama.route('/props', props(caps(['medium', 'high'])))
+      expect(await service.local.refresh(id)).toBe(true)
+      expect(listed().efforts).toEqual(['medium', 'high'])
+      expect(pi.catalog!(id).revision).toBeGreaterThan(revision)
       // A read that sees a template that does not think takes the levels away.
-      llama.route('/props', llamaCpp({ chat_template_caps: {}, chat_template: '{{ messages }}' })['/props'])
-      expect(await service.local.refresh('local-llamacpp')).toBe(true)
-      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toBeUndefined()
+      llama.route('/props', props({ chat_template_caps: {}, chat_template: '{{ messages }}' }))
+      expect(await service.local.refresh(id)).toBe(true)
+      expect(listed().efforts).toBeUndefined()
     })
   })
 

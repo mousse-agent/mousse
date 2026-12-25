@@ -114,7 +114,7 @@ import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
-import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort, TurnReplacement } from '../../adapter'
 import { ImageRequestError, ONE_SHOT_TASK_TEXT, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
@@ -687,6 +687,8 @@ export type CodexChatInput = {
   headEntryId?: string | null
   /** Bounded prior turns; injected as a preamble when no matching Codex thread is resumed. */
   history?: string
+  /** `TurnBridge.replacement`: read when no matching Codex thread is resumed, in place of `turnPreamble` and `history`. */
+  replacement?(): TurnReplacement
   images?: ChatImageAttachment[]
   signal?: AbortSignal
   /**
@@ -735,6 +737,8 @@ export type CodexChatInput = {
    */
   onToolNotification?: (event: { phase: 'start' | 'complete'; callId: string; toolName?: string }) => void
   onLineEdits?: (lines: number) => void
+  /** Codex compacts the thread inside the turn (its `contextCompaction` item), as `TurnSink.compaction` takes it. */
+  onCompaction?: (phase: 'start' | 'complete' | 'failed') => void
   /** The server retries a failed model call itself (`error` with `willRetry`). */
   onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
@@ -897,6 +901,10 @@ class TurnRun {
   /** The reasoning summary part (`itemId:summaryIndex`) the last summary delta belonged to. */
   private lastReasoningKey: string | undefined
   private readonly items = new Map<string, ThreadItem>()
+  /** The compaction Codex runs now, by its item id. */
+  private compacting: string | undefined
+  /** Compactions reported complete: a repeated event is not another one. */
+  private readonly compacted = new Set<string>()
   /** Calls open on the timeline, by the call id the timeline knows: what closing one needs. */
   private readonly openTools = new Map<string, OpenCall>()
   /** One row per native helper thread (and per episode of work it is sent), by helper thread id. */
@@ -1364,6 +1372,31 @@ class TurnRun {
     else if (this.openTools.delete(callId)) this.input.onTool?.({ ...event, callId })
   }
 
+  /**
+   * One `start` and one end for each `contextCompaction` item of the turn that runs. A late item of a turn that ended
+   * neither starts nor ends one. Codex reports no end for a compaction that failed: the next item, or the turn's end, says it is over.
+   */
+  private observeCompaction(turnId: string, item: ThreadItem, done: boolean): void {
+    if (turnId !== this.turnId || this.completedTurns.has(turnId)) return
+    if (item.type !== 'contextCompaction') return this.compactionFailed()
+    if (this.compacted.has(item.id)) return
+    if (this.compacting !== item.id) {
+      this.compactionFailed()
+      this.compacting = item.id
+      this.input.onCompaction?.('start')
+    }
+    if (!done) return
+    this.compacting = undefined
+    this.compacted.add(item.id)
+    this.input.onCompaction?.('complete')
+  }
+
+  private compactionFailed(): void {
+    if (this.compacting === undefined) return
+    this.compacting = undefined
+    this.input.onCompaction?.('failed')
+  }
+
   handle(notification: CodexNotification): void {
     if (this.timing && notification.method.startsWith('item/')) this.timing.mark('firstOutput')
     const started = notificationParams(notification, 'turn/started')
@@ -1382,6 +1415,8 @@ class TurnRun {
     const completed = notificationParams(notification, 'turn/completed')
     if (completed) {
       if (!this.turnId || completed.turn.id === this.turnId) this.clearRetryTimers()
+      // One a Stop cut is shown as stopped by the orchestrator. One a steer cut is over: what waits goes in next.
+      if (!this.muted && completed.turn.id === this.turnId && !this.stopRequested()) this.compactionFailed()
       this.completedTurns.set(completed.turn.id, completed.turn)
       // A stopped or failed turn leaves its plan open for `closeTools`, which ends it as stopped.
       // Nor does a turn that completed after Stop was requested: Stop ends what it shows.
@@ -1462,6 +1497,7 @@ class TurnRun {
         const clientId = (item as { clientId?: unknown }).clientId
         if (typeof clientId === 'string' && clientId) this.onUserMessage?.(clientId)
       }
+      this.observeCompaction(itemStarted.turnId, item, false)
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage' && !this.parts.has(item.id)) {
@@ -1478,6 +1514,7 @@ class TurnRun {
     const itemCompleted = notificationParams(notification, 'item/completed')
     if (itemCompleted) {
       const { item } = itemCompleted
+      if (item.type === 'contextCompaction') this.observeCompaction(itemCompleted.turnId, item, true)
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage') {
@@ -4719,14 +4756,16 @@ export class CodexProviderService {
       })
       aborted.catch(() => undefined)
 
+      const replacement = thread.continued ? undefined : input.replacement?.()
+      const { turnPreamble, history } = replacement ?? input
       const preamble =
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
         (thread.botSandbox?.commands === 'off' && thread.botSandbox.note ? `<mousse_note>${thread.botSandbox.note}</mousse_note>\n\n` : '') +
-        (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
-        (!thread.continued && input.history
-          ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`
+        (turnPreamble ? turnPreamble + '\n\nCurrent request:\n' : '') +
+        (!thread.continued && history
+          ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n`
           : '')
       let nextInput: UserInput[] = [textInput(preamble + (input.prompt || '(image attachment)')), ...images]
       let lastTurn: CodexTurn | undefined
@@ -4842,7 +4881,8 @@ export class CodexProviderService {
         turnId: lastTurn.id,
         model: thread.model ?? baseId,
         usage: current.usage(),
-        ...(thread.resumeLost ? { resumeLost: true as const } : {})
+        // A bot's chat given whole again (`replacement`) lost nothing: its next turn goes on from here.
+        ...(thread.resumeLost && !replacement ? { resumeLost: true as const } : {})
       }
     } catch (error) {
       // The run is over: what the hand-back and the closed calls below wake is refused, never carried into a turn that

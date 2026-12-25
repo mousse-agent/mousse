@@ -14,13 +14,12 @@ type Call = <M extends HostedGroupMethod>(
 
 // The dialog bounds each call at 10 seconds: a sign-in that finishes later is picked up by the next click.
 const SIGN_IN_WAIT_MS = 8000
-const SIGN_IN_POLL_MS = 1500
 
 export type HostedCreationOptions = {
   signIn?: () => Promise<void>
   submitCode?: (code: string) => Promise<unknown>
-  sleep?: (ms: number) => Promise<void>
-  now?: () => number
+  /** Calls back when the networking helper's state changes, a sign-in included. Returns how to stop. */
+  onChanged?: (listener: () => void) => (() => void) | undefined
 }
 
 /**
@@ -37,17 +36,35 @@ export function hostedCreation(
     signIn = startPlusSignIn,
     submitCode = (code: string) =>
       window.mousse.platformRequest.request('netEngine.plus.code', { code }),
-    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-    now = Date.now
+    onChanged = (listener) => window.mousse.netEngine?.onChanged?.(() => listener())
   } = options
   const inputs = new Map<string, string>()
   const prepare = () => call('groups.hosted.prepare', { draftId: crypto.randomUUID().replaceAll('-', ''), target: 'hosted' })
   async function waitForSignIn(): Promise<Prepared> {
-    const until = now() + SIGN_IN_WAIT_MS
-    for (;;) {
-      const prepared = await prepare()
-      if (prepared.state !== 'sign_in' || now() >= until) return prepared
-      await sleep(SIGN_IN_POLL_MS)
+    let over = false
+    let changed = false
+    let wake = () => undefined as void
+    const tell = () => {
+      changed = true
+      wake()
+    }
+    // Heard from before the first look, so a sign-in that ends during it is not missed.
+    const off = onChanged(tell)
+    const limit = setTimeout(() => {
+      over = true
+      wake()
+    }, SIGN_IN_WAIT_MS)
+    try {
+      for (;;) {
+        changed = false
+        const prepared = await prepare()
+        if (prepared.state !== 'sign_in' || over) return prepared
+        if (!changed) await new Promise<void>((resolve) => (wake = resolve))
+        if (over && !changed) return prepared
+      }
+    } finally {
+      clearTimeout(limit)
+      off?.()
     }
   }
   return {

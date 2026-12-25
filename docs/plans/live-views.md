@@ -18,7 +18,7 @@ One `LiveView` per subject (`src/mms/bridge/live/`), shared by every reader of i
 A reader opens a stream (`mousse.sub`, or `mousse.botsub` for bots) and sends `{ t: 'view', kind, threadId?, ptyId?, botId?, after?: { run, seq } }`. The owner answers:
 
 - `{ t: 'batch', run, seq, full?, more? }` with JSON bytes in parts of at most 48 KiB. `more` marks every part but the last. A batch is one unit: the reader applies it when it is whole, and `seq` then says **complete up to here**. With `full` it is the whole state; otherwise a list of changes in order.
-- `{ t: 'notice', type, data }`: something that happened (the thread's subagents changed, a title could not be made). It goes to readers connected now, is not numbered and is never sent again: whoever opens the view reads that state itself.
+- `{ t: 'notice', type, data }`: something that happened (the thread's subagents changed, a title could not be made). It goes to readers connected now, or only to the one device it is for (`voice.ask`), is not numbered and is never sent again: whoever opens the view reads that state itself.
 - `{ t: 'end', error }`.
 
 The next batch is built only when the one before left (`drained`), from what is newest then. Text of a reply being written goes at most every 100 ms.

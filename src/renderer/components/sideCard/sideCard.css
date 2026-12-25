@@ -40,6 +40,9 @@
   --side-card-chat-space: min(100%, var(--side-card-column-width, 100%));
   transition: none;
 }
+.sidebar.sidebar-panel-closing .an-message-list > div {
+  --side-card-chat-space: min(100%, var(--side-card-column-width, 100%) - var(--side-card-scrollbar, 0px));
+}
 
 /* The room the card keeps at launch is in the first frame, not slid into (ThreadSideCard's launch frame). */
 .sidebar.sidebar-full[data-side-card-launch] .an-message-list > div,

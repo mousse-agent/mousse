@@ -25,9 +25,9 @@ import type { EngineMessage } from '../../netEngine/session/frame'
 import { engineLimits } from '../../netEngine/limits'
 
 /**
- * The phone apps released before the native browser watch and use a bot's browser through the rows `bots.browser.get`,
- * `hold`, `send` (version 2, focus-checked typing) and `tab`, and its pictures on a `mousse.botview` stream of their
- * own. This keeps that contract over the native browser host, with the wire shapes the old bot browser had
+ * The phone apps and the user's other computers (`RemoteBrowsers`) watch and use a bot's browser through the rows
+ * `bots.browser.get`, `hold`, `send` (version 2, focus-checked typing), `tab` and `resume`, and its pictures on a
+ * `mousse.botview` stream of their own. This keeps that contract over the native browser host, with the wire shapes the old bot browser had
  * (`WatchedBrowserView`, `WatchedBrowserUpdate`, holds and numbered input):
  *
  * - The browser is the bot's own tabs (`owns`): its threads' tabs in its session. Nothing else is listed or reached.
@@ -257,8 +257,8 @@ export interface LegacyScope {
   onChange?(listener: () => void): () => void
   /** What a take of a browser with no page says. */
   empty: string
-  /** The tab operations it offers a view. */
-  tabOps: LegacyTabOp[]
+  /** The tab operations it offers the view of a device that may only watch (`use`), and of one that may use it. */
+  tabOps: Record<'use' | 'full', LegacyTabOp[]>
   /** The thread a new tab of it opens in; none where it opens none. */
   opensIn?(scopeId: string): string | undefined
 }
@@ -294,6 +294,7 @@ interface Told {
   tabId?: string
   tab?: string
   tabs?: string
+  tabOperations?: string
   control?: string
   holder?: string
   loading?: boolean
@@ -324,6 +325,8 @@ interface View {
   told: Told
   /** The picture waiting for the viewer's ack. */
   unacked?: number
+  /** The tab of the last picture that reached the viewer: the one the person looks at, wherever the agent went since. */
+  seen?: string
   /** The pictures this view was sent, newest last: input made on one lands on that page, at that size. */
   frames: Map<number, Shown>
   holdEnded?: LegacyHoldEnd
@@ -428,6 +431,12 @@ export class LegacyBrowsers {
     this.options.scope.admit(node, this.callers.get(node), scopeId)
   }
 
+  /** Throws unless the device may still watch (`use`) or use (`full`) it: read again after a wait, before acting on it. */
+  private still(node: string, scopeId: string, level: 'use' | 'full'): void {
+    this.admit(node, scopeId)
+    if (!this.allowed(node, scopeId, level)) throw new NetError('forbidden')
+  }
+
   /** The device and person behind a call: its node and the user it called as (a bot's rows name the node only). */
   private who(node: string): string {
     const caller = this.callers.get(node) as { user?: unknown } | undefined
@@ -520,10 +529,10 @@ export class LegacyBrowsers {
     watched.addEventListener('abort', check, { once: true })
   }
 
-  /** The tab operations this browser offers, as far as the browser underneath can carry them out. */
-  private tabOps(): LegacyTabOp[] {
+  /** The tab operations this browser offers at `level`, as far as the browser underneath can carry them out. */
+  private tabOps(level: 'use' | 'full'): LegacyTabOp[] {
     const source = this.options.source()
-    return this.options.scope.tabOps.filter((op) => op === 'show' || (op === 'new' ? !!source?.open : !!source?.close))
+    return this.options.scope.tabOps[level].filter((op) => op === 'show' || (op === 'new' ? !!source?.open : !!source?.close))
   }
 
   private owns(scopeId: string, threadId: string): boolean {
@@ -558,10 +567,12 @@ export class LegacyBrowsers {
     return hold && this.live(hold) ? hold : undefined
   }
 
-  private async state(node: string, scopeId: string, viewId: string | undefined, signal: AbortSignal): Promise<State> {
+  /** `aimed`: the tab a view that chose none is on, whatever the agent uses now. */
+  private async state(node: string, scopeId: string, viewId: string | undefined, signal: AbortSignal, aimed?: string): Promise<State> {
     const source = this.source()
     const all = await source.list(signal)
     signal.throwIfAborted()
+    this.still(node, scopeId, 'use')
     const owned = all.filter((tab) => this.owns(scopeId, tab.threadId))
     // What was known of tabs that closed goes with them.
     for (const map of [this.focused, this.viewports, this.appliedPages]) for (const id of map.keys()) if (!all.some((tab) => tab.id === id)) map.delete(id)
@@ -572,7 +583,7 @@ export class LegacyBrowsers {
       this.chosen.delete(choiceKey!)
       chosen = undefined
     }
-    const wanted = hold?.tabId ?? chosen ?? source.latestTarget?.(owned)
+    const wanted = hold?.tabId ?? chosen ?? aimed ?? source.latestTarget?.(owned)
     const page = owned.find((tab) => tab.id === wanted) ?? owned.at(-1)
     const control = page ? source.controls.observe(page.id, page.documentVersion) : undefined
     const now = control?.current
@@ -601,7 +612,7 @@ export class LegacyBrowsers {
         holder,
         ...(page ? { tabId: page.id, tab: { url: page.url, title: page.title, pageKey: pageKey(page.id, page.documentVersion) } } : {}),
         tabs: listed.map(({ id, url, title }) => ({ id, url, title })),
-        tabOperations: this.tabOps(),
+        tabOperations: this.tabOps(canControl ? 'full' : 'use'),
         loading: page?.loading ?? false,
         windowed: false,
         activations: [],
@@ -657,8 +668,12 @@ export class LegacyBrowsers {
       const { view } = await this.state(node, scopeId, viewId, within)
       return { browser: view, hold: this.told(mine) }
     }
-    const { page } = await this.state(node, scopeId, viewId, within)
+    // The tab the person sees, not the one the agent went to meanwhile; never another in place of one that closed.
+    const aimed = this.chosen.get(LegacyBrowsers.key(node, scopeId, viewId)) ??
+      [...this.views].find((view) => view.node === node && view.scopeId === scopeId && view.viewId === viewId)?.seen
+    const { page } = await this.state(node, scopeId, viewId, within, aimed)
     if (!page) throw new NetError('conflict', this.options.scope.empty, { details: { reason: 'browser_tab_not_ready' } })
+    if (aimed && page.id !== aimed) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
     // Taken from another view mid long-press: its button is let go first, while that view still has the tab, after the
     // input it still has on its way (a drag's move, or the press itself).
     if (request.force === true) {
@@ -666,6 +681,7 @@ export class LegacyBrowsers {
         if (other.tabId === page.id) await this.inTurn(other, () => this.release(other, within)).catch(() => undefined)
       }
     }
+    this.still(node, scopeId, 'full')
     this.take(node, scopeId, viewId, page, request.force === true)
     await this.syncTabPage(page.id, page.threadId)
     this.wakeScope(scopeId)
@@ -771,13 +787,14 @@ export class LegacyBrowsers {
     const node = this.seen(device)
     const within = LegacyBrowsers.within(signal)
     const source = this.source()
-    if (!this.tabOps().includes(request.op)) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
+    if (!this.tabOps('full').includes(request.op)) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
     const choice = LegacyBrowsers.key(node, scopeId, viewId)
     if (request.op === 'new') {
       // A new tab is this view's to follow, and its hold goes with it as a shown one would.
       const threadId = this.options.scope.opensIn?.(scopeId)
       if (!threadId) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
       const opened = await source.open!(threadId, request.url, within)
+      this.still(node, scopeId, 'full')
       const held = this.holdOf(node, scopeId, viewId)
       if (held) {
         this.take(node, scopeId, viewId, opened, false)
@@ -786,6 +803,7 @@ export class LegacyBrowsers {
       this.chosen.set(choice, opened.id)
     } else {
       const all = await source.list(within)
+      this.still(node, scopeId, request.op === 'show' ? 'use' : 'full')
       const page = all.find((tab) => tab.id === request.tabId && this.owns(scopeId, tab.threadId))
       if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
       if (request.op === 'show') {
@@ -801,7 +819,10 @@ export class LegacyBrowsers {
         const mine = this.holdOfDevice(node, scopeId)
         if (now?.kind === 'human' && !(mine && mine.tabId === page.id && now.connection === mine.owner.signal))
           throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
+        const runId = now?.kind === 'agent' || now?.kind === 'asked' ? now.runId
+          : now?.kind === 'human' || now?.kind === 'paused' ? now.interrupted : null
         await source.close!(page.threadId, page.id, within)
+        source.personClosed?.(page.threadId, page.id, runId)
         if (this.chosen.get(choice) === page.id) this.chosen.delete(choice)
       }
     }
@@ -1096,6 +1117,7 @@ export class LegacyBrowsers {
     let queue = Promise.resolve()
     return (message) => {
       if (message.header.t === 'ack') {
+        view.seen = view.frames.get(message.header.n as number)?.tabId ?? view.seen
         if (message.header.n === view.unacked) {
           view.unacked = undefined
           view.wake?.()
@@ -1159,6 +1181,7 @@ export class LegacyBrowsers {
         ...(browser.focus ? { focus: focusKey(browser.focus) } : {}),
         open: browser.open,
         tabs: JSON.stringify(browser.tabs),
+        tabOperations: JSON.stringify(browser.tabOperations),
         control: browser.control,
         holder: browser.holder,
         loading: browser.loading,
@@ -1189,6 +1212,12 @@ export class LegacyBrowsers {
     if (tabs !== told.tabs) {
       event.tabs = state.tabs
       told.tabs = tabs
+    }
+    // What the device may do changed.
+    const tabOperations = JSON.stringify(state.tabOperations)
+    if (tabOperations !== told.tabOperations) {
+      event.tabOperations = state.tabOperations
+      told.tabOperations = tabOperations
     }
     if (state.tabId !== told.tabId || JSON.stringify(state.tab) !== told.tab) {
       if (state.tabId) {
@@ -1342,6 +1371,7 @@ export class LegacyBrowsers {
     // The phone reads every picture as a JPEG, which is what the native host captures.
     const meta = { mimeType: 'image/jpeg', width: frame.width, height: frame.height, at: this.now(), id, pageKey: pageKey(page.id, frame.documentVersion) }
     if (view.acks) view.unacked = id
+    else view.seen = page.id
     view.channel.send({ t: 'update', event: { ...event, frame: meta }, pieces: parts.length, n: id }, [parts[0]!])
     for (const part of parts.slice(1)) view.channel.send({ t: 'part' }, [part])
     await view.channel.drained()
@@ -1482,8 +1512,8 @@ function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[
     present,
     ...(options.reach?.onChange ? { onChange: (listener: () => void) => options.reach!.onChange!(listener) } : {}),
     empty: 'The bot has no page open.',
-    // A bot's tabs are its own runs': a device shows one, or closes one (#3170); it opens none of its own.
-    tabOps: ['show', 'close']
+    // A bot's tabs are its own runs': a device shows one, or closes one (#3170) at Full; it opens none of its own.
+    tabOps: { use: ['show'], full: ['show', 'close'] }
   }
 }
 
@@ -1539,7 +1569,7 @@ export class LegacyThreadBrowsers extends LegacyBrowsers {
         ...(onChange ? { onChange } : {}),
         empty: 'The thread has no page open.',
         // A thread's tabs: show one, open one (at an address), close one, as its released phones offer them.
-        tabOps: ['show', 'new', 'close'],
+        tabOps: { use: [], full: ['show', 'new', 'close'] },
         opensIn: (threadId) => threadId
       }
     })

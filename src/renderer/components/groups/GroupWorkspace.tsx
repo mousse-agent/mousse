@@ -12,7 +12,8 @@ import {
   type GroupView
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
-import { ChannelEditor, groupBotStatus, ManageGroup, RosterAvatar } from './GroupEditors'
+import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { GroupBotsOnlineContext, useGroupBotsOnline, useGroupBotStatus } from './groupBotPresence'
 import { GroupDevices } from './GroupDevices'
 import { GroupTransfer } from './GroupTransfer'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
@@ -124,6 +125,7 @@ function InfoPanel({
   const { group, channel } = view
   const state = useGroupsStore()
   const { show, save, online, busy, invitations } = state
+  const groupBotStatus = useGroupBotStatus()
   const can = (method: EditMethod) => offers(state, method, group.groupId)
   // A chat Group client offers only what it advertised; the rest reads as text (Rule 7).
   const manage = MANAGE_METHODS.some(can) && canManageGroup(group)
@@ -300,7 +302,7 @@ function InfoPanel({
           view={view}
           localBots={localBots}
           online={online}
-          onChanged={() => void state.refresh()}
+          onChanged={state.reread}
         />
       )}
       <SettingsGroup title={'People · ' + members.length}>
@@ -342,7 +344,7 @@ function InfoPanel({
 export function GroupWorkspace() {
   const {
     view, panel, show, error, channelError, channelRetrying, online, chat,
-    profile, botOps, botLook, refresh, target, groups, open
+    profile, botOps, botLook, refresh, reread, target, groups, open
   } = useGroupsStore()
   const storeBots = useBotsStore((s) => s.bots)
   const localBots = useMemo(
@@ -354,6 +356,7 @@ export function GroupWorkspace() {
     () => (view ? buildGroupBotLooks(view.group.bots, bindings, localBots) : new Map<string, BotLook>()),
     [view, bindings, localBots]
   )
+  const botsOnline = useGroupBotsOnline(profile ?? '', view?.group.groupId ?? '', view?.group.revision ?? '', !!view && botOps && online && !view.group.hosted)
   if (!view) {
     const selectedGroup = target ? groups.find((g) => g.groupId === target.groupId) : undefined
     const selectedChannel = selectedGroup?.channels.find((c) => c.channelId === target?.channelId)
@@ -424,23 +427,25 @@ export function GroupWorkspace() {
     )
   }
   return (
-    <GroupWorkspaceContent
-      profile={profile ?? ''}
-      view={view}
-      panel={panel}
-      show={show}
-      error={error}
-      channelError={channelError}
-      channelRetrying={channelRetrying}
-      onRetry={() => void open(view.group.groupId, view.channel.channelId, panel)}
-      online={online}
-      chat={chat}
-      botLook={botLook}
-      refresh={refresh}
-      localBots={localBots}
-      bindings={bindings}
-      botLooks={botLooks}
-    />
+    <GroupBotsOnlineContext.Provider value={botsOnline}>
+      <GroupWorkspaceContent
+        profile={profile ?? ''}
+        view={view}
+        panel={panel}
+        show={show}
+        error={error}
+        channelError={channelError}
+        channelRetrying={channelRetrying}
+        onRetry={() => void reread()}
+        online={online}
+        chat={chat}
+        botLook={botLook}
+        reread={reread}
+        localBots={localBots}
+        bindings={bindings}
+        botLooks={botLooks}
+      />
+    </GroupBotsOnlineContext.Provider>
   )
 }
 
@@ -456,7 +461,7 @@ function GroupWorkspaceContent({
   online,
   chat,
   botLook,
-  refresh,
+  reread,
   localBots,
   bindings,
   botLooks
@@ -472,12 +477,13 @@ function GroupWorkspaceContent({
   online: boolean
   chat: ReturnType<typeof useGroupsStore.getState>['chat']
   botLook: boolean
-  refresh: () => Promise<void>
+  reread: () => Promise<void>
   localBots: readonly { id: string; name: string; look?: BotLook }[]
   bindings: ReturnType<typeof useGroupBotBindings>
   botLooks: ReadonlyMap<string, BotLook>
 }) {
-  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, refresh)
+  useSyncGroupBotLooks(profile, view, bindings, localBots, online && botLook && !view.group.hosted, reread)
+  const groupBotStatus = useGroupBotStatus()
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
   const whole = panel === 'group' || panel === 'manage'
@@ -541,7 +547,8 @@ function GroupWorkspaceContent({
             {!!bots.length && (
               <p>
                 {bots
-                  .map((b) => b.name + (b.inactive ? ' (Inactive)' : b.online ? '' : ' (Offline)'))
+                  .map((b) => ({ name: b.name, status: groupBotStatus(b) }))
+                  .map((b) => b.name + (b.status && b.status !== 'Online' ? ` (${b.status})` : ''))
                   .join(', ')}
               </p>
             )}

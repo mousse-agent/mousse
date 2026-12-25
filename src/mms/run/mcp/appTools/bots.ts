@@ -374,7 +374,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_QUESTION_TOOL,
-    description: `Ask your owner a question they answer with a tap: ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} short choices (or yesNo), and "Other…" so they can write their own answer. To ask several things at once, give questions, each with its own choices; they show together, numbered, in one message. Ask only when the answer changes something costly or hard to undo, never to confirm what your owner just said. Settle a minor choice yourself and say what you picked. For a permission use permission_ask. Ask as yourself, in the first person. It returns the question's id (questionIds for several): question_withdraw takes one back when you no longer need it. Asking the same question again before your owner answers or writes is refused. In the chat it ends your reply, in the same message: don't repeat the question in your reply, and end your turn; their answer comes as their next message. In work it reaches them at once. By default your work waits for the answers: end your turn, and you carry on in this thread once every question is answered. Wait when nothing useful can happen without them. When you can carry on with other parts of the job meanwhile, set wait to false: keep working, and each answer reaches you as a note naming its question (or carries your work on in this thread if your turn ended first); don't do the part that needs it until then. Your owner may skip it: then you carry on without their answer (or with your default). Only for a minor choice that is easy to undo, you may name a default, one of your choices: if they skip it, or haven't answered within after minutes, you go with it and say so. Never default on anything that spends money, can't be undone, or speaks for your owner.`,
+    description: `Ask your owner a question they answer with a tap: ${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} short choices (or yesNo), and "Other…" so they can write their own answer. To ask several things at once, give questions, each with its own choices; they show together, numbered, in one message. Ask only when the answer changes something costly or hard to undo, never to confirm what your owner just said. Settle a minor choice yourself and say what you picked. For a permission use permission_ask. Ask as yourself, in the first person. It returns the question's id (questionIds for several): question_withdraw takes one back when you no longer need it. An open question stays open, with its buttons, whatever else your owner writes or answers: don't ask it again. In the chat it ends your reply, in the same message: don't repeat the question in your reply, and end your turn; their answer comes as their next message. In work it reaches them at once. By default your work waits for the answers: end your turn, and you carry on in this thread once every question is answered. Wait when nothing useful can happen without them. When you can carry on with other parts of the job meanwhile, set wait to false: keep working, and each answer reaches you as a note naming its question (or carries your work on in this thread if your turn ended first); don't do the part that needs it until then. Your owner may skip it: then you carry on without their answer (or with your default). Only for a minor choice that is easy to undo, you may name a default, one of your choices: if they skip it, or haven't answered within after minutes, you go with it and say so. Never default on anything that spends money, can't be undone, or speaks for your owner.`,
     parameters: Type.Object({
       question: Type.Optional(Type.String({ description: `The question, at most ${MAX_QUESTION_CHARS} characters. It must read on its own: the owner may see it in a notification. Leave it out when you give questions.` })),
       ...questionFields,
@@ -396,7 +396,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_QUESTION_WITHDRAW_TOOL,
-    description: 'Take back a question you asked with question_ask, by its id, when you no longer need the answer (you found it out, or the plan changed). Its bubble says it was withdrawn. Only a question asked in this chat turn or this piece of work, while it is still open. If your owner answered first, nothing is withdrawn and you get their answer.',
+    description: 'Take back a question you asked with question_ask, by its id, when you no longer need the answer (you found it out, or the plan changed). Its bubble says it was withdrawn. Only a question asked in this chat or this piece of work, while it is still open. If your owner answered first, nothing is withdrawn and you get their answer.',
     parameters: Type.Object({
       questionId: Type.String({ description: 'The id question_ask returned.' })
     })
@@ -431,7 +431,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_QUESTION_ANSWER_TOOL,
-    description: 'When the owner answers in the chat a question your work waits on (your situation lists each one, with its id), pass their answer on to that work: it carries on with it. Only their answer, in their words; never your own guess. If their words could answer more than one question, ask them which first.',
+    description: 'When the owner answers in the chat a question that is still open (your situation lists each one, with its id), pass their answer on: work that waits on it carries on with it, and a question you asked in the chat closes. Only their answer, in their words; never your own guess. If their words could answer more than one question, ask them which first.',
     parameters: Type.Object({
       questionId: Type.String({ description: 'The question\'s id, from your situation.' }),
       answer: Type.String({ description: 'The owner\'s answer, in their words.' })
@@ -1303,6 +1303,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         }
         const kept = call.deps.host.watchers?.output?.(call.botId, args.watcherId)
         if (!kept) return error('You have no background command with that id, running or ended in the last few hours. See watch_list.')
+        if (kept.end) call.deps.host.resultRead?.(call.botId, call.activationId, { watcherId: kept.id })
         const page = terminalPage(kept.output, {
           ...(typeof args.lines === 'number' ? { lines: args.lines } : {}),
           ...(typeof args.before === 'number' ? { before: args.before } : {}),
@@ -1578,7 +1579,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.questionId !== 'string' || !args.questionId || typeof args.answer !== 'string' || !args.answer.trim()) return error('request_answer needs the question\'s id (requestId) and the owner\'s answer (answer).')
           const relayed = call.deps.host.questions.relay(call.botId, call.activationId, args.questionId, args.answer, ctx.toolCallId)
           if (!relayed.ok) return error(relayed.text)
-          return json({ ok: true, ...(relayed.replayed ? { replayed: true } : {}), note: `"${relayed.title}" carries on with their answer. Tell the owner in a few words, as yourself, that you're on it again ("Got it, carrying on with the flats").` })
+          return json({ ok: true, ...(relayed.replayed ? { replayed: true } : {}), note: relayed.chat ? 'Recorded: that question is closed with their answer. Act on it in this turn.' : `"${relayed.title}" carries on with their answer. Tell the owner in a few words, as yourself, that you're on it again ("Got it, carrying on with the flats").` })
         }
       }),
       // Only a chat turn holds it, with `question_ask`.

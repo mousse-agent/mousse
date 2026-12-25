@@ -47,6 +47,10 @@ async function main() {
     await execute('qa.hydrate()')
     await until("qa.workspaceReady() && !!document.querySelector('.startup-transcript') && !document.querySelector('[data-workspace-loading]')")
     const hydrated = await execute('({workspaceReady:qa.workspaceReady(),transcript:!!document.querySelector(".startup-transcript"),errors:qa.errors})')
+    // A fresh profile opens first-run setup over the app, which cannot be used behind it until setup closes.
+    await until("document.querySelector('.app').inert && !!document.querySelector('.onb-page')")
+    await execute("[...document.querySelectorAll('.onb-page button')].find(button=>button.textContent==='Skip setup').click()")
+    await until("!document.querySelector('.app').inert && !document.querySelector('.onb-page')")
     const workspaceSize = await execute('({width:document.querySelector(".app").offsetWidth,height:document.querySelector(".app").offsetHeight})')
     await execute('window.retainedWorkspace=document.querySelector(".startup-transcript")')
     const acrylic = []

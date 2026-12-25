@@ -25,9 +25,7 @@ import {
   type BotFolderListing
 } from '../../../shared/bots/personal/remoteFiles'
 import {
-  createRemoteBrowserFrameAssembler,
   isRemoteBrowserTabId,
-  parseRemoteBrowserControl,
   parseRemoteBrowserControlAction,
   type RemoteBotBrowserControl,
   type RemoteBotBrowserControlParams,
@@ -41,6 +39,8 @@ import type {
   BotTransferResult
 } from '../../../shared/bots/personal/transfer'
 import { Lanes } from './lanes'
+import { RemoteBrowsers } from './remoteBrowsers'
+import type { EngineStream } from '../../netEngine/session/transport'
 import type { RemoteBotFile, RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type BlobId, type NodeId } from '../../../shared/net'
@@ -102,8 +102,7 @@ export function offeredRowId(node: string, botId: string, offerId: string): stri
 /** A refusal of an offered message's Send, before anything was kept: its code, and the words the window shows. */
 /** The method a bot's computer lists one folder of its files folder with, for another computer's window. */
 const BOT_FOLDER_METHOD = 'bots.files.list'
-const BOT_BROWSER_VIEW_METHOD = 'bots.browser.view'
-const BOT_BROWSER_CONTROL_METHOD = 'bots.browser.control'
+const BOT_BROWSER_HOLD_METHOD = 'bots.browser.hold'
 const REMOTE_BROWSER_DEADLINE_MS = 15_000
 
 const offerRefused = (code: BotOfferRefusal, details?: Record<string, unknown>): DomainRpcError =>
@@ -260,6 +259,8 @@ export interface BotRouterOptions {
   applets?: Pick<RemoteBotApplets, 'open' | 'save'>
   /** Whether a session with `node` is open now. */
   online(node: NodeId): boolean
+  /** Opens a live view of a bot's browser on `node` (`PeerDirectory.openBrowserView`). */
+  openBrowserView(node: NodeId): EngineStream
   /** The name a person knows `node` by. */
   name(node: NodeId): string
   self(): string | undefined
@@ -317,7 +318,7 @@ export interface BotRouterOptions {
  * Nothing here is on a thread's or a turn's start, and a bot call takes none of the slots of large thread reads.
  */
 /** The calls the bot's computer takes only from a person at a Mousse window (`BOT_PERSON_KEY`). */
-const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.settings.undo', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'])
+const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.settings.undo', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline'])
 
 export class BotRouter implements BotRouterPort {
   readonly attached: AttachedBots
@@ -330,7 +331,16 @@ export class BotRouter implements BotRouterPort {
   readonly grants: ChatGrants
   private readonly offGrantWatch: Array<() => void> = []
 
+  /** The browsers of those bots, watched and used from a window here. */
+  private readonly browsers: RemoteBrowsers
+
   constructor(private readonly options: BotRouterOptions) {
+    this.browsers = new RemoteBrowsers({
+      whose: 'bot',
+      open: (node) => options.openBrowserView(node),
+      call: (node, method, params, signal) =>
+        options.client.callBot(node, method, params, { write: false, noRetry: true, deadlineMs: REMOTE_BROWSER_DEADLINE_MS, ...(signal ? { signal } : {}) })
+    })
     this.attached = new AttachedBots({
       chats: options.registry.chats,
       emit: options.emit,
@@ -665,7 +675,7 @@ export class BotRouter implements BotRouterPort {
     // Kept to the bot's own computer (a `local` row has no `remote`), or not offered to other devices yet: never asked.
     if (!row.remote) throw notAvailableRemotely(computer, method)
     // Browser view/control use dedicated ephemeral local GUI methods so they never enter replay/retry paths.
-    if (method === BOT_BROWSER_VIEW_METHOD || method === BOT_BROWSER_CONTROL_METHOD)
+    if (method.startsWith('bots.browser.'))
       throw new DomainRpcError('invalid_params', 'Use bots.remote.browserView or bots.remote.browserControl for remote bot browsers.')
     // A bot's message to another bot goes from this computer's bot engine alone: no window speaks as a bot.
     if (row.remote.fromBot) throw new DomainRpcError('forbidden', 'Only a bot sends a message as a bot.')
@@ -1343,7 +1353,7 @@ export class BotRouter implements BotRouterPort {
     return cleanBotFolderListing(raw)
   }
 
-  private remoteBrowserTarget(ctx: HandlerContext, botId: string): { node: NodeId; rawBotId: string; computer: ComputerRef } {
+  private async remoteBrowserTarget(ctx: HandlerContext, botId: string): Promise<{ node: NodeId; rawBotId: string }> {
     if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
       throw new DomainRpcError('forbidden', 'Only a Mousse window can use another computer’s bot browser.')
     const ref = parseQualifiedId(botId)
@@ -1354,101 +1364,31 @@ export class BotRouter implements BotRouterPort {
     const computer = this.computer(node)
     if (!this.options.enabled()) throw computerOffline(computer)
     if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
-    return { node, rawBotId: ref.id, computer }
-  }
-
-  private async ensureRemoteBrowserMethod(node: NodeId, computer: ComputerRef, method: string): Promise<void> {
     let versions: Record<string, number> | undefined
     try {
       versions = await this.options.client.botVersions(node)
     } catch (error) {
-      throw translateNetError(error, computer, method) ?? error
+      throw translateNetError(error, computer, BOT_BROWSER_HOLD_METHOD) ?? error
     }
-    if (versions?.[method] === undefined) {
-      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to use this bot’s browser here.`, {
-        node: computer.node,
-        name: computer.name,
-        method
-      })
-    }
+    if (versions?.[BOT_BROWSER_HOLD_METHOD] === undefined)
+      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to use this bot’s browser here.`, { node: computer.node, name: computer.name, method: BOT_BROWSER_HOLD_METHOD })
+    return { node, rawBotId: ref.id }
   }
 
-  /**
-   * One fresh picture of a remote bot's browser (`bots.browser.view`). Reassembles ordered progress chunks strictly
-   * and verifies count/size/type/id. Sends at most once (no busy retry, no reconnect retry) and never stores frames.
-   */
+  /** One picture of a remote bot's browser, from its live view (`RemoteBrowsers`). Never stored. */
   async browserView(ctx: HandlerContext, botId: string, tabId?: string): Promise<RemoteBotBrowserViewResult> {
-    const { node, rawBotId, computer } = this.remoteBrowserTarget(ctx, botId)
+    const { node, rawBotId } = await this.remoteBrowserTarget(ctx, botId)
     if (tabId !== undefined && !isRemoteBrowserTabId(tabId))
       throw new DomainRpcError('invalid_params', 'tabId is not a valid browser tab.')
-    await this.ensureRemoteBrowserMethod(node, computer, BOT_BROWSER_VIEW_METHOD)
-    const assembler = createRemoteBrowserFrameAssembler()
-    const badChunk = new AbortController()
-    let progressFailed = false
-    const callerSignal = ctx.connection?.lifetime
-    const signal = callerSignal ? AbortSignal.any([callerSignal, badChunk.signal]) : badChunk.signal
-    try {
-      const raw = await this.options.client.callBot(
-        node,
-        BOT_BROWSER_VIEW_METHOD,
-        { botId: rawBotId, ...(tabId !== undefined ? { tabId } : {}) },
-        {
-          write: false,
-          noRetry: true,
-          deadlineMs: REMOTE_BROWSER_DEADLINE_MS,
-          signal,
-          onProgress: (chunk) => {
-            if (!assembler.push(chunk)) {
-              progressFailed = true
-              badChunk.abort()
-            }
-          }
-        }
-      )
-      if (progressFailed) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
-      const view = assembler.finish(raw, tabId)
-      if (!view) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
-      return view
-    } catch (error) {
-      if (progressFailed) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser frame.')
-      throw error
-    } finally {
-      assembler.clear()
-    }
+    return this.browsers.view(node, rawBotId, tabId, ctx.connection?.lifetime)
   }
 
-  /**
-   * Ephemeral take/release/input on a remote bot's browser (`bots.browser.control`).
-   * Sent at most once with no idempotency key, no busy retry, and no reconnect retry.
-   */
+  /** Take, hand back, close, Resume, or one input on a remote bot's browser; sent once, never again. */
   async browserControl(ctx: HandlerContext, params: RemoteBotBrowserControlParams): Promise<RemoteBotBrowserControl> {
-    const { node, rawBotId, computer } = this.remoteBrowserTarget(ctx, params.botId)
+    const { node, rawBotId } = await this.remoteBrowserTarget(ctx, params.botId)
     const action = parseRemoteBrowserControlAction(params)
     if (!action) throw new DomainRpcError('invalid_params', 'Invalid browser control action.')
-    await this.ensureRemoteBrowserMethod(node, computer, BOT_BROWSER_CONTROL_METHOD)
-    const signal = ctx.connection?.lifetime
-    const raw = await this.options.client.callBot(
-      node,
-      BOT_BROWSER_CONTROL_METHOD,
-      {
-        botId: rawBotId,
-        tabId: action.tabId,
-        epoch: action.epoch,
-        documentVersion: action.documentVersion,
-        op: action.op,
-        ...(action.op === 'input' ? { input: action.input } : {}),
-        ...(action.op === 'resume' ? { requestId: action.requestId } : {})
-      },
-      {
-        write: false,
-        noRetry: true,
-        deadlineMs: REMOTE_BROWSER_DEADLINE_MS,
-        ...(signal ? { signal } : {})
-      }
-    )
-    const control = parseRemoteBrowserControl(raw)
-    if (!control) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable browser control reply.')
-    return control
+    return this.browsers.control(node, rawBotId, action, ctx.connection?.lifetime)
   }
 
   /**
@@ -1575,6 +1515,7 @@ export class BotRouter implements BotRouterPort {
 
   close(): void {
     this.closed = true
+    this.browsers.close()
     this.offClosed?.()
     for (const off of this.offGrantWatch.splice(0)) off()
     for (const timer of this.retries) clearTimeout(timer)

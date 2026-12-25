@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { formatBytes } from '../../src/shared/storage'
-import { CLEANUP_COPY, EXTRA_TRIM_COPY, SPARE_COPY } from '../../src/renderer/lib/storageCopy'
+import { ARCHIVED_FILES_COPY, CLEANUP_COPY, EXTRA_TRIM_COPY, SPARE_COPY } from '../../src/renderer/lib/storageCopy'
 
 const MB = 1024 * 1024
 
@@ -180,6 +180,11 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     // A reply that fails validation is refused before anything is drawn.
     expect(report.usage.malformed).toMatchObject({ table: false, rows: 0, none: 'No usage to show.' })
     expect(report.usage.malformed.text).toBe('This computer: Unavailable · Sent an unreadable reply')
+
+    // The files of archived threads go only once confirmed, with their size said; the numbers are measured again.
+    expect(report.usage.archivedFiles).toMatchObject({ calls: 0, removed: 1, refreshed: [{ refresh: true }] })
+    expect(report.usage.archivedFiles.dialog).toContain(ARCHIVED_FILES_COPY.title)
+    expect(report.usage.archivedFiles.dialog).toContain(ARCHIVED_FILES_COPY.body(formatBytes(18 * MB)))
 
     // Selecting a row goes somewhere.
     // A measured thread that is no longer in the thread list is a label, not a link.

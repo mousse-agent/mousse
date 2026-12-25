@@ -13,7 +13,7 @@ import type { ClaudeBotTurn } from '../../src/mms/harness/claude/botTurn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { NeutralTool } from '../../src/shared/harness/tools'
-import { FakeClaudeCli, resultFrame } from '../run/fakeClaudeCli'
+import { FakeClaudeCli, resultFrame, SESSION, textDelta } from '../run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
@@ -183,6 +183,69 @@ describe("a bot's warm chat process", () => {
     expect(service.releaseBotProcess('bot-home')).toBe(true)
     expect(cli.last.closed).toBe(true)
     expect(service.releaseBotProcess('bot-home')).toBe(false)
+  })
+
+  // The process of the chat ended (idle), so a new warm one resumes its session and names another: it is closed there, its
+  // calls are refused, and the chat goes on in a warm process of a new session that starts from the whole pack.
+  it('a warm process that names another session than the one resumed is closed, and the turn starts over with the whole pack', async () => {
+    const { service, cli, lockedTurn, turn, root } = fixture()
+    await turn(lockedTurn())
+    service.releaseBotProcess('bot-home')
+    const reply = cli.reply!
+    // A message of the owner's reaches the turn while that process starts: it is handed back, never read there.
+    const settled: string[] = []
+    let offer: ((batch: never, trigger: never) => void) | undefined
+    const delivery = {
+      register: (port: { offer: typeof offer }) => { offer = port.offer; return () => { offer = undefined } },
+      atBoundary: async () => undefined,
+      ...Object.fromEntries(['taken', 'providerOwned'].map((name) => [name, () => undefined])),
+      ...Object.fromEntries(['consumed', 'rejected', 'held', 'uncertain'].map((name) => [name, (token: string) => { settled.push(`${name} ${token}`) }]))
+    }
+    let offered = false
+    cli.reply = (message, process) => {
+      if (!process.options.resume) return reply(message, process)
+      if (offered) return
+      offered = true
+      offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'mid_turn' as never)
+      process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' })
+    }
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+    const next = (head: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'hi', locked: lockedTurn(), headEntryId: head, turnPreamble: 'Only what is new.', replacement, delivery: delivery as never, onText: vi.fn() })
+    await expect(next('h1')).resolves.toBe('reply to 1')
+    expect(cli.processes).toHaveLength(3)
+    expect(cli.processes[1]!.closed).toBe(true)
+    expect(await canUse(cli.processes[1]!.options)).toMatchObject({ behavior: 'deny' })
+    expect(cli.last.text(0)).toContain('Whole pack.')
+    expect(settled).toEqual(['rejected m1'])
+    service.commitConversation('bot-home', 'h2')
+    await next('h2')
+    expect(cli.processes).toHaveLength(3)
+    expect(cli.last.text(1)).toContain('Only what is new.')
+    expect(replacement).toHaveBeenCalledOnce()
+  })
+
+  // The answer came in the result alone, and a message still waits in the process, which then names another session.
+  it('a warm process that answered never has its request sent again, whatever session it names after', async () => {
+    const { service, cli, lockedTurn, turn, root } = fixture()
+    await turn(lockedTurn())
+    service.releaseBotProcess('bot-home')
+    let offer: ((batch: never, trigger: never) => void) | undefined
+    const none = () => undefined
+    const delivery = { register: (port: { offer: typeof offer }) => { offer = port.offer; return none }, atBoundary: async () => undefined, taken: none, consumed: none, rejected: none, held: none, uncertain: none, providerOwned: none }
+    cli.reply = (message, process) => {
+      if (process.inputs.length > 1) return
+      const first = String(message.uuid)
+      offer!({ token: 'm1', text: 'And this too.', images: [], messages: [{}], owned: [], canProceed: () => true } as never, 'mid_turn' as never)
+      void vi.waitFor(() => expect(process.inputs).toHaveLength(2)).then(() => {
+        const second = String(process.inputs[1]!.uuid)
+        process.emit({ type: 'system', subtype: 'init', session_id: SESSION }, resultFrame({ uuids: [first], text: '', queued: 1 }))
+        process.emit({ type: 'system', subtype: 'init', session_id: 'another-session' }, textDelta('Second answer.', second), resultFrame({ uuids: [second], text: 'Second answer.' }))
+      })
+    }
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack.', history: '' }))
+    await expect(service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'Do it once.', locked: lockedTurn(), headEntryId: 'h1', delivery: delivery as never, replacement, onText: vi.fn() })).resolves.toContain('Second answer.')
+    expect(cli.processes).toHaveLength(2)
+    expect(replacement).not.toHaveBeenCalled()
   })
 
   it('an older bot probe cannot use a process after status observes another account', async () => {

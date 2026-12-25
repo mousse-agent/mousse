@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { KeyFailure, PasteResult } from '../../shared/pillTextDelivery'
+import type { LiveWords } from '../dictation/liveWords'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { DictationCapture } from './pillDictationRuntime'
 import { meetingHoldsPill } from './pillMeeting'
@@ -38,6 +39,8 @@ export interface PillDictationState {
   /** When recording began, for the time. */
   startedAt: number
   levels: AudioLevels | null
+  /** All the words of the latest recording so far, while a local model listens. */
+  words: LiveWords | null
   toast: PillDictationToast | null
   /**
    * Dictated text that was neither typed nor copied. The toast shows it with Copy until × (rule 9): a later dictation
@@ -46,7 +49,7 @@ export interface PillDictationState {
   kept: string | null
 }
 
-export const usePillDictationStore = create<PillDictationState>()(() => ({ phase: null, startedAt: 0, levels: null, toast: null, kept: null }))
+export const usePillDictationStore = create<PillDictationState>()(() => ({ phase: null, startedAt: 0, levels: null, words: null, toast: null, kept: null }))
 
 /** Holds `text` with any text already kept. */
 function keep(text: string): void {
@@ -99,7 +102,7 @@ export function startPillDictation(): void {
   // A meeting recording keeps the pill and the microphone until it stops (rules 7 and 8): the pill says so.
   if (meetingHoldsPill('dictation')) return
   const mine = ++generation
-  set({ phase: 'starting', levels: null, toast: null })
+  set({ phase: 'starting', levels: null, words: null, toast: null })
   void (async () => {
     try {
       runtime ??= await import('./pillDictationRuntime')
@@ -129,6 +132,8 @@ export function startPillDictation(): void {
       release = undefined
       const opened = await loaded.openDictationCapture(selection, owned, (error) => {
         if (mine === generation) endWith({ kind: 'error', text: loaded.microphoneErrorText(error) })
+      }, (words) => {
+        if (mine === generation) set({ words })
       })
       if (mine !== generation) {
         opened.cancel()
@@ -151,6 +156,7 @@ export function finishPillDictation(): void {
   capture = null
   const job: Finishing = { cancelled: false, interrupted: false, capture: running }
   finishing = job
+  const mine = generation
   set({ phase: 'transcribing', levels: null })
   void (async () => {
     let text: string
@@ -158,7 +164,11 @@ export function finishPillDictation(): void {
       text = (await running.finish()).trim()
     } catch (error) {
       if (finishing === job) finishing = null
-      if (!job.cancelled && !job.interrupted) endWith({ kind: 'error', text: loaded.transcriptionErrorText(error) })
+      if (job.cancelled) return
+      // The words heard before the failure are kept for Copy (rule 9).
+      const { words } = usePillDictationStore.getState()
+      if (words && mine === generation) keep(words.settled + words.open)
+      if (!job.interrupted) endWith({ kind: 'error', text: loaded.transcriptionErrorText(error) })
       return
     }
     if (finishing === job) finishing = null
@@ -271,7 +281,7 @@ export function resetPillDictation(): void {
   finishing = null
   capture?.cancel()
   capture = null
-  usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, toast: null, kept: null })
+  usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, words: null, toast: null, kept: null })
 }
 
 /**

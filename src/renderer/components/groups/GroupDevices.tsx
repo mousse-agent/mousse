@@ -43,7 +43,7 @@ export function GroupDevices({ view }: { view: GroupView }) {
     setError('')
     try {
       await useGroupsStore.getState().deviceWrite(view, input)
-      await useGroupsStore.getState().refresh()
+      await useGroupsStore.getState().reread()
       await load()
     } catch (error) {
       setError(

@@ -146,16 +146,14 @@ export const BOT_METHODS = {
   'bots.personal.pause': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.personal.resume': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
   'bots.delete': { level: 'full', local: chat(['botId']), remote: writes(['botId']), refs: BY_BOT },
-  'bots.browser.control': { level: 'full', remote: acts(['botId', 'tabId', 'op', 'epoch', 'documentVersion'], ['input', 'requestId']), refs: BY_BOT },
-  'bots.browser.view': { level: 'use', remote: reads(['botId'], ['tabId']), refs: BY_BOT },
-  // The phone apps released before the native browser (`legacyBotBrowser.ts`): the state of a bot's browser, a hold of
-  // the tab a view follows, the hold's numbered input and Show of a tab. Version 2 of `send`: typed text carries the
+  // A bot's browser on phones and other computers (`legacyBotBrowser.ts`): its state, a hold of the tab a view follows,
+  // the hold's numbered input, and Show or Close of a tab (Close at Full, checked there). Version 2 of `send`: typed text carries the
   // focus generation it was typed for and is refused as `focus-changed` once that moved on. Pictures come on a
   // `mousse.botview` stream of their own, never in a call.
   'bots.browser.get': { level: 'use', remote: reads(['botId'], ['viewId']), refs: BY_BOT },
   'bots.browser.hold': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.send': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
-  'bots.browser.tab': { level: 'full', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
+  'bots.browser.tab': { level: 'use', remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
   'bots.browser.resume': { level: 'full', remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   'bots.browser.resumeAsk': { level: 'full', local: chat(['botId', 'workId', 'askId']), refs: BY_BOT },
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']), refs: BY_BOT },
@@ -220,6 +218,7 @@ export const BOT_METHODS = {
   // What the owner did not hear of its replies in voice chat (`HeardPart`); the bot is told with its next turn. Kept only
   // in memory, and a send waits for it, so it is not kept in the request ledger.
   'bots.chat.heard': { level: 'use', local: chat(['botId', 'parts']), remote: { capability: 'chat', mutating: false, required: ['botId', 'parts'] }, refs: BY_BOT },
+  'bots.chat.voiceAnswer': { level: 'use', local: chat(['botId', 'askId', 'values']), remote: { capability: 'chat', mutating: false, required: ['botId', 'askId', 'values'] }, refs: BY_BOT },
   // The owner's Undo on Mousse's line about settings the bot changed: a person's at a Mousse window, here or on another
   // device, as for `bots.chainHold.answer`.
   'bots.settings.undo': {
@@ -291,6 +290,18 @@ export const BOT_METHODS = {
   },
   'bots.secrets.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]), refs: BY_BOT },
   'bots.secrets.revoke': { level: 'use', local: chat(['botId', 'shareId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'shareId', BOT_PERSON_KEY]), refs: BY_BOT },
+  // The secrets the bot asks for (`secret_request`), whichever of its turns asked: a person at a Mousse window reads the
+  // open cards and answers them, here or on another device, as `/secform` above. `value` goes once into the secret store
+  // of the bot's computer and is left out of the request ledger's match. No reply holds it; a refusal is a reply
+  // (`{ ok: false, code, error }`), so the device knows nothing was kept.
+  'bots.secrets.requests.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]), refs: BY_BOT },
+  'bots.secrets.requests.answer': {
+    level: 'use',
+    local: chat(['botId', 'requestId', 'value', 'keep'], SECRET_SHARE_CALLERS),
+    remote: { ...chats(['botId', 'requestId', 'value', 'keep', BOT_PERSON_KEY]), secret: ['value'] }, refs: BY_BOT
+  },
+  'bots.secrets.requests.useSaved': { level: 'use', local: chat(['botId', 'requestId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'requestId', BOT_PERSON_KEY]), refs: BY_BOT },
+  'bots.secrets.requests.decline': { level: 'use', local: chat(['botId', 'requestId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'requestId', BOT_PERSON_KEY]), refs: BY_BOT },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }), refs: BY_BOT },
 

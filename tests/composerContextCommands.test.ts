@@ -15,7 +15,7 @@ import { piDriver } from '../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../src/mms/harness/gateway'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
-import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { EffectWorker } from '../src/mms/run/EffectWorker'
 import { RunEngine } from '../src/mms/run/RunEngine'
@@ -86,7 +86,7 @@ async function setup() {
   const harness = createHarnessGateway({
     profileHome: home,
     installationHome: home,
-    instanceMap: new ProviderInstanceService(),
+    instanceMap: withBuiltInAgents(),
     questions: new UserQuestionService(),
     shellPath: async () => ({ entries: [], source: 'failed' }),
     drivers: [piDriver(), acpDriver({ connect: (_context, request) => agent.connect(request), pty: { available: () => false } })]

@@ -62,7 +62,7 @@ async function mount(initial: HostedGroupsState | 'older', answer?: (method: str
       if (hosted === 'older') throw Object.assign(new Error(), { code: 'unsupported' })
       return hosted
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   }))
   const bots = fakeBots()
   installPreload(bots, {
@@ -234,7 +234,7 @@ function freshProfile(enable: 'on' | 'refused' | 'slow' = 'on') {
     if (method === 'groups.hosted.state') return state(on)
     if (method === 'groups.capabilities') return { capabilities: [] }
     if (method === 'groups.hosted.prepare') return { state: 'ready' }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   }
   return { answer, enabled, turnOn: () => act(async () => turnOn()) }
 }
@@ -429,7 +429,7 @@ it.each(['a hosted read', 'a discovery'] as const)('a networking signal during %
       if (during === 'a discovery' && !capabilities) return new Promise((resolve) => (capabilities = resolve))
       return { capabilities: [] }
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   await mount(state(false), hosted.answer)
   if (during === 'a hosted read') {
@@ -466,7 +466,7 @@ it('keeps open Groups and creation when a transient groups.hosted.state probe fa
       if (failHosted) throw Object.assign(new Error('helper busy'), { code: 'unavailable' })
       return state(true)
     }
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
@@ -493,7 +493,7 @@ it('attaches hosted creation without wiping already-listed Groups when the helpe
   await mount(state(false), async (method) => {
     if (method === 'groups.list') return { groups: [sampleGroup] }
     if (method === 'groups.hosted.state') return state(ready)
-    throw new Error('Unexpected ' + method)
+    throw Object.assign(new Error('Unexpected ' + method), { code: 'method_not_available' })
   })
   expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['g1'])
   expect(useGroupsStore.getState().creation).toBeNull()
@@ -504,4 +504,51 @@ it('attaches hosted creation without wiping already-listed Groups when the helpe
   await act(async () => undefined)
   expect(useGroupsStore.getState().creation?.scope).toBe('scope')
   expect(useGroupsStore.getState().groups).toBe(listCallsBefore)
+})
+
+it('waits for a sign-in by its own word, also one that comes while it looks, and asks nothing by time', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    let listener = () => undefined as void
+    let linked = false
+    let during: (() => void) | undefined
+    let asked = 0
+    const call = async () => {
+      asked++
+      const answer = { state: linked ? 'ready' : 'sign_in' }
+      during?.()
+      return answer
+    }
+    const adapter = hostedCreation(state(true), call as never, {
+      signIn: async () => undefined,
+      onChanged: (heard) => ((listener = heard), () => (listener = () => undefined))
+    })
+    const confirm = () => adapter['groups.confirm']({ operationId: 'op', decision: 'sign_in' } as never)
+    // Signed in after a while: one look before, one at the start of the wait, one at the word.
+    const first = confirm()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked).toBe(2)
+    linked = true
+    listener()
+    expect(await first).toEqual({ state: 'ready' })
+    expect(asked).toBe(3)
+    // The word comes while the look that missed it is on its way.
+    linked = false
+    asked = 0
+    const second = confirm()
+    during = () => {
+      if (asked !== 2) return
+      linked = true
+      listener()
+    }
+    expect(await second).toEqual({ state: 'ready' })
+    // Nobody signs in: it ends by itself and says so.
+    linked = false
+    during = undefined
+    const third = confirm()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(await third).toEqual({ state: 'sign_in' })
+  } finally {
+    vi.useRealTimers()
+  }
 })

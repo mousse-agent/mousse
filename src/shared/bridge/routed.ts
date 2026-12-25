@@ -657,6 +657,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // What was not heard of the thread's replies in voice chat (`HeardPart`), for its agent's next turn. An owner that
   // lacks it is sent the words without it.
   'threads.noteHeard': chat('thread', ['threadId', 'parts'], KEYS, { required: ['parts'] }),
+  // The answer of the device a voice chat runs on to its agent's voice tools (`voice.ask`), as the owner asked it.
+  'threads.voiceAnswer': chat('thread', ['threadId', 'askId', 'values'], KEYS, { required: ['askId', 'values'] }),
   // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
   // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
   'threads.goal': chat('thread', ['threadId', 'action', 'text'], KEYS, { required: ['action'] }),
@@ -1091,6 +1093,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], KEYS, { required: ['instanceId'] }),
   // The settings file a new entry would read there, before Add: the Codex setup choice names it.
   'providers.instances.addPreview': read('computer', ['driver', 'config'], KEYS, { required: ['driver'] }),
+  // Whether that computer's own copy of an agent is installed and signed in, for Add provider there. Version 2 names the agent.
+  'providers.instances.computerSignIns': read('computer', ['driver'], KEYS, { required: ['driver'], version: 2, since: { driver: 2 } }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', [], KEYS),
   // `hosted` (2): a hosted OpenAI-compatible API (Add provider → OpenAI-compatible API), not a server that loads models.
@@ -1539,6 +1543,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A window tells its own daemon which local folders it shows. A thread of another computer brings its changes on its stream.'
   },
   {
+    methods: ['thread.keepFile'],
+    reason: 'A window names a file on its own computer by its path. A message to a thread of another computer carries its files\' bytes instead, and no other device may name a path here.'
+  },
+  {
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
@@ -1702,6 +1710,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['groups.cached'],
     reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
+  },
+  {
+    methods: ['groups.away'],
+    reason: 'A local window says whether anyone can see it, which is about its own connection only.'
   },
   {
     methods: ['groups.watch', 'groups.unwatch'],

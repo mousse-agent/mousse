@@ -952,6 +952,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       const row = ROUTED_METHODS[method]
       if (row) expect(row.capability, method).toBe('read')
     }
+    // A part of a Group's list belongs to one profile, which a replay would not check.
+    expect(keepsResponseForReplay('groups.reply.part')).toBe(false)
     // A method nobody listed is treated as a change.
     expect(keepsResponseForReplay('someDomain.newMutation')).toBe(true)
     expect(keepsResponseForReplay('events.subscribe')).toBe(true)
@@ -1109,7 +1111,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
-  it('delivers voice.end live to subscribed windows and never replays it on subscribe', async () => {
+  it('delivers voice.ask live to subscribed windows and never replays it on subscribe', async () => {
     const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
     const received: string[] = []
     try {
@@ -1117,13 +1119,13 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       gui.onEvent((event) => received.push(event.type))
       await gui.subscribe(0)
       const services = await mms.getProfileServices(mms.profileId)
-      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: { threadId: 't-voice' } } })
+      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.ask', data: { threadId: 't-voice', askId: 'ask-1' } } })
       await gui.request('capabilities')
-      expect(received).toContain('voice.end')
+      expect(received).toContain('voice.ask')
 
       received.length = 0
       await gui.subscribe(0)
-      expect(received).not.toContain('voice.end')
+      expect(received).not.toContain('voice.ask')
     } finally { await gui.close() }
   })
 

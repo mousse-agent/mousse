@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
 import type { CliProviderConfig, CliProviderConfigPatch, ConfiguredProvider, ProviderLoginOption, ProviderLoginResult } from '../../../../../shared/providerAuth'
@@ -8,7 +9,7 @@ import type { LlmModelOption, LlmProviderOption } from '../../../../../shared/se
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances'
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
-import { harnessAppError } from '../../../../../shared/harness/types'
+import { harnessAppError, type ComputerSignInState } from '../../../../../shared/harness/types'
 import { accountEmail } from '../../../../../shared/harness/status'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
@@ -723,7 +724,15 @@ export class AntigravityProviderService {
   private async signInOutsideHome(cwd: string): Promise<boolean> {
     const scratch = join(this.profileDir, 'sign-in-check', randomUUID())
     mkdirSync(scratch, { recursive: true, mode: 0o700 })
-    const active = this.connectionsIn(scratch)({ purpose: 'models', handlers: { requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) } })
+    return this.opensSession(this.connectionsIn(scratch), cwd).finally(() => removeAgentHome(scratch).catch(() => undefined))
+  }
+
+  /** Whether an agent on `connect` opens a session without signing in. Ends it at once when `signal` aborts. */
+  private async opensSession(connect: AcpConnectionFactory, cwd: string, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted()
+    const active = connect({ purpose: 'models', handlers: { requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) } })
+    const end = () => closeAcpConnection(active)
+    signal?.addEventListener('abort', end, { once: true })
     try {
       await initializeAgent(active.connection, { clientFs: false, label: ANTIGRAVITY_LABEL, strictProtocol: true })
       try {
@@ -734,7 +743,34 @@ export class AntigravityProviderService {
         throw error
       }
     } finally {
-      closeAcpConnection(active)
+      signal?.removeEventListener('abort', end)
+      end()
+    }
+  }
+
+  /**
+   * Whether this computer has an `agy` (the user's own, else Mousse's install) and a Google sign-in for it, whatever
+   * the profile recorded. The sign-in is the one `agy` keeps outside every home (the keyring), so it is asked in an
+   * empty home, away from the profile's folders. Where `agy` has no keyring it keeps the sign-in in one home's file,
+   * which no other home reads: that computer has none.
+   */
+  async computerSignIn(input: { findUserAgy(): string | undefined; telemetryArgs?: readonly string[]; signal: AbortSignal }): Promise<ComputerSignInState> {
+    const own = input.findUserAgy()
+    const version = own ? await this.versions.version(directLaunch(own), process.env) : undefined
+    const binary = own && !(version && compareVersions(version, NATIVE_MIN_VERSION) < 0) ? own : this.nativeRuntime()?.binary
+    if (!binary) return 'not_installed'
+    const scratch = mkdtempSync(join(tmpdir(), 'mousse-antigravity-'))
+    try {
+      const connect = this.options.connectIn?.(scratch) ?? antigravityConnectionFactory({
+        profileDir: scratch,
+        profileHome: scratch,
+        runtime: () => ({ binary, source: 'user' }),
+        args: () => [],
+        env: (base) => base,
+        telemetryArgs: () => input.telemetryArgs
+      })
+      return (await this.opensSession(connect, scratch, input.signal)) ? 'signed_in' : 'signed_out'
+    } finally {
       await removeAgentHome(scratch).catch(() => undefined)
     }
   }
@@ -959,36 +995,27 @@ export class AntigravityProviderService {
   }
 
   /**
-   * Signs the agent out. On the first entry's `agy` that is this computer's `agy` sign-in, which every profile shares.
-   * An entry with a home of its own deletes the agent's folders in that home instead (its sign-in file with them):
-   * `agy`'s own sign-out may also clear the computer's keyring, which is another entry's sign-in.
+   * Signs the entry out in this profile. `agy`'s own sign-out never runs: it would end this computer's sign-in, which
+   * the user's own `agy` and other profiles use. An entry with a home of its own deletes the agent's folders in that
+   * home, its sign-in file with them. The first entry deletes the file `agy` keeps in the profile's folders where the
+   * computer has no keyring, and otherwise only stops using the computer's sign-in.
    */
   async logout(): Promise<void> {
     for (const session of this.loginSessions) session.abort.abort()
     this.closeAll()
-    // A sign-in file still in the home would stay signed in: a failed delete fails the sign-out, and nothing is reset.
+    // A sign-in file that stayed would stay signed in: a failed delete fails the sign-out, and nothing is reset.
     if (this.options.entry) await this.deleteAgentFolders()
-    try {
-      if (!this.options.entry && this.binary()) {
-        const active = this.acp.launch('sign_out')
-        try {
-          await this.acp.initialize(active)
-          await active.connection.agent.request(methods.agent.logout, {})
-        } finally { this.acp.close(active) }
-      }
-    } catch {
-      // A revoked or expired Google session makes the agent refuse (or ask for sign-in again); the local reset below is what counts.
-    } finally {
-      this.settings.nativeSignedIn = false
-      delete this.settings.homeSignIn
-      this.isolationError = undefined
-      this.settings.models = []
-      delete this.settings.modelsRefreshedAt
-      this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
-      this.settings.sessions = {}
-      this.save()
-      this.notifyChanged()
-    }
+    else for (const bot of [false, true])
+      await rm(join(antigravityGeminiHome(this.geminiRoot, bot), ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_TOKEN_FILE), { force: true, maxRetries: 25, retryDelay: 200 })
+    this.settings.nativeSignedIn = false
+    delete this.settings.homeSignIn
+    this.isolationError = undefined
+    this.settings.models = []
+    delete this.settings.modelsRefreshedAt
+    this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
+    this.settings.sessions = {}
+    this.save()
+    this.notifyChanged()
   }
 
   /**
@@ -1329,7 +1356,7 @@ async function removeAgentHome(home: string, folders?: readonly string[]): Promi
 const AGY_AUTH_LINE = /applyAuthResult: email=([^\s,]+),/g
 /** `agy`'s log names: `cli-<YYYYMMDD_HHMMSS>.log` and `acp-server-<YYYYMMDD_HHMMSS>-<pid>.log`. */
 const AGY_LOG_NAME = /^(?:cli|acp-server)-(\d{8}_\d{6})(?:-\d+)?\.log$/
-/** The newest logs looked at: a launch that names no account (a sign-out, a failed start) is passed over, not many. */
+/** The newest logs looked at: a launch that names no account (a failed start) is passed over, not many. */
 const AGY_LOGS_READ = 8
 /** The start of a log holds its sign-in line; more than any log's start. */
 const AGY_LOG_HEAD_BYTES = 256 * 1024

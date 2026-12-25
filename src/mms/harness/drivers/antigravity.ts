@@ -37,8 +37,8 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
 })
 
 /**
- * How Antigravity sandboxes a bot's commands: it can't. It has no command sandbox, so with a bot's sandbox on its
- * commands are unavailable (never faked, `answerBotPermission`); its chat, reads, edits and MCP tools keep working.
+ * How Antigravity sandboxes a bot's commands: it can't. With a bot's sandbox on, Mousse's runner holds them instead
+ * (`command_run`), and its own are refused (`answerBotPermission`); its chat, reads, edits and MCP tools keep working.
  */
 export function antigravityBotSandbox(platform: NodeJS.Platform = process.platform): BotSandboxSupport {
   const none: BotSandboxUnavailable = { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(platform), repair: 'none' }
@@ -115,14 +115,15 @@ export function antigravityDriver(options: {
     mcpImageResults: (modelId) => modelId === 'gemini-helium',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
-    // Sign-in and sign-out run in Mousse, whichever executable runs.
-    ownsSignIn: true,
+    // The first entry's sign-in is this computer's `agy` one, whichever executable runs; an added one's is in its home.
+    sharedSignIn: true,
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    computerSignIn: async ({ env, findBinary, signal }) => options.builtIn().computerSignIn({ findUserAgy: findBinary, telemetryArgs: env.enforcedArgs, signal }),
     // The profile's own service (the built-in entry), and an added entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [antigravityProviderDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     // Listed by `agy acp --help`.
@@ -159,7 +160,7 @@ export function antigravityDriver(options: {
           // The account's email shows hidden beside the status, so a second entry's account can be told apart.
           const email = signedIn ? service.accountEmail() : undefined
           return signedIn
-            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ...(email ? { account: { label: email } } : {}) }
+            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ownedByMousse: true, ...(email ? { account: { label: email } } : {}) }
             : { state: 'signed_out', methodLabel: 'Google sign-in', ...(shared ? { message: shared } : {}) }
         },
         // Turn admission reads the recorded sign-in only: it never starts the agent.

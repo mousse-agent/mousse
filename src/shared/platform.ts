@@ -18,7 +18,7 @@ import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
 import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
-export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.cached' | keyof import('./groups').GroupBotBindingCalls | HostedGroupMethod | WorkflowRunMethod
+export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away' | 'groups.cached' | keyof import('./groups').GroupBotBindingCalls | HostedGroupMethod | WorkflowRunMethod
   | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | (typeof import('./bots/personal/remoteBrowser').REMOTE_THREAD_BROWSER_METHODS)[number] | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod
   | AutomationsMethod
@@ -42,7 +42,7 @@ export type PlatformRequestMethod = GroupMethod | 'groups.capabilities' | 'group
   | 'skills.importPackage' | 'skills.exportPackage'
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
-  | 'orchestrator.sendAccepted' | 'threads.noteHeard' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold'
+  | 'orchestrator.sendAccepted' | 'threads.noteHeard' | 'threads.voiceAnswer' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.setMute' | 'threads.setHide' | 'threads.chainHold'
   | 'threads.dismissArchiveKept'
   | 'ownerAddress.set' | 'ownerAddress.shown'
 

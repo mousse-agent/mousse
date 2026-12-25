@@ -334,6 +334,7 @@ export const PROTOCOL_METHODS = [
   'threads.compact',
   'threads.stopCompaction',
   'threads.noteHeard',
+  'threads.voiceAnswer',
   'threads.setModel',
   'threads.setWorktreeEnabled',
   'threads.setPermissionMode',
@@ -346,6 +347,7 @@ export const PROTOCOL_METHODS = [
   'thread.messageImage',
   'thread.replyImage',
   'thread.attachedFile',
+  'thread.keepFile',
   'thread.handedFile',
   'thread.handedFileStates',
   'orchestrator.send',
@@ -509,6 +511,7 @@ export const PROTOCOL_METHODS = [
   'providers.instances.modelRoute',
   'providers.instances.setModelRoute',
   'providers.instances.addPreview',
+  'providers.instances.computerSignIns',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
@@ -556,6 +559,8 @@ export const PROTOCOL_METHODS = [
   'storage.worktrees.remove',
   'storage.usage',
   'storage.browserPartitions',
+  'storage.archivedFiles',
+  'storage.removeArchivedFiles',
   'files.list',
   'files.read',
   'files.save',
@@ -709,7 +714,7 @@ export type ProtocolEventType =
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
   | 'meetings.activeChanged'
-  | 'voice.end'
+  | 'voice.ask'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'

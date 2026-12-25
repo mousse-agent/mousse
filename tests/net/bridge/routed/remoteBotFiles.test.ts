@@ -390,6 +390,27 @@ describe('the copies of another computer’s bots’ files', () => {
     })
   }
 
+  it.each([['the file', undefined], ['a drawing of it', 900]])('says the bot is gone when it is dropped before %s is asked for', async (_what, width) => {
+    describes = true
+    there.set('a.png', { name: 'a.png', data: png(100) })
+    const cache = files()
+    // The read waits its turn behind two others of that computer.
+    let open!: () => void
+    gate = new Promise((resolve) => { open = resolve })
+    const others = ['b.png', 'c.png'].map((ref) => {
+      there.set(ref, { name: ref, data: png(100) })
+      return cache.fetch(NODE, 'bot-ba9876543210', ref)
+    })
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    const fetching = cache.fetch(NODE, BOT, 'a.png', undefined, undefined, width)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    cache.dropBots(NODE, [BOT])
+    await expect(fetching).rejects.toMatchObject({ code: 'bot_not_found' })
+    open()
+    await Promise.all(others)
+    expect(reads).not.toContain('a.png@0')
+  })
+
   it('writes nothing for a bot dropped while a file just sent is copied in', async () => {
     const cache = files()
     const from = join(dir, 'sent.png')

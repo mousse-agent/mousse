@@ -57,7 +57,7 @@ So a loaded thread holds about its stored size: transcript rows plus model conte
 - Release a thread idle for 10 minutes (`IDLE_RELEASE_MS`), checked by a sweep every 60 s (`unref`'d timer).
 - Every `getOrCreateSession` updates its last use. So do snapshot and context-gauge reads of a loaded thread.
 - Keep at most 8 idle loaded threads. Past that, release the least recently used one after 60 s idle.
-- The thread database cache gets a byte cap (48 MB of payload) besides its 64 entries. Built: the cap passes over threads a loaded session holds (their text is the session's, so dropping them frees little and the next save would read them again on the event loop). A use moves a thread to the front, not only its load.
+- The thread database cache gets a byte cap (48 MB of payload) besides its 64 entries. Built: both caps pass over threads a loaded session holds (their text is the session's, so dropping them frees little and the next save, or the check for one before a release, would read them again on the event loop). One sweep releases at most 50 threads (`MAX_RELEASES_PER_SWEEP`). A use moves a thread to the front, not only its load.
 - Built: the numbers are constants at the top of `src/mms/orchestrator/ThreadResidency.ts` (`IDLE_RELEASE_MS`, `MAX_IDLE_LOADED`, `LRU_MIN_IDLE_MS`, `IDLE_SWEEP_MS`) and `MAX_CACHED_BYTES` in `threadDbStore.ts`.
 
 ## 3. Release and reload

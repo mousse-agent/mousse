@@ -5,9 +5,9 @@ description: Use before starting tier 4–5 work that will not fit one PR, or wh
 
 # Slice
 
-A chain of PRs built on each other is slow twice. Every fix to an early PR is carried into the ones on top of it, and each PR stays open long enough for the default branch to move under it. Plan slices that merge alone, the same day they start.
-
 ## 1. Write the rules first
+
+Start the tracking issue with “Done when …”. Describe who can do what, under which conditions, and how to check it. For internal work, name the property to prove or the dependency to remove. Keep the original request visible when the plan changes.
 
 For work on state, ordering, retries, spend or permissions, write the rules the code must keep before cutting anything: five to ten sentences, each one checkable. "A result is marked as told only after the turn that read it ends." "A hold that is never used is never charged."
 
@@ -15,11 +15,10 @@ The rules go in the tracking issue. The implementer lists inputs against them ([
 
 ## 2. Cut the slices
 
-- One slice is one thing a person can notice, or one enabling change (a migration, a shared type, an extraction with no behavior change) that is safe to merge unused.
-- Each slice merges to the default branch on its own and leaves it working. Behavior that is not finished is not reachable yet; it is never half-working.
-- Enabling changes go first.
-- A slice fits one sitting: one implementer, one review pass, merged the day it starts. If its verification takes more than two lines to describe, cut again.
-- "One PR, one goal" in [the policy](../../../docs/team-workflow.md) still holds: a part that only makes sense with the rest stays with it. Do not split by size alone.
+- Start with the smallest complete case that works through the normal entry point. For example, let one type of document survive save and reopen before adding more types. Keep incomplete cases out of reach.
+- A prerequisite may land alone when it is safe on its own. Name the case it unlocks and why they need separate PRs. A migration may have to reach every writer before any reader switches.
+- For a replacement, include switching callers, checking the result and retiring the old path. If two paths must coexist, write down why, who still needs each and what lets you remove the temporary one.
+- Keep each PR independently safe to merge. Aim for a day. Split by case when work grows. Keep changes together when splitting would leave a broken intermediate state.
 
 ## 3. Order them
 
@@ -31,7 +30,9 @@ For each slice write: what it depends on, the files it will change, and how it i
 
 ## 4. Keep the plan in the issue
 
-The plan is a checklist in the tracking issue: slice, depends on, files, verification. Not a file in one machine's scratch folder, and not the conversation. Tick slices as they merge and rewrite the list when the plan changes. Start each slice from the issue, in a fresh session when the previous one is long.
+Keep the ordered checklist in the tracking issue. For each PR, link the result and mark what it proved. When resuming, start at the first unmet condition. If time runs short, show what remains and the effect of cutting it. Changing the order is fine. Dropping a requested outcome needs agreement, even when it has a new issue number.
+
+Check the combined result against “Done when” before the final merge. Confirm the target branch contains that result before reporting completion. A test using a private flag proves only that configuration. If the goal was a pilot, verify it for the agreed pilot audience.
 
 ## 5. Check the plan once
 

@@ -380,6 +380,7 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       // The whole picture, each time.
       case 'thread.backgroundWork':
+      case 'voice.ask':
         return [event(type, { threadId: owner, ...data })]
       // `thread.metadata`: the thread's row is a row of the merged lists, which follow it on their own.
       default:

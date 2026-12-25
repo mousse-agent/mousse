@@ -42,7 +42,7 @@ function inviteRetryMessage(code: string | undefined, revoking: boolean, waiting
 function inviteUnavailableMessage(code: string | undefined) {
   if (code === 'access_denied' || code === 'forbidden')
     return "You don't have permission to invite people to this Group."
-  if (code === 'limit') return 'This Group already has too many active invites. Revoke one first.'
+  if (code === 'limit') return 'This Group’s server has no room for another invite. Revoke one first.'
   return 'This invitation is unavailable.'
 }
 
@@ -87,6 +87,13 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
   const generation = useRef(0)
   // Pending-row revocations track dialog lifetime separately so send() cannot orphan an in-flight revoke.
   const dialogLife = useRef(0)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const field = useRef<HTMLInputElement>(null)
   const revoking = operation?.request.action === 'invite.revoke'
   const waiting = !!operation?.retryAt && operation.retryAt > now
@@ -100,13 +107,19 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       ),
     [issued, myMemberId, now, link?.inviteId]
   )
+  /** The newest details of this Group, for this membership, while they allow inviting. */
   function current() {
-    return groups().panel === 'invite' && groups().invitations === port && port?.allowed(view)
+    const { panel, invitations, view: newest } = groups()
+    return panel === 'invite' && invitations === port && newest?.group.groupId === groupId && newest.group.myMemberId === myMemberId && port?.allowed(newest)
+      ? newest
+      : null
   }
   function close() {
+    // A copy that fails after this dialog was closed says nothing about one opened since.
+    if (!mounted.current) return
     generation.current++
     dialogLife.current++
-    if (groups().view === view && groups().panel === 'invite') groups().show(null)
+    if (groups().view?.group.groupId === groupId && groups().panel === 'invite') groups().show(null)
   }
   // A dismissed attempt may still settle its retry policy, never a link.
   // A new connection, lost authority or another attempt retires it entirely.
@@ -128,7 +141,8 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     setNoticeCode(code)
   }
   async function send(revoke?: MemberInvite, fresh = false) {
-    if (!port || !current()) return close()
+    const shown = current()
+    if (!port || !shown) return close()
     const baseOp = fresh ? undefined : operation
     if (baseOp && baseOp.memberId !== myMemberId) return end(baseOp, 'unavailable')
     if (baseOp && baseOp.expires <= Date.now()) return end(baseOp, 'expired')
@@ -164,7 +178,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const result = await Promise.race([
-        port.send(view, op.request),
+        port.send(shown, op.request),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'timeout' })), 10000)
         })
@@ -241,13 +255,14 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
         errorCode: code,
         retryAt: retry && delay ? Math.min(op.expires, Date.now() + delay) : undefined
       })
-      if (recorded && code === 'stale_revision' && visible()) void groups().refresh()
+      if (recorded && code === 'stale_revision' && visible()) void groups().reread()
     } finally {
       clearTimeout(timer)
     }
   }
   async function revokePending(item: IssuedInvite) {
-    if (!port || !current()) return close()
+    const shown = current()
+    if (!port || !shown) return close()
     const existing = pendingRevokes.get(item.inviteId)
     if (
       existing?.status === 'pending' ||
@@ -277,7 +292,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const result = await Promise.race([
-        port.send(view, request),
+        port.send(shown, request),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error(), { code: 'timeout' })), 10000)
         })
@@ -315,7 +330,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
         errorCode: code,
         retryAt: retry && delay ? Math.min(item.expires, Date.now() + delay) : undefined
       })
-      if (code === 'stale_revision') void groups().refresh()
+      if (code === 'stale_revision') void groups().reread()
     } finally {
       clearTimeout(timer)
     }
@@ -331,7 +346,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       generation.current++
       dialogLife.current++
     }
-  }, [view])
+  }, [groupId, myMemberId, port])
   useEffect(() => {
     const nextExpiry = Math.min(
       operation ? operation.expires : Infinity,

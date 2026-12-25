@@ -17,6 +17,7 @@ import { newId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
+import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { cleanup, fixture, resources } from '../hub/fixture'
 import { holdTurn, scriptTurns } from './routerFixture'
 
@@ -186,6 +187,7 @@ describe('reads and refusals', () => {
 
   it("refuses a model id with the effort glued on, with the owner's words, and changes nothing", async () => {
     const { call, thread, f } = await owner()
+    withBuiltInAgents(f.mms.providerInstances)
     const t = thread()
     const key = 'model-suffix-1'
     const reply = await call('threads.setModel', { threadId: t.id, model: { instanceId: 'claude', model: 'claude-opus-4-8:high' } }, key)

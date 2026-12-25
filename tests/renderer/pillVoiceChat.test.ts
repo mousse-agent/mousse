@@ -20,6 +20,7 @@ import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/s
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, TurnState } from '../../src/shared/types'
+import type { VoiceAsk } from '../../src/shared/voiceAsk'
 import { fakeBots, message as botRow } from './fakeBotsClient'
 import { mainFrame, pillFrameApi } from './pillFrameMock'
 
@@ -107,7 +108,7 @@ function channel<T>() {
 function mockBridge() {
   const settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: null } }
   const action = channel<PillAction>()
-  const voiceEnd = channel<{ threadId: string } | { botId: string }>()
+  const voiceAsk = channel<VoiceAsk>()
   const message = channel<{ threadId: string; message: ChatMessage }>()
   const updated = channel<{ threadId: string; message: ChatMessage }>()
   const turn = channel<TurnState>()
@@ -157,7 +158,7 @@ function mockBridge() {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
     releaseMicrophone: vi.fn(async () => undefined),
     voiceConversation: vi.fn(async () => undefined),
-    onVoiceEnd: voiceEnd.on
+    onVoiceAsk: voiceAsk.on
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -200,7 +201,7 @@ function mockBridge() {
       await settle()
     },
     action: (name: PillAction) => action.emit(name),
-    voiceEnd: (conversation: { threadId: string } | { botId: string }) => voiceEnd.emit(conversation)
+    voiceAsk: (ask: VoiceAsk) => voiceAsk.emit(ask)
   }
 }
 
@@ -239,7 +240,7 @@ beforeEach(() => {
   mocks.startStreamingSpeaker.mockImplementation((_key: string, _thread: string | null, options: StreamingReadOptions) => {
     speaker = options
     const { promise: done, resolve } = Promise.withResolvers<void>()
-    return { done, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
+    return { done, whole: () => true, signal: new AbortController().signal, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
   })
 })
 
@@ -437,7 +438,7 @@ describe('ending voice chat', () => {
     await say()
     await vi.waitFor(() => expect(bridge.bots.client.send).toHaveBeenCalledOnce())
     await bridge.botTurn('run-1')
-    await bridge.voiceEnd({ botId: MOUSSE.id })
+    await bridge.voiceAsk({ botId: MOUSSE.id, askId: 'ask-1', end: true })
     await bridge.botReply('Closing voice mode.', 'run-1')
     await bridge.botPost('Closing voice mode.', 'run-1')
     await bridge.botTurn(null)

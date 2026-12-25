@@ -483,8 +483,26 @@ const hostOf = (origin: string): string => {
   }
 }
 
-function viewportPoint(view: WebContentsView, x: number, y: number): { x: number; y: number } {
-  const { width, height } = view.getBounds()
+/** How much smaller a page laid out at a phone's size is drawn, so that all of it fits where the tab is shown. */
+function shownScale({ mount, pageSize }: Tab): number {
+  if (!pageSize || mount.kind === 'hidden') return 1
+  return Math.min(1, mount.bounds.width / pageSize.width, mount.bounds.height / pageSize.height)
+}
+
+/** The part of the tab's view its page is drawn in: pictures show it, and the places of remote input are in it. */
+function shownArea(tab: Tab): Rectangle {
+  const { width, height } = tab.view.getBounds()
+  if (!tab.pageSize || tab.mount.kind === 'hidden') return { x: 0, y: 0, width, height }
+  const scale = shownScale(tab)
+  return {
+    x: 0, y: 0,
+    width: Math.min(width, Math.max(1, Math.round(tab.pageSize.width * scale))),
+    height: Math.min(height, Math.max(1, Math.round(tab.pageSize.height * scale)))
+  }
+}
+
+function viewportPoint(tab: Tab, x: number, y: number): { x: number; y: number } {
+  const { width, height } = shownArea(tab)
   if (width < 1 || height < 1) throw new BrowserHostTransportError('host_error', 'Browser tab has no viewport')
   return {
     x: Math.min(width - 1, Math.max(0, Math.floor(x * width))),
@@ -914,16 +932,13 @@ export class NativeTabs {
     if (tab.readyForEmulation && !contents.isDestroyed() && !contents.isCrashed()) {
       if (next) {
         const screenPosition = next.width < 768 ? 'mobile' : 'desktop'
-        const scale = tab.mount.kind === 'hidden'
-          ? 1
-          : Math.min(1, Math.max(0.25, Math.min(tab.mount.bounds.width / next.width, tab.mount.bounds.height / next.height)))
         contents.enableDeviceEmulation({
           screenPosition,
           screenSize: { width: next.width, height: next.height },
           viewPosition: { x: 0, y: 0 },
           deviceScaleFactor: next.scale,
           viewSize: { width: next.width, height: next.height },
-          scale
+          scale: shownScale(tab)
         })
       } else {
         contents.disableDeviceEmulation()
@@ -1500,7 +1515,7 @@ export class NativeTabs {
     const dispatch = async (): Promise<void> => {
       switch (input.kind) {
         case 'click': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
           page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
@@ -1577,7 +1592,7 @@ export class NativeTabs {
           throw new BrowserHostTransportError('sign_in_refused', 'The password did not go into the password field checked, so it was cleared. Click the password box and type it again.')
         }
         case 'pointer': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           if (input.type === 'down') {
             page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
@@ -1589,7 +1604,7 @@ export class NativeTabs {
           return
         }
         case 'wheel': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
           page.sendInputEvent({
@@ -1696,7 +1711,7 @@ export class NativeTabs {
       }
       for (;;) {
         try {
-          const frame = await Promise.race([page.capturePage(undefined, { stayHidden: true, stayAwake: true }), cancelled])
+          const frame = await Promise.race([page.capturePage(shownArea(tab), { stayHidden: true, stayAwake: true }), cancelled])
           if (!frame.isEmpty()) {
             if (tab.documentVersion !== startVersion) throw new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
             return frame
@@ -1738,6 +1753,9 @@ export class NativeTabs {
   }
 
   release(window: BrowserWindow): void {
+    // Mousse is exiting and the hidden window went first: no tab has anywhere to go, and an error here would hold the
+    // exit in Electron's error box.
+    if (this.host.isDestroyed()) return
     for (const [id, { mount }] of this.tabs) {
       if (mount.kind !== 'hidden' && mount.window === window) this.mount(id, { kind: 'hidden' })
     }

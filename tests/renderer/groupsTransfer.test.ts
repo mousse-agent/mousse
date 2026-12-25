@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
-import { GROUP_CHAT_METHODS, GROUP_TRANSFER_METHODS, type GroupInfo } from '../../src/shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_TRANSFER_METHODS, type GroupInfo, type GroupWatchEvent } from '../../src/shared/groups'
 import { atlas } from '../fixtures/groups/atlas'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -50,6 +50,7 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
   const accept = vi.fn()
   const status = vi.fn()
   let currentRole = opts.role
+  let pushed: ((event: GroupWatchEvent) => void) | undefined
   const request = vi.fn(async (method: string, input: Record<string, unknown>) => {
     switch (method) {
       case 'groups.capabilities':
@@ -66,6 +67,7 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
       }
       case 'groups.info': {
         const info = (await base['groups.info'](input as { groupId: string })) as GroupInfo
+        if (input.groupId !== 'atlas') return info
         const myMemberId = currentRole === 'owner' ? 'jo' : 'sam'
         return {
           ...info,
@@ -123,6 +125,10 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
             }
           ]
         }
+      case 'groups.watch':
+        return { groupId: input.groupId, channels: (input.channelIds as string[]).map((channelId) => ({ channelId, head: '1' })) }
+      case 'groups.unwatch':
+        return {}
       case 'groups.transfer.offer':
         return offer(input)
       case 'groups.transfer.pending':
@@ -137,7 +143,15 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
   })
   installPreload(fakeBots(), {
     platformRequest: { request },
-    chats: { onGroupsChanged: () => () => {} },
+    chats: {
+      onGroupsChanged: () => () => {},
+      onGroupWatch: (fn: typeof pushed) => {
+        pushed = fn
+        return () => {
+          pushed = undefined
+        }
+      }
+    },
     app: { onServiceConnectionChanged: () => () => {} }
   })
   return {
@@ -146,6 +160,7 @@ function makeBridge(opts: { role: 'owner' | 'admin' | 'member'; capabilities: re
     accept,
     status,
     request,
+    push: (event: GroupWatchEvent) => act(async () => pushed?.(event)),
     setRole(role: 'owner' | 'admin' | 'member') {
       currentRole = role
     }
@@ -260,7 +275,7 @@ it('shows Accept ownership? prompt to the successor and accepts with a frozen op
   })
 })
 
-it('reads a lost offer reply back by status, never resends, and polls without a request loop', async () => {
+it('reads a lost offer reply back by status, never resends, and asks once per word', async () => {
   const bridge = makeBridge({
     role: 'owner',
     capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
@@ -294,11 +309,56 @@ it('reads a lost offer reply back by status, never resends, and polls without a 
   expect(bridge.offer).toHaveBeenCalledTimes(1)
 })
 
-it('keeps polling an open offer after Group info closes, so an acceptance is submitted in time', async () => {
+it('looks at an open offer at each word after Group info closes, so an acceptance is submitted in time, and never by time', async () => {
   const bridge = makeBridge({
     role: 'owner',
     capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS]
   })
+  const offered = {
+    opId: 'live',
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() + 60_000,
+    state: 'offered'
+  }
+  bridge.offer.mockResolvedValueOnce(offered)
+  bridge.status.mockResolvedValue(offered)
+  await mountGroup()
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
+  const opId = bridge.offer.mock.calls[0][0].opId
+  await act(async () => useGroupsStore.getState().show('chat'))
+  expect(find('Check status')).toBeUndefined()
+  const word = () =>
+    act(async () => {
+      useGroupsStore.getState().bumpTransferSignal()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 3200))
+  })
+  expect(bridge.status).not.toHaveBeenCalled()
+  // The successor's acceptance is a message in the Group.
+  await word()
+  expect(bridge.status.mock.calls).toEqual([[{ groupId: 'atlas', opId }]])
+  // One that comes while the answer to the last look is on its way is not missed.
+  const answer = Promise.withResolvers<typeof offered>()
+  bridge.status.mockReturnValueOnce(answer.promise)
+  await word()
+  await word()
+  expect(bridge.status).toHaveBeenCalledTimes(2)
+  bridge.status.mockResolvedValue({ ...offered, state: 'committed' })
+  await act(async () => answer.resolve(offered))
+  expect(bridge.status).toHaveBeenCalledTimes(3)
+  // Committed: it is not looked at any more.
+  await word()
+  expect(bridge.status).toHaveBeenCalledTimes(3)
+}, 15000)
+
+it('hands the Group over when the acceptance comes while another Group is on screen', async () => {
+  const bridge = makeBridge({ role: 'owner', capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS, 'groups.watch'] })
   const offered = {
     opId: 'live',
     groupId: 'atlas',
@@ -314,19 +374,42 @@ it('keeps polling an open offer after Group info closes, so an acceptance is sub
   await click('Transfer ownership…')
   await click('Transfer to Sam')
   const opId = bridge.offer.mock.calls[0][0].opId
+  await act(async () => useGroupsStore.getState().open('second'))
+  const onScreen = () => bridge.request.mock.calls.some(([method, input]) => method === 'groups.watch' && input.groupId === 'second' && input.shown)
+  await vi.waitFor(() => expect(onScreen()).toBe(true))
+  expect(bridge.status).not.toHaveBeenCalled()
+  const word = () => bridge.push({ groupId: 'atlas', channelId: 'general', reason: 'message', head: '9' })
+  await word()
+  expect(bridge.status.mock.calls).toEqual([[{ groupId: 'atlas', opId }]])
+  expect(useGroupsStore.getState().target?.groupId).toBe('second')
+  // It is settled: another message there asks for nothing.
+  await word()
+  expect(bridge.status).toHaveBeenCalledTimes(1)
+})
+
+it('looks at an offer once when its time is over', async () => {
+  const bridge = makeBridge({ role: 'owner', capabilities: [...GROUP_CHAT_METHODS, ...GROUP_TRANSFER_METHODS] })
+  const offered = {
+    opId: 'live',
+    groupId: 'atlas',
+    transferId: '1'.repeat(32),
+    successorMemberId: 'sam',
+    expectedRevision: '1',
+    expires: Date.now() - 500,
+    state: 'offered'
+  }
+  bridge.offer.mockResolvedValueOnce(offered)
+  bridge.status.mockResolvedValue({ ...offered, state: 'expired' })
+  await mountGroup()
+  await click('Transfer ownership…')
+  await click('Transfer to Sam')
   await act(async () => useGroupsStore.getState().show('chat'))
-  expect(find('Check status')).toBeUndefined()
+  expect(bridge.status).not.toHaveBeenCalled()
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 3200))
+    await new Promise((r) => setTimeout(r, 1300))
   })
-  expect(bridge.status).toHaveBeenCalledWith({ groupId: 'atlas', opId })
-  const calls = bridge.status.mock.calls.length
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 3200))
-  })
-  // Committed: the watch stops.
-  expect(bridge.status.mock.calls.length).toBe(calls)
-}, 15000)
+  expect(bridge.status).toHaveBeenCalledTimes(1)
+})
 
 it('lets the owner start a fresh offer when the child never journaled the first one', async () => {
   const bridge = makeBridge({

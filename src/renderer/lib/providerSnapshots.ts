@@ -697,7 +697,7 @@ export function showsContextGauge(provider: ProviderWithStatus | undefined): boo
 }
 
 /**
- * The `llmProvider` name for an instance. Seeded instances keep the picker id they always had
+ * The `llmProvider` name for an instance. Entries on this computer's own setup keep the picker id they always had
  * (`claude-subscription`, `codex`, a pi-ai provider id), so stored favorites and selections still
  * match; added instances are told apart by their instance id.
  */
@@ -738,7 +738,7 @@ function withSpeedVariants(model: LlmModelOption, speeds: readonly ('fast' | 'sl
 
 /**
  * Mousse's provider order, the same on the providers page and in every model picker. A data
- * table: model APIs (many instances of one driver) sort by name, agents keep their seeded order.
+ * table: model APIs (many instances of one driver) sort by name, agents keep the order they were added in.
  */
 const DRIVER_ORDER: Record<HarnessDriverKind, { rank: number; byName: boolean }> = {
   claude: { rank: 0, byName: false },
@@ -751,8 +751,8 @@ const DRIVER_ORDER: Record<HarnessDriverKind, { rank: number; byName: boolean }>
 }
 
 /**
- * Instances in display order: agents by driver (Claude Code, Codex, Antigravity), each seeded
- * instance before the accounts added after it, then model APIs by name.
+ * Instances in display order: agents by driver (Claude Code, Codex, Antigravity), the entry on
+ * this computer's own setup before the other accounts, then model APIs by name.
  */
 export function sortInstances<T extends Pick<InstanceSnapshot, 'driver' | 'builtIn' | 'displayName'>>(snapshots: readonly T[]): T[] {
   return snapshots

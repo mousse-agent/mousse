@@ -17,13 +17,13 @@ import type {
   Thread,
   ThreadActivitySnapshot,
   ThreadActivityState,
-  ThreadRowPayload,
   TurnState,
   TurnStateSnapshot
 } from '../../shared/types'
 import { parseChatReference, type ChatReference } from '../../shared/chatReferences'
 import { queueEditDraftsForStorage, queueEditDraftsFromStorage, type QueueEditDraft } from '../lib/queuedContent'
 import { isQualifiedId } from '../../shared/threadRef'
+import type { ShownPlusAccount } from '../../shared/netEngine/local'
 import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { AppletReference } from '../../shared/applets'
@@ -32,6 +32,7 @@ import type { ChatMode } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { workspacePendingKey } from '../lib/newThread'
 import { EMPTY_NEW_THREAD_PICKS, readNewThreadPicks, withNewThreadPick, type NewThreadPick, type NewThreadPicks } from '../lib/newThreadPicks'
+import { withHeldOrigins } from '../../shared/projectGroups'
 import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/optimisticStop'
 import { withTakenCopy } from '../lib/sentCopies'
 import { sameSentMessage } from '../lib/routedSendContent'
@@ -365,22 +366,6 @@ export function withNewerTimes(incoming: Thread[], held: readonly Thread[]): Thr
   return out ?? incoming
 }
 
-/**
- * The list with one thread's row put in (`threads.row`): replacing the row of the same id, or added; or without the
- * thread when it left the list. The sidebar sorts rows itself, so where a new row goes does not matter.
- */
-export function withThreadRow(threads: readonly Thread[], row: Pick<ThreadRowPayload, 'thread' | 'removed'>): Thread[] {
-  if (row.thread) {
-    const thread = row.thread
-    const index = threads.findIndex((entry) => entry.id === thread.id)
-    if (index < 0) return [...threads, thread]
-    const next = threads.slice()
-    next[index] = thread
-    return next
-  }
-  return row.removed ? threads.filter((entry) => entry.id !== row.removed) : threads.slice()
-}
-
 /** Whether two rows count the same pull requests, each in the same state. */
 function samePullRequestRows(left: Thread, right: Thread): boolean {
   if (left.pullRequest?.url !== right.pullRequest?.url) return false
@@ -498,6 +483,11 @@ export interface AppState {
   /** A message sent from the warm view: the thread whose draft is sent once the window is connected. */
   warmSendThreadId: string | null
   showWarmView: (view: WarmStartView) => void
+  /**
+   * The Mousse ID last known of a profile's window: what the service said, or before it answers what the last start saved
+   * (`WarmStartView.account`); null when signed out. The profile button shows it while the service does not say.
+   */
+  knownAccount: { profileId: string; account: ShownPlusAccount | null } | null
   holdWarmSend: (threadId: string) => void
   /** Whether a send held for `threadId` was waiting; it is no longer held after this. */
   takeWarmSend: (threadId: string | null) => boolean
@@ -1313,6 +1303,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   profileReady: false,
   workspaceReady: false,
   warmView: null,
+  knownAccount: null,
   warmSendThreadId: null,
   showWarmView: (view) => set((state) => {
     // Only before this window's profile is known; once it is, the service's lists are the ones shown.
@@ -1324,6 +1315,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // The person's layout of that profile (sidebar, panel, drafts), as `activateProfile` would load it.
       ...personalWorkspaceOf(view.profileId, view.activeThreadId ?? null),
       warmView: { profileId: view.profileId, ...(view.profile ? { profile: view.profile } : {}) },
+      knownAccount: view.account === undefined ? null : { profileId: view.profileId, account: view.account },
       threads: view.threads,
       projects: Array.isArray(view.projects) ? view.projects : [],
       activeThreadId: view.activeThreadId ?? null,
@@ -1936,7 +1928,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         transcriptPending: false
       }
     }),
-  setProjects: (projects) => set({ projects }),
+  setProjects: (projects) => set((state) => ({ projects: withHeldOrigins(projects, state.projects) })),
   setThreads: (incoming) =>
     set((state) => {
       // A model pick still being saved stays as picked: a list read or pushed before it must not undo it.

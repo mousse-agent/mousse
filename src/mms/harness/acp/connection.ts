@@ -86,7 +86,7 @@ function handledRequestMethods(handlers: AcpClientHandlers): Set<string> {
 }
 
 /** Why a connection opens. */
-export type AcpPurpose = 'turn' | 'sign_in' | 'sign_out' | 'models' | 'handshake' | 'one_shot'
+export type AcpPurpose = 'turn' | 'sign_in' | 'models' | 'handshake' | 'one_shot'
 
 export interface AcpLaunchRequest {
   purpose: AcpPurpose

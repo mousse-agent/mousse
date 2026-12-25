@@ -120,7 +120,7 @@ describe('phase1b.link-app', () => {
     // The host listens on a LAN and a tailnet address (a helper says its routes at hello). A real helper listens on
     // one loopback port, which the class map makes a tailnet one.
     if (!REAL_HELPER) fabric.network.routes.set(fakeIdentity('link-host'), [LAN, TAILNET])
-    else fabric.mapClass('link-host', 'tailnet')
+    else await fabric.mapClass('link-host', 'tailnet')
     const host = await fabric.computer('link-host')
     // The joiner listens on a LAN and a tailnet address too; it shares the kinds the link reached the host by.
     if (!REAL_HELPER)

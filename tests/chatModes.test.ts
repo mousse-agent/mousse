@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { filterActionsForMode } from '../src/shared/chatMode'
-import { findMentionQueryAtCaret, findThreadTagQueryAtCaret, isImeComposing, mentionItemReference, pickerKeyAction } from '../src/shared/composerCommands'
+import { findEmojiQueryAtCaret, findMentionQueryAtCaret, findThreadTagQueryAtCaret, isImeComposing, mentionItemReference, pickerKeyAction } from '../src/shared/composerCommands'
 import { parseChatReference } from '../src/shared/chatReferences'
 import { parseActions, stripActionBlocks, filterActionsForChatMode } from '../src/mms/orchestrator/actions'
 import { ModeRegistry } from '../src/mms/modes/ModeRegistry'
@@ -137,6 +137,33 @@ describe('composer mentions', () => {
     ]
     it.each(opens)('%j', (text, expected) => {
       expect(findThreadTagQueryAtCaret(text, text.length)).toEqual(expected)
+    })
+  })
+
+  describe('findEmojiQueryAtCaret', () => {
+    // An open strip takes Enter, so text that means something else must not open it: that Enter would not send.
+    const opens: Array<[string, { index: number; query: string } | null]> = [
+      [':like', { index: 0, query: 'like' }],
+      ['Looks good :thumbs_up', { index: 11, query: 'thumbs_up' }],
+      ['one\n:like', { index: 4, query: 'like' }],
+      ['(:like', { index: 1, query: 'like' }],
+      ['nice :+1', { index: 5, query: '+1' }],
+      // Right after another emoji: plain, with a variation selector, with a skin tone.
+      ['👍:fire', { index: 2, query: 'fire' }],
+      ['❤️:fire', { index: 2, query: 'fire' }],
+      ['👍🏽:fire', { index: 4, query: 'fire' }],
+      ['src/app.ts:render', null],
+      ['https:', null],
+      ['std::vector', null],
+      ['at 10:30', null],
+      ['port :3000', null],
+      ['note: like', null],
+      [':like it', null],
+      ['`:hover', null],
+      ['```css\n:hover', null]
+    ]
+    it.each(opens)('%j', (text, expected) => {
+      expect(findEmojiQueryAtCaret(text, text.length)).toEqual(expected)
     })
   })
 

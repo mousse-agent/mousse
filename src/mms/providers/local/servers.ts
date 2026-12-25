@@ -1,4 +1,5 @@
-import type { LocalModelFacts, LocalRuntimeKind, LocalToolSupport } from '../../../shared/localServers'
+import type { LocalModelFacts, LocalReasoning, LocalRuntimeKind, LocalToolSupport } from '../../../shared/localServers'
+import { EFFORT_LEVELS } from '../../../shared/modelVariants'
 import type { VoiceAbility, VoiceName } from '../../../shared/voiceModels'
 import { saidVoiceAbility, voiceNames } from '../voice/saidVoiceAbility'
 import { localRequest, type LocalFetch, type LocalReply } from './http'
@@ -141,7 +142,8 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
         tools: 'unknown',
         images: false,
         ...(positive(row.context_length) ? { loadedWindow: positive(row.context_length)! } : {}),
-        ...(typeof row.loaded === 'boolean' ? { loaded: row.loaded } : {})
+        ...(typeof row.loaded === 'boolean' ? { loaded: row.loaded } : {}),
+        reasoning: unslothReasoning(record(row.capabilities))
       }), (row) => text(row.display_name))
     case 'vllm':
       // One model per process, served at `max_model_len`, always in memory.
@@ -156,7 +158,14 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
         options,
         (row) => {
           const window = listedWindow(row)
-          return { tools: 'unknown', images: false, ...(window ? { loadedWindow: window } : {}) }
+          const replyLimit = positive(row.max_output_tokens) ?? positive(row.max_completion_tokens) ?? positive(record(row.top_provider)?.max_completion_tokens)
+          return {
+            tools: 'unknown',
+            images: false,
+            ...(window ? { loadedWindow: window } : {}),
+            ...(replyLimit ? { replyLimit } : {}),
+            reasoning: listedUnthinking(row) ? false : undefined
+          }
         },
         (row) => text(row.name)
       )
@@ -170,6 +179,13 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
  */
 function listedWindow(row: Record<string, unknown>): number | undefined {
   return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
+}
+
+/** Whether an OpenAI-style list says a model does not think: by Mistral's or Moonshot's flag, else OpenRouter's list of parameters. */
+function listedUnthinking(row: Record<string, unknown>): boolean {
+  const flag = record(row.capabilities)?.reasoning ?? row.supports_reasoning
+  if (typeof flag === 'boolean') return !flag
+  return Array.isArray(row.supported_parameters) && !row.supported_parameters.some((name) => /reasoning|thinking/.test(String(name)))
 }
 
 function voiceOfRow(row: Record<string, unknown>): Pick<LocalModelRead, 'voice'> {
@@ -198,8 +214,47 @@ async function readGeneric(
 }
 
 /**
+ * A model's thinking levels, from the values its server lists and the default it states (else Medium, else the middle
+ * one). On is offered only where no level is named. A name Pi cannot carry cannot be sent, so it is not offered.
+ */
+function saidReasoning(values: unknown[], stated: unknown, request: (level: string, byDefault: string) => Record<string, unknown>): LocalReasoning | false {
+  const word = (value: unknown) => (value === true ? 'on' : value === false || value === 'none' ? 'off' : String(value))
+  const said = values.map(word)
+  const named = said.filter((value) => (EFFORT_LEVELS as readonly string[]).includes(value))
+  const on = named.length ? named : said.filter((value) => value === 'on')
+  if (!on.length) return false
+  const levels = said.includes('off') ? ['off', ...on] : on
+  const byDefault = [word(stated), 'medium'].find((level) => levels.includes(level)) ?? on[(on.length - 1) >> 1]!
+  return { levels: Object.fromEntries(levels.map((level) => [level, request(level, byDefault)])), default: byDefault }
+}
+
+/**
+ * Ollama's and LM Studio's OpenAI endpoints take a level's name, and `none` for off. They have no word for on: nothing
+ * is sent where it is the default, else a level, which they read as on.
+ */
+function effortRequest(level: string, byDefault: string): Record<string, unknown> {
+  if (level === 'on') return byDefault === 'on' ? {} : { reasoning_effort: 'medium' }
+  return { reasoning_effort: level === 'off' ? 'none' : level }
+}
+
+/**
+ * Unsloth Studio: a model's `capabilities` say whether it thinks and by what a request changes it: `enable_thinking`,
+ * `reasoning_effort` at the levels named, or both. One that always thinks has nothing to change, so no levels.
+ */
+function unslothReasoning(said: Record<string, unknown> | undefined): LocalModelFacts['reasoning'] {
+  if (said?.reasoning === false) return false
+  if (said?.reasoning !== true || said.reasoning_always_on === true) return undefined
+  const switched = said.reasoning_style !== 'reasoning_effort'
+  const named = said.reasoning_style === 'enable_thinking' ? [] : list(said.reasoning_effort_levels)
+  return saidReasoning([...(switched ? ['off'] : []), ...(named.length ? named : switched ? ['on'] : [])], said.reasoning_effort_default, (level) => {
+    if (!switched) return { reasoning_effort: level === 'off' ? 'none' : level }
+    return { enable_thinking: level !== 'off', ...(level !== 'off' && level !== 'on' ? { reasoning_effort: level } : {}) }
+  }) || undefined
+}
+
+/**
  * Ollama: `/api/tags` lists what is on disk, `/api/ps` what is in memory and the window it runs at (the OpenAI
- * endpoint cannot change it), `/api/show` each model's capabilities and whether it is a cloud model.
+ * endpoint cannot change it), `/api/show` each model's capabilities, its thinking levels and whether it is a cloud model.
  */
 async function readOllama(root: string, options: ReadOptions): Promise<ReadOutcome> {
   const tags = await get(root, '/api/tags', options)
@@ -224,6 +279,7 @@ async function readOllama(root: string, options: ReadOptions): Promise<ReadOutco
     if (capabilities.length && !capabilities.includes('completion')) continue
     const tools: LocalToolSupport = !show ? 'unknown' : capabilities.includes('tools') ? 'reported' : 'none'
     const window = running.get(id)
+    const thinking = record(show?.thinking) ?? (capabilities.includes('thinking') ? { values: [false, true] } : {})
     models.push({
       id,
       label: id,
@@ -232,7 +288,8 @@ async function readOllama(root: string, options: ReadOptions): Promise<ReadOutco
         images: capabilities.includes('vision'),
         ...(cloud ? { cloud: true as const } : {}),
         ...(ps ? { loaded: running.has(id) } : {}),
-        ...(window ? { loadedWindow: window } : {})
+        ...(window ? { loadedWindow: window } : {}),
+        ...(show ? { reasoning: saidReasoning(list(thinking.values), thinking.default, effortRequest) } : {})
       }
     })
   }
@@ -240,8 +297,8 @@ async function readOllama(root: string, options: ReadOptions): Promise<ReadOutco
 }
 
 /**
- * LM Studio's native list: every downloaded model, its loaded instances with the window each runs at, and its
- * vision and tool-use flags.
+ * LM Studio's native list: every downloaded model, its loaded instances with the window each runs at, its
+ * vision and tool-use flags and its thinking levels.
  */
 async function readLmStudio(root: string, options: ReadOptions): Promise<ReadOutcome> {
   const reply = await get(root, '/api/v1/models', options)
@@ -256,6 +313,7 @@ async function readLmStudio(root: string, options: ReadOptions): Promise<ReadOut
     const window = instances.map((instance) => positive(record(instance.config)?.context_length)).find((value) => value !== undefined)
     const capabilities = record(row.capabilities)
     const toolFlag = capabilities?.trained_for_tool_use
+    const reasoning = record(capabilities?.reasoning)
     models.push({
       id,
       label: text(row.display_name) ?? id,
@@ -263,7 +321,9 @@ async function readLmStudio(root: string, options: ReadOptions): Promise<ReadOut
         tools: toolFlag === true ? 'reported' : toolFlag === false ? 'none' : 'unknown',
         images: capabilities?.vision === true,
         loaded: instances.length > 0,
-        ...(window ? { loadedWindow: window } : {})
+        ...(window ? { loadedWindow: window } : {}),
+        // Absent: LM Studio has no thinking settings for it, which does not say it does not think.
+        reasoning: reasoning ? saidReasoning(list(reasoning.allowed_options), reasoning.default, effortRequest) : undefined
       }
     })
     if (models.length >= MAX_MODELS) break
@@ -292,7 +352,7 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
     const toolFlag = caps?.supports_tool_calls ?? caps?.supports_tools
     const inputs = list(record(row.architecture)?.input_modalities)
     const vision = record(props?.modalities)?.vision === true || inputs.includes('image')
-    const thinking = props ? llamaCppThinks(props) : undefined
+    const reasoning = props ? llamaCppReasoning(props) : undefined
     models.push({
       id: row.id,
       label: row.id,
@@ -301,7 +361,7 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
         images: vision,
         loaded,
         ...(window ? { loadedWindow: window } : {}),
-        ...(thinking !== undefined ? { thinking } : {})
+        ...(reasoning !== undefined ? { reasoning } : {})
       },
       ...voiceOfRow(row)
     })
@@ -310,15 +370,25 @@ async function readLlamaCpp(root: string, options: ReadOptions): Promise<ReadOut
 }
 
 /**
- * Whether a llama.cpp model's chat template thinks: its capabilities say it renders reasoning, or the template
- * itself switches thinking (`enable_thinking`) or writes a `<think>` block. Undefined when `/props` says neither way.
+ * How a llama.cpp model thinks: at the `reasoning_effort` levels its chat template renders, or, where `/props` lists
+ * none, only on or off, for a template whose capabilities say it renders reasoning, or that itself switches thinking
+ * (`enable_thinking`) or writes a `<think>` block. Undefined when `/props` says neither way. A zero budget ends the
+ * thinking of a template that ignores the switch.
  */
-export function llamaCppThinks(props: Record<string, unknown>): boolean | undefined {
+function llamaCppReasoning(props: Record<string, unknown>): LocalReasoning | false | undefined {
   const caps = record(props.chat_template_caps)
-  if (caps?.supports_reasoning_effort === true || caps?.supports_preserve_reasoning === true) return true
   const template = text(props.chat_template)
-  if (template !== undefined) return /enable_thinking|<think>/.test(template)
-  return caps ? false : undefined
+  const efforts = list(caps?.reasoning_effort_levels)
+  const thinks = efforts.length > 0 || caps?.supports_reasoning_effort === true || caps?.supports_preserve_reasoning === true || /enable_thinking|<think>/.test(template ?? '')
+  if (!thinks) return caps || template ? false : undefined
+  return saidReasoning(['off', 'on', ...efforts], undefined, (level) => {
+    const effort = level === 'off' ? 'none' : level
+    return {
+      chat_template_kwargs: { enable_thinking: level !== 'off' },
+      ...(efforts.includes(effort) ? { reasoning_effort: effort } : {}),
+      ...(level === 'off' ? { thinking_budget_tokens: 0 } : {})
+    }
+  })
 }
 
 /** Whether `modelId` is in memory now, asking only what reports residency; undefined when the server cannot say. */

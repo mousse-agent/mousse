@@ -14,7 +14,7 @@ import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
 import { botFaceState, botsClient, pendingId, useBotsStore } from '../../stores/botsStore'
-import { showBotOwnBrowser } from '../../stores/nativeBrowserStore'
+import { openNativeTab, showBotOwnBrowser } from '../../stores/nativeBrowserStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
@@ -1520,10 +1520,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
-  // A web link in the chat opens in the bot's own browser, whichever browser the panel showed.
-  const openBrowser = useCallback(() => {
-    if (!bot.homeThreadId || !showBotOwnBrowser(bot.id, bot.homeThreadId)) showSide('browser')
-  }, [showSide, bot.id, bot.homeThreadId])
+  // A web link in the chat opens as a new tab of the bot's own browser, whichever browser the panel showed.
+  const homeThreadId = remote ? undefined : bot.homeThreadId
+  const openLink = useMemo(() => homeThreadId ? (url: string) => {
+    void openNativeTab(homeThreadId, url).then(() => {
+      if (!showBotOwnBrowser(bot.id, homeThreadId)) showSide('browser')
+    }, (error: unknown) => {
+      const message = (error as { message?: unknown } | null)?.message
+      fileFailed(typeof message === 'string' && message ? message : 'The bot’s browser could not open this link')
+    })
+  } : undefined, [homeThreadId, bot.id, showSide, fileFailed])
   const composerArea = useRef<HTMLDivElement>(null)
   // Toasts sit above the composer instead of over what you type.
   useToastObstruction(composerArea)
@@ -1776,7 +1782,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(shownRow(message, answering), remote, bot.id) }))), [messages, remote, bot.id, answering])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
-  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} openBrowser={openBrowser} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} openLink={openLink} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <NeedsYouProvider store={needsYou}>
     <div className="bot-chat-pane">
@@ -1924,7 +1930,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             <NeedsYouBrowser bot={bot} message={message} onShow={() => void showMessage(bot.id, message.id)} />
           </Fragment>)}
           {!!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
-          {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
+          <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} {...(remote ? { elsewhere: { botId: bot.id, ...(bot.lives ? { computer: bot.lives.name } : {}) } } : {})} />
           {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use">{card}</NeedsYouItem>} />}
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />

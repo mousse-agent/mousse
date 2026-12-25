@@ -23,7 +23,7 @@ Navigation: [Current architecture](#2-current-architecture-and-verified-gaps) ·
 | AW-05 | Rich Agent Editor | Desktop editor has a fixed left half with a liquid glass orb and palette arrows; the right half scrolls and contains Source/Preview prompt editing, model selection, and the settings in section 5. |
 | AW-06 | Visual Workflow Editor | Users create, inspect, edit, validate, run, and debug typed node graphs with agents, code, conditions, functions, and the node catalog in section 7. |
 | PR-01 | Multiple profiles | Threads, projects, Mousse ID identity, preferences, channels, schedules, workflows, and agents have independent ownership and visibility. |
-| PR-02 | Shared providers and models | Provider connections, model catalog, and provider credential configuration remain installation-scoped; profile model selections and favorites remain personal. |
+| PR-02 | Shared model catalog | The model catalog remains installation-scoped; provider connections, credentials, model selections and favorites belong to a profile. |
 | IN-01 | Dependable Skills and MCP | Add/create/upload/connect flows work end to end, with accurate enablement, diagnostics, invocation, and profile isolation. |
 | BR-01 | Browser use from scratch | Mousse owns perception, references, execution, recovery, policy, traces, and model adapters; supported models can use the browser in app and CLI. |
 | BR-02 | Industry-informed quality | A reproducible evaluation suite measures grounded actions, task completion, cost, latency, recovery, and isolation against documented baseline approaches. |
@@ -94,7 +94,7 @@ flowchart TD
   CONTROL["Existing Mousse ID/control ingress"]
   PROTOCOL["MMS protocol and validated dispatch"]
   HOST["InstallationHost"]
-  SHARED["Shared provider catalog, provider credentials, repository locks"]
+  SHARED["Shared provider catalog, repository locks"]
   PROFILE["ProfileRuntime(profileId)"]
   LIB["Agent and workflow registries"]
   THREAD["ThreadRuntime and main-agent tool loop"]
@@ -200,9 +200,9 @@ These paths are proposed ownership seams. Extract small adapters from existing l
 | Data | Scope | Rules |
 |---|---|---|
 | Provider definitions, endpoints, installed model catalog | Installation | Shared across profiles, including catalog refresh and provider capability information. |
-| Provider API keys and provider subscription OAuth | Installation | Shared provider connection by explicit product policy. Renderer sees only connection status and masked identifiers. |
+| Provider API keys and provider subscription OAuth | Profile | Never used, shown or removed by another profile. Sharing a key means entering it in both. Renderer sees only connection status and masked identifiers. |
 | Preferred provider/model, effort, favorites | Profile | Personal selection points into shared catalog; choosing a default does not change another profile. |
-| Provider rate-limit pool | Installation | Attribute consumption by profile; shared credentials imply shared provider quota. A profile budget is not a separate upstream quota. |
+| Provider rate-limit pool | Provider account | Two profiles with the same key or account share its quota. A profile budget is not a separate upstream quota. |
 | Mousse ID account, refresh tokens, device grants, pairings | Profile | Separate from provider subscriptions. Logout or revocation affects the selected profile's account and grants. |
 | Threads, messages, queues, tasks, agent runs, usage history | Profile | All IDs are resolved within profile ownership before reads, subscriptions, or mutations. |
 | Projects and recent paths | Profile | Two profiles may independently register the same filesystem repository. Project listings are not shared. |
@@ -216,7 +216,7 @@ These paths are proposed ownership seams. Extract small adapters from existing l
 | Application updates, install path, binary cache, owner lease | Installation | Not duplicated per profile. |
 | Window bounds, OS integration | Client/install as appropriate | Window selection is presentation state; theme and panel layout follow the window's profile. |
 
-The shared provider connection is clearly labeled **Shared across profiles** in settings. Removing it shows dependent agents/workflows across the installation only as permitted administrative metadata. Missing credentials create actionable dependency errors; the system never silently switches another profile to a different provider.
+Removing a provider connection affects only its profile. Missing credentials create actionable dependency errors; the system never silently switches another profile to a different provider.
 
 ### 4.2 Storage layout
 
@@ -224,7 +224,7 @@ The shared provider connection is clearly labeled **Shared across profiles** in 
 MOUSSE_HOME/
   installation.json              schema version, profile index, migration state
   mousse.conf                    installation-owned configuration after migration
-  auth.json                      shared provider credentials, existing format retained
+  auth.json                      where every profile's keys were before; kept for one release
   mms.lock                       held by the running service through the operating system, for as long as it lives
   mms.owner.json                 where to find that service; only the service writes or removes it
   mms.sock                       existing Unix endpoint; Windows uses named pipe
@@ -233,6 +233,9 @@ MOUSSE_HOME/
   profiles/<profileId>/
     profile.json                 display metadata and revision
     mousse.conf                  profile settings, agents defaults, jobs, channels
+    auth.json                    provider keys and sign-ins of the profile
+    local-connections.json       its local servers
+    models-cache.json            the model lists fetched with its keys
     projects/                    profile project registry and metadata
     threads/                     current durable thread storage layout
     repositories/                profile-owned thread/agent workspaces
@@ -262,7 +265,7 @@ Profiles prevent accidental mixing through Mousse interfaces. They are not a san
 
 ### 4.3 Profile lifecycle and selection
 
-**Create:** ask for name, optional avatar/color, and optional appearance seed. Generate a UUID and initialize empty profile stores atomically. Do not copy chats, Mousse ID tokens, browser cookies, integrations, or schedules. Shared providers/models are immediately available.
+**Create:** ask for name, optional avatar/color, and optional appearance seed. Generate a UUID and initialize empty profile stores atomically. Do not copy chats, Mousse ID tokens, browser cookies, integrations, provider keys, or schedules.
 
 **Select:** each GUI window has one selected profile and a monotonically increasing selection epoch. CLI uses **--profile <slug-or-id>**, then a profile-specific client preference, then a persisted default. Once a command starts, its profile is fixed. A request for a non-existent or ambiguous slug fails before creating a thread.
 
@@ -270,7 +273,7 @@ Profiles prevent accidental mixing through Mousse interfaces. They are not a san
 
 **Background work:** switching a window does not cancel runs or change channel routing. The switcher shows counts of work in other profiles without leaking titles or content. A profile can explicitly pause its schedules/channels and cancel its runs.
 
-**Delete:** require no active work, stop ingress and owned processes, revoke owned remote grants, then tombstone the profile and move its data to a recoverable trash location within the installation. Retention and final deletion are separate actions. Never delete shared providers or user repositories. Deletion must enumerate exact owned roots and reject symlink/path escapes.
+**Delete:** require no active work, stop ingress and owned processes, revoke owned remote grants, then tombstone the profile and move its data to a recoverable trash location within the installation. Retention and final deletion are separate actions. Never delete user repositories. Deletion must enumerate exact owned roots and reject symlink/path escapes.
 
 ### 4.4 Protocol and control isolation
 
@@ -292,7 +295,7 @@ Migration is an installation-wide transaction:
 2. Inventory actual legacy files, browser partitions, control storage, repository/worktree metadata, renderer persistence keys, and credentials. Record version, hashes, sizes, and original locations.
 3. Create a Default profile UUID and a staging destination. Copy data into the new layout, preserving IDs, journals, timestamps, permission metadata, and Git worktree registration.
 4. Repoint workspace metadata carefully. Registered Git worktrees cannot simply be moved as ordinary directories: use a supported Git move/repair sequence under the repository lease or retain their legacy physical location with an explicit profile ownership record until migration is proven.
-5. Split config through a reviewed field classification map. Keep provider auth installation-scoped. Move Mousse ID/channel/MCP identity state into Default. Current ControlStore encryption derives its key partly from the control-directory path: decrypt Mousse ID credentials using the original store, re-encrypt under the destination namespace in staging, and verify readback before retiring the source. Byte-copying credentials.enc into a new directory is insufficient. Apply equivalent handling to every location-bound encrypted record. Unknown fields are preserved and reported, not discarded.
+5. Split config through a reviewed field classification map. Move Mousse ID/channel/MCP identity state into Default. Current ControlStore encryption derives its key partly from the control-directory path: decrypt Mousse ID credentials using the original store, re-encrypt under the destination namespace in staging, and verify readback before retiring the source. Byte-copying credentials.enc into a new directory is insufficient. Apply equivalent handling to every location-bound encrypted record. Unknown fields are preserved and reported, not discarded.
 6. Validate project/thread/run counts, transcript hashes, queue contents, scheduled definitions, credential reference resolvability, browser storage ownership, and repository status.
 7. Publish one installation manifest selecting schema v2 and Default. Use same-filesystem temporary files, atomic rename, and durability primitives appropriate to the platform. An absent committed manifest means staged data is not authoritative.
 8. Restart services against injected profile paths. Only Default imports the old renderer keys, once. Existing browser storage is assigned to Default, never copied to every profile.
@@ -1032,7 +1035,7 @@ Arbitrary page JavaScript execution is disabled by default. Built-in observation
 
 **On this computer.** The Browser panel ([NativeBrowserPanel.tsx](../src/renderer/components/NativeBrowserPanel.tsx)) and, while the panel is collapsed, the picture-in-picture ([NativeBrowserPip.tsx](../src/renderer/components/NativeBrowserPip.tsx)) mount the live view; nothing is captured for them. Each window keeps its own selection: an agent that opens tab B leaves a person on tab A, and the picture-in-picture follows the agent's tab. A free tab takes the person's input at once. While an agent or another device holds it, main lays a transparent shield over the view and keeps the keyboard off the page (`setLocked`). **Take over** moves control to this window page, and **Hand back** returns it. Main sends the takeover to MMS on its own host connection (`browser.host.control`), with the document version and epoch the window shows. Reloading the window ends its takeover and leaves an interrupted run paused. A bot's side panel shows the tabs of the bot's home thread the same way ([BotSidePanel.tsx](../src/renderer/components/bots/BotSidePanel.tsx)).
 
-**From other devices.** A bot's tabs are watched with `bots.browser.view` and used with `bots.browser.control` ([botBrowser.ts](../src/mms/bridge/remote/botBrowser.ts); details in [bots.md](bots.md)). A viewer asks for one picture at a time, only while it is on screen, and asks for the next only after it has shown the last; each picture is captured then and sent in parts. Viewing never grants input. Control names the tab, the document version and the epoch, and input needs the same live connection that took control. Phone apps released before the native browser keep `bots.browser.get`, `hold`, `send` and `tab` and their `mousse.botview` picture stream through a compatibility adapter ([legacyBotBrowser.ts](../src/mms/bridge/remote/legacyBotBrowser.ts)).
+**From other devices.** Phones and the user's other computers watch a bot's tabs on a live `mousse.botview` picture stream and use them with `bots.browser.hold`, `send`, `tab` and `resume` ([legacyBotBrowser.ts](../src/mms/bridge/remote/legacyBotBrowser.ts); details in [bots.md](bots.md)). A picture is sent only when it changed and once the viewer acknowledged the one before. Viewing never grants input. Each input carries its number and the picture it was made on, and lands only on the page the person saw.
 
 **Pictures.** `captureFrame` captures the tab as it is now, as a JPEG of at most 320 KiB (a lower quality, then a smaller size, until it fits), with the tab's document version, its viewport size, and the kind of field that has the keyboard (never its value). One capture is in flight per tab; a second is refused as busy. A hidden tab is lent a hidden window for the capture, since on Wayland a second capture on a window never shown can stall; no other tab moves. A navigation during the capture discards it.
 
@@ -1091,7 +1094,7 @@ Use semantic-only, screenshot-only, and hybrid ablations to establish whether th
 | E2E-03 | Invoke identical slash command from GUI and CLI | Same resolved revision/arguments/validation and execution semantics. |
 | E2E-04 | Run script → condition → two agents → join → artifact | Script bytes executed directly; branches isolated; deterministic output order; run trace complete. |
 | E2E-05 | Switch A to B during chat/workflow/browser activity | B sees only B data; A continues with A grants; late A responses/events are discarded. |
-| E2E-06 | A and B use same repository and shared provider | Personal projects/threads isolated; one repository mutation lock; shared provider quota correctly attributed. |
+| E2E-06 | A and B use same repository and the same provider | Personal projects/threads and keys isolated; one repository mutation lock. |
 | E2E-07 | A logs out of Mousse ID while B is connected | Only A's account/control grants revoked; provider credentials and B account remain usable. |
 | E2E-08 | Add skill and anonymous/OAuth/stdio MCP, invoke from main and child | Exact enabled installation and actor grants apply at schema publication and execution. |
 | E2E-09 | Browser agent completes a form with takeover and resume | Human/agent input never races; resume uses fresh refs; final state verified. |
@@ -1119,7 +1122,7 @@ Feature flags can hide incomplete UI or disable new execution. They cannot permi
 |---|---|---|
 | Runtime owner | Existing MMS daemon with installation/profile composition | Per-window agents would split history, scheduling, credentials, and recovery. |
 | Profile routing | Immutable per-request/run context and connection binding | Mutable MOUSSE_HOME/current-profile globals race background work. |
-| Providers | Shared catalog and credentials; personal selections | Duplicating provider credentials contradicts the requested sharing model. |
+| Providers | Shared catalog; credentials and selections per profile | Shared credentials let one profile spend or delete another's key ([decision](plans/profile-isolation.md)). |
 | Mousse ID identity | Profile-owned account/grants with compatibility gate | Reusing one unscoped control session leaks account authority. |
 | Workflow format | JSON manifest + assets + lock + editor metadata | YAML-only and UI-library serialization introduce avoidable ambiguity/coupling. |
 | Runtime semantics | Compiled control/data graph with explicit loops | Letting a model “interpret” a graph cannot guarantee script/approval execution order. |

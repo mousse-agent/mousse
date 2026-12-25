@@ -4,11 +4,14 @@
  * bridge stubbed): the model tagged with `@` and the level picked beside it reach `subagents.fork`, and the chip itself
  * is not part of what the model is asked. A model on an agent Mousse cannot hold read-only (`childPolicy:
  * 'isolated_only'`) says so and starts isolated at once, never refused for read-only.
+ *
+ * What the box holds from the click on: the review slow to start, more typed meanwhile, its answer lost, refused.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetComposerReviewTargetsForTest } from '../../src/renderer/lib/composerReview'
+import { stripReviewChips } from '../../src/renderer/lib/composerReviewChips'
 import { resetReviewTargetsForTest } from '../../src/renderer/lib/modelReviewTargets'
 import type { SubagentForkRequest, SubagentForkResult } from '../../src/shared/subagents'
 import { model, snapshot } from '../providerSnapshotFixture'
@@ -40,6 +43,8 @@ vi.mock('../../src/renderer/lib/providerSnapshots', async (importOriginal) => ({
 let root: Root
 let host: HTMLElement
 let forks: SubagentForkRequest[]
+/** What the service answers each request, in order; started at once when nothing is set. */
+let answers: Array<() => Promise<SubagentForkResult>>
 
 const STARTED: SubagentForkResult = {
   started: true,
@@ -68,7 +73,7 @@ function stubBridge(): void {
     subagents: section({
       fork: async (request: SubagentForkRequest) => {
         forks.push(request)
-        return STARTED
+        return answers.shift()?.() ?? STARTED
       }
     })
   }
@@ -109,6 +114,7 @@ beforeEach(async () => {
   resetComposerReviewTargetsForTest()
   resetReviewTargetsForTest()
   forks = []
+  answers = []
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread with one finished turn, so it offers reviews.
@@ -169,5 +175,53 @@ describe('a review named by its chip', () => {
     await settle()
     expect(forks).toHaveLength(1)
     expect(forks[0]).toMatchObject({ instanceId: 'opencode', model: 'kimi-k3', prompt: 'look at the cache', readOnly: false })
+  })
+})
+
+describe('the box while a review starts', () => {
+  const askOpus = async () => {
+    stubBridge()
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
+    await type('ask opus to check the cache key')
+    await press('Tab')
+    await settle()
+    await press('Enter')
+    await settle()
+  }
+
+  it('is empty from the click on, and what is typed before the review started stays', async () => {
+    let start!: (result: SubagentForkResult) => void
+    answers = [() => new Promise((resolve) => { start = resolve })]
+    await askOpus()
+    expect(forks).toHaveLength(1)
+    expect(composer().value).toBe('')
+    await type('and now the tests')
+    await act(async () => start(STARTED))
+    await settle()
+    expect(composer().value).toBe('and now the tests')
+    expect(host.querySelector('.composer-review')).toBeNull()
+  })
+
+  it('gets the question back, with its model and ahead of what was typed since, when the review is refused', async () => {
+    let refuse!: (result: SubagentForkResult) => void
+    answers = [() => new Promise((resolve) => { refuse = resolve })]
+    await askOpus()
+    await type('and now the tests')
+    await act(async () => refuse({ started: false, code: 'instance_unavailable', message: 'Claude is signed out.' }))
+    await settle()
+    expect(stripReviewChips(composer().value)).toBe('check the cache key\n\nand now the tests')
+    expect(host.querySelector('.composer-review')?.textContent).toContain('Claude Opus 5.5')
+    expect(host.querySelector('.composer-review [role="alert"]')?.textContent).toContain('Claude is signed out.')
+  })
+
+  it('stays empty when the answer got lost but the review had started: the same request, asked again, finds it', async () => {
+    answers = [() => Promise.reject(new Error('Request timeout: subagents.fork'))]
+    await askOpus()
+    expect(forks).toHaveLength(2)
+    expect(forks[1]).toEqual(forks[0])
+    expect(composer().value).toBe('')
+    expect(host.querySelector('.composer-review')).toBeNull()
   })
 })

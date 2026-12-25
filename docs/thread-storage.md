@@ -31,7 +31,7 @@ info(key, value)
 - `ord` orders a collection. Rows are spaced 1,024 apart, so a message inserted between two others takes a number between theirs and nothing else moves. Only when there is no room left is the collection renumbered, and `epoch` goes up.
 - Every save is one transaction that raises `seq` by one and stamps the rows it changed with it (`changed_seq`). "What changed since N" is an index range: the changed rows, plus the `removed` records (kept back to a horizon; a reader older than that starts over).
 
-What stays a file: `meta.json` (the thread's identity, read by lifecycle code without opening a database), queued messages' images (`queue-images/`; the queue itself is in the profile's run database, `queue_messages`), the operation `journal/`, `workspace.json`, `actions.json`, `conversation-branches.json`, terminal scrollback, and `sent-files/`: large files and videos another device sent with a message (`sentFiles`, see `docs/net/engine-desktop-builds.md`), each as it arrived, named in the message's `[Attached files: …]` line.
+What stays a file: `meta.json` (the thread's identity, read by lifecycle code without opening a database), queued messages' images (`queue-images/`; the queue itself is in the profile's run database, `queue_messages`), the operation `journal/`, `workspace.json`, `actions.json`, `conversation-branches.json`, terminal scrollback, `shown-files/` (the files its agent handed over with `files_attach`, each as it was then, `<hash>/<name>`, named by the reply's record), and `sent-files/`: the files of its messages, attached here from outside the thread's folder or sent from another device, each as it was when sent, named in the message's `[Attached files: …]` line. A fork gets its own of both (`src/mms/threadFiles/keepCopy.ts`, [the plan](plans/binary-attachments.md)).
 
 ## Images and large outputs
 
@@ -47,7 +47,7 @@ A row that refers to blobs lists them in its `blob_paths` column: for each, the 
 
 ## Compressed payloads (format 4)
 
-A thread database is format 2 (`PRAGMA user_version`): every `items.payload` is JSON text. Format 3 is reserved by [the binary attachments plan](plans/binary-attachments.md) and refused by this build. Format 4 is the same schema as 2, except that a payload of 4 KiB or more may be compressed with zlib (`src/mms/data/threadDb/payloadCodec.ts`).
+A thread database is format 2 (`PRAGMA user_version`): every `items.payload` is JSON text. Format 3 was planned and never written; it is refused. Format 4 is the same schema as 2, except that a payload of 4 KiB or more may be compressed with zlib (`src/mms/data/threadDb/payloadCodec.ts`).
 
 - **What marks it.** SQLite keeps the type a value was stored with: a payload stored as TEXT is JSON, one stored as a BLOB is a codec byte and the compressed bytes. zlib's checksum catches damage to a row, which then fails to read.
 - **Reading.** SQL that needs the JSON selects `PAYLOAD_TEXT`, never `payload` itself. Everything outside the engine (search, sync, paging, the phone, other computers) gets the same JSON as before, so the format of a database never leaves the computer it is on. Only a copied thread folder or a backup carries it.

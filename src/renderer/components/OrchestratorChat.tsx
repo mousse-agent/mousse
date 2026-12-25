@@ -68,7 +68,7 @@ import {
   type QuestionCardHandle
 } from './ComposerQuestionModal'
 import { filesToImagePayloads, isImageMimeType } from '../utils/imageAttachments'
-import { composerFilePaths, discardComposerCopies, prestageImages, MESSAGE_TOO_LONG, REMOTE_ANSWER_FILES, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
+import { composerFilePaths, prestageImages, withFilePaths, MESSAGE_TOO_LONG, REMOTE_ANSWER_FILES, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
 import { threadFilesHaveVideo } from '../../shared/bridge/threadFiles'
 import { remoteThreadFiles } from '../lib/remoteThreadFiles'
 import { admitAttachments, preparedSend, routedFileName, routedFilePayloads, routedFiles } from '../lib/attachmentPreparation'
@@ -88,7 +88,8 @@ import { hasStoppableWork } from '../../shared/backgroundWork'
 import { openAutomationRuns } from './automations/inbox/inboxStore'
 import { NativeSubagentPage } from './NativeSubagentPage'
 import { nativeSubagentOverChat, useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
-import { isRunningSubagent, isWorkingSubagent } from '../../shared/subagents'
+import { isRunningSubagent, isWorkingSubagent, type SubagentForkRequest } from '../../shared/subagents'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import { stopAllSubagents } from './sideCard/lineageLogic'
 import { RemoteSubagentNotice } from './RemoteSubagentNotice'
 import { isWatchOnlyThread, NativeHelperNotice } from './NativeHelperNotice'
@@ -135,11 +136,12 @@ import { mayAnswerCard } from '../../shared/spokenWords'
 import { isOutcomeUncertain, nextChanceOn, notArrivedLine, SEND_UNANSWERED_MS, sendAccepted, settleUncertainSend, unconfirmedLine, watchSendTaken } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
+import { describeStatus } from '../../shared/harness/status'
 import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
+import { openConnectAi, openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast, useToastObstruction } from './ui/Toast'
 import { failureTone } from '../lib/actionToast'
 import { isComputerUnreached } from '../../shared/bridge/computerErrors'
@@ -674,7 +676,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A thread
   // on another computer gets its images inline only.
-  useEffect(() => { if (!remoteNode) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, remoteNode])
+  useEffect(() => { if (!remoteNode) prestageImages(attachedFiles) }, [attachedFiles, remoteNode])
   const setVoiceMessages = useCallback(
     (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
       setVoiceMessagesState((prev) => {
@@ -1873,7 +1875,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!activeThreadId) return null
     const actions = createTurnActions({
       // Read at use: depending on the transcript would rebuild this on every streamed token.
-      prompt: (promptId) => pane.getState().messages.find((message) => message.id === promptId && message.role === 'user'),
+      prompt: (promptId) => {
+        const message = pane.getState().messages.find((entry) => entry.id === promptId && entry.role === 'user')
+        // A review's question goes again as the person wrote it, without the guidance Mousse put before it.
+        return message && isPersonsReviewQuestion(message.content, message.origin) ? { ...message, content: agentMessageWords(message.content, message.origin) } : message
+      },
       send: (content, images) => {
         if (resendBusy || !pane.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
@@ -2041,9 +2047,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // its text stays in that thread's draft.
   const handleSendRef = useRef<typeof handleSend | null>(null)
   const selectionRead = profileDefault !== undefined
+  // Nothing can answer: no model is chosen, none is offered, and no provider is ready or still to be checked.
+  const noAi = selectionRead && !activeThread?.runsOn && !selectedModel.model && providers.length === 0 &&
+    (remoteNode ? remoteOptions.loaded : Boolean(providerSnapshots) && !providerSnapshots!.some((entry) =>
+      entry.enabled.effective && (describeStatus(entry).tone === 'ready' || awaitsFirstCheck(entry.instanceId, providerSnapshots))))
+  const noAiRef = useRef(noAi)
+  noAiRef.current = noAi
+  const connectAi = () => {
+    if (remoteNode) return openProvidersOf(remoteNode)
+    openConnectAi(providerSnapshots)
+  }
   useEffect(() => {
     if (sidePanel || !workspaceReady || !selectionRead) return
-    if (pane.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
+    if (pane.getState().takeWarmSend(activeThreadId) && !noAiRef.current) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId, sidePanel, pane])
   // A side chat just made here (`startSideChat`): once it can send, its box takes focus, and the question `/sidechat` was
   // given goes as its first message, the draft it opened with.
@@ -2062,12 +2078,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
    */
   // Send with a review target: the draft's words go to a read-only forked subagent on exactly the chosen model and
   // account (`window.mousse.subagents.fork`), and no turn of this thread starts. A refusal stays on the target with what
-  // can be done; nothing else is tried. The draft and target clear only once the review started.
-  const reviewSendingRef = useRef(false)
+  // can be done; nothing else is tried. The words leave the box with the click, as any message's do, so what is typed
+  // while the review starts is the next message; they come back only when no review started.
   const handleReviewSend = async () => {
     const threadId = activeThreadId
     const target = composerReviewTargetFor(threadId)
-    if (!threadId || !target || reviewSendingRef.current) return
+    if (!threadId || !target) return
     const refuse = (message: string) =>
       updateComposerReviewTarget(threadId, (current) => ({ ...current, refusal: { code: 'not_sent', message, remedy: null } }))
     if (attachedFiles.length || voiceMessages.length || references.length) {
@@ -2077,21 +2093,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const draft = storedDraft(threadId)
     // The review chip names who reviews; it is not part of what they are asked.
     const prompt = buildComposerMessageContent(stripReviewChips(draft), [], [])
-    reviewSendingRef.current = true
-    try {
-      const outcome = await sendComposerReview({ threadId, prompt, target, fork: (request) => window.mousse.subagents.fork(request) })
-      // A target picked or removed meanwhile is the person's newer choice: left as it is.
-      if (composerReviewTargetFor(threadId) !== target) return
-      if (!outcome.started) {
-        setComposerReviewTarget(threadId, outcome.target)
-        return
-      }
-      setComposerReviewTarget(threadId, null)
-      flushComposerDraft()
-      if (pane.getState().composerDrafts[threadId] === draft) clearComposerDraft(threadId)
-    } finally {
-      reviewSendingRef.current = false
-    }
+    setComposerReviewTarget(threadId, null)
+    clearComposerDraft(threadId)
+    // An answer that got lost (a timeout, a dropped connection) may be of a review that did start: asked once more with
+    // the same request id, which finds that review and never starts a second one.
+    const fork = (request: SubagentForkRequest) => window.mousse.subagents.fork(request).catch(() => window.mousse.subagents.fork(request))
+    const outcome = await sendComposerReview({ threadId, prompt, target, fork })
+    if (outcome.started || pane.getState().profileId !== profileId) return
+    // Back ahead of what was typed since. A draft names one model: the refused one, over any tagged meanwhile.
+    const typed = stripReviewChips(storedDraft(threadId))
+    setComposerDraft(threadId, [draft, typed].filter(Boolean).join('\n\n'))
+    setComposerReviewTarget(threadId, outcome.target)
   }
   const handleReviewSendRef = useRef(handleReviewSend)
   handleReviewSendRef.current = handleReviewSend
@@ -2224,12 +2236,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // a message typed since.
     const unsentText = (current: string, sent: string) =>
       spokenText !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
-    // A file from outside the thread's folder goes as a copy kept with the thread (`composerFilePaths`). Until the
-    // message may have left (`copies.mayHaveGone`), a send that stops removes the copies again; one refused for certain
-    // afterwards does too (`copies.refused`). A send whose outcome is unknown keeps them.
-    let copies: { files: typeof attachedFiles; threadId: string | null; paths: ReadonlyMap<string, string>; mayHaveGone: boolean; refused: boolean } | undefined
-    const mayHaveGone = () => { if (copies) copies.mayHaveGone = true }
-    const refusedForCertain = () => { if (copies) copies.refused = true }
     try {
     const preview = withSentFileNames(
       removeInlineSkillToken(buildComposerMessageContent(draft, [], voiceMessages), enabledSkills).trim(),
@@ -2317,9 +2323,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const pathFiles = routedAttachments.length || inlinePastes.length
       ? fitted.files.filter((attached) => !routedAttachments.includes(attached) && !inlinePastes.includes(attached))
       : fitted.files
-    // Files other than images go as paths: a pasted one is written to a temporary file first.
-    const filePaths = await composerFilePaths(pathFiles, activeThreadId)
-    copies = { files: pathFiles, threadId: activeThreadId, paths: filePaths, mayHaveGone: false, refused: false }
+    // Files other than images go as paths: of the copies kept with the thread, once a new chat's thread is made (below).
+    const filePaths = await composerFilePaths(pathFiles, startingBlank || remoteNode ? null : activeThreadId)
     const routedPayloads = routedAttachments.length ? await routedFilePayloads(routedAttachments) : []
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (abandoned()) return
@@ -2385,7 +2390,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // `/goal <text>` on a new chat: the text is the first message, and the goal of the thread the send makes.
     let goalToAdopt: string | undefined
     if (command) {
-      if (command.kind === 'done' || command.kind === 'info') mayHaveGone()
       if (command.kind === 'done') {
         clearCommand()
         return true
@@ -2428,7 +2432,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       if (preparingQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== preparingQueueId))
       let steered: OrchestratorSteerResult
-      mayHaveGone()
       try {
         steered = await window.mousse.orchestrator.steer(sentTrimmed, steerThread ?? undefined)
       } catch {
@@ -2438,7 +2441,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       if (steered && typeof steered === 'object' && steered.refused) {
         dropSteer()
-        refusedForCertain()
         restoreUnsent()
         sayNotSent(steered.message || STEER_NOT_ARRIVED)
         return
@@ -2509,7 +2511,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return
     }
     if (asked && card && (text || images.length > 0)) {
-      mayHaveGone()
       const answered = card.answerWithMessage(text, images)
       if (!answered) {
         clearSent()
@@ -2656,6 +2657,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         revision = result.thread.settingsRevision
       }
       bound = { permissionMode: shownMode, ...(wanted ? { model: wanted } : {}), settingsRevision: revision }
+      if (filePaths.size && !remoteNode) {
+        text = withFilePaths(text, filePaths, await composerFilePaths(pathFiles, id))
+        if (!stillVisible()) return
+      }
     } else if (!retrySteer && autoModel && activeThreadId) {
       // A thread without a model of its own would run on the unusable default: give it the shown one.
       const updated = await window.mousse.threads.setModel(activeThreadId, autoModel)
@@ -2692,7 +2697,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (typedMeanwhile) setInput(typedMeanwhile)
     // `/goal` on a new chat: the goal is set before its text is sent, so the first turn runs under it and its end decides.
     const goalThread = goalToAdopt ? targetThreadId : null
-    mayHaveGone()
     if (goalToAdopt && goalThread) {
       try {
         await window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'adopt', text: goalToAdopt })
@@ -2719,7 +2723,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {
-      refusedForCertain()
       restoreUnsent()
       return
     } else if (sent !== 'uncertain') {
@@ -2736,7 +2739,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         setOptimisticQueueItems((current) => current.filter((item) => item.id !== preparingQueueId))
       }
       releaseWorkspacePending()
-      if (copies && (!copies.mayHaveGone || copies.refused)) discardComposerCopies(copies.files, copies.threadId, copies.paths)
       // Not sent (a failed create or setup, a refusal, the chat left): the message leaves the transcript, so its
       // Working time stops, and the composer, which kept it with its files, shows it again.
       if (firstPrompt && !firstPrompt.taken) {
@@ -3075,7 +3077,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   const composerSendBlocked = preparingSends.has(workspacePendingKey(profileId, activeThreadId))
     ? 'Preparing message…'
-    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : null)
+    : preparation.blocked ?? (firstSendWaits ? MODE_UNREAD_SEND_TITLE : noAi ? 'Connect an AI first' : null)
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
   const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
@@ -3400,6 +3402,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),
                 // The models of a chat that runs on another computer are set up there, as is where it compacts.
                 onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
+                ...(noAi ? { onConnectAi: connectAi } : {}),
                 contextUsage,
                 contextOpen,
                 onContextOpenChange: setContextOpen,

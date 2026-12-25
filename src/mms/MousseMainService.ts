@@ -1,5 +1,6 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
+import { LargeReplies } from './groups/largeReplies'
 import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -7,12 +8,13 @@ import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsProfileServices } from './MmsProfileServices'
 import { removeProjectSpare } from './worktree/spareWorktree'
 import type { MmsOptions } from './MmsOptions'
-import { ProviderAuthService } from './providers/ProviderAuthService'
+import type { ProviderAuthService } from './providers/ProviderAuthService'
 import { DomainHandlerRegistry } from './protocol/domainRegistry'
 import { acquireMmsOwnerLease, canonicalizeHome, type MmsOwnerHandle } from './ownership/MmsOwnerLease'
 import { createInstallationPaths, createProfilePaths } from './profiles/paths'
 import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
+import { moveKeysToProfiles, profileProviders } from './profiles/profileKeys'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
@@ -47,7 +49,7 @@ import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
-/** One installation owner and shared provider catalog; profile services acquire no lease. */
+/** The installation's one owner, and its default profile. Profile services acquire no lease. */
 export class MousseMainService extends MmsProfileServices {
   private installationLease: MmsOwnerHandle | null
   private installationStopped = false
@@ -97,16 +99,17 @@ export class MousseMainService extends MmsProfileServices {
     let service: MousseMainService | undefined
     try {
       const installation = createInstallationPaths(home)
-      providers = new ProviderAuthService(installation.authJson)
-      await startupPhase('create.providers', () => providers!.init())
-
       const manager = ProfileManager.open(installation)
       if (!manager.isInitialized()) manager.initializeFresh()
 
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
-      const installationConfig = MousseConfigStore.loadInstallation(home)
       refuseOldProfile(defaultPaths.root)
+      startupPhase('create.profileKeys', () => moveKeysToProfiles(installation, manager.list().map((record) => record.id), defaultId))
+      const providersOf = profileProviders(installation)
+      providers = providersOf(defaultPaths, true)
+      await startupPhase('create.providers', () => providers!.init())
+      const installationConfig = MousseConfigStore.loadInstallation(home)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -123,7 +126,7 @@ export class MousseMainService extends MmsProfileServices {
         true
       ))
       const host = new ProfileHost({
-        providerAuth: providers,
+        providersOf,
         domains,
         // One installation store for every profile: the default profile already reads through it.
         installationConfig,
@@ -257,7 +260,6 @@ export class MousseMainService extends MmsProfileServices {
       for (const unsubscribe of this.domainCleanupSubscriptions.splice(0)) unsubscribe()
       this.integrationDomains?.dispose()
       this.integrationDomains = null
-      this.providerAuth.stop()
       this.installationLease?.release()
       this.installationLease = null
       this.installationStopped = true
@@ -307,6 +309,7 @@ export class MousseMainService extends MmsProfileServices {
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
       registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
+    const largeGroupReplies = new LargeReplies()
     registerGroupMethods(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
@@ -315,7 +318,8 @@ export class MousseMainService extends MmsProfileServices {
         const services = await profile(profileId)
         services.groupLeft(groupId)
         await services.groupBotBindings.leave(groupId)
-      }
+      },
+      largeGroupReplies
     )
     registerGroupCapabilities(
       this.domains,
@@ -325,8 +329,8 @@ export class MousseMainService extends MmsProfileServices {
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerGroupBotBindings(this.domains, async (profileId) => {
       const services = await profile(profileId)
-      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
-    })
+      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), presence: () => services.groupBotPresence(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
+    }, largeGroupReplies)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)

@@ -12,6 +12,7 @@ import { BotRoomAbort, type BotTurnDispatcher, type BotTurnSteer } from '../../s
 import { setSharedShellPath } from '../../src/mms/harness/shellPath'
 import type { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { MousseMainService } from '../../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import type { RunEngine } from '../../src/mms/run/RunEngine'
 import type { HeardPart } from '../../src/shared/heardReply'
@@ -26,6 +27,7 @@ beforeAll(async () => {
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
   await main.start()
+  withBuiltInAgents(main.providerInstances)
   main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
 })
 
@@ -214,4 +216,21 @@ it('what the owner did not hear of a spoken reply goes with their message mid-tu
   const preambles: string[] = []
   await botTurn(async (input) => { preambles.push(input.turnPreamble ?? ''); return ANSWER }, { lane: 'chat', unheard: parts })
   expect(preambles).toEqual([expect.stringContaining('Never voiced.')])
+}, 60_000)
+
+// Claude Code reports these phases (`TurnFrames`), and Codex the same ones (tests/run/codexAdapter.test.ts).
+it.each([['chat', 'complete', 1], ['run', 'complete', 1], ['chat', 'failed', 0]] as const)('a compaction inside a %s turn that ends %s gives the bot its memory again %d time(s)', async (lane, end, times) => {
+  const phases: Array<boolean | 'compacted'> = []
+  const steer: BotTurnSteer = {
+    attached: () => {}, peek: () => undefined, take: () => undefined, accepted: () => {}, handedBack: () => {},
+    compacted: () => { phases.push('compacted') },
+    compacting: (active) => { phases.push(active) }
+  }
+  await botTurn(async (input) => {
+    input.onCompaction?.('start')
+    input.onCompaction?.(end)
+    return ANSWER
+  }, { lane, steer })
+  expect(phases.filter((phase) => phase === 'compacted')).toHaveLength(times)
+  expect(phases.filter((phase) => phase !== 'compacted')).toEqual([true, false])
 }, 60_000)

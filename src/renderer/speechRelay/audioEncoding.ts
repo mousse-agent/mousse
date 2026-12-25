@@ -17,6 +17,25 @@ export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+function int16(sample: number): number {
+  const value = Math.max(-1, Math.min(1, sample))
+  return value < 0 ? value * 0x8000 : value * 0x7fff
+}
+
+/** `samples` as `PHONE_SPEECH_PCM` carries them. */
+export function pcmOfSamples(samples: Float32Array): Uint8Array<ArrayBuffer> {
+  const view = new DataView(new ArrayBuffer(samples.length * 2))
+  for (let index = 0; index < samples.length; index += 1) view.setInt16(index * 2, int16(samples[index]), true)
+  return new Uint8Array(view.buffer)
+}
+
+export function samplesOfPcm(bytes: Uint8Array): Float32Array {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const samples = new Float32Array(bytes.byteLength >> 1)
+  for (let index = 0; index < samples.length; index += 1) samples[index] = view.getInt16(index * 2, true) / 0x8000
+  return samples
+}
+
 /** Mono 16-bit PCM WAV of `samples` (-1..1), which every phone browser plays. */
 export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array<ArrayBuffer> {
   const dataBytes = samples.length * 2
@@ -38,9 +57,6 @@ export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array
   view.setUint16(34, 16, true)
   ascii(36, 'data')
   view.setUint32(40, dataBytes, true)
-  for (let index = 0; index < samples.length; index += 1) {
-    const sample = Math.max(-1, Math.min(1, samples[index]))
-    view.setInt16(44 + index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true)
-  }
+  new Uint8Array(buffer).set(pcmOfSamples(samples), 44)
   return new Uint8Array(buffer)
 }

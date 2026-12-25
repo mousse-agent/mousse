@@ -1,5 +1,5 @@
 import { useEffect, type KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
+import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User, WifiOff } from '../../lib/icons'
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
@@ -8,6 +8,8 @@ import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGr
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { GroupDeparture } from './GroupDeparture'
 import '../../styles/groups.css'
+
+const NOT_LIVE = "No live updates until this Group's server is updated"
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
@@ -46,6 +48,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
   const {
     groups: listed,
+    notLive,
     expanded,
     toggle,
     target,
@@ -163,6 +166,11 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                       >
                         <Icon size={14} />
                         <span>{c.name}</span>
+                        {notLive.get(groupId)?.has(c.channelId) && (
+                          <span className="group-not-live" role="img" aria-label="No live updates" title={NOT_LIVE}>
+                            <WifiOff size={12} />
+                          </span>
+                        )}
                         {c.unread > 0 && (
                           <small aria-label={c.unread + ' unread'}>{c.unread}</small>
                         )}

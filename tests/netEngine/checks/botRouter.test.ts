@@ -10,6 +10,7 @@
  * - Continue or Stop on what a bot holds: a window's goes, marked as a person's; the command line's is refused; a
  *   refusal with no reason is an update to make when that computer does not list the method, and a grant it withholds
  *   when it does;
+ * - a secret a bot asks for: its card is read and answered in this window, told live, the value kept there alone;
  * - a row above the viewer's bot level: the owner's refusal, and nothing changes there;
  * - a write while the owner is away: refused at once, nothing kept to send later; a read of the chat answers the copy;
  * - a write whose reply is lost: asked for again by its request id, and run once;
@@ -186,6 +187,49 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(from)).toEqual(['bots.chainHold.answer', 'bots.chainHold.answer'])
   }, 60_000)
 
+  it('answers a secret a bot there asks for: told live, taken from a window only, refused in words, and kept there alone', async () => {
+    const VALUE = 'made-up-weather-key-4417'
+    const requests = owner.mms.secretRequests
+    const { threadId } = owner.mms.personalBots!.service.secretHome(keeper)
+    const before = viewer.events.length
+    const told = () => viewer.events.slice(before).filter((event) => event.type === 'secrets.requests.changed').map((event) => event.data)
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      await vi.waitFor(() => expect(registry().chats.openChats()).toMatchObject([{ botId: keeper, attached: true }]), { timeout: 20_000 })
+      const opened = told().length
+      const asked = requests.request(threadId, { label: 'Weather API key', reason: 'To read the forecast.', name: 'WEATHER_API_KEY' }, { detach: false })
+      const other = requests.request('another-thread', { label: 'Not yours', reason: 'x' })
+      await vi.waitFor(() => expect(told().length).toBeGreaterThan(opened), { timeout: 20_000 })
+      expect(told().every((data) => JSON.stringify(data) === JSON.stringify({ botId: q }))).toBe(true)
+
+      const listed = (await viewer.dispatch('bots.secrets.requests.list', { botId: q })).requests
+      expect(listed).toMatchObject([{ label: 'Weather API key', name: 'WEATHER_API_KEY' }])
+      const requestId = listed[0].requestId as string
+      const answer = { botId: q, requestId, value: VALUE, keep: 'day' }
+      // Not from a command line, not for another thread's request, and a value that can't be kept says so in words.
+      expect(await refused(fromCli('bots.secrets.requests.answer', answer))).toMatchObject({ code: 'bad_request' })
+      const elsewhere = requests.list('another-thread')[0].requestId
+      expect(await viewer.dispatch('bots.secrets.requests.answer', { ...answer, requestId: elsewhere })).toEqual({ ok: false, code: 'not_found', error: 'This request has ended.' })
+      expect(await viewer.dispatch('bots.secrets.requests.answer', { ...answer, value: 'abc' })).toMatchObject({ ok: false, code: 'invalid' })
+      expect(requests.list(threadId)).toHaveLength(1)
+
+      expect(await viewer.dispatch('bots.secrets.requests.answer', answer)).toEqual({ ok: true, name: 'WEATHER_API_KEY' })
+      await expect(asked).resolves.toMatchObject({ kind: 'stored', name: 'WEATHER_API_KEY' })
+      expect(owner.mms.secretVault.value('WEATHER_API_KEY')).toBe(VALUE)
+      expect(viewer.mms.secretVault.value('WEATHER_API_KEY')).toBeUndefined()
+      expect((await viewer.dispatch('bots.secrets.requests.list', { botId: q })).requests).toEqual([])
+      expect(JSON.stringify(viewer.events.slice(before))).not.toContain(VALUE)
+
+      const again = requests.request(threadId, { label: 'Weather API key', reason: 'Once more.' }, { detach: false })
+      expect(await viewer.dispatch('bots.secrets.requests.decline', { botId: q, requestId: requests.list(threadId)[0].requestId })).toEqual({ ok: true })
+      await expect(again).resolves.toEqual({ kind: 'declined' })
+      requests.decline('another-thread', elsewhere)
+      await other
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+    }
+  }, 60_000)
+
   it('tells a computer that needs an update from one that withholds the chat grant, both refusing with no reason', async () => {
     const client = (router() as unknown as { options: { client: RoutedClient } }).options.client
     const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
@@ -311,11 +355,10 @@ describe('a window’s calls about a bot of another computer', () => {
       loading: false, canGoBack: false, canGoForward: false
     }])
     const capture = vi.spyOn(host, 'captureFrame').mockResolvedValue({
-      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png'
+      tabId, threadId, documentVersion, data, width: 400, height: 300, mimeType: 'image/png', viewport: { width: 400, height: 300 }
     })
     const input = vi.spyOn(host, 'sendInput').mockResolvedValue({ tabId, threadId, documentVersion })
     const view = () => viewer.dispatch('bots.remote.browserView', { botId: q })
-    const target = { botId: q, tabId, documentVersion }
     try {
       const initial = await view()
       expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
@@ -323,12 +366,13 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(initial.frame.control).toBeUndefined()
       await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
       const { frame } = await view()
+      const target = { botId: q, tabId, documentVersion: frame.documentVersion }
       const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
       expect(held.held).toBe(true)
       const from = fabric.crossed.length
       let dropped = false
       fabric.decide = row => {
-        if (row.from !== owner.endpoint || row.method !== 'bots.browser.control' || row.header.t !== 'result') return
+        if (row.from !== owner.endpoint || row.method !== 'bots.browser.send' || row.header.t !== 'result') return
         fabric.decide = undefined
         dropped = true
         viewer.kill()
@@ -343,7 +387,7 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(await reply).toMatchObject({ code: 'computer_offline' })
       await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 10_000 })
       expect((await view()).frame.control.held).toBe(false)
-      expect(sent(from).filter(method => method === 'bots.browser.control')).toHaveLength(1)
+      expect(sent(from).filter(method => method === 'bots.browser.send')).toHaveLength(1)
       expect(input).toHaveBeenCalledTimes(1)
     } finally {
       fabric.decide = undefined
@@ -1172,7 +1216,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
     })
     const owner = await fabric.computer('image-host', (mms) => {
       const instances = new ProviderInstanceService({
-        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } }, seedVersion: 1 }), write: () => {} }
+        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } } }), write: () => {} }
       })
       const harness = testHarness({
         profileHome: mms.config.getHomeDir(),

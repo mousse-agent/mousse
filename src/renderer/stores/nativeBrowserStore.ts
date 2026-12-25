@@ -191,22 +191,12 @@ export async function loadNativeBrowser(threadId: string): Promise<void> {
   apply(await browser.state(threadId))
 }
 
-export async function openNativeTab(threadId: string): Promise<NativeBrowserState | undefined> {
+/** Opens a new tab of the thread, blank or on `url`: main selects it, so it is the tab the panel shows. */
+export async function openNativeTab(threadId: string, url?: string): Promise<NativeBrowserState | undefined> {
   const browser = api()
   if (!browser) return undefined
   followNativeBrowser()
-  return apply(await browser.open(threadId))
-}
-
-/** Opens a new tab of the thread on `url`: main selects it, so it is the tab the panel shows. */
-export async function openNativeWebTab(threadId: string, url: string): Promise<NativeBrowserState | undefined> {
-  const browser = api()
-  if (!browser) return undefined
-  followNativeBrowser()
-  const opened = await browser.open(threadId)
-  if (!opened.selectedId) return apply(opened)
-  await browser.navigate(threadId, opened.selectedId, url)
-  return apply(await browser.state(threadId))
+  return apply(await browser.open(threadId, url))
 }
 
 export async function selectNativeTab(threadId: string, tabId: string): Promise<void> {

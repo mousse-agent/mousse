@@ -1834,6 +1834,22 @@ export function threadRowAction(row: ThreadListVersion, held: ThreadListVersion 
   return row.seq <= held.seq ? 'drop' : 'apply'
 }
 
+/**
+ * The list with one thread's row put in (`threads.row`): replacing the row of the same id, or added; or without the
+ * thread when it left the list. The sidebar sorts rows itself, so where a new row goes does not matter.
+ */
+export function withThreadRow(threads: readonly Thread[], row: Pick<ThreadRowPayload, 'thread' | 'removed'>): Thread[] {
+  if (row.thread) {
+    const thread = row.thread
+    const index = threads.findIndex((entry) => entry.id === thread.id)
+    if (index < 0) return [...threads, thread]
+    const next = threads.slice()
+    next[index] = thread
+    return next
+  }
+  return row.removed ? threads.filter((entry) => entry.id !== row.removed) : threads.slice()
+}
+
 export interface ThreadAnsweredAsInput {
   botId: string
   kind: 'quick_chat' | 'meeting_notes'
@@ -2432,8 +2448,6 @@ export interface FileMediaSource {
   size: number
   /** When the file was last written, as read; absent from an older daemon. */
   mtimeMs?: number
-  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
-  changed?: boolean
   canonicalPath?: string
 }
 

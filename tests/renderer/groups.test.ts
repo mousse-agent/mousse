@@ -429,7 +429,7 @@ it.each([
   ['unsupported', 'Could not open this channel.', false],
   ['update_required', 'This Group needs a newer version of Mousse.', false]
 ] as const)(
-  'keeps a Group listed when opening a channel fails with %s, explains why, and auto-retries only transient errors',
+  'keeps a Group listed when opening a channel fails with %s, explains why, and opens it at the next word only when that can help',
   async (code, expectedMessage, shouldRetry) => {
     vi.useFakeTimers()
     try {
@@ -449,7 +449,11 @@ it.each([
       expect(state().error).toBe(expectedMessage)
       expect(state().error).not.toBe('Could not open this channel. Refresh Groups.')
 
-      await vi.advanceTimersByTimeAsync(2000)
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(state().resumeOwed('back')).toBe(shouldRetry)
+      expect(state().resumeOwed('back')).toBe(false)
+      await vi.advanceTimersByTimeAsync(0)
       if (shouldRetry) {
         expect(spy).toHaveBeenCalledTimes(2)
         expect(state().view?.channel.channelId).toBe('design')
@@ -465,9 +469,8 @@ it.each([
   }
 )
 
-it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good view, and dedupes in-flight opens', async () => {
+it('owes a failed open until a word, not while hidden, keeps the last good view, and dedupes in-flight opens', async () => {
   vi.useFakeTimers()
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
   const docTarget = new EventTarget()
   let isHidden = false
   const fakeDoc = Object.defineProperty(docTarget, 'hidden', {
@@ -496,41 +499,37 @@ it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good 
     held.reject(Object.assign(new Error('rate_limited'), { code: 'rate_limited', retryAfterMs: 5000 }))
     await Promise.all([firstOpen, secondOpen])
 
-    // Last good view stays on screen while retrying, and server retryAfterMs is honored.
+    // The last good view stays on screen, and nothing is asked again by time.
     expect(state().view).toEqual(goodView)
     expect(state().channelError?.message).toBe('The Group server is busy right now.')
-    expect(state().channelRetrying).toBe(true)
+    expect(state().channelRetrying).toBe(false)
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(detailSpy).toHaveBeenCalledTimes(1)
 
     detailSpy.mockImplementationOnce(origDetail)
-    await vi.advanceTimersByTimeAsync(4999)
-    expect(detailSpy).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
+    expect(state().resumeOwed('answer')).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
     expect(detailSpy).toHaveBeenCalledTimes(2)
     expect(state().channelError).toBeNull()
     expect(state().view?.channel.channelId).toBe('design')
 
-    // While hidden, scheduled retries pause instead of hammering the server, and resume when visible.
+    // While hidden a word is not acted on; coming back is one.
     detailSpy.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'busy' }))
-    isHidden = true
     await state().open('atlas', 'design')
-    expect(state().channelRetrying).toBe(false)
-    await vi.advanceTimersByTimeAsync(30000)
+    isHidden = true
+    fakeDoc.dispatchEvent(new Event('visibilitychange'))
+    expect(state().resumeOwed('list')).toBe(false)
     expect(detailSpy).toHaveBeenCalledTimes(3)
 
     detailSpy.mockImplementationOnce(origDetail)
     isHidden = false
     fakeDoc.dispatchEvent(new Event('visibilitychange'))
-    expect(state().channelRetrying).toBe(true)
-    // Jitter with Math.random() === 1 extends 1500ms base by +25% (to 1875ms).
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(detailSpy).toHaveBeenCalledTimes(3)
-    await vi.advanceTimersByTimeAsync(375)
+    await vi.advanceTimersByTimeAsync(0)
     expect(detailSpy).toHaveBeenCalledTimes(4)
     expect(state().channelError).toBeNull()
   } finally {
     if (hadDocument) Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true })
     else delete (globalThis as { document?: unknown }).document
-    randomSpy.mockRestore()
     state().activate(null)
     vi.useRealTimers()
   }
@@ -757,4 +756,68 @@ it('says why a Group cannot be opened when it was never read here, and opens it 
   api['groups.list'] = list
   await state().open('atlas')
   expect(state().view?.channel.isGeneral).toBe(true)
+})
+
+it('hides a refused channel before the Group answers, and keeps it hidden when the Group does not', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const group = Promise.withResolvers<never>()
+  api['groups.info'] = () => group.promise
+  api['groups.channels.info'] = async () => {
+    throw { code: 'access_denied' }
+  }
+  const reading = state().reread()
+  await vi.waitFor(() => expect(state().view).toBeNull())
+  group.reject({ code: 'timeout' })
+  await reading
+  refusedInPlace()
+})
+
+it('is ready for the next edit once the newest read is done, also while an older one hangs', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const info = api['groups.info']
+  api['groups.info'] = vi.fn(() => new Promise<never>(() => {}))
+  const saving = state().save(state().view!, { kind: 'mute', muted: true })
+  await vi.waitFor(() => expect(api['groups.info']).toHaveBeenCalled())
+  api['groups.info'] = info
+  await state().reread()
+  await saving
+  expect(state()).toMatchObject({ busy: false, view: { channel: { muted: true } } })
+})
+
+it('shows the newest details when an older read of a change answers last, and stays busy until then', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const shown = state().view!
+  const info = api['groups.info']
+  const older = Promise.withResolvers<void>()
+  const newer = Promise.withResolvers<void>()
+  api['groups.info'] = async (input) => {
+    const before = await info(input)
+    await older.promise
+    return before
+  }
+  const saving = state().save(shown, { kind: 'rename', name: 'Atlas 2' })
+  await vi.waitFor(() => expect(api.group.name).toBe('Atlas 2'))
+  // What is shown stays, still with the details from before.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  api['groups.info'] = async (input) => (await newer.promise, info(input))
+  await api['groups.rename']({ groupId: 'atlas', opId: 'elsewhere', expectedRevision: api.group.revision, name: 'Atlas 3' })
+  const again = state().reread()
+  older.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  // Another edit now would be made from outdated details.
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  newer.resolve()
+  await Promise.all([saving, again])
+  expect(state().view!.group.name).toBe('Atlas 3')
+  expect(state().busy).toBe(false)
 })

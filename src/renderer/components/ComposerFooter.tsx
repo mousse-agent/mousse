@@ -81,6 +81,8 @@ export interface ComposerRunProps {
   onModelSelect: (providerId: string, modelId: string, instanceId?: string) => void
   modelReadOnly?: boolean
   onOpenSettings: () => void
+  /** No AI is connected: the model button reads "Connect an AI" and does this. */
+  onConnectAi?: () => void
   contextUsage: ContextUsageSnapshot
   contextOpen: boolean
   onContextOpenChange: (open: boolean) => void
@@ -274,7 +276,8 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
     onModelMenuOpenChange,
     onModelSelect,
     modelReadOnly = false,
-    onOpenSettings
+    onOpenSettings,
+    onConnectAi
   } = run
   const modelPickerRef = useRef<HTMLDivElement>(null)
   const modelButtonRef = useRef<HTMLButtonElement>(null)
@@ -374,7 +377,11 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   return (
     <div className="composer-run-controls">
       {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} pending={permission?.pending} nextTurn={nextTurn} /> : null}
-      <div className="composer-model-picker" ref={modelPickerRef}>
+      {onConnectAi && !modelReadOnly ? (
+        <button type="button" className="composer-model-btn" onClick={onConnectAi}>
+          <span className="composer-model-btn-label"><span className="composer-model-btn-name">Connect an AI</span></span>
+        </button>
+      ) : <div className="composer-model-picker" ref={modelPickerRef}>
         {!modelReadOnly && (modelMenuOpen || modelMenuLeaving) && (
           <>
             {providers.length === 0 ? (modelMenuOpen &&
@@ -445,7 +452,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
             <span className={`composer-model-btn-dot is-${providerAttention.tone}`} aria-label={providerAttention.headline} />
           ) : null}
         </button>
-      </div>
+      </div>}
     </div>
   )
 }

@@ -15,7 +15,7 @@ import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
-import type { HandedFileState } from '../shared/handedFiles'
+import type { HandedFileNow } from '../shared/handedFiles'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
@@ -191,6 +191,8 @@ import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, Lo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
+  HarnessDriverKind,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -267,8 +269,8 @@ let windowCountersProvider: (() => { mountedTurns?: number; mountedRows?: number
  * A composer file's path on this computer: where it is, or, for a pasted file (it has none), a temporary copy the
  * app writes for the bot or thread it is attached in.
  */
-async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thread'; threadId: string | null }): Promise<string> {
-  return webUtils.getPathForFile(file) || invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
+async function attachmentPath(file: File, composer: 'bot' | 'thread'): Promise<string> {
+  return webUtils.getPathForFile(file) || invoke('attachments:stage', composer, file.name, new Uint8Array(await file.arrayBuffer()))
 }
 
 /** What main reports about a mounted extension panel guest (`extensions:panel-runtime`). */
@@ -380,6 +382,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
+    },
+    /** A Group bot this computer answers for went online or offline. */
+    onGroupBotPresence: (cb: (change: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:bot-presence', handler)
+      return () => ipcRenderer.removeListener('groups:bot-presence', handler)
     },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
@@ -510,9 +518,9 @@ const api = {
       ipcRenderer.on('orchestrator:openQuestionsChanged', handler)
       return () => ipcRenderer.removeListener('orchestrator:openQuestionsChanged', handler)
     },
-    /** A thread's open secret cards changed (#595); read them with `secrets.requests.list`. Carries no value. */
-    onSecretRequestsChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+    /** The open secret cards of a thread, or of a bot of another computer (`botId`), changed (#595): read them again. Carries no value. */
+    onSecretRequestsChanged: (cb: (payload: { threadId?: string; botId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId?: string; botId?: string }) => cb(payload)
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
     },
@@ -990,6 +998,8 @@ const api = {
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
     /** The file's size and write time. */
     stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** Whether a file a person sent, kept with its thread at this path, was removed to free space. */
+    removed: (path: string): Promise<boolean> => invoke('localFiles:removed', path),
     /**
      * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
      * when the file is no longer as `expected` (its size and write time) says.
@@ -1029,7 +1039,7 @@ const api = {
   /** The thread's native browser tabs. Main owns them; this window only shows one and asks main to act on it. */
   nativeBrowser: {
     state: (threadId) => invoke('browser:state', threadId),
-    open: (threadId) => invoke('browser:open', threadId),
+    open: (threadId, url) => invoke('browser:open', threadId, url),
     select: (threadId, tabId) => invoke('browser:select', threadId, tabId),
     close: (threadId, tabId) => invoke('browser:close', threadId, tabId),
     navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),
@@ -1149,7 +1159,7 @@ const api = {
       return () => ipcRenderer.removeListener('bots:usage', handler)
     },
     /** A composer file's path on this computer: where it is, or, for a pasted one, a temporary copy. */
-    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' })
+    attachmentPath: (file: File): Promise<string> => attachmentPath(file, 'bot')
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
@@ -1178,6 +1188,9 @@ const api = {
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
+    /** The files kept with archived threads that can be removed; and removing them for good, which answers what went. */
+    archivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:archivedFiles'),
+    removeArchivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:removeArchivedFiles'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),
@@ -1297,20 +1310,17 @@ const api = {
       ipcRenderer.on('threads:freshness', handler)
       return () => ipcRenderer.removeListener('threads:freshness', handler)
     },
-    /**
-     * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
-     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
-     * other devices can open; when no copy is kept it keeps its own path.
-     */
-    attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      const own = webUtils.getPathForFile(file)
-      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
-      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
-      return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
+    /** A file attached in a thread's composer as a path on this computer: its own, or a temporary copy of a pasted one. */
+    attachmentPath: async (file: File): Promise<string> => {
+      if (file.size > MAX_STAGED_FILE_BYTES && !webUtils.getPathForFile(file)) throw new Error(stagedFileTooLargeText(file.name))
+      return attachmentPath(file, 'thread')
     },
-    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
-    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    /**
+     * The path a message to a thread of this computer names for the file at `path`: a copy kept with the thread, so it
+     * lasts and the thread's other devices can open it; a file in the thread's folder, and one that isn't copied, keeps
+     * its own path (`thread.keepFile`). Refused (`file_not_found`) when the file is gone.
+     */
+    keepAttachment: (threadId: string, path: string): Promise<string> => invoke('attachments:keep', threadId, path),
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
@@ -1356,7 +1366,7 @@ const api = {
      * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
      * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
      */
-    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
+    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
     /**
      * A video a reply of another computer's thread hands the person, copied whole to this computer and streamed from the
@@ -1379,8 +1389,8 @@ const api = {
      */
     saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
       invoke('threads:saveAttachedFile', threadId, path, name, shown),
-    /** What each file a reply hands is now: as handed, changed since, or no longer there. */
-    handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
+    /** Whether each file a reply hands can be opened, and on this computer where: the file itself, or its kept copy once it changed or went. */
+    handedFileStates: (threadId: string, messageId: string): Promise<{ files: HandedFileNow[] }> =>
       invoke('threads:handedFileStates', threadId, messageId),
     /**
      * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
@@ -1720,6 +1730,9 @@ const api = {
       /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
       addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
         invoke('providers:instances:addPreview', input),
+      /** Whether this computer's own copy of `driver` is installed and signed in. Starts it to ask: call it only for a page that shows it. */
+      computerSignIns: (input: { driver: HarnessDriverKind }): Promise<ComputerSignInState> =>
+        invoke('providers:instances:computerSignIns', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1802,16 +1815,11 @@ const api = {
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
     },
-    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
-    onVoiceEnd: (
-      cb: (conversation: import('../shared/microphone').VoiceConversation) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        conversation: import('../shared/microphone').VoiceConversation
-      ) => cb(conversation)
-      ipcRenderer.on('speech:voiceEnd', handler)
-      return () => ipcRenderer.removeListener('speech:voiceEnd', handler)
+    /** Fired when an agent's voice tool asks something of the voice chat in one conversation (`voiceAskOf` reads it). */
+    onVoiceAsk: (cb: (ask: unknown) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, ask: unknown) => cb(ask)
+      ipcRenderer.on('speech:voiceAsk', handler)
+      return () => ipcRenderer.removeListener('speech:voiceAsk', handler)
     }
   },
 

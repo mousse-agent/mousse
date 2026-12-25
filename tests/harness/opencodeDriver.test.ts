@@ -393,7 +393,7 @@ describe('a managed OpenCode', () => {
       const fake = await fakeOpencodeServer()
       const profileHome = tempDir('mousse-opencode-gateway-')
       let stored: unknown = { [ID]: { driver: 'opencode', enabled: true } }
-      const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+      const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
       const harness = testHarness({
         drivers: [opencodeDriver({ agents: shared.agents, registry: shared.registry, startServer: (launch, signal) => fake.start(launch, signal), now: () => clock.now })],
         instances,
@@ -405,7 +405,7 @@ describe('a managed OpenCode', () => {
       return { harness, shared, clock, npmAsked, fake, snapshot }
     }
 
-    it('sign-out leaves the computer’s OpenCode sign-in alone, and signing in again only clears Mousse’s flag', async () => {
+    it('sign-out leaves the computer’s OpenCode sign-in alone, and signing in again uses it', async () => {
       const { harness, fake, snapshot } = await providers('2.4.1')
       const signedOut = await harness.instances.signOut(ID)
       expect(signedOut.auth).toMatchObject({ state: 'signed_out', message: expect.stringMatching(/OpenCode sign-in on this computer is unchanged/) })

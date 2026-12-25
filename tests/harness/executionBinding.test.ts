@@ -94,7 +94,7 @@ describe('execution bindings', () => {
     authChecks = 0
     clock = Date.now()
     stored = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const auth = async () => {
       authChecks += 1
       return { state: 'signed_in' as const, ...(subject ? { subject } : {}) }

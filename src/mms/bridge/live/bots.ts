@@ -8,6 +8,8 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from '../remote/RemoteBots'
+import type { SentVoiceAsk } from '../../run/voiceAsk'
+import type { VoiceAsk } from '../../../shared/voiceAsk'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 import { pictureInfos } from '../../pictures/PictureInfos'
 import { devicePictureFiles, NO_PICTURE_FILES } from '../remote/botFiles'
@@ -92,6 +94,10 @@ export interface BotStreamEvents {
    * step (`added`) as a notice.
    */
   'bots.reply': BotReplyEvent
+  /** What the bot's voice tool asks of the device its owner talks on: a notice, to that device only. */
+  'voice.ask': VoiceAsk
+  /** The bot's open secret cards changed (`opened`: a new one): a notice, read again with `bots.secrets.requests.list`. */
+  'secrets.requests.changed': { botId: string; opened?: true }
 }
 
 interface Emitter {
@@ -134,6 +140,8 @@ export interface BotStreamsServices {
   botReach?: BotReachPort
   /** The bot's reply as its chat turn writes it comes from its home thread's messages. */
   orchestrator: Emitter & { isTurnActive?(threadId: string): boolean; getMessages?(threadId: string): readonly TurnMessage[] }
+  /** The secrets asked for, a bot's all in its home thread (`changed`, with the thread and whether one opened). */
+  secretRequests?: Emitter | null
 }
 
 /** Coalesces a burst (a send changes the bot, adds a row and starts a turn) into one snapshot or one row. */
@@ -431,6 +439,14 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (added) sink.notice(`reply\n${event.messageId}`, 'bots.reply', event)
         sink.change(`reply\n${turn}`, 'bots.reply', { ...event, added: false }, { text: true })
       }
+      const voiceAsk = ({ ask, to }: SentVoiceAsk): void => {
+        if (to === reader && 'botId' in ask && ask.botId === botId) sink.notice(`voice\n${ask.askId}`, 'voice.ask', ask satisfies BotStreamEvents['voice.ask'])
+      }
+      // Never the request's label or value, as in a thread's view (`ThreadLiveSource`).
+      const secrets = ({ threadId, opened }: { threadId?: string; opened?: unknown }): void => {
+        if (!threadId || threadId !== current?.homeThreadId) return
+        sink.notice(`secrets\n${opened ? 'opened' : ''}`, 'secrets.requests.changed', { botId, ...(opened ? { opened: true } : {}) } satisfies BotStreamEvents['secrets.requests.changed'])
+      }
       const added = reply(true)
       const updated = reply(false)
       // A turn already writing when the first device comes: its reply so far.
@@ -444,6 +460,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       bots.events.on('activity', activity)
       services.orchestrator.on('thread-message', added)
       services.orchestrator.on('thread-message-updated', updated)
+      services.orchestrator.on('voice-ask', voiceAsk)
+      services.secretRequests?.on('changed', secrets)
       // The usage changed (a reading kept, the entries read, the model it talks on): the row goes again with it, kept
       // like any row, so a reader that was not listening yet still gets it. The rows' revision moves with `changed`.
       const offUsage = talkUsage?.watch(botId, () => refreshRow())
@@ -459,6 +477,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         bots.events.off('activity', activity)
         services.orchestrator.off('thread-message', added)
         services.orchestrator.off('thread-message-updated', updated)
+        services.orchestrator.off('voice-ask', voiceAsk)
+        services.secretRequests?.off('changed', secrets)
       }
     }
   }

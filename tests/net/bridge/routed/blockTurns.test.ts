@@ -11,9 +11,15 @@ describe('the turns a device causes', () => {
   it('finishes the clean-up when Bridge starts, for a device blocked when no listener was there', async () => {
     const t = await linked()
     const thread = t.thread('Left behind')
-    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(async (threadId, input, opts) =>
-      t.owner.orchestrator.enqueueForThread(threadId, input, opts))
-    await t.dispatch('queue.enqueue', { threadId: t.qualified(thread.id), content: 'left', requestId: 'left-1' })
+    const other = t.thread('Never opened')
+    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(
+      async (threadId, input, opts) => t.owner.orchestrator.enqueueForThread(threadId, input, opts)
+    )
+    await t.dispatch('queue.enqueue', {
+      threadId: t.qualified(thread.id),
+      content: 'left',
+      requestId: 'left-1'
+    })
     expect(t.owner.orchestrator.listQueue(thread.id).map((row) => row.content)).toEqual(['left'])
     // The block is written straight to the table: no change event, as when Bridge was off or the daemon restarted.
     t.owner.net
@@ -25,6 +31,8 @@ describe('the turns a device causes', () => {
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(1)
     t.insideOwner.routes.cleanUpBlockedDevices()
     await t.insideOwner.routes.cleanedUp()
+    // A thread the device left nothing in is not opened to find that out.
+    expect(t.owner.orchestrator.hasSession(other.id)).toBe(false)
     expect(t.owner.orchestrator.listQueue(thread.id)).toHaveLength(0)
     // Again: nothing is left to do and nothing fails.
     t.insideOwner.routes.cleanUpBlockedDevices()

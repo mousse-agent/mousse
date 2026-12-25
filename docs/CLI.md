@@ -10,7 +10,7 @@ Headless command-line interface for [Mousse Main Service (MMS)](ARCHITECTURE.md)
 
 ## Profiles, workflows, and browser setup
 
-Use `--profile <id|slug>` to bind personal commands. Provider credentials and model availability remain shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
+Use `--profile <id|slug>` to bind personal commands. Provider credentials are the profile's own too; only the model catalog is shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
 
 ```text
 mousse-cli --profile <id-or-slug> workflow list
@@ -76,7 +76,7 @@ mousse-cli --home /var/lib/mousse service run
 ## Quick start (VPS / headless)
 
 ```bash
-# Configure orchestrator provider (secrets -> ~/.mousse/auth.json)
+# Configure orchestrator provider (secrets -> the profile's auth.json)
 mousse-cli config providers --provider openrouter --api-key "$OPENROUTER_API_KEY"
 
 # One-shot orchestrator chat (starts daemon if needed)
@@ -128,7 +128,7 @@ mousse-cli service install --headless       # Linux: add ELECTRON_DISABLE_SANDBO
 | `--mode text\|json` | Output format (default: `text`) |
 | `--provider <id>` | Override orchestrator LLM provider for this run |
 | `--model <id>` | Override orchestrator model |
-| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in `auth.json`, shared by every profile on this device, never in `mousse.conf`. |
+| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in the profile's own `auth.json`, never in `mousse.conf`. |
 | `-c`, `--continue` | Continue the most recent thread session |
 | `--session <id>` | Use a specific thread/session id. A thread on another of your computers is named `<computer id>:<thread id>` ([Threads on another computer](#threads-on-another-computer)) |
 | `--home <dir>` | Set `MOUSSE_HOME` (default: `~/.mousse`) |
@@ -323,11 +323,28 @@ mousse-cli config providers --provider groq --api-key "$GROQ_API_KEY"
 ```
 
 - The provider is added to the profile (running it again changes nothing), then the key is saved.
-- Providers Mousse runs through an agent (Anthropic through Claude Code) are added in Settings → Providers, as that agent.
+- Providers Mousse runs through an agent (Anthropic through Claude Code) are added as that agent (`config providers add claude`, below, or Settings → Providers).
 - Cloud credentials (Amazon Bedrock, Google Vertex) take no key: `--provider amazon-bedrock` checks the environment's credentials and adds the provider only when they are found.
 
 - Provider and model preferences are stored in `mousse.conf` (`settings.provider`).
-- API keys and OAuth tokens are stored in `~/.mousse/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+- API keys and OAuth tokens are stored in `~/.mousse/profiles/<id>/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+
+Sign a profile in and out, also over SSH. `--profile` names the profile; without it the default one is used. No other profile changes:
+
+```bash
+mousse-cli --profile bot config providers add claude                  # a sign-in of the profile's own
+mousse-cli --profile bot config providers add claude --this-computer  # the sign-in Claude Code has on this computer
+mousse-cli --profile bot config providers sign-in claude:claude-code-2
+mousse-cli --profile bot config providers sign-out claude:claude-code-2
+```
+
+- `add` takes `claude`, `codex` and `antigravity` (with or without `--this-computer`), `cursor` (Grok Build, always the profile's own), `opencode` (only with `--this-computer`), or a model provider such as `openrouter`. Every `add claude` without `--this-computer` adds one more account. The answer names its id.
+- `sign-in` and `sign-out` take that id. A wrong one lists the ids the profile has. Signing in again when signed in changes nothing.
+- The link or code is shown in the terminal, and a code or address the page gives is pasted there. No browser opens on the computer Mousse runs on. Over SSH use `ssh -t`. Ctrl+C, or a lost connection, cancels the sign-in.
+- `--this-computer` on a computer where the agent is not signed in signs the computer in. `sign-out` never signs the computer out.
+- `--method <id>` picks one of the ways a provider offers, such as `api_key` for `openrouter`, which then asks for the key without showing it.
+- With `--json` each step and the result is one line of JSON on stdout, and answers are read from stdin, one a line.
+- An agent's program must be installed already.
 
 ## service
 
@@ -355,7 +372,7 @@ mousse-cli service install
 |---------|----------------|------------|
 | Core runtime | `MousseMainService` in main process | Same MMS, headless |
 | Config | `~/.mousse/mousse.conf` | Same file |
-| Secrets | `~/.mousse/auth.json` | Same file |
+| Secrets | `~/.mousse/profiles/<id>/auth.json` | Same file |
 | Orchestrator chat | Renderer UI | Interactive TUI (TTY) or `-p` one-shot |
 | Automations | Automations page (the inbox) | `automation` subcommands |
 | Agents | Delegated from a turn, terminals | `agents` subcommands |

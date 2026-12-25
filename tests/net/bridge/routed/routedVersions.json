@@ -559,6 +559,11 @@
     "digest": "08bb84fe4d7736d0",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.computerSignIns": {
+    "version": 2,
+    "digest": "cdb439cba389f818",
+    "security": "2455464eaace895f"
+  },
   "providers.instances.configure": {
     "version": 1,
     "digest": "f952ed7ea788601d",
@@ -1282,6 +1287,11 @@
   "threads.stopCompaction": {
     "version": 1,
     "digest": "2a27f073e7829290",
+    "security": "926c4af141d1208d"
+  },
+  "threads.voiceAnswer": {
+    "version": 1,
+    "digest": "7f6d30dc5c0827f3",
     "security": "926c4af141d1208d"
   },
   "usage.history": {

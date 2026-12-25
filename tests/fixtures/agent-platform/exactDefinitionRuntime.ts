@@ -164,7 +164,7 @@ export function installExactDefinitionRuntime(options: ExactRuntimeOptions): Exa
     ...Object.fromEntries((options.alsoProviders ?? []).map((provider) => [`pi:${provider}`, { driver: 'pi', enabled: true }])),
     [APPROVAL_ONLY_INSTANCE]: { driver: 'claude', enabled: true }
   }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (state) => { stored = state.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (state) => { stored = state.instances } } })
   const harness = testHarness({
     drivers: [
       adapterDriver(adapter, { toolControl: 'exact', budgets: 'hard', ...options.caps, runtime: { configured: () => true } }),

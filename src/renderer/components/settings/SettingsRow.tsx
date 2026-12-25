@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { ChevronRight, type IconComponent } from '../../lib/icons'
 import { onRadioGroupKeyDown, radioTabIndex } from '../../lib/radioGroupKeys'
 import { COLLAPSE_DETAILS_CLASS } from '../ui/Collapse'
+import { TickMark } from '../ui/Tick'
 
 /**
  * Settings primitives. Layout rules live at the top of styles/settings.css:
@@ -211,7 +212,7 @@ export function Segmented<T extends string | number>({
   )
 }
 
-/** On/off switch with the app's toggle look. */
+/** A setting that is on or off: a small key that stays down and lights up when on (styles/tick.css). */
 export function Switch({
   checked,
   onChange,
@@ -239,7 +240,11 @@ export function Switch({
       disabled={disabled}
       className={`toggle-switch${checked ? ' on' : ''}`}
       onClick={() => onChange(!checked)}
-    />
+    >
+      <span className="switch-cap">
+        <TickMark />
+      </span>
+    </button>
   )
 }
 

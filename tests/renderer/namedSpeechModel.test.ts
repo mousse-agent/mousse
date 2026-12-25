@@ -11,7 +11,7 @@ import { SpeechRelay } from '../../src/mms/speech/SpeechRelay'
 import type { SpeakOptions } from '../../src/renderer/readAloud/playback'
 import { PauseGate } from '../../src/renderer/readAloud/playback'
 import { useComputersStore } from '../../src/renderer/lib/computers'
-import { fetchRemoteSpeechOptions, remoteSpeechCall, speakOnRemoteComputer, transcribeOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { fetchRemoteSpeechOptions, remoteSpeechCall, sendRecording, speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
 import { useSpeechCatalogue, useVoiceChoice, voicesThere, type Catalogue, type VoiceChoice } from '../../src/renderer/speechModels/speechCatalogue'
 import { DEFAULT_SPEECH_PREFERENCES, parseSpeechPreferences, useSpeechPreferences, type RemoteSpeechModel, type SpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../../src/renderer/speechRelay/phoneSpeechJobs'
@@ -33,8 +33,6 @@ const TINY: RemoteSpeechModel = { model: { source: 'local', modelId: 'moonshine-
 const OLD_FIELDS: Record<string, string[]> = {
   'speech.options': ['kind'],
   'speech.warm': ['kind'],
-  'speech.upload': ['upload', 'index', 'data'],
-  'speech.transcribe': ['upload', 'parts', 'mimeType'],
   'speech.speak': ['text', 'speed']
 }
 
@@ -74,9 +72,8 @@ function studio({ old = false } = {}) {
     download: vi.fn(),
     cancelDownload: vi.fn(),
     onLocalStatus: () => () => undefined,
-    transcribe: async (_recording, selection) => (ran.push(`whole ${selection.modelId}`), `by ${selection.modelId}`),
     listen: async (selection) => ({
-      push: () => undefined,
+      add: () => undefined,
       finish: async () => (ran.push(`heard ${selection.modelId}`), `by ${selection.modelId}`),
       cancel: () => void ran.push(`stopped ${selection.modelId}`)
     }),
@@ -106,7 +103,12 @@ function studio({ old = false } = {}) {
 }
 
 const speaking = (): SpeakOptions => ({ signal: new AbortController().signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1.5, pause: new PauseGate(), onLevels: vi.fn() })
-const recording = (): Blob => new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' })
+/** Dictates a short recording on the studio. */
+const dictate = (): Promise<string> => {
+  const recording = sendRecording(STUDIO, { mimeType: 'audio/webm' }, () => undefined)
+  recording.add(new Uint8Array([1, 2, 3]))
+  return recording.finish()
+}
 const ask = (kind: PhoneSpeechKind, model: RemoteSpeechModel | null) => useSpeechPreferences.getState().setRemoteModel(STUDIO, kind, model)
 
 let there: ReturnType<typeof studio>
@@ -165,9 +167,8 @@ describe('a request that names the model another computer runs', () => {
     await connect()
     ask('dictation', TINY)
     ask('readAloud', { ...TTS1, voice: 'onyx' })
-    expect(await transcribeOnRemoteComputer(STUDIO, recording())).toBe('by moonshine-tiny')
+    expect(await dictate()).toBe('by moonshine-tiny')
     await speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })
-    // Named with the recording's first piece, so that computer listens with it while the rest arrives.
     expect(there.ran).toEqual(['heard moonshine-tiny', 'tts-1 onyx'])
     for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
   })
@@ -184,7 +185,7 @@ describe('a request that names the model another computer runs', () => {
   it('names nothing until a model is picked, and again once it is taken back, so the choice there runs', async () => {
     await connect()
     const run = async () => {
-      await transcribeOnRemoteComputer(STUDIO, recording())
+      await dictate()
       await speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })
     }
     await run()
@@ -202,7 +203,7 @@ describe('a request that names the model another computer runs', () => {
     await connect()
     ask('dictation', { model: { source: 'local', modelId: 'parakeet-tdt-110m' }, label: 'Parakeet' })
     ask('readAloud', { model: { source: 'provider', providerId: 'groq', modelId: 'playai-tts' }, label: 'PlayAI' })
-    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('does not have Parakeet ready') })
+    await expect(dictate()).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('does not have Parakeet ready') })
     await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })).rejects.toMatchObject({ code: 'no_model', message: expect.stringContaining('does not have PlayAI ready') })
     expect(there.ran).toEqual([])
   })
@@ -215,43 +216,29 @@ describe('a request that names the model another computer runs', () => {
     ask('dictation', TINY)
     ask('readAloud', TTS1)
     there.refusing.with = (_method, params) => 'model' in params && code
-    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toThrow(words)
+    await expect(dictate()).rejects.toThrow(/Update and restart Mousse on both/)
     await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [0] })).rejects.toThrow(words)
     expect(there.ran).toEqual([])
-    expect(there.asked.filter(({ method, params }) => method !== 'speech.options' && !('model' in params))).toEqual([])
+    expect(there.asked.filter(({ method, params }) => ['speech.listen', 'speech.speak'].includes(method) && !('model' in params))).toEqual([])
   })
 
   it('sends nothing without the model when that computer does not say whether it takes one', async () => {
     await connect()
-    ask('dictation', TINY)
     ask('readAloud', TTS1)
     there.refusing.with = (method, params) => (method === 'speech.options' ? 'net_down' : 'model' in params && 'bad_request')
-    await expect(transcribeOnRemoteComputer(STUDIO, recording())).rejects.toThrow(/nothing was sent to another one/)
     await expect(speakOnRemoteComputer(STUDIO, 'Hello.', speaking(), { retryDelays: [] })).rejects.toThrow(/nothing was sent to another one/)
     expect(there.ran).toEqual([])
     expect(there.asked.filter(({ method, params }) => method !== 'speech.options' && !('model' in params))).toEqual([])
   })
-
-  it('transcribes the whole recording when the text is asked of another model than the one that listened', async () => {
-    await connect()
-    const upload = 'rec_12345678'
-    await there.net('speech.upload', { upload, index: 0, data: 'AAAA', model: TINY.model })
-    expect(await there.net('speech.transcribe', { upload, parts: 1, mimeType: 'audio/webm' })).toEqual({ ok: true, text: 'by moonshine-base' })
-    await there.net('speech.upload', { upload, index: 0, data: 'AAAA' })
-    expect(await there.net('speech.transcribe', { upload, parts: 1, mimeType: 'audio/webm', model: TINY.model })).toEqual({ ok: true, text: 'by moonshine-tiny' })
-    expect(there.ran.filter((entry) => !entry.startsWith('stopped'))).toEqual(['whole moonshine-base', 'whole moonshine-tiny'])
-  })
 })
 
 describe('a computer from before requests named a model', () => {
-  it('still dictates and reads aloud, with its own choice, and keeps the speed asked for', async () => {
+  it('still reads aloud, with its own choice, and keeps the speed asked for', async () => {
     await connect({ old: true })
-    ask('dictation', TINY)
     ask('readAloud', { ...TTS1, voice: 'onyx' })
-    expect(await transcribeOnRemoteComputer(STUDIO, recording())).toBe('by moonshine-base')
     // Two parts: the second no longer asks for what the first was refused.
     await speakOnRemoteComputer(STUDIO, `${'First words. '.repeat(100)}\n\n${'Second words. '.repeat(100)}`, speaking(), { retryDelays: [] })
-    expect(there.ran).toEqual(['heard moonshine-base', 'kokoro-82m af_heart', 'kokoro-82m af_heart'])
+    expect(there.ran).toEqual(['kokoro-82m af_heart', 'kokoro-82m af_heart'])
     const spoken = there.asked.filter(({ method }) => method === 'speech.speak').map(({ params }) => Object.keys(params).sort().join())
     expect(spoken).toEqual(['model,speed,text,voice', 'speed,text', 'speed,text'])
     expect(await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, TTS1.model)).toMatchObject({ ok: true, selection: { modelId: 'kokoro-82m' } })
@@ -260,11 +247,9 @@ describe('a computer from before requests named a model', () => {
   it('is served as before when it is the one that asks', async () => {
     await connect()
     // Exactly what the version before sent.
-    await remoteSpeechCall(STUDIO, 'speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAAA' })
-    expect(await remoteSpeechCall(STUDIO, 'speech.transcribe', { upload: 'rec_12345678', parts: 1, mimeType: 'audio/webm' })).toEqual({ ok: true, text: 'by moonshine-base' })
     expect(await remoteSpeechCall(STUDIO, 'speech.speak', { text: 'Hello.', speed: 1.5 })).toMatchObject({ ok: true })
     expect(await remoteSpeechCall(STUDIO, 'speech.warm', { kind: 'readAloud' })).toEqual({ ok: true })
-    expect(there.ran).toEqual(['heard moonshine-base', 'kokoro-82m af_heart', 'warm kokoro-82m'])
+    expect(there.ran).toEqual(['kokoro-82m af_heart', 'warm kokoro-82m'])
   })
 })
 
@@ -335,7 +320,7 @@ describe('what a computer says about its models', () => {
     expect(validate('speech.speak', { text: 'Hi', model: TTS1.model, voice: 'English (US): Ava' })).toBeTruthy()
     for (const wrong of [{ voice: 'nova' }, { model: TTS1.model, voice: 'a\nb' }, { model: { source: 'local' } }, { model: TTS1.model, voice: '' }])
       expect(() => validate('speech.speak', { text: 'Hi', ...wrong }), JSON.stringify(wrong)).toThrow()
-    expect(() => validate('speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAAA', voice: 'nova' })).toThrow()
+    expect(() => validate('speech.upload', { upload: 'rec_12345678', at: 0, data: 'AAAA', voice: 'nova' })).toThrow()
   })
 })
 
@@ -349,12 +334,16 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
       setRemoteModel,
       route: {
         call: (_node, method, params) => there.net(method, params),
-        transcribe: (node, blob, options) => transcribeOnRemoteComputer(node, blob, options),
+        listen: sendRecording,
         name: () => 'Studio'
       }
     }
-    const phone = (op: SpeechJobInput['op'], kind: PhoneSpeechKind, params: Record<string, unknown> = {}, audioBase64?: string) =>
-      runPhoneSpeechJob({ id: 'sj_test_job_1', op, kind, params, from: { node: 'node_phone', computer: false }, ...(audioBase64 ? { audioBase64 } : {}) }, deps, { signal: new AbortController().signal, progress: async () => true })
+    const phone = (op: SpeechJobInput['op'], kind: PhoneSpeechKind, params: Record<string, unknown> = {}) =>
+      runPhoneSpeechJob({ id: 'sj_test_job_1', op, kind, params, from: { node: 'node_phone', computer: false } }, deps, {
+        signal: new AbortController().signal,
+        progress: async () => true,
+        audio: async () => ({ pieces: ['AAAA'], end: true })
+      })
     return { phone, setRemoteModel }
   }
 
@@ -362,7 +351,7 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
     await connect()
     const { phone } = laptop({ readAloud: { ...TTS1, voice: 'onyx' }, dictation: TINY })
     await phone('speak', 'readAloud', { text: 'Hello.' })
-    expect(await phone('transcribe', 'dictation', { mimeType: 'audio/webm' }, 'AAAA')).toEqual({ ok: true, text: 'by moonshine-tiny' })
+    expect(await phone('listen', 'dictation', { mimeType: 'audio/webm' })).toEqual({ ok: true, text: 'by moonshine-tiny' })
     await phone('speak', 'readAloud', { text: 'Hello.', model: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' })
     expect(there.ran).toEqual(['tts-1 onyx', 'heard moonshine-tiny', 'kokoro-82m bm_george'])
     expect(await phone('options', 'readAloud')).toMatchObject({ ok: true, selection: { ...TTS1.model, label: 'TTS 1' }, voice: 'onyx' })
@@ -404,7 +393,7 @@ describe('a phone of a computer that asks another one for a model ("Run on")', (
   it('is told, and nothing else runs or changes there, when the picked model cannot be used', async () => {
     await connect()
     const { phone, setRemoteModel } = laptop({ readAloud: TTS1, dictation: { model: { source: 'provider', providerId: 'groq', modelId: 'whisper-9' }, label: 'Whisper 9' } })
-    expect(await phone('transcribe', 'dictation', { mimeType: 'audio/webm' }, 'AAAA')).toMatchObject({ ok: false, code: 'no_model', error: expect.stringContaining('does not have Whisper 9 ready') })
+    expect(await phone('listen', 'dictation', { mimeType: 'audio/webm' })).toMatchObject({ ok: false, code: 'no_model', error: expect.stringContaining('does not have Whisper 9 ready') })
     there.refusing.with = (_method, params) => 'model' in params && 'invalid_params'
     expect(await phone('speak', 'readAloud', { text: 'Hello.' })).toMatchObject({ ok: false, error: expect.stringContaining('Restart Mousse') })
     there.refusing.with = (method, params) => (method === 'speech.options' ? 'net_down' : 'model' in params && 'bad_request')

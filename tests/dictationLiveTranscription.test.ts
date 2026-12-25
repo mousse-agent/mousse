@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DictationSelection } from '../src/shared/dictation'
 
 const transcribeLocalSamples = vi.hoisted(() => vi.fn())
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples }))
+const transcribeWithProvider = vi.hoisted(() => vi.fn())
+vi.mock('../src/renderer/dictation/providerEngine', () => ({ transcribeWithProvider }))
+/** Loading until a test says the model is ready: passes over the open piece wait for it, final passes do not. */
+const engine = vi.hoisted(() => ({ state: 'loading' }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples, localEngineState: () => engine.state }))
 
 const { startLiveTranscription } = await import('../src/renderer/dictation/liveTranscription')
 
@@ -27,9 +32,11 @@ function fakeCapture() {
 }
 
 const stream = {} as MediaStream
+const PARAKEET: DictationSelection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
 
 beforeEach(() => {
   transcribeLocalSamples.mockReset()
+  engine.state = 'loading'
   vi.spyOn(console, 'info').mockImplementation(() => undefined)
 })
 
@@ -37,7 +44,7 @@ describe('local dictation transcribed while the user speaks', () => {
   it('keeps the next turn when the end falls inside an already received PCM batch', async () => {
     transcribeLocalSamples.mockResolvedValue('')
     const { capture, state } = fakeCapture()
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture })
     const first = speech(2560 / RATE)
     const second = speech(2048 / RATE)
     const pcm = new Float32Array(first.length + second.length)
@@ -59,7 +66,7 @@ describe('local dictation transcribed while the user speaks', () => {
     transcribeLocalSamples.mockResolvedValueOnce('First turn.').mockResolvedValueOnce('Second turn.').mockResolvedValueOnce('Last turn.')
     const { capture, state } = fakeCapture()
     const partials: string[] = []
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture, onWords: (words) => partials.push(words!.settled) })
 
     state.send(speech(1))
     const first = live.flush()
@@ -80,7 +87,7 @@ describe('local dictation transcribed while the user speaks', () => {
     transcribeLocalSamples.mockResolvedValueOnce('First sentence.').mockResolvedValueOnce('Second one.')
     const { capture, state } = fakeCapture()
     const partials: string[] = []
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture, onWords: (words) => partials.push(words!.settled) })
     state.send(speech(11))
     state.send(silence(0.5))
     await vi.waitFor(() => expect(transcribeLocalSamples).toHaveBeenCalledTimes(1))
@@ -100,7 +107,7 @@ describe('local dictation transcribed while the user speaks', () => {
   it('ignores audio that arrives after the stop', async () => {
     transcribeLocalSamples.mockResolvedValue('hello')
     const { capture, state } = fakeCapture()
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture })
     state.send(speech(1))
     const { captured, text } = live.finish()
     await captured
@@ -110,9 +117,9 @@ describe('local dictation transcribed while the user speaks', () => {
   })
 
   it('reports a failed piece when the recording finishes', async () => {
-    transcribeLocalSamples.mockRejectedValueOnce(new Error('The local speech engine was stopped'))
+    transcribeLocalSamples.mockRejectedValueOnce(new Error('The local speech engine was stopped')).mockResolvedValue('')
     const { capture, state } = fakeCapture()
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture })
     state.send(speech(11))
     state.send(silence(0.5))
     state.send(speech(1))
@@ -124,7 +131,7 @@ describe('local dictation transcribed while the user speaks', () => {
     transcribeLocalSamples.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { capture, state } = fakeCapture()
     const partials: string[] = []
-    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
+    const live = await startLiveTranscription(PARAKEET, stream, { capture, onWords: (words) => partials.push(words!.settled) })
     state.send(speech(11))
     state.send(silence(0.5))
     await vi.waitFor(() => expect(transcribeLocalSamples).toHaveBeenCalledTimes(1))
@@ -133,5 +140,145 @@ describe('local dictation transcribed while the user speaks', () => {
     await Promise.resolve()
     expect(state.closed).toBe(true)
     expect(partials).toEqual([])
+  })
+})
+
+describe('words while the user speaks', () => {
+  type Pass = { seconds: number; answer: (text: string) => Promise<void>; fail: () => Promise<void> }
+  /** A dictation whose passes answer when the test says. The sound sent is the clock: 64 ms at a time. */
+  async function dictate(options: Parameters<typeof startLiveTranscription>[2] = {}) {
+    engine.state = 'ready'
+    const passes: Pass[] = []
+    transcribeLocalSamples.mockImplementation((_model: string, samples: Float32Array) => {
+      const { promise, resolve, reject } = Promise.withResolvers<string>()
+      const settle = () => new Promise<void>((done) => setTimeout(done))
+      passes.push({
+        seconds: samples.length / RATE,
+        answer: (text) => { resolve(text); return settle() },
+        fail: () => { reject(new Error('The local speech engine was stopped')); return settle() }
+      })
+      return promise
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { capture, state } = fakeCapture()
+    const shown: Array<[settled: string, open: string] | null> = []
+    const live = await startLiveTranscription(PARAKEET, stream, {
+      capture,
+      onWords: (words) => shown.push(words && [words.settled, words.open]),
+      ...options
+    })
+    const hear = (sound: Float32Array): void => {
+      for (let at = 0; at < sound.length; at += 1024) state.send(sound.subarray(at, at + 1024))
+    }
+    return { live, passes, shown, hear }
+  }
+
+  it('words two passes agree on are settled, and the final text is the final pass alone', async () => {
+    const { live, passes, shown, hear } = await dictate()
+    hear(speech(1.1))
+    await passes[0]!.answer('ask not what')
+    hear(speech(1.1))
+    await passes[1]!.answer('Ask not, what your')
+    hear(speech(1.1))
+    await passes[2]!.answer('Ask not what you are')
+    expect(shown).toEqual([['', 'ask not what'], ['Ask not, what', ' your'], ['Ask not what', ' you are']])
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(passes).toHaveLength(4))
+    await passes[3]!.answer('Ask not what your country can do.')
+    expect(await text).toBe('Ask not what your country can do.')
+    expect(shown.at(-1)).toEqual(['Ask not what your country can do.', ''])
+  })
+
+  it('rests after a pass as long as the pass took, and at least until a second after its start', async () => {
+    const { passes, hear } = await dictate()
+    hear(speech(0.9))
+    expect(passes).toHaveLength(0)
+    hear(speech(0.2))
+    expect(passes).toHaveLength(1)
+    hear(speech(3))
+    await passes[0]!.answer('one')
+    hear(speech(2.8))
+    expect(passes).toHaveLength(1)
+    hear(speech(0.3))
+    expect(passes).toHaveLength(2)
+    await passes[1]!.answer('one two')
+    hear(speech(0.8))
+    expect(passes).toHaveLength(2)
+    hear(speech(0.3))
+    expect(passes).toHaveLength(3)
+  })
+
+  it('starts no pass in a pause, so the stop waits for the final pass alone; a long pause gets its last words once', async () => {
+    const { passes, hear } = await dictate()
+    hear(speech(1.1))
+    await passes[0]!.answer('one')
+    hear(speech(0.5))
+    hear(silence(0.9))
+    expect(passes).toHaveLength(1)
+    hear(silence(0.3))
+    expect(passes).toHaveLength(2)
+    await passes[1]!.answer('one two')
+    hear(silence(5))
+    expect(passes).toHaveLength(2)
+  })
+
+  it('makes no pass once the stop is asked', async () => {
+    const { live, passes, hear } = await dictate()
+    live.ending()
+    hear(speech(5))
+    expect(passes).toHaveLength(0)
+  })
+
+  it('an online model hears each piece once, as a WAV, and shows its words at each pause', async () => {
+    transcribeWithProvider.mockResolvedValueOnce('The first piece.').mockResolvedValueOnce('The rest.')
+    const { capture, state } = fakeCapture()
+    const shown: string[] = []
+    const whisper: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' }
+    engine.state = 'ready'
+    const live = await startLiveTranscription(whisper, stream, { capture, onWords: (words) => shown.push(words!.settled + words!.open) })
+    for (const sound of [speech(10.5), silence(0.5), speech(2)]) {
+      for (let at = 0; at < sound.length; at += 1024) state.send(sound.subarray(at, at + 1024))
+      await new Promise((resolve) => setTimeout(resolve))
+    }
+    expect(shown).toEqual(['The first piece.'])
+    expect(await live.finish().text).toBe('The first piece. The rest.')
+    expect(transcribeWithProvider.mock.calls.map(([provider, model, wav]) => [provider, model, (wav as Blob).type])).toEqual(Array(2).fill(['openai', 'whisper-1', 'audio/wav']))
+  })
+
+  it('a pass that fails loses nothing: the finished text stays and the recording goes on', async () => {
+    const { live, passes, shown, hear } = await dictate()
+    engine.state = 'loading'
+    hear(speech(10.5))
+    hear(silence(0.5))
+    await vi.waitFor(() => expect(passes).toHaveLength(1))
+    await passes[0]!.answer('The first piece.')
+    engine.state = 'ready'
+    hear(speech(1.5))
+    await passes[1]!.fail()
+    hear(speech(3))
+    expect(passes).toHaveLength(2)
+    expect(shown.at(-1)).toEqual(['The first piece.', ''])
+    const { text } = live.finish()
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('The second.')
+    expect(await text).toBe('The first piece. The second.')
+  })
+
+  it('a final pass that fails keeps the words heard before, and the pieces after it are still transcribed', async () => {
+    const { live, passes, shown, hear } = await dictate()
+    hear(speech(1.1))
+    await passes[0]!.answer('The first')
+    engine.state = 'loading'
+    hear(speech(10))
+    hear(silence(0.5))
+    await vi.waitFor(() => expect(passes).toHaveLength(2))
+    await passes[1]!.fail()
+    hear(speech(1))
+    const { text } = live.finish()
+    const failed = expect(text).rejects.toThrow('The local speech engine was stopped')
+    await vi.waitFor(() => expect(passes).toHaveLength(3))
+    await passes[2]!.answer('and the second.')
+    await failed
+    expect(shown.at(-1)).toEqual(['The first and the second.', ''])
   })
 })

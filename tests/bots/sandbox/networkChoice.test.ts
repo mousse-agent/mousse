@@ -14,8 +14,9 @@ import { BotSandboxResolver, type BotSandboxSupport } from '../../../src/mms/bot
 import { claudeSandboxSupport } from '../../../src/mms/bots/sandbox/claudeSupport'
 import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
 import { bubblewrapArgs } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { antigravityBotSandbox } from '../../../src/mms/harness/drivers/antigravity'
 import { codexBotSandboxSupport, type CodexSandboxProgram } from '../../../src/mms/harness/vendors/codex/botSandbox'
-import { botSandboxNetworkWidens, type BotSandboxNetwork, type BotSandboxPolicy } from '../../../src/shared/bots/personal/sandbox'
+import { BOT_SANDBOX_RUNTIME_NAMES, botSandboxNetworkWidens, type BotSandboxNetwork, type BotSandboxPolicy } from '../../../src/shared/bots/personal/sandbox'
 import { commandsWithin } from '../../../src/shared/bots/personal/subagentHold'
 
 const ok = async () => ({ code: 0, output: '' })
@@ -88,6 +89,84 @@ describe('what each launcher gives for the network chosen', () => {
     expect(commandsWithin({ ...direct, reads: 0 }, { ...publicWeb, reads: 1 })).toBe(false)
     expect(commandsWithin({ ...publicWeb, reads: 0 }, { ...direct, reads: 1 })).toBe(true)
   })
+})
+
+/**
+ * What a bot's work gets on each provider entry, with Mousse's runner beside it: every network choice, by the provider's
+ * own sandbox where it gives it, else by the runner (`runner`). The inputs: the provider (one it gives nothing on, and
+ * one its owner's own rules stop included), the choice, the computer, and a runner or a provider that can't start.
+ */
+describe('every network choice holds on every provider', () => {
+  const run = ok
+  const support = (platform: NodeJS.Platform, over: { runnerRun?: typeof ok; claudeRun?: typeof ok; rules?: boolean } = {}): Record<string, BotSandboxSupport> => {
+    const env = { PATH: '/usr/bin' }
+    const helpers = { bwrap: '/m/bwrap/bwrap', socat: '/m/socat/socat', relay: '/m/relay/mousse-sandbox-relay' }
+    const codex = codexBotSandboxSupport({ platform, program, run })
+    return {
+      claude: claudeSandboxSupport({ platform, env, run: over.claudeRun ?? run, proxy: async () => ({ port: 1 }), helpers, wsl1: () => false }),
+      codex: over.rules ? { ...codex, unsupported: () => ({ reason: 'command_rules', provider: 'Codex', repair: 'none' }) } : codex,
+      pi: mousseRunnerSupport({ platform, env, run, runtime: 'pi', helpers }),
+      antigravity: antigravityBotSandbox(platform),
+      mousse: mousseRunnerSupport({ platform, env, run: over.runnerRun ?? run, helpers, proxy: async () => ({ port: 1, socket: '/tmp/p.sock', close: async () => {} }) as never })
+    }
+  }
+  const resolver = (launchers: Record<string, BotSandboxSupport>, kind: BotSandboxNetwork['kind'], sandbox: 'on' | 'off' = 'on') =>
+    new BotSandboxResolver({ setting: () => ({ sandbox, network: { kind }, revision: 4 }), support: (target) => launchers['runner' in target ? 'mousse' : target.instanceId] })
+
+  const OWN: Record<string, readonly string[]> = { claude: ['blocked', 'public'], codex: ['blocked', 'direct'], pi: ['blocked', 'direct'], antigravity: [] }
+  it.each(['linux', 'darwin'] as const)('on %s', async (platform) => {
+    const launchers = support(platform)
+    for (const [entry, own] of Object.entries(OWN)) for (const kind of ['blocked', 'public', 'direct'] as const) {
+      const at = resolver(launchers, kind)
+      const policy = await at.resolve('bot-1', { instanceId: entry }, 'work')
+      const byRunner = !own.includes(kind)
+      expect(policy, `${entry} ${kind}`).toEqual({ kind: 'held', revision: 4, network: { kind }, ...(byRunner ? { runner: true } : {}) })
+      expect(at.launcher('bot-1', { instanceId: entry }), `${entry} ${kind}`).toEqual(byRunner ? { runner: 'mousse' } : { instanceId: entry })
+      // How far its commands reach is the launcher's that holds them, for the subagent hold rule and About.
+      expect(at.reach('bot-1', { instanceId: entry })).toEqual((byRunner ? launchers.mousse! : launchers[entry]!).reach({ kind }))
+    }
+  })
+
+  it('on Windows each provider says it has no sandbox, as before; off, every one is open', async () => {
+    const launchers = support('win32')
+    for (const entry of Object.keys(OWN)) {
+      expect(await resolver(launchers, 'blocked').resolve('bot-1', { instanceId: entry }, 'work')).toMatchObject({ kind: 'unavailable', provider: BOT_SANDBOX_RUNTIME_NAMES[launchers[entry]!.runtime] })
+      expect(await resolver(launchers, 'direct', 'off').resolve('bot-1', { instanceId: entry }, 'work')).toEqual({ kind: 'open', revision: 4 })
+    }
+  })
+
+  it("the owner's own Codex command rules no longer stop the bot's commands: the runner holds them, whatever the network", async () => {
+    for (const kind of ['blocked', 'public', 'direct'] as const)
+      expect(await resolver(support('linux', { rules: true }), kind).resolve('bot-1', { instanceId: 'codex' }, 'work')).toEqual({ kind: 'held', revision: 4, network: { kind }, runner: true })
+  })
+
+  it("a runner that can't start is the runner's failure, waited for as the runner's; a provider that can't start is held by the runner, and keeps its own failure when neither can", async () => {
+    const refused = async () => ({ code: 1, output: 'bwrap: setting up uid map: Permission denied' })
+    const at = resolver(support('linux', { runnerRun: refused }), 'blocked')
+    expect(await at.resolve('bot-1', { instanceId: 'antigravity' }, 'work')).toMatchObject({ kind: 'unavailable', reason: 'userns_blocked', provider: 'Mousse' })
+    expect(at.probed('bot-1', { instanceId: 'antigravity' })).toBe(true)
+    expect(at.resolveNow('bot-1', { runner: 'mousse' }, 'watcher').kind).toBe('unavailable')
+    const claude = resolver(support('linux', { claudeRun: refused }), 'blocked')
+    expect(await claude.resolve('bot-1', { instanceId: 'claude' }, 'work')).toEqual({ kind: 'held', revision: 4, network: { kind: 'blocked' }, runner: true })
+    expect(claude.probed('bot-1', { instanceId: 'claude' })).toBe(true)
+    expect(claude.launcher('bot-1', { instanceId: 'claude' })).toEqual({ runner: 'mousse' })
+    const neither = resolver(support('linux', { claudeRun: refused, runnerRun: refused }), 'blocked')
+    for (let turn = 0; turn < 2; turn++) expect(await neither.resolve('bot-1', { instanceId: 'claude' }, 'work')).toMatchObject({ kind: 'unavailable', reason: 'userns_blocked', provider: 'Claude Code' })
+  })
+})
+
+/**
+ * Ubuntu's AppArmor profile for `/usr/bin/bwrap` starts a sandbox but refuses a user namespace in it, which Claude Code
+ * makes for each command: its probe finds that, and Mousse's runner, which needs none, holds the commands.
+ */
+it("a bubblewrap that starts but refuses a namespace inside it: Claude Code's commands run on Mousse's runner", async () => {
+  const run = async (_program: string, args: readonly string[]) => (args.includes('--unshare-user') ? { code: 1, output: 'bwrap: No permissions to create a new namespace' } : { code: 0, output: '' })
+  const env = { PATH: '/usr/bin' }
+  const helpers = { bwrap: '/m/bwrap/bwrap', socat: '/m/socat/socat', relay: '/m/relay/mousse-sandbox-relay' }
+  const launchers = { claude: claudeSandboxSupport({ platform: 'linux', env, run, proxy: async () => ({ port: 1 }), helpers, wsl1: () => false }), mousse: mousseRunnerSupport({ platform: 'linux', env, run, helpers }) }
+  const at = new BotSandboxResolver({ setting: () => ({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 }), support: (target) => ('runner' in target ? launchers.mousse : launchers.claude) })
+  expect(await launchers.claude.probe({ kind: 'blocked' })).toMatchObject({ reason: 'userns_blocked' })
+  expect(await at.resolve('bot-1', { instanceId: 'claude' }, 'work')).toMatchObject({ kind: 'held', runner: true })
 })
 
 /**

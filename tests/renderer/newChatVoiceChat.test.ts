@@ -14,8 +14,8 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerMicrophoneIpc, type MicrophoneClaims } from '../../src/main/ipc/microphoneIpc'
-import type { VoiceConversation } from '../../src/shared/microphone'
 import type { Project, Thread } from '../../src/shared/types'
+import type { VoiceAsk } from '../../src/shared/voiceAsk'
 import type { SpeechEvent } from '../../src/renderer/voice/voiceInput'
 import { act } from './testAct'
 
@@ -45,7 +45,7 @@ vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({
   startStreamingSpeaker: () => {
     let finish = () => {}
     const done = new Promise<void>((resolve) => { finish = resolve })
-    return { append: (text: string) => { audio.spoken.push(text) }, finish, abort: finish, setPaused() {}, heard: () => [], done }
+    return { append: (text: string) => { audio.spoken.push(text) }, finish, abort: finish, setPaused() {}, heard: () => [], whole: () => true, signal: new AbortController().signal, done }
   }
 }))
 
@@ -57,7 +57,7 @@ const emptyThread = (id: string, over: Partial<Thread> = {}): Thread =>
 let root: Root
 let host: HTMLElement
 let claims: MicrophoneClaims
-let endVoice: (conversation: VoiceConversation) => void
+let askVoice: (ask: VoiceAsk) => void
 let sentTo: string[]
 let messages = 0
 
@@ -111,7 +111,7 @@ function stubBridge(): void {
     }),
     speech: section({
       claimMicrophone: main('speech:claimMicrophone'), releaseMicrophone: main('speech:releaseMicrophone'), voiceConversation: main('speech:voiceConversation'),
-      onVoiceEnd: (listener: typeof endVoice) => { endVoice = listener; return () => { endVoice = () => {} } }
+      onVoiceAsk: (listener: typeof askVoice) => { askVoice = listener; return () => { askVoice = () => {} } }
     })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
@@ -214,9 +214,9 @@ describe('voice chat started in a new chat', () => {
     expect(heard()).toEqual({ spoken: ['Here is a plan.'], state: 'listening', main: { threadId } })
 
     // The agent's "end voice chat" for another thread is not for this one.
-    await act(async () => { endVoice({ threadId: 'other' }) })
+    await act(async () => { askVoice({ threadId: 'other', askId: 'ask-1', end: true }) })
     expect(voiceState()).toBe('listening')
-    await act(async () => { endVoice({ threadId }) })
+    await act(async () => { askVoice({ threadId, askId: 'ask-2', end: true }) })
     await until(() => expect(button('Voice chat')).not.toBeNull())
     expect(claims.voiceChat()).toBeUndefined()
   })

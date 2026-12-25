@@ -370,6 +370,17 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-23',
     text: 'browser_open now shows you the page it loads, in the tab you opened last in this turn. That tab is kept, and another one opens, when your owner used it or something is typed there; pass newTab to compare pages. You can close a tab with browser_tabs, and the tabs you leave close after a later turn that browses.',
     gone: [/check existing tabs/i, /opens a new (?:browser )?tab/i, /tabs stay open until closed/i, /call browser_tabs first/i]
+  },
+  {
+    id: 68,
+    date: '2026-12-25',
+    text: 'A question you ask in the chat now stays open, with its buttons, when your owner writes or answers something else. Your situation lists the open ones: never ask one again. When your owner\'s message answers one, record it with request_answer; take back one you no longer need with question_withdraw, also from a later turn.',
+    gone: [/if you still need to know, ask again/i]
+  },
+  {
+    id: 69,
+    date: '2026-12-25',
+    text: 'With your command sandbox on, commands work on every provider and with every network your owner can choose: Blocked, Public web and Direct. Where your own command tool can\'t run in the sandbox, your work has command_run instead. If a command can\'t reach the network because it is Blocked, that is your owner\'s setting: tell them it is under About → Sandbox.'
   }
 ]
 

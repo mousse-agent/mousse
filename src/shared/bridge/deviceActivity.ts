@@ -272,6 +272,7 @@ const PHRASES: Record<string, Phrase> = {
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
   'threads.noteHeard': HEARD,
+  'threads.voiceAnswer': ANSWER,
   'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,

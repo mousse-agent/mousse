@@ -810,8 +810,13 @@ html.platform-darwin .overlay-titlebar {
 .chat-user-bubble .chat-user-markdown {
   --an-foreground: var(--an-user-message-text);
 }
-/* A long prompt shows its first 176px, fading out, until "Show full message" is pressed. */
+/*
+ * A long prompt shows its first 176px, fading out, until "Show full message" is pressed. Positioned, so it also clips
+ * what is absolutely positioned in it: a quote's hidden "Replying to" would else keep its place in the unfolded
+ * message, and the transcript would scroll on over empty space down to it.
+ */
 .chat-user-text.is-folded {
+  position: relative;
   max-height: 176px;
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
